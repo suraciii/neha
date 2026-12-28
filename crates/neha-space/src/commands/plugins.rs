@@ -1132,18 +1132,7 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 /// discovery applies the same rule, so a directory hint and a probe answer read
 /// the same way.
 pub(super) fn clean_preview_text(text: &str, max_chars: usize) -> Option<String> {
-    let stripped: String = text
-        .chars()
-        .filter(|character| !character.is_control() || character.is_whitespace())
-        .collect();
-    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let clipped: String = trimmed.chars().take(max_chars).collect();
-    let clipped = clipped.trim();
-    (!clipped.is_empty()).then(|| clipped.to_owned())
+    neha::record::clean_display_text(text, max_chars)
 }
 
 /// Enforces the Deployment's policy on a URL preview or install.
@@ -1518,9 +1507,16 @@ pub(super) async fn plugin_preview_url(
     // Probe the caller's exact endpoint. Canonicalization is only for
     // comparing URL-equivalent servers; it must not rewrite a root resource
     // identifier (for example `https://host/` vs `https://host`).
-    let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
-        .await
-        .map_err(discovery_error)?;
+    let details = crate::discovery::read_remote_mcp_details(
+        &url,
+        &context.config.policy.security,
+        crate::discovery::DiscoveryOptions {
+            allowed_domains: &deployment.allowed_mcp_domains,
+            fetch_icon: true,
+        },
+    )
+    .await
+    .map_err(discovery_error)?;
     // The probe can outlive the role that admitted it. Ask again before
     // forwarding anything it found.
     require_still_administers(context, account, "only the Admin previews a package")?;

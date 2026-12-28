@@ -2838,6 +2838,7 @@ describe("RunDetailsView web activity", () => {
       element<HTMLElement>(view.baseElement, '[data-action="a1"]'),
       "button",
     );
+    expect(toggle.textContent).toContain("2 sources");
     fireEvent.click(toggle);
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Web search/ }));
     const links = within(sheet).getAllByRole("link");

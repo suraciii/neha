@@ -541,14 +541,8 @@ impl McpServerAdded {
             && !url.contains('?')
             && Self::valid_url(url)
             && !url.chars().any(|character| {
-                matches!(
-                    character,
-                    '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}'..='\u{206F}'
-                        | '\u{FEFF}'
-                        | '\u{061C}'
-                )
+                crate::record::is_bidi_or_zero_width(character)
+                    || matches!(character, '\u{200C}' | '\u{200D}')
             })
     }
 

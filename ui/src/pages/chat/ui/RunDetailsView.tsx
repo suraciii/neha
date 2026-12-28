@@ -268,17 +268,18 @@ function actionSuffix(action: TraceAction): string {
   const parts: string[] = [];
   const duration = (action as TraceAction & { duration_ms?: number }).duration_ms;
   if (typeof duration === "number") parts.push(durationLabel(duration));
-  if (action.output.bytes > 0) {
+  const sources =
+    action.output.inlined && action.output.text
+      ? webActionSources(action.tool, action.server, action.output.text)
+      : [];
+  if (sources.length > 0) {
+    parts.push(
+      t(sources.length === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
+        count: sources.length,
+      }),
+    );
+  } else if (action.output.bytes > 0) {
     parts.push(byteSize(action.output.bytes));
-  } else if (action.output.inlined && action.output.text) {
-    const sources = webActionSources(action.tool, action.server, action.output.text);
-    if (sources.length > 0) {
-      parts.push(
-        t(sources.length === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
-          count: sources.length,
-        }),
-      );
-    }
   }
   return parts.join(" · ");
 }

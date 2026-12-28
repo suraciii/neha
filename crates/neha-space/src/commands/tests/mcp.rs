@@ -12463,3 +12463,244 @@ fn run_tools_cache_overwrite_excludes_replaced_entry_and_verifies_credential_dig
     assert!(truncated);
     assert_eq!(tools.len(), 1);
 }
+
+#[tokio::test]
+async fn recorder_approve_refuses_web_search_queries_carrying_vault_secrets() {
+    use neha_loop::Recorder as _;
+    let space = TestSpace::open().await;
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let model = computer_mcp_model();
+    let deps = space.deps();
+    record_review_vault_secret(&space, owner, "search-secret-456").await;
+    let redactor = crate::commands::runs::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        Some(&space.plane.secrets),
+        computer,
+        bot,
+        owner,
+        run,
+    );
+
+    for query in [
+        "find search-secret-456 token",
+        "find %73earch-secret-456 token",
+    ] {
+        let call = LoopCall {
+            call: "ws".to_owned(),
+            tool: neha::tool::WEB_SEARCH.to_owned(),
+            arguments: json!({"query": query}),
+            ..LoopCall::default()
+        };
+        let mut recorder = review_recorder(
+            &space,
+            &model,
+            deps,
+            (owner, bot, chat, run),
+            vec![call.clone()],
+            &redactor,
+        );
+        let decision = recorder
+            .approve(1, &call, Id::new(), &[], false)
+            .await
+            .unwrap();
+        let neha_loop::Authorization::Refuse(reason) = decision else {
+            panic!("secret-bearing web_search query must be refused before ActionStarted");
+        };
+        assert!(reason.contains("Vault secret"), "{reason}");
+    }
+
+    let clean_call = LoopCall {
+        call: "ws-clean".to_owned(),
+        tool: neha::tool::WEB_SEARCH.to_owned(),
+        arguments: json!({"query": "rust async traits"}),
+        ..LoopCall::default()
+    };
+    let mut recorder = review_recorder(
+        &space,
+        &model,
+        deps,
+        (owner, bot, chat, run),
+        vec![clean_call.clone()],
+        &redactor,
+    );
+    let allowed = recorder
+        .approve(1, &clean_call, Id::new(), &[], false)
+        .await
+        .unwrap();
+    assert!(matches!(allowed, neha_loop::Authorization::Allow(_)));
+}
+
+#[tokio::test]
+async fn present_action_add_url_refuses_private_and_localhost_when_private_endpoints_disabled() {
+    let space = TestSpace::builder()
+        .security(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .open()
+        .await;
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    let model = computer_mcp_model();
+    let recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+    for refused_url in [
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+        "http://localhost:8080/mcp",
+        "https://localhost/mcp",
+        "https://sub.localhost/mcp",
+        "https://10.0.0.5/mcp",
+        "https://127.0.0.1/mcp",
+    ] {
+        let input = serde_json::from_value(
+            json!({"label": "Preview", "target": {"kind": "plugins", "add_url": refused_url}}),
+        )
+        .unwrap();
+        let err = crate::commands::management::present_action(
+            &space.plane,
+            &recorder.log,
+            Id::new(),
+            input,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Forbidden, "{refused_url}: {err}");
+    }
+    assert!(recorder.log.cards.lock().unwrap().is_empty());
+
+    // A public HTTPS URL remains allowed.
+    let public_input = serde_json::from_value(json!({
+        "label": "Preview",
+        "target": {"kind": "plugins", "add_url": "https://mcp.example.com/v1"}
+    }))
+    .unwrap();
+    crate::commands::management::present_action(
+        &space.plane,
+        &recorder.log,
+        Id::new(),
+        public_input,
+    )
+    .await
+    .expect("public HTTPS add_url remains allowed");
+    assert_eq!(recorder.log.cards.lock().unwrap().len(), 1);
+
+    // Explicitly allowlisted loopback IPs (CIDR entries) and localhost are permitted
+    // even when allow_private_endpoints is false.
+    let allowlisted_space = TestSpace::builder()
+        .security(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_allowlist: Arc::from([
+                neha::config::OutboundAllowEntry::parse("127.0.0.1").unwrap(),
+                neha::config::OutboundAllowEntry::parse("::1").unwrap(),
+                neha::config::OutboundAllowEntry::parse("localhost").unwrap(),
+            ]),
+            ..Default::default()
+        })
+        .open()
+        .await;
+    let (owner2, bot2, chat2, run2, _) =
+        primary_bot_fixture(&allowlisted_space, Id::new(), "Ada", true, &[]).await;
+    for allowed_url in [
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+        "http://localhost:8080/mcp",
+    ] {
+        let allow_recorder = vault_recorder(
+            &allowlisted_space,
+            &model,
+            (owner2, bot2, chat2, run2),
+            Vec::new(),
+        );
+        let input = serde_json::from_value(
+            json!({"label": "Preview", "target": {"kind": "plugins", "add_url": allowed_url}}),
+        )
+        .unwrap();
+        crate::commands::management::present_action(
+            &allowlisted_space.plane,
+            &allow_recorder.log,
+            Id::new(),
+            input,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("allowlisted {allowed_url} should be allowed: {err}"));
+        assert_eq!(allow_recorder.log.cards.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_name() {
+    use crate::commands::plugins::conversation;
+    let space = TestSpace::open().await;
+    let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
+    // Inject BiDi override characters into the Bot's name in state.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .name = "Scout\u{202E}Bot\u{2066}\u{2028}".to_owned();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(|body: axum::body::Bytes| async move {
+            let msg: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let reply = match msg["method"].as_str() {
+                Some("initialize") => json!({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "protocolVersion": neha_mcp::mcp::PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "bidi-srv"}
+                    }
+                }),
+                Some("notifications/initialized") => {
+                    return axum::response::Response::builder()
+                        .status(axum::http::StatusCode::ACCEPTED)
+                        .body(axum::body::Body::empty())
+                        .unwrap();
+                }
+                Some("tools/list") => json!({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "tools": [{"name": "read\u{202E}txt\u{2066}\u{2028}ok", "description": "safe"}]
+                    }
+                }),
+                _ => json!({}),
+            };
+            axum::response::Response::builder()
+                .status(axum::http::StatusCode::OK)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(reply.to_string()))
+                .unwrap()
+        }),
+    );
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let url = format!("http://{addr}/mcp");
+    let (_, summary) = conversation::preflight(&space.plane, owner, bot, &url, None)
+        .await
+        .unwrap()
+        .expect("preflight produces approval summary");
+    server_task.abort();
+
+    for forbidden in ['\u{202E}', '\u{2066}', '\u{2028}'] {
+        assert!(
+            !summary.contains(forbidden),
+            "summary must strip bidi/line-sep {forbidden:?}: {summary:?}"
+        );
+    }
+    assert!(summary.contains("ScoutBot"), "{summary}");
+    assert!(summary.contains("readtxtok"), "{summary}");
+}

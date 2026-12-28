@@ -10,12 +10,34 @@ use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
 use crate::commands::plane::CommandPlane;
 use crate::seam::DeploymentPluginSnapshot;
 
+fn is_local_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+
 pub(in crate::commands) async fn policy(
     plane: &CommandPlane,
     url: &str,
 ) -> Result<DeploymentPluginSnapshot, ApiError> {
     if !McpServerAdded::valid_conversation_url(url) {
         return Err(ApiError::invalid_argument("invalid remote MCP URL"));
+    }
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| ApiError::invalid_argument("invalid remote MCP URL"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let security = &plane.config.policy.security;
+    if !neha_net::net::endpoint_is_allowed(security, host, false)
+        || (is_local_name(host)
+            && !security.allow_private_endpoints
+            && security.outbound_proxy.is_none()
+            && !security
+                .outbound_allowlist
+                .iter()
+                .any(|entry| entry.matches_host(host)))
+    {
+        return Err(ApiError::forbidden(
+            crate::discovery::DiscoveryError::PolicyRefused.to_string(),
+        ));
     }
     let deployment = plane.deployment_plugins().await?;
     check_url_policy(&deployment.plugins, false)?;
@@ -144,11 +166,16 @@ pub(in crate::commands) async fn preflight(
             "No reinstall or new probe.".to_owned(),
         )
     } else {
-        let mut details =
-            crate::discovery::read_remote_mcp_details(url, &plane.config.policy.security)
-                .await
-                .map_err(discovery_error)?;
-        details.icon = None;
+        let details = crate::discovery::read_remote_mcp_details(
+            url,
+            &plane.config.policy.security,
+            crate::discovery::DiscoveryOptions {
+                allowed_domains: &deployment.allowed_mcp_domains,
+                fetch_icon: false,
+            },
+        )
+        .await
+        .map_err(discovery_error)?;
         let request = UrlPreviewRequest {
             url: url.to_owned(),
             name,
@@ -173,13 +200,17 @@ pub(in crate::commands) async fn preflight(
                 .tools
                 .iter()
                 .take(8)
-                .map(|tool| clip_chars(&tool.name, 48))
+                .filter_map(|tool| clean_preview_text(&tool.name, 48))
                 .collect::<Vec<_>>();
-            format!(
-                "{} tools reported: {}.",
-                details.tools.len(),
-                names.join(", ")
-            )
+            if names.is_empty() {
+                format!("{} tools reported.", details.tools.len())
+            } else {
+                format!(
+                    "{} tools reported: {}.",
+                    details.tools.len(),
+                    names.join(", ")
+                )
+            }
         } else if details.auth_required {
             "Tool list requires sign-in.".to_owned()
         } else {
@@ -203,6 +234,7 @@ pub(in crate::commands) async fn preflight(
     } else {
         "No sign-in indicated."
     };
+    let target = clean_preview_text(&target, 64).unwrap_or_else(|| "Bot".to_owned());
     let summary = format!(
         "{action} {} for {target} ({bot})\n{url}\n{sign_in} {tools}",
         pin.name

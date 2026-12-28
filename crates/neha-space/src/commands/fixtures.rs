@@ -70,6 +70,7 @@ pub(crate) struct TestSpaceBuilder {
     deployment: DeploymentMode,
     limits: LimitsConfig,
     live_runs: bool,
+    security: Option<SecurityPolicy>,
 }
 
 impl Default for TestSpaceBuilder {
@@ -84,6 +85,7 @@ impl Default for TestSpaceBuilder {
             deployment: DeploymentMode::Local,
             limits: LimitsConfig::default(),
             live_runs: false,
+            security: None,
         }
     }
 }
@@ -159,6 +161,13 @@ impl TestSpaceBuilder {
         self
     }
 
+    /// Sets a custom [`SecurityPolicy`] on both the Space and its [`CommandPlane`].
+    #[cfg(test)]
+    pub(crate) fn security(mut self, security: SecurityPolicy) -> Self {
+        self.security = Some(security);
+        self
+    }
+
     /// Opens the configured [`TestSpace`] in a fresh temporary home.
     pub(crate) async fn open(self) -> TestSpace {
         let directory = tempfile::tempdir().unwrap();
@@ -179,6 +188,7 @@ impl TestSpaceBuilder {
             deployment,
             limits,
             live_runs,
+            security,
         } = self;
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
         let store = ProjectedStore::open(Arc::new(Store::open_fast_for_test(&home).await.unwrap()))
@@ -219,11 +229,14 @@ impl TestSpaceBuilder {
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();
-        let config = SpaceConfig {
+        let mut config = SpaceConfig {
             limits,
             ..SpaceConfig::default()
         };
-        let model = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
+        if let Some(security) = security {
+            config.policy.security = security;
+        }
+        let model = Arc::new(ModelClient::new(config.policy.security.clone()).unwrap());
         let ssh = neha_ssh::SshPool::new(
             secrets.clone(),
             neha_ssh::SshEgress::of(&config.policy.security),
