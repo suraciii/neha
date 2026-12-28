@@ -553,6 +553,24 @@ async fn set_run_taint_and_source(space: &TestSpace, run: Id, message: Option<Id
 }
 
 async fn finish_run_and_schedule(space: &TestSpace, owner: Id, bot: Id, run: Id, board: Id) {
+    finish_source_run(space, owner, bot, run).await;
+    schedule_board(space, board).await;
+}
+
+async fn schedule_board(space: &TestSpace, board: Id) {
+    crate::commands::schedule_container(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        space.plane.locks.groups(),
+        &space.plane.runs,
+        board,
+        space.plane.automation.limits.max_concurrent_runs_per_bot,
+    )
+    .await
+    .expect("the claim schedules");
+}
+
+async fn finish_source_run(space: &TestSpace, owner: Id, bot: Id, run: Id) {
     space
         .record(
             Id::new(),
@@ -568,16 +586,6 @@ async fn finish_run_and_schedule(space: &TestSpace, owner: Id, bot: Id, run: Id,
             json!({}),
         )
         .await;
-    crate::commands::schedule_container(
-        space.plane.store.as_ref(),
-        &space.plane.state,
-        space.plane.locks.groups(),
-        &space.plane.runs,
-        board,
-        space.plane.automation.limits.max_concurrent_runs_per_bot,
-    )
-    .await
-    .expect("the claim schedules");
 }
 
 #[tokio::test]
@@ -797,4 +805,237 @@ async fn create_board_tasks_records_bot_author_and_does_not_taint_a_clean_run() 
         .expect("the claiming BoardTask Run");
     assert_eq!(claiming.external_taint, None);
     assert_eq!(claiming.tainted, None);
+}
+
+/// Routes one externally tainted Task to a standalone Board from `run`, whose
+/// source Message is User-authored. Returns `(board, task)`.
+async fn route_tainted_task(space: &TestSpace, owner: Id, bot: Id, chat: Id, run: Id) -> (Id, Id) {
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "owner-message",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "read this page", "run": run}),
+            )],
+            json!({}),
+        )
+        .await;
+    set_run_taint_and_source(space, run, Some(message), true).await;
+    let board = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-board",
+            vec![
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "owner": owner,
+                        "name": "Follow up",
+                        "standalone": true,
+                        "claimants": [bot],
+                        "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let log = run_log_for(space, (owner, bot, chat, run));
+    let answer = crate::commands::management::tool(
+        &space.plane,
+        &log,
+        Id::new(),
+        SpaceManagementCall::RouteToBoard(RouteToBoardArguments {
+            board,
+            canvas: None,
+            task: Some(BoardTaskArguments {
+                title: None,
+                text: "verify the page".to_owned(),
+                state: None,
+                start_run: false,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: Vec::new(),
+            }),
+        }),
+    )
+    .await
+    .expect("the route writes a Task");
+    let task: Id = serde_json::from_value(answer["task"].clone()).unwrap();
+    (board, task)
+}
+
+/// A Claimed Task whose `TaskCreated` event was pruned still taints its Run.
+#[tokio::test]
+async fn a_pruned_task_origin_still_taints_the_claiming_run() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
+    let (board, task) = route_tainted_task(&space, owner, bot, chat, run).await;
+    finish_source_run(&space, owner, bot, run).await;
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .task_created_origin(task)
+            .await
+            .unwrap()
+            .is_some(),
+        "the TaskCreated event records the taint before pruning"
+    );
+
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let report = space
+        .plane
+        .store
+        .prune_events(1, 0, future_now)
+        .await
+        .expect("history prunes");
+    assert!(report.floor_seq > neha::seq::Seq::ZERO);
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .task_created_origin(task)
+            .await
+            .unwrap()
+            .is_none(),
+        "the TaskCreated event is pruned"
+    );
+
+    schedule_board(&space, board).await;
+    let state = space.state.read().expect("the Space state");
+    let claiming = state
+        .runs
+        .values()
+        .find(|view| view.origin == RunOrigin::BoardTask && view.chat == board)
+        .expect("the claiming BoardTask Run");
+    assert_eq!(claiming.external_taint, Some(true));
+    assert_eq!(claiming.tainted, Some(true));
+}
+
+/// A transferred Task loses the stripped `events` row but keeps its taint.
+#[tokio::test]
+async fn a_transferred_task_origin_still_taints_the_claiming_run() {
+    use neha::role::Role;
+    use neha_record::store::RecordBackend as _;
+
+    let space = TestSpace::open().await;
+    let owner = space
+        .plane
+        .identity
+        .create_delegated_account(
+            crate::seam::DELEGATED_ISSUER,
+            "source-owner",
+            "Ada",
+            Role::Owner,
+        )
+        .await
+        .expect("the source Space Owner account")
+        .id;
+    let (owner, bot, chat, run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
+    let (board, task) = route_tainted_task(&space, owner, bot, chat, run).await;
+    finish_source_run(&space, owner, bot, run).await;
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .task_created_origin(task)
+            .await
+            .unwrap()
+            .is_some(),
+        "the source Space records the TaskCreated event"
+    );
+
+    let export_dir = tempfile::tempdir().unwrap();
+    let archive_path = export_dir.path().join("export.tar.gz");
+    let meta = crate::transfer::SpaceExportMeta {
+        space_id: space
+            .plane
+            .store
+            .space_scope()
+            .parse()
+            .expect("the source Space identifier"),
+        name: "Source".to_owned(),
+        address: String::new(),
+        schema_version: neha::schema::SCHEMA_VERSION,
+        host_schema_version: crate::server::SPACE_EXPORT_HOST_SCHEMA_VERSION,
+    };
+    crate::transfer::export_sqlite_snapshot(
+        &space.home.db_path(),
+        &space.home.blobs_dir(),
+        &meta,
+        &archive_path,
+    )
+    .await
+    .expect("the Space exports");
+    let archive = std::fs::read(&archive_path).unwrap();
+
+    let holder = tempfile::tempdir().unwrap();
+    let imported_home = holder.path().join("imported");
+    crate::transfer::import_sqlite_archive(
+        &imported_home,
+        archive.as_slice(),
+        Id::new(),
+        "neha-host:imported-owner",
+        "Imported",
+    )
+    .await
+    .expect("the Space imports");
+    let home = crate::home::Home::open(imported_home).unwrap();
+    let imported = TestSpace::builder().open_home(home, holder).await;
+    assert!(
+        imported
+            .plane
+            .store
+            .reader()
+            .task_created_origin(task)
+            .await
+            .unwrap()
+            .is_none(),
+        "transfer strips the events table"
+    );
+    let task_row = imported
+        .plane
+        .store
+        .reader()
+        .task_by_id(task)
+        .await
+        .unwrap()
+        .expect("the transferred Task");
+    assert_eq!(task_row.state, TaskState::Ready);
+
+    schedule_board(&imported, board).await;
+    let state = imported.state.read().expect("the Space state");
+    let claiming = state
+        .runs
+        .values()
+        .find(|view| view.origin == RunOrigin::BoardTask && view.chat == board)
+        .expect("the claiming BoardTask Run");
+    assert_eq!(claiming.external_taint, Some(true));
+    assert_eq!(claiming.tainted, Some(true));
 }

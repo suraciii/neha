@@ -22,7 +22,10 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
         links: context.links,
         expiry: &context.expiry,
         control: context.automation,
-        server: None,
+        // The reset mark lives on the command plane, not in the link table;
+        // a raw `ComputerLinks` port hardcodes `computer_resetting` to false.
+        // Use the host so a resetting Computer gates the firing.
+        server: Some(context.plane),
         quota: Some(context),
     }
 }
@@ -558,6 +561,123 @@ mod tests {
 
     use super::conceal_quota_detail;
     use neha_record::state::AutomationFireView;
+
+    /// The command seam's `AutomationOps` reads the host's real reset mark,
+    /// not the raw link adapter's hardcoded `computer_resetting = false`.
+    #[tokio::test]
+    async fn the_command_automation_seam_uses_the_host_reset_gate() {
+        use neha::id::Id;
+        use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunStatus};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let superseded = Id::new();
+        let now = Timestamp::now();
+        let older = Timestamp::from_microseconds(now.as_microseconds() - 60_000_000).unwrap();
+        space
+            .record(
+                Id::new(),
+                "automation-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::AutomationAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Nightly",
+                            "trigger": {"kind": "schedule", "every_seconds": 3600},
+                            "prompt": "Check nightly status",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": superseded,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                            "origin": RunOrigin::Automation,
+                            "automation": work,
+                            "automation_scheduled_at": older,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .plane
+            .runtime
+            .lock()
+            .expect("the Space runtime")
+            .begin_reset(computer);
+
+        let context = space.context();
+        super::ops(&context)
+            .fire(work, now, false, Id::new(), None, None)
+            .await
+            .expect("the due firing is admitted");
+
+        let stale = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(superseded)
+            .await
+            .expect("the Run reads")
+            .expect("the stale Run");
+        assert_eq!(
+            stale.status,
+            RunStatus::Cancelled,
+            "a resetting Computer leaves the Bot offline, so the older queued occurrence is superseded"
+        );
+    }
 
     fn firing(outcome: AutomationOutcome) -> AutomationFireView {
         AutomationFireView {

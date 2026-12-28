@@ -161,6 +161,14 @@ impl TestSpaceBuilder {
 
     /// Opens the configured [`TestSpace`] in a fresh temporary home.
     pub(crate) async fn open(self) -> TestSpace {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        self.open_home(home, directory).await
+    }
+
+    /// Opens the configured [`TestSpace`] on an existing home, with `directory`
+    /// kept alive until the fixture drops.
+    pub(crate) async fn open_home(self, home: Home, directory: tempfile::TempDir) -> TestSpace {
         let Self {
             authority,
             assist_timeout,
@@ -172,8 +180,6 @@ impl TestSpaceBuilder {
             limits,
             live_runs,
         } = self;
-        let directory = tempfile::tempdir().unwrap();
-        let home = Home::open(directory.path()).unwrap();
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
         let store = ProjectedStore::open(Arc::new(Store::open_fast_for_test(&home).await.unwrap()))
             .await
