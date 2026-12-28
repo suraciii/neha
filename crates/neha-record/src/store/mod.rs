@@ -160,6 +160,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
+    /// Returns whether v2 `ComputerGrantAdded` / `ComputerGrantRemoved` events
+    /// (which also settle/clear Local first-use consent) may be written now
+    /// (`min_reader_version >= 75`).
+    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     fn run_identity(
         &self,
@@ -563,6 +569,13 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         session: String,
         exit_code: Option<i32>,
         exited_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Monotonically marks one background process as externally tainted after
+    /// an externally tainted Run writes to it (`process_write`).
+    fn mark_background_process_externally_tainted(
+        &self,
+        computer: Id,
+        session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Replaces one background process's armed silence watch.
     fn update_background_process_watch(

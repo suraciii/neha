@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
-import type { ApprovalAudienceView, ApprovalExceptionView, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -147,6 +147,11 @@ grant_folder?: string | null,
  * The sentence Auto review gave for asking.
  */
 review_reason?: string | null,
+/**
+ * Why a `Review` card asked for confirmation, derived from the Run's
+ * origin and external taint.
+ */
+review_context?: ApprovalReviewContext | null,
 /**
  * Whether Auto review was selected but no review Model was available, so
  * the card fell back to the User's confirmation.

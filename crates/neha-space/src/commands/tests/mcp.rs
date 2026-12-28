@@ -11554,6 +11554,8 @@ async fn auto_review_process_event_carries_start_metadata_without_terminal_outpu
             chat_id: fixture.chat,
             thread_id: None,
             origin_message_id: origin_message,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: fixture.owner,
             owner_key: neha_bot::process_events::owner_key(fixture.chat, None, fixture.owner),
             label: "Compile workspace".to_owned(),

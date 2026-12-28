@@ -343,32 +343,68 @@ describe("ApprovalCard", () => {
     );
   });
 
-  it("keeps a long opaque summary open by default and folds it only when asked", () => {
+  it("keeps a long opaque summary open by default with a single collapse control", () => {
     const summary = `shell: ${"printf 42 && ".repeat(40)}printf done`;
     const screen = card({ ...firstUse, summary });
 
-    expect(element(screen.container, ".approval__summary").className).not.toContain(
-      "approval__summary--folded",
-    );
-    const expand = element<HTMLButtonElement>(screen.container, ".approval__expand");
-    expect(expand.textContent).toBe("Show less");
-    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    const toggleButtons = screen.getAllByRole("button", { name: "Show less" });
+    expect(toggleButtons).toHaveLength(1);
+    const toggle = toggleButtons[0];
+    if (!toggle) throw new Error("expected a single collapse control");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
 
-    flush(() => fireEvent.click(expand));
+    flush(() => fireEvent.click(toggle));
 
-    expect(element(screen.container, ".approval__summary").className).toContain(
-      "approval__summary--folded",
-    );
-    expect(element(screen.container, ".approval__expand").textContent).toBe("Show the full action");
-    expect(element(screen.container, ".approval__expand").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
+    const reopen = screen.getByRole("button", { name: "Details" });
+    expect(reopen.getAttribute("aria-expanded")).toBe("false");
 
-    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
-    expect(element(screen.container, ".approval__summary").className).not.toContain(
-      "approval__summary--folded",
-    );
-    expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
+    flush(() => fireEvent.click(reopen));
+    expect(screen.getAllByRole("button", { name: "Show less" })).toHaveLength(1);
+  });
+
+  it("explains specific review contexts instead of always falling back to external content", () => {
+    const cases = [
+      ["process_wake", "Background process wake requires confirmation."],
+      ["process_wake_external", "Background process wake using external content."],
+      ["automation", "Automation run requires confirmation."],
+      ["automation_external", "Automation run using external content."],
+      ["subagent", "Background subagent run requires confirmation."],
+      ["external_content", "Uses external content"],
+    ] as const;
+
+    for (const [review_context, expected] of cases) {
+      const view = card({
+        ...firstUse,
+        reason: "review",
+        lasting_scope: null,
+        review_context,
+      });
+      expect(view.getByText(expected)).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("explains why a shared-group first-use card applies only once", () => {
+    const view = render(() => (
+      <ApprovalCard
+        approval={{
+          ...firstUse,
+          computer: "c1",
+          lasting_scope: null,
+        }}
+        botName="Scout"
+        pending={false}
+        computerNames={{ c1: "pluto" }}
+        group
+        machineOwnerFirstUse={false}
+        onDecide={() => undefined}
+      />
+    ));
+    expect(
+      view.getByText(
+        "Scout will read and write files and run commands directly on pluto. Shared conversations apply once.",
+      ),
+    ).toBeTruthy();
   });
 
   it("promotes the intent to the headline on low-risk cards and folds raw details until asked, remembering the choice", () => {

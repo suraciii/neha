@@ -818,6 +818,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         decided: None,
         expires_at: Some(due),
         review_reason: None,
+        review_context: None,
         review_unavailable: false,
         outgoing_draft: None,
         decided_outgoing_draft: None,

@@ -151,18 +151,6 @@
     overflow-wrap: anywhere;
   }
 
-  /* A long summary can be folded explicitly. */
-
-  .approval__summary--folded {
-    max-height: 9.5em;
-    overflow: hidden;
-  }
-
-  .approval__expand {
-    margin-top: var(--sp-1);
-    font-size: var(--text-sm);
-  }
-
   .approval__toggle {
     flex: none;
     font-size: var(--text-sm);

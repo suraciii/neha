@@ -1851,6 +1851,8 @@ mod approval {
             chat_id: panel.bot.chat,
             thread_id: None,
             origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: panel.bot.owner,
             owner_key: neha_bot::process_events::owner_key(panel.bot.chat, None, panel.bot.owner),
             label: String::new(),
@@ -2864,6 +2866,38 @@ mod approval {
                 .await,
             ApprovalPlan::Allow(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn solo_process_event_wake_offers_lasting_first_use_scope_instead_of_looping() {
+        let panel = panel_with("local", false, None).await;
+        // Default AskFirst policy with an un-first-used Local Computer during
+        // a tainted/legacy solo ProcessEvent wake.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.origin = neha::record::RunOrigin::ProcessEvent;
+            run.external_taint = Some(true);
+        }
+
+        let card = wait_card(panel.plan("shell", json!({"command": "git status"})));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended/tainted ProcessEvent wake must not offer whole-machine Allow elevation"
+        );
+        assert!(!card.auto_review);
+
+        // Once the owner answers that first-use card (retiring Bot-level
+        // first_use_allowed in apply_decided without elevating whole-machine
+        // Allow), the tainted/unattended wake still keeps its one-time Review
+        // gate for mutating/compound commands.
+        panel.allow_first_use();
+        let review = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(review.reason, ApprovalReason::Review);
+        assert_eq!(review.lasting_scope, None);
+        assert!(review.auto_review);
     }
 
     #[tokio::test]

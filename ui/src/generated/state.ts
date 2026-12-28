@@ -134,6 +134,11 @@ ambiguous?: boolean,
  */
 review_reason?: string,
 /**
+ * Why a `Review` card asked for confirmation, derived from the Run's
+ * origin and external taint.
+ */
+review_context?: ApprovalReviewContext,
+/**
  * Whether Auto review was selected but no review Model was available, so
  * the card fell back to the User's confirmation.
  */
@@ -203,6 +208,12 @@ enabled: boolean,
  * When the User added it, in microseconds since the Unix epoch.
  */
 created_at: number, };
+
+/**
+ * Why a `Review` approval card asked for confirmation, derived from the Run's
+ * origin and external taint so clients show an honest reason.
+ */
+export type ApprovalReviewContext = "process_wake" | "process_wake_external" | "automation" | "automation_external" | "subagent" | "external_content";
 
 /**
  * One Automation occurrence in history.

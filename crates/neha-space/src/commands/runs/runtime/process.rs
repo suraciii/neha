@@ -61,6 +61,8 @@ pub(super) struct BackgroundStart {
     pub(super) thread: Option<Id>,
     /// The Message whose Run started it, the anchor a wake is routed through.
     pub(super) origin_message: Id,
+    /// The Run that started it, for causal wake-trust tracing.
+    pub(super) origin_run: Id,
     /// The User whose access authorized the start.
     pub(super) acting: Id,
     /// Whether it runs on a Hosted Computer that bills by wake time.
@@ -391,6 +393,33 @@ impl RedactingRuntime<'_> {
                 // is disarmed by the next read or write the Model makes
                 // without a watch.
                 return ActionResult::failed(reason);
+            }
+            // If an externally tainted Run writes input or a signal into an
+            // existing background process, durably mark that process as
+            // externally tainted before dispatching the write so a subsequent
+            // wake cannot launder taint across the process boundary.
+            let writes_session = matches!(
+                &call,
+                neha_computer::ProcessCall::Write { input, signal, .. }
+                    if input.as_deref().is_some_and(|text| !text.is_empty()) || signal.is_some()
+            );
+            if writes_session && !row.externally_tainted {
+                let writer_tainted = neha_record::state::taint::run_external_tainted_reader(
+                    &self.store.reader(),
+                    self.state,
+                    self.run,
+                )
+                .await;
+                if writer_tainted
+                    && let Err(error) = self
+                        .store
+                        .mark_background_process_externally_tainted(target, row.session_id.clone())
+                        .await
+                {
+                    return ActionResult::failed(format!(
+                        "could not record background process taint before writing: {error}"
+                    ));
+                }
             }
             // Stretch the upper wait bound progressively across repeated
             // automatic wakes without human input so multi-hour background
@@ -759,6 +788,7 @@ impl RedactingRuntime<'_> {
                 chat: run.chat,
                 thread: run.thread_id,
                 origin_message: run.message,
+                origin_run: self.run,
                 acting: run.acting,
                 hosted,
             },
@@ -1194,6 +1224,8 @@ impl RedactingRuntime<'_> {
             chat_id: start.chat,
             thread_id: start.thread,
             origin_message_id: start.origin_message,
+            origin_run_id: Some(start.origin_run),
+            externally_tainted: false,
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),
             label: neha_bot::process_events::clean_text(

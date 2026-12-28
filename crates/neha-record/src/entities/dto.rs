@@ -11,7 +11,7 @@ use neha::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::state::{ApprovalView, RunView, StepView};
+use crate::state::{ApprovalReviewContext, ApprovalView, RunView, StepView};
 use neha::usage::Usage;
 
 const fn seq_zero() -> Seq {
@@ -500,6 +500,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",
     review_reason: Option<String> = "Default::default",
+    review_context: Option<ApprovalReviewContext> = "Default::default",
     review_unavailable: bool = "Default::default",
     outgoing_draft: Option<neha::record::OutgoingDraft> = "Default::default",
     decided_outgoing_draft: Option<neha::record::OutgoingDraftValues> = "Default::default",

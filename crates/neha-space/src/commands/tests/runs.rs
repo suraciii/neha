@@ -11221,6 +11221,8 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
             chat_id: chat,
             thread_id: None,
             origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: owner,
             owner_key: owner_key.clone(),
             label: label.to_owned(),

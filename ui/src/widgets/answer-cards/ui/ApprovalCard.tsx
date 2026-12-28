@@ -16,7 +16,6 @@ import {
   formatApprovalCwd,
   hasReadableApprovalFact,
   isHighRiskApproval,
-  isLongSummary,
   isVaultFillApproval,
   isWaitingApproval,
   localScope,
@@ -207,9 +206,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const highRisk = () => isHighRiskApproval(props.approval, intent());
   const defaultOpen = () => shouldShowDetailsByDefault(props.approval, intent());
 
-  // Long summaries start open when details are shown by default, and can be
-  // folded explicitly.
-  const [longOpen, setLongOpen] = createSignal(true);
   const [detailsOpen, setDetailsOpen] = createSignal(
     untrack(() => defaultOpen() || readApprovalExpandDetails()),
   );
@@ -222,7 +218,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     () => ({ id: props.approval.approval, openByDefault: defaultOpen() }),
     (next, previous) => {
       if (previous !== undefined && previous.id !== next.id) {
-        setLongOpen(true);
         setDetailsOpen(next.openByDefault || readApprovalExpandDetails());
         setSettledOpen(false);
       }
@@ -336,8 +331,6 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const shortCwd = () => formatApprovalCwd(cwd());
   const detailText = () => rawApprovalDetail(props.approval, tool());
   const hasDetails = () => detailText() !== "" || cwd() !== null;
-  const long = () => isLongSummary(detailText());
-  const folded = () => long() && detailsOpen() && !longOpen();
 
   const visibleCautions = () => visibleApprovalCautions(props.approval);
   const externalHosts = () => visibleExternalHosts(props.approval);
@@ -353,6 +346,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
     const computer = targetName();
+    const sharedOnce = Boolean(props.group);
     return firstUse()
       ? readOnlyFirstUse()
         ? computer !== null
@@ -361,20 +355,34 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 name: props.botName,
                 computer,
               })
-            : t("chat.approval.reason.firstUseReadOnlyOnceNamed", {
-                name: props.botName,
-                computer,
-              })
+            : sharedOnce
+              ? t("chat.approval.reason.firstUseReadOnlySharedOnceNamed", {
+                  name: props.botName,
+                  computer,
+                })
+              : t("chat.approval.reason.firstUseReadOnlyOnceNamed", {
+                  name: props.botName,
+                  computer,
+                })
           : lastingOffered()
             ? t("chat.approval.reason.firstUseReadOnly", { name: props.botName })
-            : t("chat.approval.reason.firstUseReadOnlyOnce", { name: props.botName })
+            : sharedOnce
+              ? t("chat.approval.reason.firstUseReadOnlySharedOnce", { name: props.botName })
+              : t("chat.approval.reason.firstUseReadOnlyOnce", { name: props.botName })
         : computer !== null
           ? lastingOffered()
             ? t("chat.approval.reason.firstUseNamed", { name: props.botName, computer })
-            : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
+            : sharedOnce
+              ? t("chat.approval.reason.firstUseSharedOnceNamed", {
+                  name: props.botName,
+                  computer,
+                })
+              : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
           : lastingOffered()
             ? t("chat.approval.reason.firstUse", { name: props.botName })
-            : t("chat.approval.reason.firstUseOnce", { name: props.botName })
+            : sharedOnce
+              ? t("chat.approval.reason.firstUseSharedOnce", { name: props.botName })
+              : t("chat.approval.reason.firstUseOnce", { name: props.botName })
       : approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
         : approval.reason === "first_app_control"
@@ -396,7 +404,17 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                           ? escapeControls(reviewReason() ?? "")
                           : props.group
                             ? t("chat.approval.reason.sharedConversation")
-                            : t("chat.approval.reason.externalContent")
+                            : approval.review_context === "process_wake"
+                              ? t("chat.approval.reason.processWake")
+                              : approval.review_context === "process_wake_external"
+                                ? t("chat.approval.reason.processWakeExternal")
+                                : approval.review_context === "automation"
+                                  ? t("chat.approval.reason.automation")
+                                  : approval.review_context === "automation_external"
+                                    ? t("chat.approval.reason.automationExternal")
+                                    : approval.review_context === "subagent"
+                                      ? t("chat.approval.reason.subagent")
+                                      : t("chat.approval.reason.externalContent")
                       : approval.ambiguous
                         ? t("chat.approval.reason.ambiguous")
                         : t("chat.approval.reason.rule");
@@ -714,23 +732,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   class={`approval__details${detailsOpen() ? "" : " approval__details--collapsed"}`}
                 >
                   <Show when={detailText()}>
-                    {(text) => (
-                      <pre
-                        class={`approval__summary${folded() ? " approval__summary--folded" : ""}`}
-                      >
-                        {text()}
-                      </pre>
-                    )}
-                  </Show>
-                  <Show when={long() && detailsOpen()}>
-                    <Button
-                      variant="link"
-                      class="approval__expand"
-                      ariaExpanded={longOpen()}
-                      onClick={() => setLongOpen(!longOpen())}
-                    >
-                      {longOpen() ? t("approval.showLess") : t("approval.showFull")}
-                    </Button>
+                    {(text) => <pre class="approval__summary">{text()}</pre>}
                   </Show>
                   <Show when={cwd()}>
                     {(path) => (

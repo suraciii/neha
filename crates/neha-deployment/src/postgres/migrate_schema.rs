@@ -17,7 +17,7 @@ use neha_record_sql::postgres::schema::{
     space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
-    v74_schema_present, validate_runtime_role,
+    v74_schema_present, v75_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -786,6 +786,7 @@ async fn verify_contract_objects_present(
         || !v72_schema_present(connection).await?
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
+        || !v75_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
@@ -3087,6 +3088,8 @@ mod tests {
             "ALTER TABLE tasks DROP COLUMN title",
             "ALTER TABLE groups DROP COLUMN archived",
             "DROP TABLE IF EXISTS read_watermarks",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -3116,6 +3119,7 @@ mod tests {
         assert!(super::v72_schema_present(&mut conn).await.unwrap());
         assert!(super::v73_schema_present(&mut conn).await.unwrap());
         assert!(super::v74_schema_present(&mut conn).await.unwrap());
+        assert!(super::v75_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;

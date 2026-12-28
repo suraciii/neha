@@ -19,12 +19,13 @@ use sqlx::{Connection, SqliteConnection};
 use crate::db::DbExec;
 
 pub use neha::schema::{
-    BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
-    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, CODING_CONVERSATION_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, build_schema_version,
-    parse_schema_build_label, schema_build_label,
+    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, BOT_TEMPLATE_LINKS_SCHEMA_VERSION,
+    BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
+    CODING_CONVERSATION_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
+    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -416,7 +417,13 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ("computers", &["update_policy"]),
     (
         "background_processes",
-        &["agent_tool", "agent_session_id", "conversation_snapshot"],
+        &[
+            "origin_run_id",
+            "externally_tainted",
+            "agent_tool",
+            "agent_session_id",
+            "conversation_snapshot",
+        ],
     ),
     ("tasks", &["title"]),
     ("groups", &["archived"]),
@@ -1041,6 +1048,15 @@ pub const VERSION_SEVENTY_FOUR_STATEMENTS: &[&str] =
         updated_at BIGINT NOT NULL, \
         PRIMARY KEY (user_id, conversation_id, thread_id))"];
 
+/// Version 75 adds the nullable `origin_run_id` and defaulted
+/// `externally_tainted` columns to `background_processes` so process wakes
+/// trace trust along the starting Run's causal lineage while preventing taint
+/// laundering via `process_write`.
+pub const VERSION_SEVENTY_FIVE_STATEMENTS: &[&str] = &[
+    "ALTER TABLE background_processes ADD COLUMN origin_run_id TEXT",
+    "ALTER TABLE background_processes ADD COLUMN externally_tainted INTEGER NOT NULL DEFAULT 0",
+];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1471,6 +1487,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_TWO_STATEMENTS,
     VERSION_SEVENTY_THREE_STATEMENTS,
     VERSION_SEVENTY_FOUR_STATEMENTS,
+    VERSION_SEVENTY_FIVE_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

@@ -747,6 +747,17 @@ pub(crate) const V74_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS read_watermarks (space_id UUID NOT NULL, user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, thread_id TEXT NOT NULL, read_seq BIGINT NOT NULL, manual_unread INTEGER NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, user_id, conversation_id, thread_id))",
 ];
 
+/// The additive schema 75 `background_processes.origin_run_id` and
+/// `background_processes.externally_tainted` columns, also used by `--expand`
+/// and convergence.
+///
+/// Both columns are additive with safe defaults (`NULL` and `0`) so a schema
+/// 74 reader keeps its explicit column lists during a rolling rollout.
+pub(crate) const V75_SCHEMA: &[&str] = &[
+    "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS origin_run_id TEXT",
+    "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS externally_tainted BIGINT NOT NULL DEFAULT 0",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -928,6 +939,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V74_SCHEMA {
+        push(statement);
+    }
+    for statement in V75_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

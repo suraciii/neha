@@ -518,6 +518,11 @@ impl EventKind {
             // `clear_title`. Writers stay on version 1 until
             // `UNIFIED_GROUP_TASK_SCHEMA_VERSION` contracts.
             Self::TaskCreated | Self::TaskUpdated | Self::TaskStateChanged => 2,
+            // Version 2 marks an explicit owner Computer Grant (and revoke)
+            // that settles (or clears) Local first-use consent for that Bot.
+            // Pairing auto-grants and mixed-version rollouts keep version 1
+            // until `BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION` contracts.
+            Self::ComputerGrantAdded | Self::ComputerGrantRemoved => 2,
             _ => KIND_VERSION,
         }
     }

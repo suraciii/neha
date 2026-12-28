@@ -1105,6 +1105,10 @@ impl ProjectedStore {
         self.inner.record.unified_group_task_writable().await
     }
 
+    pub async fn local_grant_consent_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.local_grant_consent_writable().await
+    }
+
     /// Applies one targeted `space_quota_policy` update and records its command
     /// result in one atomic transaction.
     pub async fn set_quota_policy_with_command(
@@ -1462,6 +1466,9 @@ impl RecordBackend for ProjectedStore {
     }
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.unified_group_task_writable()
+    }
+    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.local_grant_consent_writable()
     }
     fn attach_projected_for_test(&self, _projected: &Arc<ProjectedStore>) {
         self.inner.record.attach_projected_for_test(_projected)
@@ -1924,6 +1931,15 @@ impl RecordBackend for ProjectedStore {
         self.inner
             .record
             .bump_background_process_auto_wakes(computer, session)
+    }
+    fn mark_background_process_externally_tainted(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.inner
+            .record
+            .mark_background_process_externally_tainted(computer, session)
     }
     fn clear_background_process_watch(
         &self,

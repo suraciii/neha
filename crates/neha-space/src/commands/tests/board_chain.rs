@@ -1568,6 +1568,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             chat_id: scope.group,
             thread_id: Some(scope.root),
             origin_message_id: scope.root,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: scope.owner,
             owner_key: owner_key.clone(),
             label: "codex · implement".to_owned(),
@@ -1754,6 +1756,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             chat_id: detached.group,
             thread_id: Some(detached.root),
             origin_message_id: detached.root,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: detached.owner,
             owner_key: neha_bot::process_events::owner_key(
                 detached.group,
@@ -1827,6 +1831,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             chat_id: group_enqueue.group,
             thread_id: Some(group_enqueue.root),
             origin_message_id: group_enqueue.root,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: group_enqueue.owner,
             owner_key: neha_bot::process_events::owner_key(
                 group_enqueue.group,
@@ -1980,6 +1986,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             chat_id: cascade.group,
             thread_id: Some(cascade.root),
             origin_message_id: cascade.root,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: cascade.owner,
             owner_key: neha_bot::process_events::owner_key(
                 cascade.group,
@@ -2101,6 +2109,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
             chat_id: grant_revoke.group,
             thread_id: Some(grant_revoke.root),
             origin_message_id: grant_revoke.root,
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: grant_revoke.owner,
             owner_key: neha_bot::process_events::owner_key(
                 grant_revoke.group,

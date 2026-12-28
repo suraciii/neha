@@ -426,6 +426,8 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
                 chat_id: panel.bot.chat,
                 thread_id: None,
                 origin_message_id: Id::new(),
+                origin_run_id: None,
+                externally_tainted: false,
                 acting_user_id: panel.bot.owner,
                 owner_key: "owner".to_owned(),
                 label: "dev".to_owned(),

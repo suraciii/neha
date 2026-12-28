@@ -62,7 +62,6 @@ const app: Record<AppKey, string> = {
   "approval.scope.shell": "以“{prefix}”开头的 shell 命令",
   "approval.scope.tool": "{tool} 这个工具的所有动作",
   "approval.server": "来自 MCP 服务器",
-  "approval.showFull": "显示完整操作",
   "approval.showLess": "收起",
   "approval.stack.allowAll": "全部允许",
   "approval.stack.next": "下一个审批",
@@ -1095,6 +1094,10 @@ const app: Record<AppKey, string> = {
     "{name} 会在该电脑上直接读写文件和运行命令。本次确认仅生效一次。",
   "chat.approval.reason.firstUseOnceNamed":
     "{name} 将在 {computer} 上直接读写文件和运行命令。本次确认仅生效一次。",
+  "chat.approval.reason.firstUseSharedOnce":
+    "{name} 会在该电脑上直接读写文件和运行命令。共享对话中本次确认仅生效一次。",
+  "chat.approval.reason.firstUseSharedOnceNamed":
+    "{name} 将在 {computer} 上直接读写文件和运行命令。共享对话中本次确认仅生效一次。",
   "chat.approval.reason.firstUseReadOnly":
     "{name} 首次访问这台电脑（本次仅查看内容）。允许后，它可在这台电脑上读写文件和运行命令。",
   "chat.approval.reason.firstUseReadOnlyNamed":
@@ -1103,9 +1106,18 @@ const app: Record<AppKey, string> = {
     "{name} 首次访问这台电脑（本次仅查看内容）。本次确认仅生效一次。",
   "chat.approval.reason.firstUseReadOnlyOnceNamed":
     "{name} 首次访问 {computer}（本次仅查看内容）。本次确认仅生效一次。",
+  "chat.approval.reason.firstUseReadOnlySharedOnce":
+    "{name} 首次访问这台电脑（本次仅查看内容）。共享对话中本次确认仅生效一次。",
+  "chat.approval.reason.firstUseReadOnlySharedOnceNamed":
+    "{name} 首次访问 {computer}（本次仅查看内容）。共享对话中本次确认仅生效一次。",
   "chat.approval.reason.grant": "这个动作要写你尚未授权的文件夹。",
   "chat.approval.reason.readGrant": "这个动作要读取你尚未授权的文件夹。",
   "chat.approval.reason.externalContent": "参考了外部内容",
+  "chat.approval.reason.processWake": "后台进程自动唤醒的运行，需要确认本次操作。",
+  "chat.approval.reason.processWakeExternal": "后台进程唤醒且参考了外部内容，需要确认本次操作。",
+  "chat.approval.reason.automation": "自动任务触发的运行，需要确认本次操作。",
+  "chat.approval.reason.automationExternal": "自动任务触发且参考了外部内容，需要确认本次操作。",
+  "chat.approval.reason.subagent": "子智能体触发的运行，需要确认本次操作。",
   "chat.approval.reviewUnavailable": "自动审批暂时不可用",
   "chat.approval.reason.rule": "你设置的规则要求先确认这个动作。",
   "chat.approval.reason.sharedConversation": "共享对话",

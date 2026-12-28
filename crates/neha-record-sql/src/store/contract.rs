@@ -9597,6 +9597,8 @@ fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> Backgroun
         chat_id: chat,
         thread_id: None,
         origin_message_id: Id::new(),
+        origin_run_id: None,
+        externally_tainted: false,
         acting_user_id: Id::new(),
         owner_key: owner_key.to_owned(),
         label: "dev server".to_owned(),
@@ -10736,7 +10738,9 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     let chat = Id::new();
     let thread_chat = Id::new();
     let thread = Id::new();
+    let origin_run = Id::new();
     let mut owned = background_row(computer, bot, chat, "owner-a");
+    owned.origin_run_id = Some(origin_run);
     owned.conversation_snapshot = Some("{\"turns\":[]}".to_owned());
     first
         .store
@@ -10887,26 +10891,64 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     );
 
     // Rehydration from the Computer's answer replaces the row instead of
-    // keeping a stale owner, label, or watch.
+    // keeping a stale owner, label, or watch, while preserving `origin_run_id`
+    // via COALESCE when the replacement omits it.
     let mut replaced = owned.clone();
     replaced.label = "reconnected".to_owned();
     replaced.watch_id = Some(7);
     replaced.watch_idle_secs = Some(30);
     replaced.watch_max_secs = Some(600);
+    replaced.origin_run_id = None;
     replaced.updated_at = 1_500;
     first
         .store
         .insert_background_process(replaced.clone())
         .await
         .unwrap();
+    let mut expected_replaced = replaced.clone();
+    expected_replaced.origin_run_id = Some(origin_run);
     assert_eq!(
         first
             .store
             .background_process(computer, "ps-session".to_owned())
             .await
             .unwrap(),
-        Some(replaced)
+        Some(expected_replaced)
     );
+
+    // `externally_tainted` is monotonic: marking it survives subsequent upserts
+    // carrying `externally_tainted = false`.
+    first
+        .store
+        .mark_background_process_externally_tainted(computer, "ps-session".to_owned())
+        .await
+        .unwrap();
+    let tainted_row = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(tainted_row.externally_tainted);
+    let mut untainted_upsert = replaced.clone();
+    untainted_upsert.externally_tainted = false;
+    untainted_upsert.updated_at = 1_600;
+    first
+        .store
+        .insert_background_process(untainted_upsert)
+        .await
+        .unwrap();
+    let after_upsert = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        after_upsert.externally_tainted,
+        "externally_tainted must stay true once marked"
+    );
+    assert_eq!(after_upsert.origin_run_id, Some(origin_run));
 
     first
         .store

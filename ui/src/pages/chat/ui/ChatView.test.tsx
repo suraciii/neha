@@ -2723,21 +2723,25 @@ describe("ChatView", () => {
     });
 
     // Both cards have opaque long summaries with no intent, so their details
-    // start open; the reader explicitly folds the first one.
+    // start open; the reader explicitly collapses the first one via the single
+    // details toggle.
     const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
-    expect(summary().classList.contains("approval__summary--folded")).toBe(false);
-    expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
-    flush(() => fireEvent.click(element(screen.container, ".approval__expand")));
-    expect(summary().classList.contains("approval__summary--folded")).toBe(true);
+    const toggle = () => screen.getByRole("button", { name: "Show less" });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(toggle()));
+    expect(screen.getByRole("button", { name: "Details" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
 
     // The next card is a new card: its long command starts open instead of
-    // inheriting the previous card's fold.
+    // inheriting the previous card's collapsed details.
     const next = screen.container.querySelectorAll<HTMLButtonElement>(".approval__stack button")[1];
     if (!next) throw new Error("no Next approval control in the view");
     flush(() => fireEvent.click(next));
     expect(summary().textContent).toContain("second");
-    expect(summary().classList.contains("approval__summary--folded")).toBe(false);
-    expect(element(screen.container, ".approval__expand").textContent).toBe("Show less");
+    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
   });
 
   it("keeps an answered approval at its place instead of the foot of the stream", () => {

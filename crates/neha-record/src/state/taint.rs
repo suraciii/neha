@@ -143,11 +143,21 @@ pub fn external_read_taints(
     computer: Option<Id>,
     home: Option<Id>,
 ) -> bool {
+    external_read_taints_in(state, tool, server, computer, home)
+}
+
+#[must_use]
+pub(crate) fn external_read_taints_in<S: crate::state::StateAccess>(
+    state: &S,
+    tool: &str,
+    server: Option<Id>,
+    computer: Option<Id>,
+    home: Option<Id>,
+) -> bool {
     let is_space_owned = |computer: Option<Id>| {
         computer.is_some_and(|id| {
             state
-                .computers
-                .get(&id)
+                .computer(&id)
                 .is_some_and(|view| matches!(view.kind.as_str(), "hosted" | "local"))
         })
     };
@@ -471,6 +481,16 @@ pub async fn run_external_tainted(
     run: Id,
 ) -> bool {
     run_taint_axis(store, state, run, Axis::External).await
+}
+
+/// Returns whether a Run read content outside the Space's own machines,
+/// reading cold evidence through a `StoreReader`.
+pub async fn run_external_tainted_reader(
+    reader: &StoreReader,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> bool {
+    run_taint_axis_reader(reader, state, run, Axis::External).await
 }
 
 /// Returns both taint levels of one Run, rebuilding them from the record.
@@ -947,6 +967,15 @@ async fn run_taint_axis(
     run: Id,
     axis: Axis,
 ) -> bool {
+    run_taint_axis_reader(&store.record().reader(), state, run, axis).await
+}
+
+async fn run_taint_axis_reader(
+    reader: &StoreReader,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+    axis: Axis,
+) -> bool {
     let scan = match state.read() {
         Ok(state) => state
             .runs
@@ -954,7 +983,7 @@ async fn run_taint_axis(
             .map(|view| scan_hot_taint_axis(&state, view, axis)),
         Err(_) => None,
     };
-    resolve_scan(&store.record().reader(), scan, axis).await
+    resolve_scan(reader, scan, axis).await
 }
 
 async fn run_taint_with_axis(

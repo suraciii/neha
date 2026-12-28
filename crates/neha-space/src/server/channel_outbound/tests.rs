@@ -1162,6 +1162,7 @@ fn approval_view(
         decided: None,
         expires_at: None,
         review_reason: None,
+        review_context: None,
         review_unavailable: false,
         outgoing_draft: None,
         decided_outgoing_draft: None,

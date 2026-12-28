@@ -2431,6 +2431,17 @@ async fn a_grant_revoked_while_a_process_start_binds_its_computer_stops_the_fram
         },
     )
     .await;
+    // Keep the granted Local Computer on AskEvery so the start pauses at an
+    // approval card before we arm the bind pause and revoke the grant.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: granted,
+            policy: neha::record::LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
     // The scripted call names the granted Computer; the loop fills the target
     // from the `computer` argument and strips it before the tool parses.
     script.lock().unwrap()[0] = tool(
@@ -2512,6 +2523,15 @@ async fn a_grant_revoked_after_the_last_preparation_stops_the_frame() {
         CommandCall::ComputerGrantAdd {
             computer: granted,
             bot,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: granted,
+            policy: neha::record::LocalExecutionPolicy::AskEvery,
         },
     )
     .await;
@@ -2850,6 +2870,15 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
         CommandCall::ComputerGrantAdd {
             computer: granted,
             bot,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: granted,
+            policy: neha::record::LocalExecutionPolicy::AskEvery,
         },
     )
     .await;

@@ -638,6 +638,9 @@ impl RecordBackend for Store {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend.unified_group_task_writable()
     }
+    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.backend.local_grant_consent_writable()
+    }
     fn run_identity(
         &self,
         run: Id,
@@ -1088,6 +1091,14 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend
             .mark_background_process_exited(computer, session, exit_code, exited_at)
+    }
+    fn mark_background_process_externally_tainted(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend
+            .mark_background_process_externally_tainted(computer, session)
     }
     fn update_background_process_watch(
         &self,
