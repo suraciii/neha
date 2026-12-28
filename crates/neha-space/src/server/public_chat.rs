@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -42,7 +42,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::commands::bot_temp_chat_link::{
     PublicTempChatPointer, TEMP_CHAT_MAX_MESSAGE_CHARS, TEMP_CHAT_MAX_MESSAGES,
-    TEMP_CHAT_MAX_OUTPUT_TOKENS, TEMP_CHAT_MAX_TURNS, TempChatLimitError, read_sealed_link,
+    TEMP_CHAT_MAX_OUTPUT_TOKENS, TEMP_CHAT_MAX_TURNS, TempChatConsumeError, TempChatLimitError,
+    consume_temp_chat_message, read_sealed_link,
 };
 
 use super::SpaceServer;
@@ -114,6 +115,7 @@ pub(super) async fn temp_chat_messages_scoped(
 struct ActiveTempChat {
     token_hash: String,
     expires_at: Timestamp,
+    used_messages: u32,
     bot: BotView,
 }
 
@@ -177,9 +179,12 @@ async fn resolve_active_link(
         return Err(not_found());
     }
     // Authoritative revocation check: the Bot's current sealed secret must
-    // still match this token hash and remain unexpired.
-    let Ok(Some(sealed)) = read_sealed_link(&server.plane.secrets, pointer.bot).await else {
-        return Err(not_found());
+    // still match this token hash and remain unexpired. Transient storage
+    // errors fail closed with 503 rather than masquerading as 404.
+    let sealed = match read_sealed_link(&server.plane.secrets, pointer.bot).await {
+        Ok(Some(sealed)) => sealed,
+        Ok(None) => return Err(not_found()),
+        Err(_) => return Err(plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable")),
     };
     if sealed.token_hash != token_hash || now >= sealed.expires_at {
         return Err(not_found());
@@ -202,10 +207,16 @@ async fn resolve_active_link(
         }
         bot
     };
+    match server.plane.delegated_member_active(bot.owner).await {
+        Ok(true) => {}
+        Ok(false) => return Err(not_found()),
+        Err(_) => return Err(plain(StatusCode::SERVICE_UNAVAILABLE, "unavailable")),
+    }
     Ok((
         ActiveTempChat {
             token_hash,
             expires_at: sealed.expires_at,
+            used_messages: sealed.used_messages,
             bot,
         },
         origin.trim_end_matches('/').to_owned(),
@@ -238,7 +249,7 @@ async fn serve_page(
     };
     let locale = page_locale(headers);
     let storage_key = format!("neha_temp_chat:{}", &active.token_hash[..16]);
-    let used_messages = server.plane.temp_chat.used_messages(&active.token_hash);
+    let used_messages = active.used_messages;
     let html = render_temp_chat_page(
         &active.bot.name,
         active.bot.description.as_deref().unwrap_or(""),
@@ -329,19 +340,23 @@ async fn serve_messages(
         }
     };
 
+    if active.used_messages >= TEMP_CHAT_MAX_MESSAGES {
+        return json_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "limit_reached",
+            "This temporary chat link has reached its message limit.",
+        );
+    }
     let peer_ip = peer
         .map(|ConnectInfo(addr)| addr.ip())
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let client_ip = server.proxy.client_ip(peer_ip, method, uri, headers);
-    let now_ts = server.plane.expiry.clock().now();
-    let used_messages = match server.plane.temp_chat.check_and_record_turn(
+    match server.plane.temp_chat.check_and_record_rate(
         &active.token_hash,
         &client_ip.to_string(),
         Instant::now(),
-        now_ts,
-        active.expires_at,
     ) {
-        Ok(used) => used,
+        Ok(()) => {}
         Err(TempChatLimitError::RateLimited) => {
             return json_error_response(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -349,14 +364,14 @@ async fn serve_messages(
                 "Too many messages. Please wait a moment and try again.",
             );
         }
-        Err(TempChatLimitError::MessageLimitReached) => {
-            return json_error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "limit_reached",
-                "This temporary chat link has reached its message limit.",
-            );
-        }
-    };
+    }
+
+    // Hold passivation open across model resolution, prompt build, CAS counter
+    // persistence, LLM streaming + usage settlement, and SSE response delivery.
+    // Early error returns drop the guard automatically.
+    let active_guard = Arc::new(ActiveTempChatGuard::new(Arc::clone(
+        &server.active_temp_chats,
+    )));
 
     let resolved = match resolve_temp_chat_model(&server, &active.bot).await {
         Ok(target) => target,
@@ -375,6 +390,35 @@ async fn serve_messages(
             "unavailable",
             "This Bot is temporarily unavailable. Please try again later.",
         );
+    };
+
+    // Persist the message count only after model & prompt resolution succeed so
+    // transient 503 pre-LLM failures do not permanently burn the 100-message fuse.
+    let now_ts = server.plane.expiry.clock().now();
+    let used_messages = match consume_temp_chat_message(
+        &server.plane.secrets,
+        active.bot.id,
+        &active.token_hash,
+        now_ts,
+    )
+    .await
+    {
+        Ok(used) => used,
+        Err(TempChatConsumeError::MessageLimitReached) => {
+            return json_error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "limit_reached",
+                "This temporary chat link has reached its message limit.",
+            );
+        }
+        Err(TempChatConsumeError::NotFound) => return not_found(),
+        Err(TempChatConsumeError::Unavailable) => {
+            return json_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "This Bot is temporarily unavailable. Please try again later.",
+            );
+        }
     };
     let mut messages = Vec::with_capacity(chat_turns.len() + 1);
     messages.push(ChatMessage::new(ChatRole::System, system_prompt));
@@ -410,8 +454,10 @@ async fn serve_messages(
     let (abort_tx, abort_rx) = watch::channel(false);
     let model_client = Arc::clone(&server.plane.model);
     let space_closed = Arc::clone(&server.plane.closed);
+    let task_active_guard = Arc::clone(&active_guard);
 
     tokio::spawn(async move {
+        let _active_guard = task_active_guard;
         let streamed_any = Arc::new(AtomicBool::new(false));
         let delta_tx = tx.clone();
         let delta_flag = Arc::clone(&streamed_any);
@@ -499,7 +545,11 @@ async fn serve_messages(
         }
     });
 
-    let stream = TempChatSseStream { rx, abort_tx };
+    let stream = TempChatSseStream {
+        rx,
+        abort_tx,
+        _active_guard: active_guard,
+    };
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     let out = response.headers_mut();
@@ -513,9 +563,28 @@ async fn serve_messages(
     response
 }
 
+/// RAII guard holding an active temporary chat SSE stream in
+/// [`SpaceServer::active_temp_chats`] so Cluster passivation does not evict
+/// the Space mid-stream.
+struct ActiveTempChatGuard(Arc<AtomicUsize>);
+
+impl ActiveTempChatGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for ActiveTempChatGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct TempChatSseStream {
     rx: mpsc::UnboundedReceiver<Bytes>,
     abort_tx: watch::Sender<bool>,
+    _active_guard: Arc<ActiveTempChatGuard>,
 }
 
 impl Stream for TempChatSseStream {
@@ -1568,7 +1637,18 @@ mod tests {
         let opened = crate::OpeningSpace::open(options).await.unwrap();
         let server = opened.server();
 
-        let owner_id = Id::new();
+        let owner = server
+            .plane
+            .identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "temp-chat-owner",
+                "SecretOwnerName",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let owner_id = owner.id;
         let primary_id = Id::new();
         let primary_chat_id = Id::new();
         let primary_computer_id = Id::new();
@@ -1710,12 +1790,6 @@ mod tests {
             .with_secret_writes(vec![key_write]);
         server.plane.store.append(req).await.unwrap();
 
-        let owner = Account {
-            id: owner_id,
-            display_name: "SecretOwnerName".to_owned(),
-            is_admin: true,
-            role: Role::Owner,
-        };
         let ctx = server.plane.context(Id::new());
         execute(
             &ctx,
@@ -1911,6 +1985,15 @@ mod tests {
             captured.lock().unwrap().is_none(),
             "upstream provider must not be called when live prompt carries a hard-blocked secret"
         );
+        // Pre-LLM 503 must NOT permanently burn the persisted message fuse.
+        let sealed_after_503 = read_sealed_link(&server.plane.secrets, bot_id)
+            .await
+            .unwrap()
+            .expect("sealed link");
+        assert_eq!(
+            sealed_after_503.used_messages, 1,
+            "pre-LLM 503 failure must not increment persisted used_messages"
+        );
 
         // 5. Revoking immediately returns 404 on both GET and POST.
         let ctx = server.plane.context(Id::new());
@@ -1954,5 +2037,379 @@ mod tests {
         );
 
         mock_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn temp_chat_used_messages_survives_reopen_and_active_stream_blocks_passivation() {
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        let (base_url, mock_handle) = start_mock_openai_server(Arc::clone(&captured)).await;
+        let (dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&base_url).await;
+        let server = opened.server().clone();
+        let app = server.router();
+
+        // Start a POST /c/<token>/messages stream and hold its response open
+        // without draining the body yet: passivation_due MUST return false.
+        let post_req = with_peer(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/c/{token}/messages"))
+                .header(HOST, PUBLIC_HOST)
+                .header(ORIGIN, PUBLIC_ORIGIN)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"messages": [{"role": "user", "content": "hello"}]}).to_string(),
+                ))
+                .unwrap(),
+        );
+        let resp = app.clone().oneshot(post_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(server.active_temp_chats.load(Ordering::SeqCst), 1);
+        assert!(
+            !server.passivation_due(std::time::Duration::ZERO),
+            "active temp-chat SSE stream must block Cluster passivation"
+        );
+
+        // Once the stream completes and drops, active_temp_chats returns to 0
+        // and passivation is allowed again.
+        let sse = body_string(resp).await;
+        assert!(sse.contains("\"used_messages\":1"), "{sse}");
+        assert_eq!(server.active_temp_chats.load(Ordering::SeqCst), 0);
+        assert!(
+            server.passivation_due(std::time::Duration::ZERO),
+            "passivation resumes after temp-chat SSE stream drops"
+        );
+
+        // Close and reopen the Space from the same home directory: persisted
+        // `used_messages` survives the reopen and increments to 2 on the next turn.
+        drop(app);
+        drop(server);
+        drop(opened);
+
+        let home = Home::open(dir.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.public_url = Some("https://space.example.com".to_owned());
+        options.proxy = neha_net::proxy::ProxyConfig::standalone_for_test();
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = None;
+        let reopened = crate::OpeningSpace::open(options).await.unwrap();
+        let reopened_server = reopened.server().clone();
+        let reopened_app = reopened_server.router();
+
+        let sealed = read_sealed_link(&reopened_server.plane.secrets, bot_id)
+            .await
+            .unwrap()
+            .expect("sealed link after reopen");
+        assert_eq!(sealed.used_messages, 1);
+
+        let post2 = with_peer(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/c/{token}/messages"))
+                .header(HOST, PUBLIC_HOST)
+                .header(ORIGIN, PUBLIC_ORIGIN)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"messages": [{"role": "user", "content": "second"}]}).to_string(),
+                ))
+                .unwrap(),
+        );
+        let resp2 = reopened_app.oneshot(post2).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        let sse2 = body_string(resp2).await;
+        assert!(
+            sse2.contains("\"used_messages\":2"),
+            "used_messages must persist across Space reopen: {sse2}"
+        );
+
+        mock_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn inactive_delegated_owner_returns_404_on_temp_chat_link() {
+        struct ToggleMemberAuthority {
+            active: Arc<AtomicBool>,
+        }
+        impl crate::seam::SessionAuthority for ToggleMemberAuthority {
+            fn session_cookie_name(&self, _space_id: &str) -> String {
+                "neha_test_session".to_owned()
+            }
+            fn resolve_token<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _token: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Option<crate::seam::DelegatedIdentity>, String>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+            fn exchange_handoff<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _code: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Option<crate::seam::DelegatedSignIn>, String>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+            fn live_sessions<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _subject: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Vec<Id>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn all_live_sessions<'a>(
+                &'a self,
+                _space_id: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Vec<Id>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn space_session_active<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _subject: &'a str,
+                _host_session_id: Id,
+                _source: crate::seam::DelegatedCredentialSource,
+            ) -> crate::seam::BoxFuture<'a, Result<bool, String>> {
+                Box::pin(async { Ok(true) })
+            }
+            fn member_active<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _subject: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<bool, String>> {
+                let active = self.active.load(Ordering::SeqCst);
+                Box::pin(async move { Ok(active) })
+            }
+            fn touch_session<'a>(
+                &'a self,
+                _session: Id,
+            ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn root_origin<'a>(
+                &'a self,
+                _space_id: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Option<String>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn space_name<'a>(
+                &'a self,
+                _space_id: &'a str,
+            ) -> crate::seam::BoxFuture<'a, Result<Option<String>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn revoke_session<'a>(
+                &'a self,
+                _session: Id,
+            ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn revoke_space_session<'a>(
+                &'a self,
+                _space_id: &'a str,
+                _host_session_id: Id,
+            ) -> crate::seam::BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn revoke_all<'a>(
+                &'a self,
+                _subject: &'a str,
+                _caller: Id,
+            ) -> crate::seam::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("config.toml"),
+            format!(
+                "[public_pages]\norigin = \"{PUBLIC_ORIGIN}\"\nallow_public_page_links = true\n"
+            ),
+        )
+        .unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let policy = crate::config::DeploymentPolicy::resolve(
+            crate::config::DeploymentMode::Standalone,
+            false,
+            None,
+            false,
+            false,
+            Some(1),
+        )
+        .expect("single-origin policy");
+        let home = Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.public_url = Some("https://space.example.com".to_owned());
+        options.proxy = neha_net::proxy::ProxyConfig::standalone_for_test();
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = Some(crate::server::DelegatedSpaceOptions {
+            authority: Arc::new(ToggleMemberAuthority {
+                active: Arc::clone(&active),
+            }),
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        let opened = crate::OpeningSpace::open(options).await.unwrap();
+        let server = opened.server().clone();
+
+        let owner = server
+            .plane
+            .identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "delegated-owner",
+                "Ada",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let primary_id = Id::new();
+        let primary_chat_id = Id::new();
+        let primary_computer_id = Id::new();
+        let bot_id = Id::new();
+        let chat_id = Id::new();
+        let computer_id = Id::new();
+        server
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                Id::new(),
+                "seed-delegated-temp-chat",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": primary_computer_id,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/primary-ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": primary_id,
+                            "owner": owner.id,
+                            "name": "Neha",
+                            "computer": primary_computer_id,
+                            "chat": primary_chat_id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": primary_chat_id, "owner": owner.id, "bot": primary_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserPrimaryBotSet,
+                        Author::User(owner.id),
+                        json!({"user": owner.id, "bot": primary_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer_id,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot_id,
+                            "owner": owner.id,
+                            "name": "Guide",
+                            "computer": computer_id,
+                            "chat": chat_id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat_id, "owner": owner.id, "bot": bot_id}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let ctx = server.plane.context(Id::new());
+        execute(
+            &ctx,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::LabsSet(LabsSet {
+                key: FeatureFlag::BotTempChatLink.meta().key.to_owned(),
+                enabled: Some(true),
+            }),
+        )
+        .await
+        .unwrap();
+        let created: BotTempChatStatusResult = serde_json::from_value(
+            execute(
+                &ctx,
+                &owner,
+                &session(),
+                Id::new(),
+                CommandCall::BotTempChatCreate(BotTempChatCreate { bot: bot_id }),
+            )
+            .await
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        let token = created.url.unwrap().rsplit('/').next().unwrap().to_owned();
+        let app = server.router();
+
+        // Active delegated owner serves 200.
+        let req_active = with_peer(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/c/{token}"))
+                .header(HOST, PUBLIC_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        );
+        assert_eq!(
+            app.clone().oneshot(req_active).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // Suspended/departed delegated owner fails closed with 404.
+        active.store(false, Ordering::SeqCst);
+        let req_inactive = with_peer(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/c/{token}"))
+                .header(HOST, PUBLIC_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        );
+        assert_eq!(
+            app.oneshot(req_inactive).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

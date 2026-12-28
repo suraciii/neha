@@ -555,12 +555,10 @@ impl Conversation {
 
     /// Queues one sentence for speech after a light Markdown cleanup.
     fn enqueue_sentence(&mut self, sentence: String, owner: Id) {
-        let spoken = strip_inline(&sentence);
-        let spoken = spoken.trim();
-        if spoken.is_empty() {
+        let Some(clean) = spoken_sentence(&sentence) else {
             return;
-        }
-        self.speech.push(spoken.to_owned(), owner);
+        };
+        self.speech.push(clean, owner);
     }
 
     /// Speaks the sentence still buffering once the text before it is
@@ -1028,5 +1026,51 @@ impl Conversation {
         {
             self.set_state("working", Some(tool)).await;
         }
+    }
+}
+
+/// Cleans one streamed sentence for voice TTS, filtering out silent sentinels
+/// like `NO_REPLY` so TTS never speaks internal control tokens aloud.
+fn spoken_sentence(sentence: &str) -> Option<String> {
+    let spoken = strip_inline(sentence);
+    let spoken = spoken.trim();
+    if spoken.is_empty() {
+        return None;
+    }
+    let neha_loop::silent::FinalReply::Prose(clean) =
+        neha_loop::silent::classify_final_reply(spoken, true)
+    else {
+        return None;
+    };
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spoken_sentence;
+
+    #[test]
+    fn spoken_sentence_filters_no_reply_sentinel_and_keeps_prose() {
+        assert_eq!(spoken_sentence("NO_REPLY"), None);
+        assert_eq!(spoken_sentence("  NO_REPLY  "), None);
+        assert_eq!(spoken_sentence("**NO_REPLY**"), None);
+        assert_eq!(spoken_sentence("..."), None);
+        assert_eq!(
+            spoken_sentence("NO_REPLY Done checking."),
+            Some("Done checking.".to_owned())
+        );
+        assert_eq!(
+            spoken_sentence("All clear! NO_REPLY"),
+            Some("All clear!".to_owned())
+        );
+        assert_eq!(
+            spoken_sentence("Here is your **summary**."),
+            Some("Here is your summary.".to_owned())
+        );
+        assert_eq!(
+            spoken_sentence("The sentinel NO_REPLY means silence."),
+            Some("The sentinel NO_REPLY means silence.".to_owned())
+        );
     }
 }

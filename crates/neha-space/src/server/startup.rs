@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -1315,6 +1315,7 @@ impl SpaceServer {
             start_ticket: Mutex::new(None),
             closed,
             ws_clients: AtomicU64::new(0),
+            active_temp_chats: Arc::new(AtomicUsize::new(0)),
             idle_since: Mutex::new(None),
             live_sockets: AtomicU64::new(0),
             workers_running: AtomicU64::new(0),
@@ -1607,6 +1608,7 @@ impl SpaceServer {
             }
         };
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
+            || self.active_temp_chats.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
             || self.links.connected() > 0

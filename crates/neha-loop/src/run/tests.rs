@@ -474,6 +474,7 @@ async fn a_deadline_that_passes_during_retry_compaction_stops_the_retry() {
 struct FakeModel {
     replies: Mutex<VecDeque<Result<ModelReply, ModelFailure>>>,
     requests: Mutex<Vec<ModelRequest>>,
+    stream_resets: Mutex<usize>,
 }
 
 impl FakeModel {
@@ -481,6 +482,7 @@ impl FakeModel {
         Self {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
+            stream_resets: Mutex::new(0),
         }
     }
 }
@@ -493,6 +495,10 @@ impl Model for FakeModel {
         self.requests.lock().unwrap().push(request);
         let reply = self.replies.lock().unwrap().pop_front().unwrap();
         async move { reply }
+    }
+
+    fn reset_text_stream(&self) {
+        *self.stream_resets.lock().unwrap() += 1;
     }
 }
 
@@ -3570,6 +3576,50 @@ async fn a_run_that_may_not_end_silently_nudges_once_and_never_leaks_sentinel() 
         }
     ));
     assert_eq!(steered_model.requests.lock().unwrap().len(), 1);
+    assert_eq!(*steered_model.stream_resets.lock().unwrap(), 0);
+
+    // Silent-allowed run with unread steer + `NO_REPLY` skips delivery nudge
+    // (consistent with empty replies).
+    let silent_steered_model = FakeModel::with(vec![silent_reply()]);
+    let mut silent_steered_recorder = TestRecorder {
+        silent_nudge: Some("Answer the User with the Subagent's outcome.".to_owned()),
+        unread_steers: true,
+        ..TestRecorder::default()
+    };
+    let (silent_steered_text, _, silent_steered_ok) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &silent_steered_model,
+            &mut silent_steered_recorder,
+            RunRequest::new("system", Vec::new(), 100).with_allow_silent(true),
+        )
+        .await,
+    );
+    assert!(silent_steered_ok);
+    assert_eq!(silent_steered_text, crate::silent::NO_REPLY);
+    assert_eq!(silent_steered_recorder.silent_nudge_calls, 0);
+    assert_eq!(silent_steered_model.requests.lock().unwrap().len(), 1);
+    assert_eq!(*silent_steered_model.stream_resets.lock().unwrap(), 0);
+
+    // Silent-nudge retry notifies `model.reset_text_stream()` so live voice TTS
+    // discards any buffered `NO_REPLY` before streaming the retried answer.
+    let reset_model = FakeModel::with(vec![silent_reply(), reply("Done.")]);
+    let mut reset_recorder = TestRecorder {
+        disallow_silent: true,
+        ..TestRecorder::default()
+    };
+    let (reset_text, _, reset_ok) = reply_outcome(
+        run(
+            &FakeRuntime::default(),
+            &reset_model,
+            &mut reset_recorder,
+            RunRequest::new("system", Vec::new(), 100).with_allow_silent(false),
+        )
+        .await,
+    );
+    assert!(reset_ok);
+    assert_eq!(reset_text, "Done.");
+    assert_eq!(*reset_model.stream_resets.lock().unwrap(), 1);
 }
 
 #[tokio::test]

@@ -433,6 +433,9 @@ where
                     *silent_nudged = true;
                     active_silent_nudge = Some(nudge);
                     truncation_base = None;
+                    // Discard any partial text streamed to live voice TTS from
+                    // the rejected silent attempt before retrying.
+                    model.reset_text_stream();
                     // The silent reply was paid for, so its usage stays
                     // even though the reply itself is not recorded: the
                     // retry's usage is added on top when it answers.
@@ -717,7 +720,7 @@ async fn resolve_silent_nudge<R: Recorder>(
             } else {
                 Some(NON_SILENT_SENTINEL_NUDGE.to_owned())
             }
-        } else if allow_silent {
+        } else if allow_silent && !recorder.has_unread_steers(consumed_steers).await {
             recorder.silent_reply_nudge(consumed_deliveries).await
         } else {
             None

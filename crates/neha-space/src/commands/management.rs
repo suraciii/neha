@@ -348,6 +348,7 @@ async fn serve(
                 fingerprint,
                 arguments.computer,
                 arguments.bot,
+                false,
             )
             .await?;
             (Ok(outcome.result), outcome.queued)

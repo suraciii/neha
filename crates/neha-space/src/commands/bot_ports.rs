@@ -2107,6 +2107,12 @@ impl BotModelPort for PlaneModel {
         })
     }
 
+    fn restart_voice_stream(&self, chat: Id, run: Id) {
+        if let Some(sink) = self.plane.voice.sink(chat) {
+            (sink.restart)(run);
+        }
+    }
+
     fn resolve_review<'a>(&'a self, acting: Id) -> BoxFuture<'a, ReviewResolution> {
         Box::pin(async move {
             let plane = &self.plane;

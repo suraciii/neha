@@ -1656,6 +1656,31 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
             .is_none(),
         "no durable row survives the failed start"
     );
+
+    // When the store accepts the write (schema 75 writable), `origin_run_id`
+    // is persisted on the row.
+    drop(_refuse_insert);
+    runtime
+        .record_background_start(RecordBackgroundStart {
+            computer,
+            start: &start,
+            call: &call,
+            reply: &reply,
+            command: "sleep 5",
+            scrubber: &runtime.scrubbed(&[]),
+            launch: None,
+            active: true,
+        })
+        .await
+        .expect("background start persists row");
+    let row = space
+        .plane
+        .store
+        .background_process(computer, "bg-1".to_owned())
+        .await
+        .unwrap()
+        .expect("persisted background row");
+    assert_eq!(row.origin_run_id, Some(start.origin_run));
 }
 
 /// A short Vault value containing a JSON quote must be scrubbed on the

@@ -1810,4 +1810,49 @@ describe("ApprovalCard", () => {
     ));
     expect(readOnly.container.querySelector(".approval__settings")).toBeNull();
   });
+
+  it("omits 'This applies once.' for solo owner Local first-use cards without whole-machine lasting_scope", () => {
+    const soloWake = card(
+      { ...firstUse, computer: "c1", lasting_scope: null, lasting_scope_display: null },
+      false,
+      true,
+      computers,
+      undefined,
+      { group: false, machineOwnerFirstUse: true },
+    );
+    expect(element(soloWake.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on Default Computer.",
+    );
+
+    const soloWakeReadOnly = card(
+      {
+        ...firstUse,
+        computer: "c1",
+        tool: "read_file",
+        cautions: [],
+        lasting_scope: null,
+        lasting_scope_display: null,
+      },
+      false,
+      true,
+      computers,
+      undefined,
+      { group: false, machineOwnerFirstUse: true },
+    );
+    expect(element(soloWakeReadOnly.container, ".approval__reason").textContent).toBe(
+      "Scout is accessing Default Computer for the first time (read-only). Allowing lets it read/write files and run commands here.",
+    );
+
+    const nonOwner = card(
+      { ...firstUse, computer: "c1", lasting_scope: null, lasting_scope_display: null },
+      false,
+      true,
+      computers,
+      undefined,
+      { group: false, machineOwnerFirstUse: false },
+    );
+    expect(element(nonOwner.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on Default Computer. This applies once.",
+    );
+  });
 });

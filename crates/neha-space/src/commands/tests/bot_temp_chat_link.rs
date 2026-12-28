@@ -14,7 +14,8 @@ use neha::surface::{
 };
 
 use super::super::bot_temp_chat_link::{
-    TEMP_CHAT_MAX_MESSAGES, TempChatGuard, TempChatLimitError, read_sealed_link,
+    TEMP_CHAT_MAX_MESSAGES, TempChatConsumeError, TempChatGuard, TempChatLimitError,
+    consume_temp_chat_message, read_sealed_link,
 };
 use super::super::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 use crate::commands::{Outcome, execute};
@@ -585,51 +586,71 @@ async fn deleting_bot_or_switching_to_personal_model_revokes_active_temp_chat_li
     );
 }
 
-#[test]
-fn temp_chat_guard_enforces_rate_limit_and_message_cap() {
+#[tokio::test]
+async fn temp_chat_rate_limit_and_persisted_message_cap_survive_guard_reset() {
     let guard = TempChatGuard::default();
     let hash = "a".repeat(64);
     let t0 = Instant::now();
-    let now_ts = neha::time::Timestamp::now();
-    let expires_at =
-        neha::time::Timestamp::from_microseconds(now_ts.as_microseconds() + 24 * 3600 * 1_000_000)
-            .unwrap();
 
     // 10 requests in one minute from one IP succeed; 11th is rate limited.
-    for i in 1..=10 {
+    for _ in 0..10 {
         assert_eq!(
-            guard.check_and_record_turn(&hash, "198.51.100.1", t0, now_ts, expires_at),
-            Ok(i)
+            guard.check_and_record_rate(&hash, "198.51.100.1", t0),
+            Ok(())
         );
     }
     assert_eq!(
-        guard.check_and_record_turn(
-            &hash,
-            "198.51.100.1",
-            t0 + Duration::from_secs(30),
-            now_ts,
-            expires_at,
-        ),
+        guard.check_and_record_rate(&hash, "198.51.100.1", t0 + Duration::from_secs(30)),
         Err(TempChatLimitError::RateLimited)
     );
-    // After the 60s window passes, the same IP can continue until the 100-message fuse.
-    let mut t = t0 + Duration::from_secs(61);
-    for batch in 1..10 {
-        for j in 1..=10 {
-            let expected = (batch * 10 + j) as u32;
-            assert_eq!(
-                guard.check_and_record_turn(&hash, "198.51.100.1", t, now_ts, expires_at),
-                Ok(expected)
-            );
-        }
-        t += Duration::from_secs(61);
-    }
-    assert_eq!(guard.used_messages(&hash), TEMP_CHAT_MAX_MESSAGES);
+    // After the 60s window passes (or clear), the IP can send again.
     assert_eq!(
-        guard.check_and_record_turn(&hash, "198.51.100.2", t, now_ts, expires_at),
-        Err(TempChatLimitError::MessageLimitReached)
+        guard.check_and_record_rate(&hash, "198.51.100.1", t0 + Duration::from_secs(61)),
+        Ok(())
+    );
+    guard.clear(&hash);
+    assert_eq!(
+        guard.check_and_record_rate(&hash, "198.51.100.1", t0),
+        Ok(())
     );
 
-    guard.clear(&hash);
-    assert_eq!(guard.used_messages(&hash), 0);
+    // Persisted message count in `SealedTempChatLink` survives guard resets
+    // and enforces the 100-message lifetime fuse atomically via CAS.
+    let fx = space_with_bots(true).await;
+    run(
+        &fx.space,
+        &fx.owner,
+        CommandCall::BotTempChatCreate(BotTempChatCreate { bot: fx.bot }),
+    )
+    .await
+    .unwrap();
+    let sealed = read_sealed_link(&fx.space.plane.secrets, fx.bot)
+        .await
+        .unwrap()
+        .expect("active sealed link");
+    let now = fx.space.plane.expiry.clock().now();
+    for expected in 1..=TEMP_CHAT_MAX_MESSAGES {
+        let used =
+            consume_temp_chat_message(&fx.space.plane.secrets, fx.bot, &sealed.token_hash, now)
+                .await
+                .unwrap();
+        assert_eq!(used, expected);
+    }
+    // Resetting the in-memory rate limiter does not reset the persisted cap.
+    fx.space.plane.temp_chat.clear(&sealed.token_hash);
+    assert_eq!(
+        consume_temp_chat_message(&fx.space.plane.secrets, fx.bot, &sealed.token_hash, now).await,
+        Err(TempChatConsumeError::MessageLimitReached)
+    );
+    let status: BotTempChatStatusResult = parsed(
+        &run(
+            &fx.space,
+            &fx.owner,
+            CommandCall::BotTempChatStatus(BotTempChatStatus { bot: fx.bot }),
+        )
+        .await
+        .unwrap()
+        .result,
+    );
+    assert_eq!(status.used_messages, TEMP_CHAT_MAX_MESSAGES);
 }

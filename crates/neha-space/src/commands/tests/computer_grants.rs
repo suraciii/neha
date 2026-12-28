@@ -366,3 +366,230 @@ async fn a_legacy_hosted_grant_can_still_be_revoked() {
             .has_computer_grant(hosted, bot)
     );
 }
+
+#[tokio::test]
+async fn bot_space_grant_computer_preserves_first_use_local_approval_on_ask_first_machine() {
+    use super::test_support::{primary_bot_fixture, run_log_for, vault_recorder};
+    use neha_loop::RecordedCall as LoopCall;
+    use neha_loop::Recorder as _;
+    use neha_loop::tools::{ComputerGrantArguments, SpaceManagementCall};
+
+    let space = TestSpace::open().await;
+    let owner_id = Id::new();
+    let (owner_id, primary, primary_chat, primary_run, _) =
+        primary_bot_fixture(&space, owner_id, "Ada", true, &[]).await;
+    let owner = Account {
+        id: owner_id,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+
+    // Create an AskFirst Local Computer `laptop` and a Hosted-home Bot `worker_bot`.
+    let laptop = Id::new();
+    let laptop_human = Id::new();
+    let hosted = Id::new();
+    let worker_bot = Id::new();
+    let worker_chat = Id::new();
+    let worker_msg = Id::new();
+    let worker_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-grant-approval-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "computer": laptop,
+                        "owner": owner_id,
+                        "kind": "local",
+                        "workspace": "/tmp/laptop",
+                        "name": "Laptop",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "computer": laptop_human,
+                        "owner": owner_id,
+                        "kind": "local",
+                        "workspace": "/tmp/laptop-human",
+                        "name": "Laptop Human",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "computer": hosted,
+                        "owner": owner_id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/hosted",
+                        "name": "Hosted",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner_id),
+                    json!({
+                        "bot": worker_bot,
+                        "owner": owner_id,
+                        "name": "Scout",
+                        "computer": hosted,
+                        "chat": worker_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner_id),
+                    json!({"chat": worker_chat, "owner": owner_id, "bot": worker_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner_id),
+                    json!({
+                        "message": worker_msg,
+                        "chat": worker_chat,
+                        "text": "check laptop",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(worker_bot),
+                    json!({
+                        "run": worker_run,
+                        "chat": worker_chat,
+                        "bot": worker_bot,
+                        "command": Id::new(),
+                        "message": worker_msg,
+                    }),
+                )
+                .acting(owner_id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(worker_bot),
+                    json!({
+                        "run": worker_run,
+                        "chat": worker_chat,
+                        "bot": worker_bot,
+                        "command": Id::new(),
+                        "message": worker_msg,
+                    }),
+                )
+                .acting(owner_id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 1. Primary Bot calls `space_grant_computer(laptop, worker_bot)` with no
+    // approval card (per `binding_shortcut`). It must succeed and emit v1 so
+    // `first_use_allowed` stays empty for `(worker_bot, owner, laptop)`.
+    let primary_log = run_log_for(&space, (owner_id, primary, primary_chat, primary_run));
+    crate::commands::command_root(Box::pin(crate::commands::management::tool(
+        &space.plane,
+        &primary_log,
+        Id::new(),
+        SpaceManagementCall::GrantComputer(ComputerGrantArguments {
+            computer: laptop,
+            bot: worker_bot,
+        }),
+    )))
+    .await
+    .expect("Bot space_grant_computer succeeds without approval card");
+
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.has_computer_grant(laptop, worker_bot));
+        assert!(
+            !state
+                .first_use_allowed
+                .contains(&(worker_bot, owner_id, laptop)),
+            "Bot-initiated space_grant_computer must NOT populate first_use_allowed"
+        );
+    }
+
+    // 2. Next `shell` call by `worker_bot` on `laptop` must still require
+    // `FirstUseLocal` human approval rather than auto-executing.
+    let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        laptop,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .attended_runs
+        .insert(worker_run);
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let shell_call = LoopCall {
+        call: "call-shell".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({"command": "echo hi", "computer": "Laptop"}),
+        ..LoopCall::default()
+    };
+    let shell_action = Id::new();
+    let mut recorder = vault_recorder(
+        &space,
+        &model,
+        (owner_id, worker_bot, worker_chat, worker_run),
+        vec![shell_call.clone()],
+    );
+    let decision = recorder
+        .approve(1, &shell_call, shell_action, &[], false)
+        .await
+        .expect("approve succeeds");
+    assert!(
+        matches!(decision, neha_loop::Authorization::Wait(_)),
+        "shell on Bot-granted AskFirst Local computer must require human approval, got {decision:?}"
+    );
+    let card = space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(worker_run, shell_action)
+        .await
+        .unwrap()
+        .expect("waiting approval card recorded");
+    assert_eq!(card.reason, neha::record::ApprovalReason::FirstUseLocal);
+
+    // 3. Contrast: explicit human `CommandCall::ComputerGrantAdd` settles
+    // first-use consent on the granted Local computer.
+    execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: laptop_human,
+            bot: worker_bot,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .first_use_allowed
+            .contains(&(worker_bot, owner_id, laptop_human)),
+        "explicit human ComputerGrantAdd settles Local first-use consent"
+    );
+}

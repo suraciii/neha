@@ -441,17 +441,31 @@ where
                 Some(neha::record::ApprovalScope::LocalComputer { computer }) => Some(*computer),
                 _ => None,
             };
-            let consent_computer = offered_computer.unwrap_or(computer);
+            let consent_computer = offered_computer
+                .or_else(|| {
+                    local_ends
+                        .iter()
+                        .find(|(id, _)| *id == computer)
+                        .or_else(|| (local_ends.len() == 1).then(|| &local_ends[0]))
+                        .map(|(id, _)| *id)
+                })
+                .unwrap_or(computer);
+            let consent_is_local = state
+                .computer(&consent_computer)
+                .is_some_and(|view| view.kind == "local");
             let consent_owner = state.computer(&consent_computer).map(|view| view.owner);
             // A solo owner's `ProcessEvent` or `SubagentDelivery` wake follows
             // the same Bot-level retirement rule: the card keeps no whole-machine
             // lasting scope on unattended/tainted wakes, while allowing it still
             // settles this Bot's first-use consent so future wakes do not loop.
             if solo
-                && (offered.is_some()
-                    || (quiet_watcher && local_ends.iter().any(|(_, owner)| *owner == acting))
-                    || owner_schedule
-                    || solo_owner_wake)
+                && (offered_computer.is_some()
+                    || (consent_is_local
+                        && (offered.is_some()
+                            || (quiet_watcher
+                                && local_ends.iter().any(|(_, owner)| *owner == acting))
+                            || owner_schedule
+                            || solo_owner_wake)))
             {
                 state.insert_first_use_allowed((bot, acting, consent_computer));
             } else {

@@ -92,8 +92,13 @@ pub(crate) async fn computer_revoke(
     })
 }
 
-/// Returns one of the caller's Hosted Computers, or the refusal every Desktop
-/// action shares.
+/// Adds one Computer Grant from the owner.
+///
+/// `settle_first_use` is `true` only for explicit human grants (Settings / Bot
+/// panel) so they emit v2 `ComputerGrantAdded` and settle the Bot's Local
+/// first-use consent. Bot-initiated `space_grant_computer` calls pass `false`
+/// so they emit v1 and preserve `binding_shortcut`'s invariant that `AskFirst`
+/// Local Computers still require human approval on first use.
 pub(crate) async fn computer_grant_add(
     context: &CommandContext<'_>,
     account: &Account,
@@ -101,6 +106,7 @@ pub(crate) async fn computer_grant_add(
     fingerprint: String,
     computer: Id,
     bot: Id,
+    settle_first_use: bool,
 ) -> Result<Outcome, ApiError> {
     computer_grant(
         context,
@@ -110,6 +116,7 @@ pub(crate) async fn computer_grant_add(
         computer,
         bot,
         true,
+        settle_first_use,
     )
     .await
 }
@@ -131,11 +138,13 @@ pub(crate) async fn computer_grant_remove(
         computer,
         bot,
         false,
+        true,
     )
     .await
 }
 
 /// Adds or removes one Computer Grant, idempotently.
+#[allow(clippy::too_many_arguments)]
 async fn computer_grant(
     context: &CommandContext<'_>,
     account: &Account,
@@ -144,6 +153,7 @@ async fn computer_grant(
     computer: Id,
     bot: Id,
     granted: bool,
+    settle_first_use: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
@@ -252,11 +262,12 @@ async fn computer_grant(
         Author::User(account.id),
         json!({"computer": computer, "bot": bot}),
     );
-    if context
-        .store
-        .local_grant_consent_writable()
-        .await
-        .map_err(store_error)?
+    if (!granted || settle_first_use)
+        && context
+            .store
+            .local_grant_consent_writable()
+            .await
+            .map_err(store_error)?
     {
         draft = draft.at_version(2);
     }

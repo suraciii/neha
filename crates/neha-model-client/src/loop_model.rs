@@ -426,6 +426,12 @@ impl neha::model::Model for SpaceModel<'_> {
             })
         }
     }
+
+    fn reset_text_stream(&self) {
+        if let Some(restart) = &self.text_restart {
+            restart();
+        }
+    }
 }
 
 #[cfg(test)]

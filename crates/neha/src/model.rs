@@ -595,6 +595,10 @@ pub trait Model {
         &self,
         request: ModelRequest,
     ) -> impl std::future::Future<Output = Result<ModelReply, ModelFailure>> + Send;
+
+    /// Notifies any streaming reply sink (such as live voice TTS) that the
+    /// previous attempt's streamed text was discarded and a retry is starting.
+    fn reset_text_stream(&self) {}
 }
 
 #[cfg(test)]
