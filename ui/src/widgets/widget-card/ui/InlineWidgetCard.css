@@ -1,7 +1,8 @@
 @layer pages {
   .widget-card {
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
+    grid-template-rows: auto 1fr;
+    grid-auto-rows: auto;
     width: min(100%, 640px);
     max-width: 100%;
     min-width: 0;
@@ -13,6 +14,13 @@
     --sunken: var(--card-surface-subtle);
     --raised: var(--card-surface-subtle);
     --accent-wash: var(--card-surface-subtle);
+  }
+
+  .widget-card__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-dialog);
+    background: var(--scrim);
   }
 
   .widget-card--expanded {
@@ -158,6 +166,10 @@
     font-size: var(--text-sm);
     line-height: 1.45;
     overflow-wrap: anywhere;
+  }
+
+  .widget-card__proposal-mono {
+    font-family: var(--font-mono);
   }
 
   .widget-card__proposal-actions {

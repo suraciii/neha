@@ -2853,6 +2853,7 @@ export default function BotPanel(props: BotPanelProps) {
             computer={props.computer}
             models={props.models}
             providers={props.providers}
+            deploymentCredit={props.deploymentCredit}
             commands={props.commands}
             busy={props.busy}
             soloLocal={props.soloLocal === true}

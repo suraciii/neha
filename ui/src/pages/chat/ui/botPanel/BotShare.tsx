@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type Account,
+  type AccountCreditSummary,
   api,
   type Bot,
   type BotAccess,
@@ -14,6 +15,12 @@ import {
 import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import { createCopyFeedback } from "@/shared/lib/interaction";
+import {
+  deploymentCreditGateOf,
+  isDeploymentModelBlocked,
+  modelEnabled,
+  modelUsable,
+} from "@/shared/lib/models";
 import { freshRequestId } from "@/shared/lib/primitives";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
@@ -56,6 +63,7 @@ export interface BotShareProps {
   computer: Computer | null;
   models: Model[];
   providers: Provider[];
+  deploymentCredit?: AccountCreditSummary | null;
   commands: Commands;
   busy: boolean;
   // A one-person Local Deployment shares only a copy, never who may use it.
@@ -389,11 +397,16 @@ export default function BotShare(props: BotShareProps) {
     (willShare() ||
       canShowTempLink() ||
       (!props.soloLocal && props.account.is_admin && nameable().length === 0));
+  const creditGate = createMemo(() => deploymentCreditGateOf(props.deploymentCredit));
+  const usableSharedModel = (model: Model): boolean =>
+    !isPersonalModel(model, props.providers) &&
+    model.tools &&
+    modelEnabled(model) &&
+    modelUsable(model, props.providers) &&
+    !isDeploymentModelBlocked(model, creditGate());
   const sharedDefaultModel = () =>
-    props.models.find((model) => model.is_default && !isPersonalModel(model, props.providers)) ??
-    null;
-  const hasSharedModel = () =>
-    props.models.some((model) => !isPersonalModel(model, props.providers));
+    props.models.find((model) => model.is_default && usableSharedModel(model)) ?? null;
+  const hasSharedModel = () => props.models.some(usableSharedModel);
   const canInviteOutside = () =>
     !props.soloLocal && props.account.is_admin && !botUsesPersonalModel();
   const sharingRisk = () => computerIsOwnMachine(props.computer) && willShare();
