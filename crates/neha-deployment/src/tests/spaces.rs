@@ -1336,7 +1336,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     let runtime = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match cell.get() {
-                Some(Ok(runtime)) => break Arc::clone(runtime),
+                Some(Ok(runtime)) => break runtime,
                 Some(Err(error)) => panic!("the Space failed to open: {error}"),
                 None => tokio::task::yield_now().await,
             }

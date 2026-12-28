@@ -7,7 +7,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 use tower::ServiceExt as _;
 
 use super::*;
@@ -19,18 +18,24 @@ const EXTERNAL_AUTHORITY: &str = "pc.example.test";
 
 /// One Local deployment with remote access enabled.
 struct DualFixture {
+    client: reqwest::Client,
     _running: RunningHosting,
     base: String,
     domain: String,
     local_authority: String,
     local_origin: String,
-    client: reqwest::Client,
-    _directory: TempDir,
+    _directory: TestTempDir,
 }
 
 impl DualFixture {
+    async fn shutdown(self) {
+        drop(self.client);
+        self._running.shutdown().await;
+        drop(self._directory);
+    }
+
     async fn start() -> Self {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
         std::fs::write(
@@ -84,7 +89,7 @@ impl DualFixture {
 
     /// Starts the same Dual-Origin Local deployment, distributing installers.
     async fn start_with_downloads(downloads: neha_host::client_downloads::ClientDownloads) -> Self {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
         std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
@@ -293,6 +298,7 @@ async fn dual_origin_serves_both_origins_with_their_own_cookies_and_headers() {
         .await
         .expect("a response");
     assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -387,6 +393,7 @@ async fn dual_origin_keeps_sessions_apart_and_revocation_crosses_origins() {
         )
         .await;
     assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -518,6 +525,7 @@ async fn browser_connect_ceremony_delivers_one_browser_session() {
     assert_eq!(done.status(), StatusCode::OK);
     let done: Value = done.json().await.expect("the pairing state");
     assert_eq!(done["state"], json!("approved"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -618,6 +626,7 @@ async fn browser_connect_denies_expires_and_keeps_unpaired_requests_out_of_the_d
     assert_eq!(polled.status(), StatusCode::OK);
     let polled: Value = polled.json().await.expect("the poll answer");
     assert_eq!(polled["status"], json!("denied"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -669,6 +678,7 @@ async fn a_wrong_binding_secret_cannot_poll_a_browser_connect() {
         )
         .await;
     assert_eq!(polled_device.status(), StatusCode::NOT_FOUND);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -713,6 +723,7 @@ async fn the_external_origin_cannot_reach_the_local_computer_ticket() {
         )
         .await;
     let _allowed = expect_ok(allowed).await;
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -755,6 +766,7 @@ async fn a_cross_site_origin_is_refused_on_either_origin() {
         .await
         .expect("a response");
     assert_eq!(crossed.status(), StatusCode::FORBIDDEN);
+    fixture.shutdown().await;
 }
 
 /// A Dual-Origin Local deployment that distributes installers must hand every
@@ -804,6 +816,7 @@ async fn a_dual_origin_deployment_hands_out_reachable_download_links() {
             .contains("127.0.0.1"),
         "no download link may point at the loopback listener: {bootstrap}"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -958,6 +971,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             .is_some_and(|url| url.starts_with(&format!("{EXTERNAL}/invite#"))),
         "{invitation}"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -979,6 +993,7 @@ async fn a_passkey_ceremony_uses_the_origin_the_browser_reached() {
             .expect("loopback passkeys"),
         loopback
     ));
+    fixture.shutdown().await;
 }
 
 fn host_headers(host: &str) -> axum::http::HeaderMap {
@@ -1112,6 +1127,7 @@ async fn a_spent_nonce_and_a_denied_request_cannot_settle_another_pair() {
     let polled = expect_ok(polled).await;
     let polled: Value = polled.json().await.expect("the poll answer");
     assert_eq!(polled["status"], json!("denied"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1157,6 +1173,7 @@ async fn a_single_origin_space_settings_answer_names_no_loopback_url() {
             .is_some_and(|name| !name.is_empty()),
         "{settings}"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1193,6 +1210,7 @@ async fn a_device_login_answers_with_the_origin_the_request_reached() {
         !verification.contains(&format!(":{loopback_port}")),
         "the loopback listener port leaked: {verification}"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1293,6 +1311,7 @@ async fn more_than_twenty_accounts_can_open_pairing_nonces() {
             .await
             .unwrap_or_else(|error| panic!("account {index} was rate limited: {error}"));
     }
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1393,6 +1412,7 @@ async fn a_decided_browser_code_cannot_be_previewed() {
     let polled = expect_ok(polled).await;
     let polled: Value = polled.json().await.expect("the poll answer");
     assert_eq!(polled["status"], json!("approved"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1478,6 +1498,7 @@ async fn an_approval_while_the_start_is_answering_never_expires_the_pair() {
     let done = expect_ok(done).await;
     let done: Value = done.json().await.expect("the pairing state");
     assert_eq!(done["state"], json!("approved"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1530,6 +1551,7 @@ async fn a_decided_browser_code_spends_its_approval_budget() {
         )
         .await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1614,6 +1636,7 @@ async fn a_disabled_account_clears_the_approved_connect_and_its_cookie() {
             .is_none(),
         "the disabled exchange must release the pending reservation"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1643,6 +1666,7 @@ async fn a_passkey_challenge_cannot_be_used_on_the_other_origin() {
         external.peek(&challenge).await.is_none(),
         "the external origin must not read a loopback challenge"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1802,6 +1826,7 @@ async fn a_pair_status_read_racing_the_exchange_reports_the_decision() {
         json!("approved"),
         "a status read racing the exchange must report the decision, not expired"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1830,6 +1855,7 @@ async fn a_failed_global_reservation_refunds_the_pending_slot() {
     cp.start_browser_connect(source, "Browser", None)
         .await
         .expect("the refunded pending slot");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1860,6 +1886,7 @@ async fn a_failed_device_write_leaves_no_connect_records_and_refunds() {
     cp.start_browser_connect(source, "Browser", None)
         .await
         .expect("the refunded pending slot");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1889,6 +1916,7 @@ async fn a_failed_code_write_removes_the_device_record_and_refunds() {
     cp.start_browser_connect(source, "Browser", None)
         .await
         .expect("the refunded pending slot");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1918,6 +1946,7 @@ async fn a_failed_source_write_removes_the_device_and_code_records_and_refunds()
     cp.start_browser_connect(source, "Browser", None)
         .await
         .expect("the refunded pending slot");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1978,6 +2007,7 @@ async fn a_transient_account_lookup_failure_leaves_the_approved_request_for_retr
     let retried = expect_ok(retried).await;
     let retried: Value = retried.json().await.expect("the poll answer");
     assert_eq!(retried["status"], json!("approved"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2065,6 +2095,7 @@ async fn a_failed_session_write_cleans_up_and_keeps_the_pair_approved() {
             .filter_map(|value| value.to_str().ok())
             .any(|value| value.starts_with("__Secure-neha_connect=;"))
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2150,6 +2181,7 @@ async fn a_failed_pair_decision_write_leaves_the_request_for_a_retry() {
         json!("approved"),
         "the retry settles the dialog instead of reporting expired"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2191,6 +2223,7 @@ async fn a_malformed_or_oversized_pair_nonce_is_dropped_before_storage() {
         )
         .await;
     assert_eq!(bad_poll.status(), StatusCode::NOT_FOUND);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2231,4 +2264,5 @@ async fn the_external_router_only_answers_its_external_origin() {
         .await
         .expect("the router answers");
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    fixture.shutdown().await;
 }

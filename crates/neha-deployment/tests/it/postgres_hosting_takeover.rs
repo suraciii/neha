@@ -21,8 +21,8 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 struct Node {
-    _directory: TempDir,
     running: RunningHosting,
+    _directory: TempDir,
 }
 
 impl Node {

@@ -26,16 +26,50 @@ impl HostStore {
 
     /// Takes the cross-process maintenance lease when the backend has one.
     pub async fn try_maintenance_lock(&self) -> Result<Option<HostMaintenanceLock>, HostError> {
+        #[cfg(feature = "postgres")]
+        {
+            self.try_schema_maintenance_lock(LockKey::HostMaintenance)
+                .await
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let StorePool::Sqlite(_) = &self.pool;
+            Ok(Some(HostMaintenanceLock::Local))
+        }
+    }
+
+    /// Takes the cross-process Push Relay maintenance lease when the backend
+    /// has one. Uses a dedicated lock key so Push Relay cleanup never blocks
+    /// Host maintenance rounds.
+    pub async fn try_push_relay_maintenance_lock(
+        &self,
+    ) -> Result<Option<HostMaintenanceLock>, HostError> {
+        #[cfg(feature = "postgres")]
+        {
+            self.try_schema_maintenance_lock(LockKey::PushRelayMaintenance)
+                .await
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            let StorePool::Sqlite(_) = &self.pool;
+            Ok(Some(HostMaintenanceLock::Local))
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn try_schema_maintenance_lock(
+        &self,
+        key: LockKey<'_>,
+    ) -> Result<Option<HostMaintenanceLock>, HostError> {
         match &self.pool {
             StorePool::Sqlite(_) => Ok(Some(HostMaintenanceLock::Local)),
-            #[cfg(feature = "postgres")]
             StorePool::Postgres { control_pool, .. } => {
                 let mut transaction = control_pool.begin().await?;
                 let acquired = DbExec::Postgres {
                     conn: &mut transaction,
                     space_id: None,
                 }
-                .try_lock(LockKey::HostMaintenance)
+                .try_lock(key)
                 .await?;
                 if acquired {
                     Ok(Some(HostMaintenanceLock::Postgres {

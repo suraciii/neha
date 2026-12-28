@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -11,12 +12,192 @@ use neha_space::home::Home;
 use neha_space::server::SessionAuthority;
 use serde_json::json;
 use tokio::task::JoinHandle;
+use tracing::Instrument as _;
 
 use crate::runtime::control::ControlRequest;
 use neha_host::store::HostSpace;
 use neha_host::types::HostingError;
 
 use super::*;
+
+pub(crate) type OpenResult = Result<Arc<SpaceRuntime>, String>;
+
+/// One Space's in-flight runtime open, shared across concurrent callers and
+/// decoupled from any single caller's cancellation.
+///
+/// The open runs on a dedicated spawned task so a cancelled HTTP handler (for
+/// example Gateway's cold-wake timeout) cannot abort an in-progress
+/// `open_space` and force the next waiter to start over.
+#[derive(Clone)]
+pub(crate) struct OpeningCell {
+    inner: Arc<OpeningCellInner>,
+}
+
+struct OpeningCellInner {
+    state: tokio::sync::watch::Sender<Option<OpenResult>>,
+    /// Kept alive so `watch::Sender::subscribe()` always observes the stored
+    /// value and `receiver_count() > 1` accurately reflects active waiters.
+    _rx: tokio::sync::watch::Receiver<Option<OpenResult>>,
+    started: AtomicBool,
+    fenced: AtomicBool,
+    task: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+struct ResolveOnDrop(OpeningCell);
+
+impl Drop for ResolveOnDrop {
+    fn drop(&mut self) {
+        // `resolve` is write-once, so normal completions are a no-op while
+        // panics or aborts (including aborts before first poll) still wake
+        // every waiter cleanly.
+        self.0
+            .resolve(Err("the Space open task did not finish".to_owned()));
+    }
+}
+
+impl OpeningCell {
+    pub(in crate::runtime) fn new() -> Self {
+        let (state, _rx) = tokio::sync::watch::channel(None);
+        Self {
+            inner: Arc::new(OpeningCellInner {
+                state,
+                _rx,
+                started: AtomicBool::new(false),
+                fenced: AtomicBool::new(false),
+                task: std::sync::Mutex::new(None),
+            }),
+        }
+    }
+
+    pub(in crate::runtime) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub(in crate::runtime) fn initialized(&self) -> bool {
+        self.inner.state.borrow().is_some()
+    }
+
+    pub(crate) fn get(&self) -> Option<OpenResult> {
+        self.inner.state.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn set(&self, result: OpenResult) -> bool {
+        self.inner.started.store(true, Ordering::SeqCst);
+        self.resolve(result)
+    }
+
+    pub(in crate::runtime) fn resolve(&self, result: OpenResult) -> bool {
+        self.inner.state.send_if_modified(|slot| {
+            if slot.is_none() {
+                *slot = Some(result);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(in crate::runtime) fn is_fenced(&self) -> bool {
+        self.inner.fenced.load(Ordering::SeqCst)
+    }
+
+    pub(in crate::runtime) fn has_waiters(&self) -> bool {
+        self.inner.state.receiver_count() > 1
+    }
+
+    /// Marks this opening fenced/abandoned and extracts any spawned task
+    /// handle so the caller can abort (and optionally await) it.
+    ///
+    /// Storing `fenced` with `SeqCst` before locking `task` pairs with
+    /// `start_or_wait`'s `SeqCst` check under the same lock, closing any
+    /// window where a newly spawned task could miss an abort.
+    pub(in crate::runtime) fn fence_and_take_task(&self) -> Option<JoinHandle<()>> {
+        self.inner.fenced.store(true, Ordering::SeqCst);
+        self.inner.task.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    pub(in crate::runtime) fn fence_and_abort(&self) {
+        if let Some(handle) = self.fence_and_take_task() {
+            handle.abort();
+        }
+    }
+
+    async fn wait_on(mut rx: tokio::sync::watch::Receiver<Option<OpenResult>>) -> OpenResult {
+        loop {
+            if let Some(result) = rx.borrow_and_update().as_ref() {
+                return result.clone();
+            }
+            if rx.changed().await.is_err() {
+                return Err("the Space open was cancelled".to_owned());
+            }
+        }
+    }
+
+    pub(in crate::runtime) async fn wait_or_cancel(&self, reason: &str) -> OpenResult {
+        let rx = self.inner.state.subscribe();
+        if self
+            .inner
+            .started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.resolve(Err(reason.to_owned()));
+        }
+        Self::wait_on(rx).await
+    }
+
+    pub(in crate::runtime) async fn start_or_wait<F>(
+        &self,
+        spawn_fn: impl FnOnce(Self) -> F,
+    ) -> OpenResult
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        // Subscribe before spawning so `has_waiters()` sees this live caller
+        // even if the spawned task resolves immediately.
+        let rx = self.inner.state.subscribe();
+        if self
+            .inner
+            .started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if self.is_fenced() {
+                self.resolve(Err("the Pod is fenced".to_owned()));
+            } else {
+                let cell = self.clone();
+                // Construct the guard outside `async move` so a panic in
+                // `spawn_fn` or an abort before the task's first poll still
+                // runs `ResolveOnDrop::drop` and wakes waiters.
+                let guard = ResolveOnDrop(cell.clone());
+                let future = spawn_fn(cell.clone());
+                let span = tracing::Span::current();
+                let handle = tokio::spawn(
+                    async move {
+                        let _guard = guard;
+                        future.await;
+                        if let Ok(mut slot) = cell.inner.task.lock() {
+                            slot.take();
+                        }
+                    }
+                    .instrument(span),
+                );
+                let mut slot = self
+                    .inner
+                    .task
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.is_fenced() {
+                    handle.abort();
+                } else if !self.initialized() && !handle.is_finished() {
+                    *slot = Some(handle);
+                }
+            }
+        }
+        Self::wait_on(rx).await
+    }
+}
 
 /// The open failure that reports a Host-database read error rather than a
 /// Space that no longer exists.
@@ -131,15 +312,11 @@ impl DeploymentRuntime {
         // flight.
         let stopping = self.shutdown_lock(id).await;
         let _stopping = stopping.lock().await;
-        // An open may already own the OnceCell. Waiting for it here means no
+        // An open may already own the OpeningCell. Waiting for it here means no
         // later initializer can start Runs after the delete answer.
         let opening = self.opening.lock().await.remove(&id);
         if let Some(cell) = opening
-            && let Ok(runtime) = cell
-                .get_or_init(|| async {
-                    Err::<Arc<SpaceRuntime>, String>("the Space was deleted".to_owned())
-                })
-                .await
+            && let Ok(runtime) = cell.wait_or_cancel("the Space was deleted").await
         {
             // `UnloadMode::Stop { passivate: false }` refuses new work, waits for
             // accepted socket handlers, settles billing, parks Hosted Workers,
@@ -972,13 +1149,11 @@ impl DeploymentRuntime {
     ) {
         let still_owns_cell = {
             let opening = self.opening.lock().await;
-            opening
-                .get(&id)
-                .is_some_and(|current| Arc::ptr_eq(current, cell))
+            opening.get(&id).is_some_and(|current| current.ptr_eq(cell))
         };
         if !still_owns_cell {
             // `cluster_round` clears `self.opening` on a fence without awaiting
-            // in-flight `OnceCell`s so a wedged open cannot block fencing. If
+            // in-flight openings so a wedged open cannot block fencing. If
             // nobody else tore this runtime down, close and abort it here so
             // background tasks and Run pumps never leak alive on a fenced Pod.
             if !runtime.is_closed() {
@@ -1000,10 +1175,7 @@ impl DeploymentRuntime {
             runtime.abort().await;
         }
         let mut opening = self.opening.lock().await;
-        if opening
-            .get(&id)
-            .is_some_and(|current| Arc::ptr_eq(current, cell))
-        {
+        if opening.get(&id).is_some_and(|current| current.ptr_eq(cell)) {
             opening.remove(&id);
         }
     }
@@ -1140,133 +1312,94 @@ impl DeploymentRuntime {
             }
             opening
                 .entry(space.id)
-                .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
+                .or_insert_with(OpeningCell::new)
                 .clone()
         };
+        let hosting_for_open = Arc::clone(self);
+        let space_for_open = space.clone();
         let result = cell
-            .get_or_init(|| async {
-                #[cfg(any(test, feature = "test-support"))]
-                pause_open(space.id).await;
-                let current = match tokio::time::timeout(
-                    BACKGROUND_STEP_TIMEOUT,
-                    self.cp.store.space(space.id),
-                )
-                .await
-                {
-                    Ok(Ok(current)) => current,
-                    _ => return Err(OPEN_STORAGE_UNAVAILABLE.to_owned()),
-                };
-                if current.is_none_or(|current| {
-                    current.compute_pool != self.compute_pool
-                        || current.deleted_at.is_some()
-                        || current.status != "active"
-                }) {
-                    return Err("the Space was deleted".to_owned());
-                }
-                self.open_space(space)
+            .start_or_wait(|open_cell| async move {
+                let opened = async {
+                    #[cfg(any(test, feature = "test-support"))]
+                    pause_open(space_for_open.id).await;
+                    let current = match tokio::time::timeout(
+                        BACKGROUND_STEP_TIMEOUT,
+                        hosting_for_open.cp.store.space(space_for_open.id),
+                    )
                     .await
-                    .map_err(|error| error.to_string())
+                    {
+                        Ok(Ok(current)) => current,
+                        _ => return Err(OPEN_STORAGE_UNAVAILABLE.to_owned()),
+                    };
+                    if current.is_none_or(|current| {
+                        current.compute_pool != hosting_for_open.compute_pool
+                            || current.deleted_at.is_some()
+                            || current.status != "active"
+                    }) {
+                        return Err("the Space was deleted".to_owned());
+                    }
+                    hosting_for_open
+                        .open_space(&space_for_open)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                .await;
+                match opened {
+                    Ok(runtime) => {
+                        if hosting_for_open.pod_is_fenced() || open_cell.is_fenced() {
+                            runtime.abort().await;
+                            {
+                                let mut opening = hosting_for_open.opening.lock().await;
+                                if opening
+                                    .get(&space_for_open.id)
+                                    .is_some_and(|current| current.ptr_eq(&open_cell))
+                                {
+                                    opening.remove(&space_for_open.id);
+                                }
+                            }
+                            open_cell.resolve(Err("the Pod is fenced".to_owned()));
+                            return;
+                        }
+                        open_cell.resolve(Ok(Arc::clone(&runtime)));
+                        if !open_cell.has_waiters() {
+                            // All callers were cancelled while `open_space` ran
+                            // (for example Gateway's cold-wake timeout). Publish
+                            // the opened runtime under the shared publication
+                            // gate so the next retry finds it warm immediately
+                            // instead of racing orphan reclamation.
+                            let gate = hosting_for_open.publish_gate(space_for_open.id).await;
+                            let _gate = gate.read().await;
+                            let _ = hosting_for_open
+                                .publish_opened_runtime(space_for_open.id, &open_cell, &runtime)
+                                .await;
+                        } else if (open_cell.is_fenced() || hosting_for_open.pod_is_fenced())
+                            && !runtime.is_closed()
+                        {
+                            runtime.abort().await;
+                        }
+                    }
+                    Err(error) => {
+                        // Clear the failed cell before waking waiters so no new
+                        // request can observe a stale failure in `opening`.
+                        {
+                            let mut opening = hosting_for_open.opening.lock().await;
+                            if opening
+                                .get(&space_for_open.id)
+                                .is_some_and(|current| current.ptr_eq(&open_cell))
+                            {
+                                opening.remove(&space_for_open.id);
+                            }
+                        }
+                        open_cell.resolve(Err(error));
+                    }
+                }
             })
             .await;
         match result {
             Ok(runtime) => {
                 #[cfg(test)]
                 super::pause_after_open_init(space.id).await;
-                // Re-read the host row before taking the serving-map lock: a
-                // silent database failure must never hold `spaces` while a
-                // fenced unload needs it. The read is bounded like every other
-                // background database step.
-                let current = match self.current_open_space_row(space.id).await {
-                    Ok(current) => current,
-                    Err(()) => {
-                        self.abort_unpublished_open(space.id, &cell, runtime, false)
-                            .await;
-                        return Err(StatusCode::SERVICE_UNAVAILABLE);
-                    }
-                };
-                let active = |row: &Option<HostSpace>| {
-                    row.as_ref().is_some_and(|current| {
-                        current.compute_pool == self.compute_pool
-                            && current.deleted_at.is_none()
-                            && current.status == "active"
-                    })
-                };
-                if !active(&current) {
-                    self.abort_unpublished_open(space.id, &cell, runtime, false)
-                        .await;
-                    return Err(StatusCode::NOT_FOUND);
-                }
-                // Confirm this request still owns the opening cell before it
-                // publishes. A fence, stop, or newer open may have cleared it
-                // while this runtime was being built.
-                let still_opening = {
-                    let opening = self.opening.lock().await;
-                    opening
-                        .get(&space.id)
-                        .is_some_and(|current| Arc::ptr_eq(current, &cell))
-                };
-                if !still_opening {
-                    let deleted = matches!(self.current_open_space_row(space.id).await, Ok(current) if !active(&current));
-                    self.abort_unpublished_open(space.id, &cell, runtime, false)
-                        .await;
-                    return Err(if deleted {
-                        StatusCode::NOT_FOUND
-                    } else {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    });
-                }
-                // The publication gate already serializes this insertion with
-                // orphan reclamation: a runtime inserted here is published and
-                // must never be aborted by reclamation.
-                let mut spaces = self.spaces.write().await;
-                // Another request may have won the insertion while this one
-                // waited for the shared open: it is the serving runtime unless
-                // it has since died and this fresh runtime must replace it.
-                loop {
-                    let Some(existing) = spaces.get(&space.id).cloned() else {
-                        break;
-                    };
-                    drop(spaces);
-                    if existing.is_draining_store_closed() {
-                        return Err(self.wait_for_draining_close(&existing).await);
-                    }
-                    if !existing.is_closed_or_lost_ownership() {
-                        return Ok(existing);
-                    }
-                    self.evict_dead_runtime(space.id, &existing).await;
-                    spaces = self.spaces.write().await;
-                }
-                // A fence or a drain that began during the open must abort the
-                // runtime this request just built, before it can serve a
-                // single request or keep a lease this Pod may no longer hold.
-                if self.pod_is_fenced() {
-                    drop(spaces);
-                    self.abort_unpublished_open(space.id, &cell, runtime, false)
-                        .await;
-                    return Err(StatusCode::SERVICE_UNAVAILABLE);
-                }
-                if self.pod_is_draining() {
-                    drop(spaces);
-                    self.abort_unpublished_open(space.id, &cell, runtime, true)
-                        .await;
-                    return Err(StatusCode::MISDIRECTED_REQUEST);
-                }
-                if runtime.is_closed_or_lost_ownership() {
-                    drop(spaces);
-                    let deleted = matches!(
-                        self.current_open_space_row(space.id).await,
-                        Ok(current) if !active(&current)
-                    );
-                    self.abort_unpublished_open(space.id, &cell, runtime, false)
-                        .await;
-                    return Err(if deleted {
-                        StatusCode::NOT_FOUND
-                    } else {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    });
-                }
-                spaces.insert(space.id, Arc::clone(runtime));
-                Ok(Arc::clone(runtime))
+                self.publish_opened_runtime(space.id, &cell, &runtime).await
             }
             Err(error) => {
                 // A failed open leaves no cached failure: the next request
@@ -1275,7 +1408,7 @@ impl DeploymentRuntime {
                     let mut opening = self.opening.lock().await;
                     if opening
                         .get(&space.id)
-                        .is_some_and(|current| Arc::ptr_eq(current, &cell))
+                        .is_some_and(|current| current.ptr_eq(&cell))
                     {
                         opening.remove(&space.id);
                     }
@@ -1321,6 +1454,116 @@ impl DeploymentRuntime {
                 }
             }
         }
+    }
+
+    /// Validates and publishes an already-opened Space runtime into `spaces`,
+    /// or aborts it if the Space was deleted, stopped, drained, or fenced.
+    ///
+    /// Callers must hold the shared `publish_gate(space_id)` read guard.
+    async fn publish_opened_runtime(
+        self: &Arc<Self>,
+        space_id: Id,
+        cell: &OpeningCell,
+        runtime: &Arc<SpaceRuntime>,
+    ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        // Re-read the host row before taking the serving-map lock: a silent
+        // database failure must never hold `spaces` while a fenced unload
+        // needs it. The read is bounded like every other background database
+        // step.
+        let current = match self.current_open_space_row(space_id).await {
+            Ok(current) => current,
+            Err(()) => {
+                self.abort_unpublished_open(space_id, cell, runtime, false)
+                    .await;
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        };
+        let active = |row: &Option<HostSpace>| {
+            row.as_ref().is_some_and(|current| {
+                current.compute_pool == self.compute_pool
+                    && current.deleted_at.is_none()
+                    && current.status == "active"
+            })
+        };
+        if !active(&current) {
+            self.abort_unpublished_open(space_id, cell, runtime, false)
+                .await;
+            return Err(StatusCode::NOT_FOUND);
+        }
+        // Confirm this request still owns the opening cell before it publishes.
+        // A fence, stop, or newer open may have cleared it while this runtime
+        // was being built.
+        let still_opening = {
+            let opening = self.opening.lock().await;
+            opening
+                .get(&space_id)
+                .is_some_and(|current| current.ptr_eq(cell))
+        };
+        if !still_opening {
+            let deleted = matches!(
+                self.current_open_space_row(space_id).await,
+                Ok(current) if !active(&current)
+            );
+            self.abort_unpublished_open(space_id, cell, runtime, false)
+                .await;
+            return Err(if deleted {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            });
+        }
+        // The publication gate already serializes this insertion with orphan
+        // reclamation: a runtime inserted here is published and must never be
+        // aborted by reclamation.
+        let mut spaces = self.spaces.write().await;
+        // Another request may have won the insertion while this one waited for
+        // the shared open: it is the serving runtime unless it has since died
+        // and this fresh runtime must replace it.
+        loop {
+            let Some(existing) = spaces.get(&space_id).cloned() else {
+                break;
+            };
+            drop(spaces);
+            if existing.is_draining_store_closed() {
+                return Err(self.wait_for_draining_close(&existing).await);
+            }
+            if !existing.is_closed_or_lost_ownership() {
+                return Ok(existing);
+            }
+            self.evict_dead_runtime(space_id, &existing).await;
+            spaces = self.spaces.write().await;
+        }
+        // A fence or a drain that began during the open must abort the runtime
+        // this request just built, before it can serve a single request or
+        // keep a lease this Pod may no longer hold.
+        if self.pod_is_fenced() {
+            drop(spaces);
+            self.abort_unpublished_open(space_id, cell, runtime, false)
+                .await;
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if self.pod_is_draining() {
+            drop(spaces);
+            self.abort_unpublished_open(space_id, cell, runtime, true)
+                .await;
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
+        if runtime.is_closed_or_lost_ownership() {
+            drop(spaces);
+            let deleted = matches!(
+                self.current_open_space_row(space_id).await,
+                Ok(current) if !active(&current)
+            );
+            self.abort_unpublished_open(space_id, cell, runtime, false)
+                .await;
+            return Err(if deleted {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            });
+        }
+        spaces.insert(space_id, Arc::clone(runtime));
+        Ok(Arc::clone(runtime))
     }
 
     /// Evicts one closed or ownership-lost runtime from the serving map and
@@ -1372,8 +1615,8 @@ impl DeploymentRuntime {
             let mut opening = self.opening.lock().await;
             let matching = opening.get(&id).is_some_and(|cell| {
                 cell.get()
-                    .and_then(|value| value.as_ref().ok())
-                    .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+                    .and_then(Result::ok)
+                    .is_some_and(|current| Arc::ptr_eq(&current, &runtime))
             });
             if matching {
                 opening.remove(&id);
@@ -1391,7 +1634,7 @@ impl DeploymentRuntime {
             opening
                 .iter()
                 .filter(|(id, cell)| !published.contains(id) && cell.initialized())
-                .map(|(id, cell)| (*id, Arc::clone(cell)))
+                .map(|(id, cell)| (*id, cell.clone()))
                 .collect::<Vec<_>>()
         };
         for (id, cell) in candidates {
@@ -1416,7 +1659,7 @@ impl DeploymentRuntime {
                 let opening = self.opening.lock().await;
                 opening
                     .get(&id)
-                    .filter(|current| Arc::ptr_eq(current, &cell))
+                    .filter(|current| current.ptr_eq(&cell))
                     .cloned()
             };
             let Some(current) = current else {
@@ -1428,13 +1671,12 @@ impl DeploymentRuntime {
                 let mut opening = self.opening.lock().await;
                 if opening
                     .get(&id)
-                    .is_some_and(|current| Arc::ptr_eq(current, &cell))
+                    .is_some_and(|current| current.ptr_eq(&cell))
                 {
                     opening.remove(&id);
                 }
                 continue;
             };
-            let runtime = Arc::clone(runtime);
             // Teardown is serialized through `shutdowns[id]`; the publication
             // gate held above guarantees no publisher can insert meanwhile.
             self.abort_unpublished_open(id, &cell, &runtime, false)
@@ -1502,7 +1744,25 @@ impl DeploymentRuntime {
             }
             let unload = async {
                 self.abort_all_background_wakes().await;
-                self.opening.lock().await.clear();
+                let cleared = {
+                    let mut opening = self.opening.lock().await;
+                    opening.drain().map(|(_, cell)| cell).collect::<Vec<_>>()
+                };
+                let mut aborted_opens = Vec::new();
+                for cell in cleared {
+                    if let Some(handle) = cell.fence_and_take_task() {
+                        handle.abort();
+                        aborted_opens.push(handle);
+                    }
+                }
+                if !aborted_opens.is_empty() {
+                    let joined = async {
+                        for handle in aborted_opens {
+                            let _ = handle.await;
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
+                }
                 let spaces = self.spaces.read().await.keys().copied().collect::<Vec<_>>();
                 for id in &spaces {
                     if let Some(runtime) = self.spaces.read().await.get(id) {
@@ -1718,14 +1978,7 @@ impl DeploymentRuntime {
         let runtime = self.spaces.read().await.get(&id).cloned();
         let runtime = match (runtime, opening) {
             (Some(runtime), _) => Some(runtime),
-            (None, Some(cell)) => cell
-                .get_or_init(|| async {
-                    Err::<Arc<SpaceRuntime>, String>("the Space is draining".to_owned())
-                })
-                .await
-                .as_ref()
-                .ok()
-                .cloned(),
+            (None, Some(cell)) => cell.wait_or_cancel("the Space is draining").await.ok(),
             (None, None) => None,
         };
         let Some(runtime) = runtime else {

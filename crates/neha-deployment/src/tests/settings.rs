@@ -1528,9 +1528,9 @@ mod remote_refresh_tests {
     const SECRET: &str = "p21b-remote-refresh-secret";
 
     struct Node {
+        client: reqwest::Client,
         running: RunningHosting,
         base: String,
-        client: reqwest::Client,
         _directory: tempfile::TempDir,
     }
 

@@ -314,8 +314,7 @@ pub(crate) fn with_control_plane_mut<R>(
     result
 }
 
-pub(in crate::runtime) type OpeningCell =
-    Arc<tokio::sync::OnceCell<Result<Arc<SpaceRuntime>, String>>>;
+pub(crate) use lifecycle::OpeningCell;
 type Opening = HashMap<Id, OpeningCell>;
 
 /// The deployment's hosting state.
@@ -1288,7 +1287,7 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
         hosting
             .cp
             .store
-            .try_maintenance_lock()
+            .try_push_relay_maintenance_lock()
             .await
             .map_err(HostingError::from)
     })
@@ -1417,44 +1416,76 @@ impl RunningHosting {
     /// failure exits non-zero and a process supervisor restarts the process.
     /// Observe this once; a consumed task handle is skipped by `shutdown`.
     pub async fn wait_fatal(&mut self) -> &'static str {
-        let Self {
-            task,
-            maintenance,
+        enum Winner {
+            Listener,
+            Maintenance,
             #[cfg(feature = "postgres")]
-            cluster_task,
-            ..
-        } = self;
-        let listener = async move {
-            match task.as_mut() {
-                Some(task) => {
-                    let _ = task.await;
+            Cluster,
+        }
+        let winner = {
+            let Self {
+                task,
+                maintenance,
+                #[cfg(feature = "postgres")]
+                cluster_task,
+                ..
+            } = self;
+            let listener = async move {
+                match task.as_mut() {
+                    Some(task) => {
+                        let _ = task.await;
+                    }
+                    None => std::future::pending::<()>().await,
                 }
-                None => std::future::pending::<()>().await,
+            };
+            let maint = async move {
+                match maintenance.as_mut() {
+                    Some(maintenance) => {
+                        let _ = maintenance.await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            #[cfg(feature = "postgres")]
+            let cluster = async move {
+                match cluster_task.as_mut() {
+                    Some(cluster_task) => {
+                        let _ = cluster_task.await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            #[cfg(not(feature = "postgres"))]
+            let cluster = std::future::pending::<()>();
+            tokio::select! {
+                _ = listener => Winner::Listener,
+                _ = maint => Winner::Maintenance,
+                _ = cluster => {
+                    #[cfg(feature = "postgres")]
+                    {
+                        Winner::Cluster
+                    }
+                    #[cfg(not(feature = "postgres"))]
+                    {
+                        unreachable!()
+                    }
+                }
             }
         };
-        let maint = async move {
-            match maintenance.as_mut() {
-                Some(maintenance) => {
-                    let _ = maintenance.await;
-                }
-                None => std::future::pending::<()>().await,
+        match winner {
+            Winner::Listener => {
+                self.task = None;
+                "the HTTP listener task exited"
             }
-        };
-        #[cfg(feature = "postgres")]
-        let cluster = async move {
-            match cluster_task.as_mut() {
-                Some(cluster_task) => {
-                    let _ = cluster_task.await;
-                }
-                None => std::future::pending::<()>().await,
+            Winner::Maintenance => {
+                self.maintenance = None;
+                "the hosting maintenance task exited"
             }
-        };
-        #[cfg(not(feature = "postgres"))]
-        let cluster = std::future::pending::<()>();
-        tokio::select! {
-            _ = listener => "the HTTP listener task exited",
-            _ = maint => "the hosting maintenance task exited",
-            _ = cluster => "the Cluster task exited",
+            #[cfg(feature = "postgres")]
+            Winner::Cluster => {
+                self.cluster_task = None;
+                "the Cluster task exited"
+            }
         }
     }
 
@@ -1594,8 +1625,11 @@ impl RunningHosting {
         if let Some(direct) = self.direct.take() {
             direct.shutdown().await;
         }
-        if let Some(maintenance) = self.maintenance.take() {
+        if let Some(maintenance) = self.maintenance.take()
+            && !maintenance.is_finished()
+        {
             maintenance.abort();
+            let _ = maintenance.await;
         }
         self.hosting.abort_all_background_wakes().await;
         #[cfg(feature = "postgres")]
@@ -1695,6 +1729,7 @@ impl RunningHosting {
                 "the listener did not stop within its grace; aborting it"
             );
             listener.abort();
+            let _ = listener.await;
         }
         // Finish any outbound handoff wake requests before the process exits;
         // each request carries a 2-second timeout, and this grace caps the
@@ -1751,6 +1786,8 @@ impl RunningHosting {
         // A request that raced the first clear may have rebuilt the cache
         // before shutdown became visible; break the cycle again at the end.
         self.hosting.clear_host_router();
+        self.hosting.abort_all_background_wakes().await;
+        self.hosting.cp.store.close().await;
     }
 }
 
@@ -1775,6 +1812,16 @@ impl Drop for RunningHosting {
         #[cfg(feature = "postgres")]
         if let Some(cluster_task) = self.cluster_task.take() {
             cluster_task.abort();
+        }
+        if let Ok(mut wakes) = self.hosting.background_wakes.try_lock() {
+            for (_, (_, handle)) in wakes.drain() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut opening) = self.hosting.opening.try_lock() {
+            for (_, cell) in opening.drain() {
+                cell.fence_and_abort();
+            }
         }
     }
 }

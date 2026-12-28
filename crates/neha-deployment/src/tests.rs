@@ -394,11 +394,48 @@ const DOMAIN: &str = "neha.test";
 const ORIGIN: &str = "https://neha.test";
 const CLIENT_RELEASE: &str = "hosting-test";
 
+/// A [`TempDir`] guard that retries `remove_dir_all` briefly on `Drop` so a
+/// SQLite worker thread still flushing WAL/SHM files after an un-awaited or
+/// panicking test cannot hit `ENOTEMPTY` and leak the directory into `TMPDIR`.
+pub(super) struct TestTempDir(Option<TempDir>);
+
+impl TestTempDir {
+    pub(super) fn new() -> Self {
+        Self(Some(tempfile::tempdir().expect("a temporary directory")))
+    }
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        self.0
+            .as_ref()
+            .expect("the temporary directory is alive")
+            .path()
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let Some(directory) = self.0.take() else {
+            return;
+        };
+        let path = directory.keep();
+        for attempt in 0..40 {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt + 1 < 40 => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+
 struct Fixture {
+    client: reqwest::Client,
     _running: RunningHosting,
     base: String,
-    client: reqwest::Client,
-    _directory: TempDir,
+    _directory: TestTempDir,
 }
 
 /// Fluent builder for [`Fixture`].
@@ -472,7 +509,7 @@ impl FixtureBuilder {
             auth,
             client_downloads,
         } = self;
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
         std::fs::write(
@@ -544,6 +581,12 @@ impl Fixture {
 
     async fn start() -> Self {
         Self::builder().start().await
+    }
+
+    async fn shutdown(self) {
+        drop(self.client);
+        self._running.shutdown().await;
+        drop(self._directory);
     }
 
     async fn get(&self, path: &str, host: &str, cookie: Option<&str>) -> reqwest::Response {

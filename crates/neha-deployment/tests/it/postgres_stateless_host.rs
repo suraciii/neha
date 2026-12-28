@@ -39,10 +39,10 @@ const ORIGIN: &str = "https://neha.test";
 const SECRET: &str = "t4-2-test-secret";
 
 struct Node {
-    _directory: TempDir,
+    client: reqwest::Client,
     running: RunningHosting,
     base: String,
-    client: reqwest::Client,
+    _directory: TempDir,
 }
 
 impl Node {
@@ -3613,10 +3613,17 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
     .await;
     let calls_before = supervisor.epochs().len();
     supervisor.set_fail_next(false);
-    assert!(
-        space.running.maintenance_round_for_test().await.unwrap(),
-        "maintenance round must acquire its lock and run"
-    );
+    let ran = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if space.running.maintenance_round_for_test().await.unwrap() {
+                break true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(ran, "maintenance round must acquire its lock and run");
     supervisor.wait_for_calls(calls_before + 1).await;
     let remaining: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_worker_cleanups WHERE space_id = $1")

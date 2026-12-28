@@ -2665,10 +2665,11 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
             .await
             .expect("the rotation reaches a later due Space after failures");
     }
-    for (space, _, release) in &pauses {
-        if remaining.contains(space) {
-            release.notify_one();
-        }
+    // Release every pause: `open_runtime_for` is cancellation-safe, so the
+    // earlier openings stay in flight until released when the next scan
+    // wraps around and attaches to them.
+    for (_, _, release) in &pauses {
+        release.notify_one();
     }
     hosting.wait_for_background_wakes_for_test().await;
     let open = hosting.spaces.read().await;
