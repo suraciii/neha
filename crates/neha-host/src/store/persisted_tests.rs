@@ -55,7 +55,7 @@ async fn golden_persisted_rows_still_decode_through_the_host_store() -> Result<(
         (5_000_000, 1_250_000)
     );
     let grants = store.list_account_credit_grants(account).await?;
-    assert_eq!(grants[0].amount_micro_usd, credit.granted_micro_usd);
+    assert_eq!(grants[0].amount_micro_usd, 5_000_000);
     let identities = store.identities(account).await?;
     assert_eq!(identities[0].provider_id, "github");
     assert_eq!(identities[0].subject, "golden-subject");
