@@ -1,6 +1,6 @@
 //! Export side of `neha-space-export/1`.
 //!
-//! Both backends export the same 42 whitelisted business tables as JSONL
+//! Both backends export the same 45 whitelisted business tables as JSONL
 //! objects whose keys are canonical column names (never `space_id`) and whose
 //! values are JSON strings, integers, or `null`. Secrets and credentials are
 //! stripped or replaced before a row is recorded:
@@ -1762,7 +1762,7 @@ async fn spool_sqlite_export(
     Ok(spooled)
 }
 
-/// Phase-1 SQLite snapshot preparation: spools all 42 whitelisted tables into
+/// Phase-1 SQLite snapshot preparation: spools all 45 whitelisted tables into
 /// a private staging directory under `staging_parent` and validates all export
 /// caps before any HTTP response headers are committed.
 pub(crate) async fn prepare_sqlite_export(
@@ -2166,7 +2166,7 @@ async fn spool_postgres_export(
     Ok(spooled)
 }
 
-/// Phase-1 PostgreSQL snapshot preparation: spools all 42 whitelisted tables
+/// Phase-1 PostgreSQL snapshot preparation: spools all 45 whitelisted tables
 /// inside one repeatable-read read-only transaction and validates all export
 /// caps before any HTTP response headers are committed.
 #[cfg(feature = "postgres")]
@@ -2535,6 +2535,16 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
+            "INSERT INTO memory_tombstones \
+             (bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq) \
+             VALUES ('bot-1', 'owner', '', ?, ?, 'never tell', 6)",
+        )
+        .bind(&owner_id)
+        .bind(sha256_hex(b"never tell"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
             "INSERT INTO computers (computer_id, owner_id, kind, workspace, name, sharing, is_space) \
              VALUES ('computer-1', ?, 'local', '/tmp/ws', 'Laptop', 'exclusive', 0)",
         )
@@ -2768,6 +2778,20 @@ mod tests {
         let standing = rows_of(&entries, "standing_works");
         assert_eq!(standing.len(), 1);
         assert_eq!(standing[0].get("paused"), Some(&json!(0))); // export preserves; import pauses
+        let tombstones = rows_of(&entries, "memory_tombstones");
+        assert_eq!(tombstones.len(), 1);
+        assert_eq!(tombstones[0].get("bot_id"), Some(&json!("bot-1")));
+        assert_eq!(tombstones[0].get("scope"), Some(&json!("owner")));
+        assert_eq!(
+            tombstones[0].get("acting_user_id"),
+            Some(&json!(fixture.owner_id))
+        );
+        assert_eq!(
+            tombstones[0].get("match_hash"),
+            Some(&json!(sha256_hex(b"never tell")))
+        );
+        assert_eq!(tombstones[0].get("text"), Some(&json!("never tell")));
+        assert_eq!(tombstones[0].get("removed_seq"), Some(&json!(6)));
         let messages = rows_of(&entries, "messages");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].get("text"), Some(&json!("hello archive")));
@@ -4284,6 +4308,17 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
+                "INSERT INTO memory_tombstones \
+                 (space_id, bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq) \
+                 VALUES ($1::uuid, 'bot-1', 'owner', '', $2, $3, 'pg never tell', 3)",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(owner_id)
+            .bind(sha256_hex(b"pg never tell"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
                 "INSERT INTO plugins (space_id, plugin_id, name, version, digest, source, enabled, servers_json, skills_json, skipped_json, seq, ordinal) \
                  VALUES ($1::uuid, 'plugin-1', 'fixture', '1.0.0', $2, 'url', 1, '[]', '[]', '[]', 1, 0)",
             )
@@ -4359,6 +4394,14 @@ mod tests {
             let identities = rows_of(&entries, "account_identities");
             assert_eq!(identities.len(), 1);
             assert_eq!(identities[0].get("account_id"), Some(&json!(owner_id)));
+            let tombstones = rows_of(&entries, "memory_tombstones");
+            assert_eq!(tombstones.len(), 1);
+            assert_eq!(tombstones[0].get("text"), Some(&json!("pg never tell")));
+            assert_eq!(tombstones[0].get("removed_seq"), Some(&json!(3)));
+            assert_eq!(
+                tombstones[0].get("match_hash"),
+                Some(&json!(sha256_hex(b"pg never tell")))
+            );
             let messages = rows_of(&entries, "messages");
             assert_eq!(messages[0].get("text"), Some(&json!("pg message")));
             assert!(!messages[0].contains_key("space_id"));

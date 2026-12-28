@@ -5,11 +5,9 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. Only the additive schema 70 `bot_workspace_dir_reservations`
-//! projection table and the schema 71 coding-conversation columns on
-//! `background_processes` upgrade an existing database; anything older than
-//! the oldest supported baseline (schema 69) is refused instead of
-//! half-upgraded.
+//! list. The additive schema 70 through 76 rollout objects upgrade an existing
+//! database; anything older than the oldest supported baseline (schema 69) is
+//! refused instead of half-upgraded.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,9 +21,9 @@ pub use neha::schema::{
     BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
     CODING_CONVERSATION_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
     COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
+    READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, build_schema_version,
+    parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -292,6 +290,16 @@ pub const V70_TABLES: [&str; 1] = ["bot_workspace_dir_reservations"];
 /// and read directly beside the record, never projected from events: replay
 /// and projection resets leave it untouched.
 pub const V74_TABLES: [&str; 1] = ["read_watermarks"];
+/// The projection table added by the additive schema 76 expansion.
+///
+/// `memory_tombstones` holds one row per Memory entry a User removed: the Bot,
+/// Memory scope and scope id, the acting User (empty for shared Group/Board
+/// containers), the SHA-256 hex digest of the normalized match text, the
+/// original text, and the removing event's sequence. It is projected from the
+/// Memory and permanent-deletion events, so replay and a projection rebuild
+/// recreate it identically. PostgreSQL prefixes the table with `space_id`;
+/// SQLite keys the rows without it.
+pub const V76_TABLES: [&str; 1] = ["memory_tombstones"];
 /// Tables the current schema's additive expansions create and the former
 /// current-schema repair path used to recreate.
 ///
@@ -510,6 +518,7 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("mcps_ordinal", "mcps"),
     ("memories_bot_active_seq", "memories"),
     ("memories_bot_seq", "memories"),
+    ("memory_tombstones_scope_seq", "memory_tombstones"),
     ("messages_bot_chat", "messages"),
     ("messages_chat_file_seq", "messages"),
     ("messages_chat_seq", "messages"),
@@ -1057,6 +1066,26 @@ pub const VERSION_SEVENTY_FIVE_STATEMENTS: &[&str] = &[
     "ALTER TABLE background_processes ADD COLUMN externally_tainted INTEGER NOT NULL DEFAULT 0",
 ];
 
+/// Version 76 adds the `memory_tombstones` projection table and its scope
+/// lookup index for Memory removals that must survive event pruning.
+///
+/// The table is additive and written beside the record, so a schema 75 reader
+/// ignores it during rolling rollout; PostgreSQL reads fall back to the event
+/// log until `min_reader_version` reaches 76.
+pub const VERSION_SEVENTY_SIX_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS memory_tombstones (\
+        bot_id TEXT NOT NULL, \
+        scope TEXT NOT NULL, \
+        scope_id TEXT NOT NULL DEFAULT '', \
+        acting_user_id TEXT NOT NULL DEFAULT '', \
+        match_hash TEXT NOT NULL, \
+        text TEXT NOT NULL, \
+        removed_seq BIGINT NOT NULL, \
+        PRIMARY KEY (bot_id, scope, scope_id, acting_user_id, match_hash))",
+    "CREATE INDEX IF NOT EXISTS memory_tombstones_scope_seq ON memory_tombstones(\
+        bot_id, scope, scope_id, acting_user_id, removed_seq DESC)",
+];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1306,11 +1335,8 @@ pub async fn read_workspace_dir_reservation_rows(
     Ok(reservations)
 }
 
-/// Writes the N-1 bridge legacy meta keys from the current schema 70 rows.
-///
-/// Used only while `min_reader_version < 70` (schema 70 append bridge and the
-/// offline migration's expanded-target compatibility sync); a contracted
-/// Schema 70 Space never calls this.
+/// Writes the legacy workspace markers when offline migration targets an
+/// expanded database whose minimum reader still predates schema 70.
 pub async fn rewrite_legacy_workspace_dir_meta(
     exec: &mut DbExec<'_>,
     seq: &str,
@@ -1488,6 +1514,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_THREE_STATEMENTS,
     VERSION_SEVENTY_FOUR_STATEMENTS,
     VERSION_SEVENTY_FIVE_STATEMENTS,
+    VERSION_SEVENTY_SIX_STATEMENTS,
 ];
 
 async fn read_version_and_gate(
@@ -1728,6 +1755,16 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             .await
             .map_err(crate::schema::schema_database)?;
         backfill_workspace_dir_reservations(&mut DbExec::Sqlite(&mut transaction)).await?;
+    }
+    if version < MEMORY_TOMBSTONES_SCHEMA_VERSION {
+        // Seed tombstones from the retained record so removals of already
+        // pruned Memory entries keep blocking compaction at schema 76.
+        crate::projection::backfill_memory_tombstones(&mut DbExec::Sqlite(&mut transaction))
+            .await
+            .map_err(|error| match error {
+                crate::store::SqlError::Database(error) => schema_database(error),
+                other => SchemaError::Database(other.to_string()),
+            })?;
     }
     verify_sqlite_catalog(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(

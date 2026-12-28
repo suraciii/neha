@@ -1092,15 +1092,6 @@ impl ProjectedStore {
         self.inner.record.quota_policy().await
     }
 
-    /// Returns whether a Message may name its external channel source now.
-    ///
-    /// SQLite always may; PostgreSQL waits until `min_reader_version` reaches
-    /// the schema that added `messages.source_channel`, so no N-1 reader has
-    /// to decode a field it refuses.
-    pub async fn message_source_channel_writable(&self) -> Result<bool, StoreError> {
-        self.inner.record.message_source_channel_writable().await
-    }
-
     pub async fn unified_group_task_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.unified_group_task_writable().await
     }
@@ -1460,9 +1451,6 @@ impl RecordBackend for ProjectedStore {
     }
     fn build_schema_version(&self) -> i64 {
         self.inner.record.build_schema_version()
-    }
-    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.message_source_channel_writable()
     }
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.unified_group_task_writable()

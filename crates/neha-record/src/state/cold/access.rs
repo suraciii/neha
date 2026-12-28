@@ -21,7 +21,8 @@ use super::store::{
 
 use super::{
     Approvals, AutomationFirings, Compactions, Files, GroupThreads, HistoricalQuestions, Memories,
-    Messages, PageAcls, Pages, Tasks, TerminalRuns, VaultRequests,
+    MemoryTombstoneChange, MemoryTombstoneKey, MemoryTombstoneRetire, Messages, PageAcls, Pages,
+    Tasks, TerminalRuns, VaultRequests,
 };
 
 /// The single cold-state surface reducers read and write.
@@ -45,6 +46,13 @@ pub trait ColdAccess: Sized {
     fn retain_memories(&mut self, keep: impl FnMut(&Id, &MemoryView) -> bool);
     /// Iterates the loaded Memory entries and current in-batch writes.
     fn memories(&self) -> impl Iterator<Item = &MemoryView>;
+    /// Records the tombstone of one Memory entry a User removed, capturing
+    /// the entry's text and this record position before the entry goes away.
+    fn tombstone_memory(&mut self, entry: &MemoryView, removed_seq: Seq);
+    /// Clears the tombstone matching one Memory entry a write re-added.
+    fn clear_memory_tombstone(&mut self, entry: &MemoryView);
+    /// Removes the tombstones one permanent entity deletion covers.
+    fn retire_memory_tombstones(&mut self, retire: MemoryTombstoneRetire);
 
     /// Reads one Vault request after applying the batch read set.
     fn vault_request(&self, id: &Id) -> Lookup<&VaultRequestView, VaultRequests>;
@@ -365,6 +373,34 @@ impl ColdAccess for ColdStore {
 
     fn memories(&self) -> impl Iterator<Item = &MemoryView> {
         self.memories_iter()
+    }
+
+    fn tombstone_memory(&mut self, entry: &MemoryView, removed_seq: Seq) {
+        let Some(key) = MemoryTombstoneKey::from_entry(entry) else {
+            return;
+        };
+        self.writes.memory_tombstones.insert(
+            key,
+            MemoryTombstoneChange::Upsert {
+                text: entry.text.clone(),
+                removed_seq,
+            },
+        );
+    }
+
+    fn clear_memory_tombstone(&mut self, entry: &MemoryView) {
+        let Some(key) = MemoryTombstoneKey::from_entry(entry) else {
+            return;
+        };
+        self.writes
+            .memory_tombstones
+            .insert(key, MemoryTombstoneChange::Delete);
+    }
+
+    fn retire_memory_tombstones(&mut self, retire: MemoryTombstoneRetire) {
+        self.writes
+            .memory_tombstones
+            .retain(|key, _| !retire.matches(key));
     }
 
     fn vault_request(&self, id: &Id) -> Lookup<&VaultRequestView, VaultRequests> {

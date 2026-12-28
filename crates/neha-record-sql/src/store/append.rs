@@ -230,21 +230,6 @@ pub async fn append_in_tx(
 
     if let Some(plan) = &plan {
         crate::projection::writer::write_projections(exec, plan.projection_mutations()).await?;
-        // The schema 70 reservation table is authoritative. While a
-        // PostgreSQL rollout still serves N-1 readers, a batch that changed
-        // reservations also rewrites the retired legacy folder maps from the
-        // table in this same transaction so an N -> N-1 lease takeover sees
-        // every new reservation; after `--contract` nothing legacy is written.
-        let workspace_dirs_changed = crate::projection::writer::mutates_workspace_dir_reservations(
-            plan.projection_mutations(),
-        );
-        if workspace_dirs_changed
-            && crate::projection::writer::workspace_dir_bridge_active(exec).await?
-        {
-            crate::schema::rewrite_legacy_workspace_dir_meta(exec, &last_seq.as_i64().to_string())
-                .await
-                .map_err(|error| corrupt(error.to_string()))?;
-        }
         crate::projection::writer::write_marker(exec, last_seq).await?;
     } else {
         // Raw record appends remain available to fixtures, but they cannot

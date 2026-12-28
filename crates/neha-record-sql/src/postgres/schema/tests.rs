@@ -9,7 +9,7 @@ use super::{
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
-    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA,
+    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -25,7 +25,7 @@ type ChannelCandidateRow = (
 use crate::schema::{
     V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
     V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES,
-    V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
+    V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
 };
 
 async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -72,6 +72,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v69_probe_refuses_gaps(&admin).await;
     assert_v70_probe_refuses_gaps(&admin).await;
     assert_v71_probe_refuses_gaps(&admin).await;
+    assert_v76_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -136,6 +137,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     let v69_start = v65_start + V65_TABLES.len();
     let v70_start = v69_start + V69_TABLES.len();
     let v74_start = v70_start + V70_TABLES.len();
+    let v76_start = v74_start + V74_TABLES.len();
     assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
     assert_eq!(&SPACE_TABLES[v45_start..v50_start], V45_TABLES);
     assert_eq!(&SPACE_TABLES[v50_start..v51_start], V50_TABLES);
@@ -151,7 +153,8 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     assert_eq!(&SPACE_TABLES[v65_start..v69_start], V65_TABLES);
     assert_eq!(&SPACE_TABLES[v69_start..v70_start], V69_TABLES);
     assert_eq!(&SPACE_TABLES[v70_start..v74_start], V70_TABLES);
-    assert_eq!(&SPACE_TABLES[v74_start..SPACE_TABLES.len() - 1], V74_TABLES);
+    assert_eq!(&SPACE_TABLES[v74_start..v76_start], V74_TABLES);
+    assert_eq!(&SPACE_TABLES[v76_start..SPACE_TABLES.len() - 1], V76_TABLES);
     assert!(
         SPACE_SCHEMA
             .iter()
@@ -187,6 +190,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V73_SCHEMA)
             .chain(V74_SCHEMA)
             .chain(V75_SCHEMA)
+            .chain(V76_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -370,6 +374,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V73_SCHEMA)
         .chain(V74_SCHEMA)
         .chain(V75_SCHEMA)
+        .chain(V76_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -698,6 +703,12 @@ async fn assert_missing_expanded_objects_require_expand(
             .await
             .unwrap();
     }
+    for table in V76_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
     sqlx::query("ALTER TABLE bots DROP COLUMN starter_prompts_json")
         .execute(&mut *connection)
         .await
@@ -803,6 +814,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v71_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 71 conversation columns"
     );
+    assert!(
+        !super::v76_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 76 memory-tombstone table"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -824,6 +839,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v69_schema_present(&mut connection).await.unwrap());
     assert!(super::v70_schema_present(&mut connection).await.unwrap());
     assert!(super::v71_schema_present(&mut connection).await.unwrap());
+    assert!(super::v76_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -999,6 +1015,73 @@ async fn assert_v71_probe_refuses_gaps(admin: &sqlx::PgPool) {
         super::v71_schema_present(&mut connection).await.unwrap(),
         "schema 71 probe rejected the restored conversation columns"
     );
+}
+
+async fn assert_v76_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for case in ["missing-index", "invalid-index", "missing-column"] {
+        match case {
+            "missing-index" => {
+                sqlx::query("DROP INDEX memory_tombstones_scope_seq")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            "invalid-index" => {
+                sqlx::query(
+                    "UPDATE pg_catalog.pg_index SET indisvalid = false \
+                     WHERE indexrelid = 'memory_tombstones_scope_seq'::regclass",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            "missing-column" => {
+                sqlx::query("ALTER TABLE memory_tombstones DROP COLUMN text")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+            }
+            other => panic!("unknown schema 76 probe case {other}"),
+        }
+        assert!(
+            !super::v76_schema_present(&mut connection).await.unwrap(),
+            "{case}: schema 76 probe accepted a gap"
+        );
+        match case {
+            "missing-index" => {
+                sqlx::query(
+                    "CREATE INDEX memory_tombstones_scope_seq ON memory_tombstones \
+                     (space_id, bot_id, scope, scope_id, acting_user_id, removed_seq DESC)",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            "invalid-index" => {
+                sqlx::query(
+                    "UPDATE pg_catalog.pg_index SET indisvalid = true \
+                     WHERE indexrelid = 'memory_tombstones_scope_seq'::regclass",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            "missing-column" => {
+                sqlx::query(
+                    "ALTER TABLE memory_tombstones ADD COLUMN text TEXT NOT NULL DEFAULT ''",
+                )
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            }
+            other => panic!("unknown schema 76 probe case {other}"),
+        }
+        assert!(
+            super::v76_schema_present(&mut connection).await.unwrap(),
+            "{case}: restored schema 76 object must pass the probe"
+        );
+    }
 }
 
 async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {

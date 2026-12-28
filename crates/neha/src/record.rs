@@ -490,9 +490,8 @@ impl EventKind {
             // several Files; `file` stays the first of them.
             // Version 6 adds the external chat channel that delivered a User
             // Message. A reader that predates it refuses the event instead of
-            // silently dropping the attribution; the writer keeps version 5
-            // with no `source_channel` key while a mixed-version rollout has
-            // not yet passed `MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION`.
+            // silently dropping the attribution. All supported online readers
+            // understand the field; old events still decode without it.
             Self::MessageAdded => 6,
             // Version 2 carries the editable outgoing draft of an approval
             // that sends externally; a reader that predates it refuses the

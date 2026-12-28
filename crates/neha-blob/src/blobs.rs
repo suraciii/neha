@@ -289,7 +289,9 @@ impl Blobs {
     /// named object rather than a content-addressed File. The key is
     /// `plugins/<digest>.tar.gz` on both backends. An existing object is never
     /// replaced: an identical archive is reused, and different bytes under the
-    /// same package digest are a conflict.
+    /// same package digest are a conflict. Both backends read the object back
+    /// after writing, so a concurrent conflicting upload fails closed with
+    /// [`BlobsError::ObjectConflict`].
     pub async fn put_plugin_archive(&self, digest: &str, bytes: &[u8]) -> Result<(), BlobsError> {
         check_plugin_archive_size(bytes.len() as u64)?;
         let key = keys::plugin_key(digest)?;
@@ -313,6 +315,11 @@ impl Blobs {
                     s3::write_remote(&self.operator, &key, Bytes::copy_from_slice(bytes))
                         .await
                         .map_err(BlobsError::Backend)?;
+                    // A concurrent writer can commit different bytes under the
+                    // same named key between the stat and this write; read the
+                    // stored object back so the conflict fails closed like the
+                    // local backend's post-write read.
+                    self.verify_existing_plugin_archive(&key, bytes).await?;
                 }
                 Err(error) => return Err(BlobsError::Backend(error)),
             },
@@ -578,16 +585,9 @@ impl Blobs {
             .filter_map(|entry| {
                 let key = entry.path().trim_start_matches('/').to_owned();
                 worker_archive_key_generation(&key)?;
-                let last_modified_micros = entry.metadata().last_modified().map(|timestamp| {
-                    let timestamp = timestamp.into_inner();
-                    timestamp
-                        .as_second()
-                        .saturating_mul(1_000_000)
-                        .saturating_add(i64::from(timestamp.subsec_nanosecond() / 1_000))
-                });
                 Some(ListedArchiveObject {
                     key,
-                    last_modified_micros,
+                    last_modified_micros: last_modified_micros(entry.metadata()),
                 })
             })
             .collect())
@@ -748,6 +748,68 @@ impl Blobs {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(BlobsError::Backend(error)),
         }
+    }
+
+    /// Deletes rebuildable derived objects of one `kind` whose store-reported
+    /// last-modified time is at or before `cutoff_micros` (Unix microseconds).
+    ///
+    /// Age comes from the store's last-modified time (filesystem `mtime` for a
+    /// local store), never access time; an object without a usable timestamp is
+    /// left alone. One call examines at most `max_objects` objects and deletes at
+    /// most that many. `cursor` is the last key the previous call examined: the
+    /// pass resumes after it, so a prefix larger than the bound is swept over
+    /// successive calls instead of examining only its first page every time.
+    /// Reaching the end of the prefix clears `cursor` so the next call starts
+    /// over. Returns how many objects were deleted.
+    pub async fn prune_derived_older_than(
+        &self,
+        kind: DerivedKind,
+        cutoff_micros: i64,
+        max_objects: usize,
+        cursor: &mut Option<String>,
+    ) -> Result<usize, BlobsError> {
+        if max_objects == 0 {
+            return Ok(0);
+        }
+        let prefix = kind.prefix();
+        let mut lister = self
+            .operator
+            .lister_with(prefix)
+            .recursive(true)
+            .limit(max_objects)
+            .start_after(cursor.as_deref().unwrap_or(prefix))
+            .await
+            .map_err(BlobsError::Backend)?;
+        let mut scanned = 0_usize;
+        let mut deleted = 0_usize;
+        while scanned < max_objects {
+            let Some(entry) = lister.next().await else {
+                *cursor = None;
+                return Ok(deleted);
+            };
+            let entry = entry.map_err(BlobsError::Backend)?;
+            if !entry.metadata().is_file() {
+                continue;
+            }
+            let key = entry.path().trim_start_matches('/').to_owned();
+            scanned += 1;
+            let old = last_modified_micros(entry.metadata())
+                .is_some_and(|modified| modified <= cutoff_micros);
+            if old {
+                match self.delete_if_present(&key).await {
+                    Ok(()) => deleted += 1,
+                    Err(error) => {
+                        *cursor = Some(key.clone());
+                        return Err(error);
+                    }
+                }
+            }
+            // Remember the last examined object, including an undeleted one,
+            // so a failed delete or a page of fresh objects cannot pin later
+            // passes to the same page.
+            *cursor = Some(key);
+        }
+        Ok(deleted)
     }
 
     /// Stores bytes under a digest they need not hash to.
@@ -1095,6 +1157,17 @@ pub struct BlobRange {
     pub length: u64,
     /// The opened body, already requested from the store.
     pub stream: FuturesBytesStream,
+}
+
+/// Converts one object's store-reported last-modified time into Unix microseconds.
+fn last_modified_micros(metadata: &opendal::Metadata) -> Option<i64> {
+    metadata.last_modified().map(|timestamp| {
+        let timestamp = timestamp.into_inner();
+        timestamp
+            .as_second()
+            .saturating_mul(1_000_000)
+            .saturating_add(i64::from(timestamp.subsec_nanosecond() / 1_000))
+    })
 }
 
 /// Maps opendal's bounded-stream length-mismatch errors back to the object's

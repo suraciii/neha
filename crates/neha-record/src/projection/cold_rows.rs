@@ -2,7 +2,11 @@
 //! and the Runs that enter or leave the terminal cold snapshot.
 
 use neha::id::Id;
+use neha::memory::MemoryScope;
+use neha::seq::Seq;
 use serde::Serialize;
+
+use crate::state::MemoryTombstoneKey;
 
 use super::{
     ProjectionKey, ProjectionMaterializeError, ProjectionMutation, ProjectionRow, ProjectionRowKey,
@@ -720,6 +724,81 @@ impl MemoryRow {
             superseded: i64::from(view.superseded),
             superseded_by: view.superseded_by.map(|id| id.to_string()),
         })
+    }
+}
+
+/// One durable tombstone of a Memory entry a User removed.
+///
+/// The row outlives both the `memories` row and the `memory.added` event that
+/// carried its text after event pruning. Shared containers (Group and Board)
+/// store an empty `acting_user_id`, so every member's removal and re-add meet
+/// on the same row; private scopes keep the acting User.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MemoryTombstoneRow {
+    pub bot_id: String,
+    pub scope: String,
+    pub scope_id: String,
+    pub acting_user_id: String,
+    pub match_hash: String,
+    pub text: String,
+    pub removed_seq: i64,
+}
+projection_row!(
+    MemoryTombstoneRow,
+    MemoryTombstones,
+    MemoryTombstoneUpsert,
+    [
+        bot_id,
+        scope,
+        scope_id,
+        acting_user_id,
+        match_hash,
+        text,
+        removed_seq
+    ]
+);
+
+impl MemoryTombstoneRow {
+    /// Hashes an entry's normalized match text for the stored `match_hash`.
+    ///
+    /// A normalized legal memory text can exceed the PostgreSQL B-tree key
+    /// bound, so the index carries this fixed-size digest while `text` keeps
+    /// the original words for the Model.
+    #[must_use]
+    pub(crate) fn match_hash(normalized_text: &str) -> String {
+        neha::blob::digest(normalized_text.as_bytes())
+    }
+
+    /// Builds one tombstone row from its canonical match key, the removed
+    /// entry's original text, and the removing event's cursor.
+    #[must_use]
+    pub fn from_key(key: &MemoryTombstoneKey, text: &str, removed_seq: Seq) -> Self {
+        Self {
+            bot_id: key.bot.to_string(),
+            scope: key.scope.as_str().to_owned(),
+            scope_id: key.scope_id.clone(),
+            acting_user_id: key.acting_user_id.clone(),
+            match_hash: Self::match_hash(&key.normalized_text),
+            text: text.to_owned(),
+            removed_seq: removed_seq.as_i64(),
+        }
+    }
+
+    /// Builds one tombstone row from a removed entry's fields.
+    ///
+    /// Returns `None` when the text normalizes to nothing: an empty match key
+    /// names no tombstone. `removed_seq` is the removing event's cursor.
+    #[must_use]
+    pub fn new(
+        bot: Id,
+        scope: MemoryScope,
+        scope_id: Option<Id>,
+        acting: Id,
+        text: &str,
+        removed_seq: Seq,
+    ) -> Option<Self> {
+        let key = MemoryTombstoneKey::new(bot, scope, scope_id, acting, text)?;
+        Some(Self::from_key(&key, text, removed_seq))
     }
 }
 

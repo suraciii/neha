@@ -17,7 +17,10 @@ use crate::state::{
 };
 
 use super::log::{HistoryChange, HistoryEntity, HistoryLog, LogWrites};
-use super::snapshot::{BotWorkspaceDirReservationWrite, ColdDelta, ColdSnapshot};
+use super::snapshot::{
+    BotWorkspaceDirReservationWrite, ColdDelta, ColdSnapshot, MemoryTombstoneChange,
+    MemoryTombstoneKey,
+};
 
 /// Nested Group Thread writes with base-thread replacement and deletion.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +51,7 @@ impl GroupWrites {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ColdWrites {
     pub(super) memories: HashMap<Id, Change<MemoryView>>,
+    pub(super) memory_tombstones: BTreeMap<MemoryTombstoneKey, MemoryTombstoneChange>,
     pub(super) vault_requests: HashMap<Id, Change<VaultRequestView>>,
     pub(super) vault_uses: HashMap<(Id, Id), (bool, Seq)>,
     pub(super) approvals: HashMap<Id, Change<ApprovalView>>,
@@ -70,6 +74,7 @@ pub(super) struct ColdWrites {
 impl ColdWrites {
     fn is_empty(&self) -> bool {
         self.memories.is_empty()
+            && self.memory_tombstones.is_empty()
             && self.vault_requests.is_empty()
             && self.vault_uses.is_empty()
             && self.approvals.is_empty()
@@ -91,6 +96,7 @@ impl ColdWrites {
     fn into_delta(self, group_threads: GroupThreadsDelta) -> ColdDelta {
         ColdDelta {
             memories: map_delta(&self.memories),
+            memory_tombstones: self.memory_tombstones,
             vault_requests: map_delta(&self.vault_requests),
             approvals: map_delta(&self.approvals),
             compactions: map_delta(&self.compactions),

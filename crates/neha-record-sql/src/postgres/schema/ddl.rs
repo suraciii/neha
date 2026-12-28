@@ -6,7 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
-    V69_TABLES, V70_TABLES, V74_TABLES,
+    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -107,6 +107,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V69_TABLES.len()
     + V70_TABLES.len()
     + V74_TABLES.len()
+    + V76_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -236,6 +237,11 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = v74_base;
     while index < v74_base + V74_TABLES.len() {
         tables[index] = V74_TABLES[index - v74_base];
+        index += 1;
+    }
+    let v76_base = v74_base + V74_TABLES.len();
+    while index < v76_base + V76_TABLES.len() {
+        tables[index] = V76_TABLES[index - v76_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -758,6 +764,20 @@ pub(crate) const V75_SCHEMA: &[&str] = &[
     "ALTER TABLE background_processes ADD COLUMN IF NOT EXISTS externally_tainted BIGINT NOT NULL DEFAULT 0",
 ];
 
+/// The additive schema 76 `memory_tombstones` projection table and its scope
+/// lookup index, also used by `--expand` and convergence.
+///
+/// One row per Memory entry a User removed: the Bot, Memory scope and scope id,
+/// the acting User (empty for shared Group/Board containers), the normalized
+/// match hash, the original text, and the removing event sequence. The
+/// fixed-size hash keeps long Unicode memory text within the PostgreSQL B-tree
+/// key bound. Forced RLS, the runtime grants, and the cold-Space purge follow
+/// from [`SPACE_TABLES`].
+pub(crate) const V76_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS memory_tombstones (space_id UUID NOT NULL, bot_id TEXT NOT NULL, scope TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '', acting_user_id TEXT NOT NULL DEFAULT '', match_hash TEXT NOT NULL, text TEXT NOT NULL, removed_seq BIGINT NOT NULL, PRIMARY KEY(space_id, bot_id, scope, scope_id, acting_user_id, match_hash))",
+    "CREATE INDEX IF NOT EXISTS memory_tombstones_scope_seq ON memory_tombstones(space_id, bot_id, scope, scope_id, acting_user_id, removed_seq DESC)",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -942,6 +962,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V75_SCHEMA {
+        push(statement);
+    }
+    for statement in V76_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

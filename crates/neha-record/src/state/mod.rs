@@ -24,7 +24,8 @@ pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, prese
 pub use cold::{
     BotWorkspaceDirReservationWrite, ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog,
     GroupThreads, HistoricalQuestions, HistoryChange, HistoryEntity, HistoryError, HistoryKey,
-    HistoryOrder, MessageLog, PageAcls, Pages, ReplayState, Tasks, TerminalRuns,
+    HistoryOrder, MemoryTombstoneChange, MemoryTombstoneKey, MemoryTombstoneRetire, MessageLog,
+    PageAcls, Pages, ReplayState, Tasks, TerminalRuns,
 };
 pub use container::{ContainerKind, HasGrants};
 pub mod view;

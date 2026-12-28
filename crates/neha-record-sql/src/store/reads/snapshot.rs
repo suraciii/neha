@@ -663,8 +663,45 @@ pub async fn read_projection_snapshot_with_batch(
             let watermark = crate::store::auxiliary::digest_watermark(exec, user).await?;
             Ok(ReadResponse::DigestWatermark(watermark))
         }
-        ReadRequest::ReadWatermarks { user } => {
-            let watermarks = crate::store::auxiliary::read_watermarks(exec, user).await?;
+        ReadRequest::ReadWatermarks { user, conversation } => {
+            // The wire snapshot promises every explicit Thread mark. Page by
+            // primary key instead of silently losing older or manual marks.
+            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
+            let mut watermarks = Vec::new();
+            let mut after: Option<(String, String)> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push(
+                    "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
+                        FROM read_watermarks WHERE ",
+                )
+                .where_space()
+                .push("user_id = ")
+                .bind(user);
+                if let Some(conversation) = conversation {
+                    q.push(" AND conversation_id IN ('', ")
+                        .bind(conversation)
+                        .push(")");
+                }
+                if let Some((conv, thread)) = after {
+                    q.push(" AND (conversation_id, thread_id) > (")
+                        .bind(conv)
+                        .push(", ")
+                        .bind(thread)
+                        .push(")");
+                }
+                q.push(" ORDER BY conversation_id, thread_id LIMIT ")
+                    .bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                for row in &rows {
+                    watermarks.push(crate::store::auxiliary::read_watermark_from_row(row)?);
+                }
+                if rows.len() < batch_rows {
+                    break;
+                }
+                let last = rows.last().expect("a full watermark page");
+                after = Some((last.get_str("conversation_id")?, last.get_str("thread_id")?));
+            }
             Ok(ReadResponse::ReadWatermarks(watermarks))
         }
         ReadRequest::LatestNonSelfMessages {
@@ -2000,6 +2037,134 @@ async fn read_recent_active_threads(
     Ok(by_group)
 }
 
+/// Rows per page while scanning unread mention/acting signal candidates.
+const UNREAD_SIGNAL_PAGE_ROWS: usize = 64;
+
+/// Message columns read to evaluate unread mention/acting signals.
+const UNREAD_SIGNAL_MESSAGE_COLUMNS: &str = "m.chat_id, m.seq, m.author, m.acting_id, m.text, \
+    m.file_id, m.files_json, m.card_json, m.mentions_json, m.at";
+
+/// Appends `WITH targets AS (...)` for root-signal `(chat_id, after_seq)` pairs.
+fn push_unread_root_targets(q: &mut Sql<'_>, targets: &[(Id, Seq)]) -> Result<(), StoreError> {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            let pairs: Vec<(String, i64)> = targets
+                .iter()
+                .map(|(group, seq)| (group.to_string(), seq.as_i64()))
+                .collect();
+            let json = serde_json::to_string(&pairs)
+                .map_err(|_| corrupt("unread root target JSON could not be encoded"))?;
+            q.push(
+                "WITH targets AS (\
+                   SELECT json_extract(value, '$[0]') AS chat_id, \
+                          CAST(json_extract(value, '$[1]') AS INTEGER) AS after_seq \
+                   FROM json_each(",
+            )
+            .bind(json)
+            .push(")) ");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let chat_ids: Vec<String> =
+                targets.iter().map(|(group, _)| group.to_string()).collect();
+            let after_seqs: Vec<i64> = targets.iter().map(|(_, seq)| seq.as_i64()).collect();
+            q.push("WITH targets AS (SELECT * FROM unnest(")
+                .bind(DbVal::TextArray(chat_ids))
+                .push("::text[], ")
+                .bind(DbVal::I64Array(after_seqs))
+                .push("::bigint[]) AS t(chat_id, after_seq)) ");
+        }
+    }
+    Ok(())
+}
+
+/// Appends `WITH targets AS (...)` for thread-signal
+/// `(chat_id, thread_id, after_seq)` triples.
+fn push_unread_thread_targets(
+    q: &mut Sql<'_>,
+    targets: &[(Id, Id, Seq)],
+) -> Result<(), StoreError> {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            let triples: Vec<(String, String, i64)> = targets
+                .iter()
+                .map(|(group, thread, seq)| (group.to_string(), thread.to_string(), seq.as_i64()))
+                .collect();
+            let json = serde_json::to_string(&triples)
+                .map_err(|_| corrupt("unread thread target JSON could not be encoded"))?;
+            q.push(
+                "WITH targets AS (\
+                   SELECT json_extract(value, '$[0]') AS chat_id, \
+                          json_extract(value, '$[1]') AS thread_id, \
+                          CAST(json_extract(value, '$[2]') AS INTEGER) AS after_seq \
+                   FROM json_each(",
+            )
+            .bind(json)
+            .push(")) ");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let chat_ids: Vec<String> = targets
+                .iter()
+                .map(|(group, _, _)| group.to_string())
+                .collect();
+            let thread_ids: Vec<String> = targets
+                .iter()
+                .map(|(_, thread, _)| thread.to_string())
+                .collect();
+            let after_seqs: Vec<i64> = targets.iter().map(|(_, _, seq)| seq.as_i64()).collect();
+            q.push("WITH targets AS (SELECT * FROM unnest(")
+                .bind(DbVal::TextArray(chat_ids))
+                .push("::text[], ")
+                .bind(DbVal::TextArray(thread_ids))
+                .push("::text[], ")
+                .bind(DbVal::I64Array(after_seqs))
+                .push("::bigint[]) AS t(chat_id, thread_id, after_seq)) ");
+        }
+    }
+    Ok(())
+}
+
+/// Appends the candidate filter for a message that acts for or mentions `user`.
+///
+/// The JSON check only narrows candidates; callers still validate each row
+/// with [`row_mentions_user`] and [`non_self_message_from_row`]. A
+/// `mentions_json` record that SQLite or PostgreSQL cannot safely parse, such
+/// as the `\u0000` escape `jsonb` rejects, passes through to Rust instead of
+/// failing the read.
+fn push_unread_signal_candidate(q: &mut Sql<'_>, user: Id) {
+    q.push("(m.acting_id = ")
+        .bind(user)
+        .push(" OR (m.mentions_json != '[]' AND ");
+    match q.dialect() {
+        Dialect::Sqlite => {
+            q.push(
+                "(CASE WHEN json_valid(m.mentions_json) THEN EXISTS (\
+                   SELECT 1 FROM json_each(m.mentions_json) WHERE value = ",
+            )
+            .bind(user)
+            .push(") ELSE 1 END)");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            q.push(
+                "(CASE WHEN pg_input_is_valid(m.mentions_json, 'jsonb') \
+                   THEN (m.mentions_json::jsonb ? ",
+            )
+            .bind(user)
+            .push(") ELSE TRUE END)");
+        }
+    }
+    q.push("))");
+}
+
+fn row_acts_for_user(row: &DbRow, user: Id) -> Result<bool, StoreError> {
+    Ok(row
+        .get_opt_str("acting_id")?
+        .and_then(|raw| raw.parse::<Id>().ok())
+        == Some(user))
+}
+
 async fn read_unread_root_signals(
     exec: &mut DbExec<'_>,
     user: Id,
@@ -2027,59 +2192,18 @@ async fn read_unread_root_signals(
         })
         .collect();
     let entries: Vec<(Id, Seq)> = target_map.into_iter().collect();
-    let user_like = format!("%\"{user}\"%");
+    let (batch_rows, batch) = read_batch_rows(UNREAD_SIGNAL_PAGE_ROWS)?;
+    // Page candidates newest-first per group and stop a group as soon as both
+    // signals and its latest relevant message are known.
     for chunk in batch_chunks(exec.dialect(), &entries) {
-        let mut q = exec.sql();
-        match exec.dialect() {
-            Dialect::Sqlite => {
-                let pairs: Vec<(String, i64)> = chunk
-                    .iter()
-                    .map(|(group, seq)| (group.to_string(), seq.as_i64()))
-                    .collect();
-                let json = serde_json::to_string(&pairs)
-                    .map_err(|_| corrupt("unread root target JSON could not be encoded"))?;
-                q.push(
-                    "WITH targets AS (\
-                       SELECT json_extract(value, '$[0]') AS chat_id, \
-                              CAST(json_extract(value, '$[1]') AS INTEGER) AS after_seq \
-                       FROM json_each(",
-                )
-                .bind(json)
-                .push(
-                    ")\
-                     ) \
-                     SELECT m.chat_id, m.seq, m.author, m.acting_id, m.text, m.file_id, \
-                            m.files_json, m.card_json, m.mentions_json, m.at \
-                     FROM targets t \
-                     JOIN messages m ON m.chat_id = t.chat_id \
-                     WHERE (m.thread_id IS NULL OR m.thread_id = m.message_id) \
-                       AND m.seq > t.after_seq \
-                       AND m.author != ",
-                )
-                .bind(self_author)
-                .push(" AND (m.acting_id = ")
-                .bind(user)
-                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
-                .bind(user_like.as_str())
-                .push(")) ORDER BY m.chat_id ASC, m.seq DESC");
-            }
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                let chat_ids: Vec<String> = chunk.iter().map(|(g, _)| g.to_string()).collect();
-                let after_seqs: Vec<i64> = chunk.iter().map(|(_, s)| s.as_i64()).collect();
-                q.push(
-                    "SELECT m.chat_id, m.seq, m.author, m.acting_id, m.text, m.file_id, \
-                            m.files_json, m.card_json, m.mentions_json, m.at \
-                     FROM unnest(",
-                )
-                .bind(DbVal::TextArray(chat_ids))
-                .push("::text[], ")
-                .bind(DbVal::I64Array(after_seqs))
-                .push(
-                    "::bigint[]) AS t(chat_id, after_seq) \
-                     JOIN messages m ON m.chat_id = t.chat_id \
-                     WHERE ",
-                )
+        let mut pending: Vec<(Id, Seq)> = chunk.to_vec();
+        let mut after: Option<(String, i64)> = None;
+        while !pending.is_empty() {
+            let mut q = exec.sql();
+            push_unread_root_targets(&mut q, &pending)?;
+            q.push("SELECT ")
+                .push(UNREAD_SIGNAL_MESSAGE_COLUMNS)
+                .push(" FROM targets t JOIN messages m ON m.chat_id = t.chat_id WHERE ")
                 .where_space_of("m")
                 .push(
                     "(m.thread_id IS NULL OR m.thread_id = m.message_id) \
@@ -2087,33 +2211,50 @@ async fn read_unread_root_signals(
                      AND m.author != ",
                 )
                 .bind(self_author)
-                .push(" AND (m.acting_id = ")
-                .bind(user)
-                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
-                .bind(user_like.as_str())
-                .push(")) ORDER BY m.chat_id ASC, m.seq DESC");
+                .push(" AND ");
+            push_unread_signal_candidate(&mut q, user);
+            if let Some((chat_id, seq)) = after {
+                q.push(" AND (m.chat_id, m.seq) < (")
+                    .bind(chat_id)
+                    .push(", ")
+                    .bind(seq)
+                    .push(")");
             }
-        }
-        for row in &exec.fetch_all(q).await? {
-            let Some(message) = non_self_message_from_row(row)? else {
-                continue;
-            };
-            let mentioned = row_mentions_user(row, user)?;
-            let acting = row
-                .get_opt_str("acting_id")?
-                .and_then(|raw| raw.parse::<Id>().ok())
-                == Some(user);
-            if !mentioned && !acting {
-                continue;
-            }
-            let chat_id = required_id(row.get_str("chat_id")?)?;
-            if let Some(signal) = signals.get_mut(&chat_id) {
+            q.push(" ORDER BY m.chat_id DESC, m.seq DESC LIMIT ")
+                .bind(batch);
+            let rows = exec.fetch_all(q).await?;
+            for row in &rows {
+                let chat_id = required_id(row.get_str("chat_id")?)?;
+                let Some(signal) = signals.get_mut(&chat_id) else {
+                    continue;
+                };
+                if signal.has_mention && signal.has_acting && signal.latest_relevant.is_some() {
+                    continue;
+                }
+                let Some(message) = non_self_message_from_row(row)? else {
+                    continue;
+                };
+                let mentioned = row_mentions_user(row, user)?;
+                let acting = row_acts_for_user(row, user)?;
+                if !mentioned && !acting {
+                    continue;
+                }
                 signal.has_mention |= mentioned;
                 signal.has_acting |= acting;
                 if signal.latest_relevant.is_none() {
                     signal.latest_relevant = Some(message);
                 }
             }
+            if rows.len() < batch_rows {
+                break;
+            }
+            let last = rows.last().expect("a full root signal page");
+            after = Some((last.get_str("chat_id")?, last.get_i64("seq")?));
+            pending.retain(|(group, _)| {
+                !signals.get(group).is_some_and(|signal| {
+                    signal.has_mention && signal.has_acting && signal.latest_relevant.is_some()
+                })
+            });
         }
     }
     Ok(signals)
@@ -2196,26 +2337,11 @@ async fn read_unread_thread_signals(
     let mut active_targets: Vec<(Id, Id, Seq)> = Vec::new();
     for chunk in batch_chunks(exec.dialect(), &entries) {
         let mut q = exec.sql();
+        push_unread_thread_targets(&mut q, chunk)?;
         match exec.dialect() {
             Dialect::Sqlite => {
-                let triples: Vec<(String, String, i64)> = chunk
-                    .iter()
-                    .map(|(g, t, s)| (g.to_string(), t.to_string(), s.as_i64()))
-                    .collect();
-                let json = serde_json::to_string(&triples)
-                    .map_err(|_| corrupt("unread thread target JSON could not be encoded"))?;
                 q.push(
-                    "WITH targets AS (\
-                       SELECT json_extract(value, '$[0]') AS chat_id, \
-                              json_extract(value, '$[1]') AS thread_id, \
-                              CAST(json_extract(value, '$[2]') AS INTEGER) AS after_seq \
-                       FROM json_each(",
-                )
-                .bind(json)
-                .push(
-                    ")\
-                     ) \
-                     SELECT m.chat_id, m.thread_id, m.seq, m.author, m.text, m.file_id, \
+                    "SELECT m.chat_id, m.thread_id, m.seq, m.author, m.text, m.file_id, \
                             m.files_json, m.card_json, m.at \
                      FROM targets t \
                      JOIN messages m ON m.rowid = (\
@@ -2231,21 +2357,10 @@ async fn read_unread_thread_signals(
             }
             #[cfg(feature = "postgres")]
             Dialect::Postgres => {
-                let chat_ids: Vec<String> = chunk.iter().map(|(g, _, _)| g.to_string()).collect();
-                let thread_ids: Vec<String> = chunk.iter().map(|(_, t, _)| t.to_string()).collect();
-                let after_seqs: Vec<i64> = chunk.iter().map(|(_, _, s)| s.as_i64()).collect();
                 q.push(
                     "SELECT t.chat_id, t.thread_id, m.seq, m.author, m.text, m.file_id, \
                             m.files_json, m.card_json, m.at \
-                     FROM unnest(",
-                )
-                .bind(DbVal::TextArray(chat_ids))
-                .push("::text[], ")
-                .bind(DbVal::TextArray(thread_ids))
-                .push("::text[], ")
-                .bind(DbVal::I64Array(after_seqs))
-                .push(
-                    "::bigint[]) AS t(chat_id, thread_id, after_seq) \
+                     FROM targets t \
                      CROSS JOIN LATERAL (\
                        SELECT seq, author, text, file_id, files_json, card_json, at \
                        FROM messages WHERE ",
@@ -2292,96 +2407,68 @@ async fn read_unread_thread_signals(
     }
 
     // 4b. Mention/acting signals ONLY for targets that have a visible non-self reply.
-    let user_like = format!("%\"{user}\"%");
+    let (batch_rows, batch) = read_batch_rows(UNREAD_SIGNAL_PAGE_ROWS)?;
+    // SQL narrows to mention/acting candidates; Rust still applies visibility
+    // and exact mention checks, so `skill_save` and empty rows never count.
     for chunk in batch_chunks(exec.dialect(), &active_targets) {
-        let mut q = exec.sql();
-        match exec.dialect() {
-            Dialect::Sqlite => {
-                let triples: Vec<(String, String, i64)> = chunk
-                    .iter()
-                    .map(|(g, t, s)| (g.to_string(), t.to_string(), s.as_i64()))
-                    .collect();
-                let json = serde_json::to_string(&triples).map_err(|_| {
-                    corrupt("unread thread signal target JSON could not be encoded")
-                })?;
-                q.push(
-                    "WITH targets AS (\
-                       SELECT json_extract(value, '$[0]') AS chat_id, \
-                              json_extract(value, '$[1]') AS thread_id, \
-                              CAST(json_extract(value, '$[2]') AS INTEGER) AS after_seq \
-                       FROM json_each(",
-                )
-                .bind(json)
+        let mut pending: Vec<(Id, Id, Seq)> = chunk.to_vec();
+        let mut after: Option<(String, String, i64)> = None;
+        while !pending.is_empty() {
+            let mut q = exec.sql();
+            push_unread_thread_targets(&mut q, &pending)?;
+            q.push("SELECT m.thread_id, ")
+                .push(UNREAD_SIGNAL_MESSAGE_COLUMNS)
                 .push(
-                    ")\
-                     ) \
-                     SELECT m.chat_id, m.thread_id, m.seq, m.author, m.acting_id, m.text, \
-                            m.file_id, m.files_json, m.card_json, m.mentions_json, m.at \
-                     FROM targets t \
-                     JOIN messages m ON m.chat_id = t.chat_id AND m.thread_id = t.thread_id \
-                     WHERE m.message_id != m.thread_id \
-                       AND m.seq > t.after_seq \
-                       AND m.author != ",
-                )
-                .bind(self_author)
-                .push(" AND (m.acting_id = ")
-                .bind(user)
-                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
-                .bind(user_like.as_str())
-                .push("))");
-            }
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                let chat_ids: Vec<String> = chunk.iter().map(|(g, _, _)| g.to_string()).collect();
-                let thread_ids: Vec<String> = chunk.iter().map(|(_, t, _)| t.to_string()).collect();
-                let after_seqs: Vec<i64> = chunk.iter().map(|(_, _, s)| s.as_i64()).collect();
-                q.push(
-                    "SELECT m.chat_id, m.thread_id, m.seq, m.author, m.acting_id, m.text, \
-                            m.file_id, m.files_json, m.card_json, m.mentions_json, m.at \
-                     FROM unnest(",
-                )
-                .bind(DbVal::TextArray(chat_ids))
-                .push("::text[], ")
-                .bind(DbVal::TextArray(thread_ids))
-                .push("::text[], ")
-                .bind(DbVal::I64Array(after_seqs))
-                .push(
-                    "::bigint[]) AS t(chat_id, thread_id, after_seq) \
+                    " FROM targets t \
                      JOIN messages m ON m.chat_id = t.chat_id AND m.thread_id = t.thread_id \
                      WHERE ",
                 )
                 .where_space_of("m")
-                .push(
-                    "m.message_id != m.thread_id \
-                     AND m.seq > t.after_seq \
-                     AND m.author != ",
-                )
+                .push("m.message_id != m.thread_id AND m.seq > t.after_seq AND m.author != ")
                 .bind(self_author)
-                .push(" AND (m.acting_id = ")
-                .bind(user)
-                .push(" OR (m.mentions_json != '[]' AND m.mentions_json LIKE ")
-                .bind(user_like.as_str())
-                .push("))");
+                .push(" AND ");
+            push_unread_signal_candidate(&mut q, user);
+            if let Some((chat_id, thread_id, seq)) = after {
+                q.push(" AND (m.chat_id, m.thread_id, m.seq) < (")
+                    .bind(chat_id)
+                    .push(", ")
+                    .bind(thread_id)
+                    .push(", ")
+                    .bind(seq)
+                    .push(")");
             }
-        }
-        for row in &exec.fetch_all(q).await? {
-            if non_self_message_from_row(row)?.is_none() {
-                continue;
-            }
-            let group_id = required_id(row.get_str("chat_id")?)?;
-            let thread_id = required_id(row.get_str("thread_id")?)?;
-            if let Some(signal) = signals.get_mut(&(group_id, thread_id)) {
-                if row_mentions_user(row, user)? {
-                    signal.has_mention = true;
+            q.push(" ORDER BY m.chat_id DESC, m.thread_id DESC, m.seq DESC LIMIT ")
+                .bind(batch);
+            let rows = exec.fetch_all(q).await?;
+            for row in &rows {
+                let group_id = required_id(row.get_str("chat_id")?)?;
+                let thread_id = required_id(row.get_str("thread_id")?)?;
+                let Some(signal) = signals.get_mut(&(group_id, thread_id)) else {
+                    continue;
+                };
+                if signal.has_mention && signal.has_acting {
+                    continue;
                 }
-                if row
-                    .get_opt_str("acting_id")?
-                    .and_then(|raw| raw.parse::<Id>().ok())
-                    == Some(user)
-                {
-                    signal.has_acting = true;
+                if non_self_message_from_row(row)?.is_none() {
+                    continue;
                 }
+                signal.has_mention |= row_mentions_user(row, user)?;
+                signal.has_acting |= row_acts_for_user(row, user)?;
             }
+            if rows.len() < batch_rows {
+                break;
+            }
+            let last = rows.last().expect("a full thread signal page");
+            after = Some((
+                last.get_str("chat_id")?,
+                last.get_str("thread_id")?,
+                last.get_i64("seq")?,
+            ));
+            pending.retain(|(group, thread, _)| {
+                !signals
+                    .get(&(*group, *thread))
+                    .is_some_and(|signal| signal.has_mention && signal.has_acting)
+            });
         }
     }
     Ok(signals)
@@ -2493,9 +2580,57 @@ async fn read_participated_threads(
     })
 }
 
+/// The table is authoritative only after every writer maintains it. During
+/// rolling expansion a v75 Pod can still add or remove a Memory via events.
+async fn read_user_removed_memories(
+    exec: &mut DbExec<'_>,
+    bot: Id,
+    scope: neha::memory::MemoryScope,
+    scope_id: Option<Id>,
+    acting: Id,
+    limit: usize,
+) -> Result<Vec<String>, StoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    #[cfg(feature = "postgres")]
+    if exec.dialect().is_postgres() {
+        let mut gate = exec.sql();
+        gate.push("SELECT min_reader_version FROM neha_schema");
+        if exec.fetch_i64(gate).await? < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION {
+            return read_legacy_user_removed_memories(exec, bot, scope, scope_id, acting, limit)
+                .await;
+        }
+    }
+    let mut q = exec.sql();
+    q.push("SELECT text FROM memory_tombstones WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot)
+        .push(" AND scope = ")
+        .bind(scope.as_str())
+        .push(" AND scope_id = ")
+        .bind(scope_id.map(|id| id.to_string()).unwrap_or_default())
+        .push(" AND acting_user_id = ")
+        .bind(
+            scope
+                .tombstone_actor(acting)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        )
+        .push(" ORDER BY removed_seq DESC LIMIT ")
+        .bind(read_limit(Some(limit.min(50)))?);
+    exec.fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| Ok(row.get_str("text")?))
+        .collect()
+}
+
 /// Appends a dialect-safe SQL expression extracting one string field from a
 /// JSON `events` column (`author` or `data`), returning `NULL` on malformed
 /// JSON, non-string values, or PostgreSQL-incompatible `\u0000` escapes.
+#[cfg(feature = "postgres")]
 fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'static str) {
     match q.dialect() {
         Dialect::Sqlite => {
@@ -2532,12 +2667,9 @@ fn push_safe_event_json_text(q: &mut Sql<'_>, column: &'static str, key: &'stati
 /// in one `(bot, scope, scope_id, acting)` scope, newest first, omitting any
 /// entry that was explicitly re-added after its deletion.
 ///
-/// `MemoryRemoved` deletes the entry's row from the `memories` projection, so
-/// removed texts live only in the `events` log (`events_kind_seq`). Querying
-/// target-scope `MemoryAdded` rows and matching `MemoryRemoved` rows in SQL
-/// keeps both Space-wide additions and other Bots'/Users' deletions from
-/// evicting tombstones in this scope.
-async fn read_user_removed_memories(
+/// Only used while the database still admits pre-76 PostgreSQL writers.
+#[cfg(feature = "postgres")]
+async fn read_legacy_user_removed_memories(
     exec: &mut DbExec<'_>,
     bot: Id,
     scope: neha::memory::MemoryScope,

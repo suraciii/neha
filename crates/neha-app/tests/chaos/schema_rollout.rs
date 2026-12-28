@@ -1,8 +1,9 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha::schema::{
-    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
@@ -203,6 +204,11 @@ impl Rollout {
         }
         if space_version < READ_WATERMARKS_SCHEMA_VERSION {
             sqlx::query("DROP TABLE IF EXISTS read_watermarks")
+                .execute(&admin)
+                .await?;
+        }
+        if space_version < MEMORY_TOMBSTONES_SCHEMA_VERSION {
+            sqlx::query("DROP TABLE IF EXISTS memory_tombstones")
                 .execute(&admin)
                 .await?;
         }
@@ -578,6 +584,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v75_schema_present(&mut connection).await?)
     }
 
+    async fn v76_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v76_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -739,8 +750,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the unexpanded old-binary schema 74 fixture already has the schema 74 read_watermarks table"
     );
     assert!(
-        !rollout.v75_objects_present().await?,
-        "the unexpanded old-binary fixture must not have the schema 75 background_processes.origin_run_id column"
+        rollout.v75_objects_present().await?,
+        "the old binary requires the schema 75 background process columns"
+    );
+    assert!(
+        !rollout.v76_objects_present().await?,
+        "the old binary predates the Memory tombstone projection"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -846,7 +861,11 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         rollout.v75_objects_present().await?,
-        "expand must install the schema 75 background_processes.origin_run_id column"
+        "expand must keep the schema 75 background process columns"
+    );
+    assert!(
+        rollout.v76_objects_present().await?,
+        "expand must install the Memory tombstone projection"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
@@ -958,10 +977,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .bind([1_u8; 32].as_slice())
     .execute(&rollout.admin)
     .await?;
-    // The expanded oldest-supported fixture is an authentic schema 70
-    // database: it keeps the complete schema 70 baseline (including the
-    // reservation table) while the schema 71 conversation columns and the
-    // schema 72 message source column are missing before expand.
+    // The oldest online fixture has read watermarks but predates both the
+    // background process columns and the Memory tombstone projection.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
@@ -1011,16 +1028,15 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported schema 73 fixture already has the schema 73 task title and group archived columns before expand"
     );
     assert!(
-        !rollout.v74_objects_present().await?,
-        "the oldest supported fixture must not have the schema 74 read_watermarks table before expand"
+        rollout.v74_objects_present().await?,
+        "the oldest online fixture must have read_watermarks before expand"
     );
     assert!(
         !rollout.v75_objects_present().await?,
         "the oldest supported fixture must not have the schema 75 background_processes.origin_run_id column before expand"
     );
-    // The pinned N-1 binary is schema 71, one release ahead of this oldest
-    // supported schema 70 fixture. It must refuse until expand installs the
-    // schema 71 conversation columns and the schema 72 message source column.
+    assert!(!rollout.v76_objects_present().await?);
+    // The pinned binary requires the background process columns.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
@@ -1093,6 +1109,7 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         rollout.v75_objects_present().await?,
         "expand must install the schema 75 background_processes.origin_run_id column on the oldest supported baseline"
     );
+    assert!(rollout.v76_objects_present().await?);
     assert_eq!(
         rollout.versions().await?,
         (
@@ -1266,6 +1283,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
         rollout.v75_objects_present().await?,
         "contract must keep the schema 75 background_processes.origin_run_id column"
     );
+    assert!(rollout.v76_objects_present().await?);
     assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
@@ -1351,7 +1369,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded schema 71 fixture lacks the schema 72 message source column.
+    // The unexpanded previous release lacks the Memory tombstone projection.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

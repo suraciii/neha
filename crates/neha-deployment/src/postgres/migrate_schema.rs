@@ -17,9 +17,10 @@ use neha_record_sql::postgres::schema::{
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
-    v75_schema_present, validate_runtime_role,
+    v75_schema_present, v76_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
+use neha_record_sql::store::SqlError;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use uuid::Uuid;
@@ -403,8 +404,8 @@ async fn apply_offline_contract_with_role(
     verify_contract_objects_present(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
     let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
-    if effective_space_min < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
-        reconcile_workspace_dir_reservations(connection).await?;
+    if effective_space_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION {
+        reconcile_space_rollouts(connection, true).await?;
     }
     if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
         backfill_usage_totals(connection).await?;
@@ -571,14 +572,15 @@ async fn apply_with_role(
                             "contract refused: {old_nodes} active N-1 Cluster Pods still heartbeat"
                         )));
                     }
-                    // Reconcile every idle Space an N-1 Pod wrote during
-                    // Expand before flipping `min_reader_version` to 70. The
-                    // helper locks each lagging `space_cursors` row FOR UPDATE
-                    // and rechecks, serializing with any Schema-70 Pod that is
-                    // concurrently opening or appending to an idle Space. It
-                    // runs before the usage-total table locks so the lock order
-                    // matches live writers (`space_cursors` first).
-                    reconcile_workspace_dir_reservations(connection).await?;
+                    // Reconcile every idle Space an N-1 Pod wrote during Expand
+                    // before flipping `min_reader_version` to 70, and seed the
+                    // schema 76 `memory_tombstones` rows while the gate is
+                    // still below 76. The helper locks each Space's
+                    // `space_cursors` row FOR UPDATE once, serializing with any
+                    // Pod that is concurrently opening or appending to an idle
+                    // Space. It runs before the usage-total table locks so the
+                    // lock order matches live writers (`space_cursors` first).
+                    reconcile_space_rollouts(connection, true).await?;
                     // Schema 69 advances `min_reader_version` to 69 below, so
                     // every exact usage/cost total must be rebuilt in this same
                     // transaction first when contracting from `< 69`. Live
@@ -652,27 +654,35 @@ async fn workspace_dir_table_lagging(
     Ok(projection_seq != table_seq)
 }
 
-/// Reconciles every lagging Space's schema 70 `bot_workspace_dir_reservations`
-/// rows from its canonical `bots`/`computers` tables and the legacy
-/// `meta.used_bot_workspace_dirs*` markers while `neha_schema.min_reader_version < 70`.
+/// Reconciles every Space's schema rollout backfills whose reader gate has not
+/// flipped yet: the schema 70 `bot_workspace_dir_reservations` rows from its
+/// canonical `bots`/`computers` tables and legacy `meta.used_bot_workspace_dirs*`
+/// markers while `neha_schema.min_reader_version < 70`, and, when
+/// `seed_memory_tombstones` is set (contract and offline rollouts), the schema
+/// 76 `memory_tombstones` rows from the retained events while
+/// `min_reader_version < 76`.
 ///
-/// Once `min_reader_version >= 70` (fresh Schema 70 DBs and post-`--contract`
-/// clusters), live writers stop advancing `meta.workspace_dir_table_seq` and the
-/// retired legacy `meta.used_bot_workspace_dirs*` keys, so this helper is a
-/// strict no-op: otherwise a repeated `--expand` or Host-only `--contract`
-/// would rebuild the table from stale/empty legacy `meta` and wipe post-contract
-/// deleted-Bot tombstones and moved-Bot reservations.
+/// Once `min_reader_version >= 76`, live writers own both tables, so this
+/// helper is a strict no-op: otherwise a repeated `--expand`, offline run, or
+/// Host-only `--contract` would rebuild from stale/empty legacy metadata or
+/// rewrite post-contract tombstones.
 ///
-/// A lagging Space takes `space_cursors ... FOR UPDATE` and is rechecked
-/// before the rewrite, matching the live writer's lock order and racing safely
-/// with a concurrent Schema-70 Pod that opens or appends to an idle Space.
-async fn reconcile_workspace_dir_reservations(
+/// Each Space takes `space_cursors ... FOR UPDATE` once before the rewrites,
+/// matching the live writer's lock order and racing safely with a concurrent
+/// Pod that opens or appends to an idle Space; the workspace-dir marker is
+/// rechecked under that lock. Spaces without a cursor row were never opened and
+/// have no events to project.
+async fn reconcile_space_rollouts(
     connection: &mut PgConnection,
+    seed_memory_tombstones: bool,
 ) -> Result<(), PostgresError> {
-    let (_, space_min) = read_version(connection, "neha_schema").await?;
-    if space_min.is_some_and(|version| {
-        version >= neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION
-    }) {
+    let (space_version, space_min) = read_version(connection, "neha_schema").await?;
+    let effective_min = space_min.unwrap_or(space_version).min(space_version);
+    let reconcile_dirs =
+        effective_min < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION;
+    let backfill_tombstones =
+        seed_memory_tombstones && effective_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION;
+    if !reconcile_dirs && !backfill_tombstones {
         return Ok(());
     }
     let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
@@ -683,7 +693,10 @@ async fn reconcile_workspace_dir_reservations(
             PostgresError::Config(format!("host_spaces contains an invalid Space id: {error}"))
         })?;
         set_space_scope(connection, uuid).await?;
-        if !workspace_dir_table_lagging(connection, uuid).await? {
+        if reconcile_dirs
+            && !backfill_tombstones
+            && !workspace_dir_table_lagging(connection, uuid).await?
+        {
             continue;
         }
         let cursor: Option<i64> = sqlx::query_scalar(
@@ -695,14 +708,25 @@ async fn reconcile_workspace_dir_reservations(
         if cursor.is_none() {
             continue;
         }
-        if !workspace_dir_table_lagging(connection, uuid).await? {
-            continue;
+        if reconcile_dirs && workspace_dir_table_lagging(connection, uuid).await? {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(uuid),
+            };
+            neha_record_sql::schema::backfill_workspace_dir_reservations(&mut exec).await?;
         }
-        let mut exec = neha_sql::db::DbExec::Postgres {
-            conn: connection,
-            space_id: Some(uuid),
-        };
-        neha_record_sql::schema::backfill_workspace_dir_reservations(&mut exec).await?;
+        if backfill_tombstones {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(uuid),
+            };
+            neha_record_sql::projection::backfill_memory_tombstones(&mut exec)
+                .await
+                .map_err(|error| match error {
+                    SqlError::Database(error) => PostgresError::Database(error),
+                    other => PostgresError::Schema(SchemaError::Database(other.to_string())),
+                })?;
+        }
     }
     Ok(())
 }
@@ -752,7 +776,7 @@ async fn expand_with_role(
         }
     }
     expand_space_in_tx_for(connection, runtime_role).await?;
-    reconcile_workspace_dir_reservations(connection).await?;
+    reconcile_space_rollouts(connection, false).await?;
     grant_gateway_host_role(connection).await?;
     Ok(())
 }
@@ -781,11 +805,12 @@ async fn verify_contract_objects_present(
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
+        || !v76_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1425,6 +1450,7 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
             "ALTER TABLE computers DROP COLUMN update_policy",
+            "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(statement)
                 .execute(&mut *transaction)
@@ -1597,6 +1623,10 @@ mod tests {
         assert!(
             super::v69_schema_present(&mut transaction).await.unwrap(),
             "expand must add the schema 69 usage-total objects"
+        );
+        assert!(
+            super::v76_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 76 memory-tombstones table and scope index"
         );
         assert!(
             super::column_exists(&mut transaction, "bots", "starter_prompts_json")
@@ -2401,6 +2431,7 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN agent_tool",
             "ALTER TABLE background_processes DROP COLUMN agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
+            "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -2436,6 +2467,10 @@ mod tests {
         assert!(
             !super::v71_schema_present(&mut conn).await.unwrap(),
             "the oldest supported baseline lacks the schema 71 conversation columns"
+        );
+        assert!(
+            !super::v76_schema_present(&mut conn).await.unwrap(),
+            "the oldest supported baseline lacks the schema 76 memory-tombstone table"
         );
 
         // One Space carrying one sentinel row in each schema 69 exact totals
@@ -2512,6 +2547,10 @@ mod tests {
             super::v71_schema_present(&mut conn).await.unwrap(),
             "expand must install the schema 71 conversation columns"
         );
+        assert!(
+            super::v76_schema_present(&mut conn).await.unwrap(),
+            "expand must install the schema 76 memory-tombstone table and scope index"
+        );
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         assert_eq!(
             read_exact_usage_totals(&mut conn, space).await,
@@ -2575,6 +2614,90 @@ mod tests {
             "a post-contract expand must not rewrite the exact totals"
         );
 
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn contract_catches_up_memory_deletions_from_a_previous_writer() {
+        use neha::id::Id;
+        use neha::memory::MemoryScope;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_record_sql::store::{AppendRequest, Store};
+        use serde_json::json;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        sqlx::query("DROP TABLE memory_tombstones")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 75, min_reader_version = 75")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        let (space, bot, user, memory) = (Id::new(), Id::new(), Id::new(), Id::new());
+        sqlx::query(
+            "INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at) \
+                     VALUES ($1, 'memories', 'Memories', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let store = Store::open_postgres((*runtime).clone(), space)
+            .await
+            .unwrap();
+        // A pre-76 writer records the events without updating the new table.
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                "old-memory-writer",
+                vec![
+                    EventDraft::new(
+                        EventKind::MemoryAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "memory":memory, "bot":bot, "kind":"note", "scope":"owner",
+                            "acting":user, "author":bot, "author_bot":true, "source":Id::new(),
+                            "source_kind":"run", "text":"removed during rollout"
+                        }),
+                    )
+                    .acting(user),
+                    EventDraft::new(
+                        EventKind::MemoryRemoved,
+                        Author::User(user),
+                        json!({"memory":memory}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let reader = store.reader();
+        let removed = || reader.user_removed_memories(bot, MemoryScope::Owner, None, user, 1);
+        assert_eq!(
+            count_space_rows(&mut conn, space, "memory_tombstones").await,
+            0
+        );
+        assert_eq!(removed().await.unwrap(), ["removed during rollout"]);
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        assert_eq!(
+            count_space_rows(&mut conn, space, "memory_tombstones").await,
+            1
+        );
+        assert_eq!(removed().await.unwrap(), ["removed during rollout"]);
+        drop(store);
         drop(conn);
         admin.close().await;
         runtime.close().await;
@@ -3075,8 +3198,8 @@ mod tests {
         }
 
         // Rollout objects stay expandable: missing schema 65/66/67/68/71/72/73
-        // objects refuse contract with the expand guidance, and expand installs
-        // them again.
+        // plus 74/75/76 objects refuse contract with the expand guidance, and
+        // expand installs them again.
         for statement in [
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
@@ -3094,6 +3217,7 @@ mod tests {
             "DROP TABLE IF EXISTS read_watermarks",
             "ALTER TABLE background_processes DROP COLUMN origin_run_id",
             "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+            "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
@@ -3104,7 +3228,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -3124,6 +3248,7 @@ mod tests {
         assert!(super::v73_schema_present(&mut conn).await.unwrap());
         assert!(super::v74_schema_present(&mut conn).await.unwrap());
         assert!(super::v75_schema_present(&mut conn).await.unwrap());
+        assert!(super::v76_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -3177,10 +3302,11 @@ mod tests {
             "Phase 3 concurrent index repair must create runs_started_at"
         );
 
-        // 2. While `min_reader_version == 73`, `--contract` advances to the
-        //    current schema and keeps the authoritative schema 70 reservation
-        //    table rows untouched.
-        sqlx::query("UPDATE neha_schema SET version = 73, min_reader_version = 73")
+        // 2. While the Space schema is expanded at the oldest supported
+        //    baseline, `--contract` advances to the current schema and keeps
+        //    the authoritative schema 70 reservation table rows untouched.
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(OLDEST_SUPPORTED_SPACE_VERSION)
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -3348,8 +3474,9 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 3. Post-contract (min_reader_version == 72): live writers advance
-        //    `projection_seq` and write new tombstones/moved reservations into
+        // 3. Post-contract (min_reader_version == SCHEMA_VERSION): live writers
+        //    advance `projection_seq` and write new tombstones/moved
+        //    reservations into
         //    `bot_workspace_dir_reservations` without updating retired
         //    `workspace_dir_table_seq` or legacy `meta.used_bot_workspace_dirs*`.
         //    A repeated `--expand` AND a Host-only `--contract` must preserve
@@ -3426,7 +3553,7 @@ mod tests {
         run_migrate_schema(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        // Host-only `--contract` while Space is already at 70/70.
+        // Host-only `--contract` while the Space is already at the current schema.
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
             .bind(HOST_SCHEMA_VERSION - 1)
             .execute(&mut *conn)
@@ -3464,7 +3591,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 sentinel, 777,
-                "Host-only contract with space_min == 72 must not overwrite usage totals"
+                "Host-only contract with the Space already current must not overwrite usage totals"
             );
             tx.commit().await.unwrap();
         }
@@ -3611,6 +3738,7 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_tool",
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS conversation_snapshot",
+            "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -3667,6 +3795,10 @@ mod tests {
         assert_eq!(report.host_version, HOST_SCHEMA_VERSION);
         assert_eq!(report.host_min_reader_version, HOST_SCHEMA_VERSION);
         verify_schema_versions(&runtime).await.unwrap();
+        assert!(
+            super::v76_schema_present(&mut conn).await.unwrap(),
+            "offline migration must install the schema 76 memory-tombstone table"
+        );
 
         {
             let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)
@@ -3807,6 +3939,10 @@ mod tests {
         assert_eq!(stop_report.space_version, SCHEMA_VERSION);
         assert_eq!(stop_report.host_version, HOST_SCHEMA_VERSION);
         verify_schema_versions(&runtime).await.unwrap();
+        assert!(
+            super::v76_schema_present(&mut conn).await.unwrap(),
+            "the Required Upgrade Stop jump must install the schema 76 memory-tombstone table"
+        );
 
         // 3. A raised `min_reader_version` newer than this build must fail closed
         //    with `ReaderTooNew` instead of being downgraded.
@@ -3918,6 +4054,7 @@ mod tests {
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_tool",
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS agent_session_id",
             "ALTER TABLE background_processes DROP COLUMN IF EXISTS conversation_snapshot",
+            "DROP TABLE IF EXISTS memory_tombstones",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -3998,6 +4135,10 @@ mod tests {
             (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
         verify_schema_versions(&runtime).await.unwrap();
+        assert!(
+            super::v76_schema_present(&mut conn).await.unwrap(),
+            "Standalone auto-upgrade must install the schema 76 memory-tombstone table"
+        );
 
         {
             let mut tx = neha_sql::db::ScopedPgTx::begin_read(&admin, space)

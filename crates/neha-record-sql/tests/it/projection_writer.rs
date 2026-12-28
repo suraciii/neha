@@ -26,7 +26,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 51] = [
+const PROJECTION_TABLES: [&str; 52] = [
     "messages",
     "threads",
     "files",
@@ -42,6 +42,7 @@ const PROJECTION_TABLES: [&str; 51] = [
     "standing_firings",
     "group_bot_activity",
     "memories",
+    "memory_tombstones",
     "vault_requests",
     "vault_uses",
     "bots",
@@ -3662,6 +3663,19 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
     let warmup_local_approval = Id::new();
     let warmup_local_action = Id::new();
     let warmup_steer_msg = Id::new();
+    let removed_memory = Id::new();
+    let note = |memory: Id, text: &str| {
+        EventDraft::new(
+            EventKind::MemoryAdded,
+            Author::Bot(group.bot),
+            json!({
+                "memory": memory, "bot": group.bot, "kind": "note", "scope": "owner",
+                "author": group.bot, "author_bot": true, "acting": group.owner,
+                "source": group.run, "source_kind": "run", "text": text,
+            }),
+        )
+        .acting(group.owner)
+    };
     vec![
         EventDraft::new(
             EventKind::ApprovalExceptionAdded,
@@ -3700,25 +3714,13 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
             }),
         )
         .acting(group.owner),
+        note(Id::new(), "warmup memory"),
+        note(removed_memory, "removed warmup memory"),
         EventDraft::new(
-            EventKind::MemoryAdded,
-            Author::Bot(group.bot),
-            json!({
-                "memory": Id::new(),
-                "bot": group.bot,
-                "kind": "note",
-                "scope": "owner",
-                "scope_id": null,
-                "author": group.bot,
-                "author_bot": true,
-                "acting": group.owner,
-                "source": group.run,
-                "source_kind": "run",
-                "text": "warmup memory",
-                "replaces": [],
-            }),
-        )
-        .acting(group.owner),
+            EventKind::MemoryRemoved,
+            Author::User(group.owner),
+            json!({"memory": removed_memory}),
+        ),
         EventDraft::new(
             EventKind::VaultSaved,
             Author::User(group.owner),

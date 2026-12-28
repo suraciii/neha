@@ -6242,6 +6242,59 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
     first.rebuild_projections().await;
     assert_eq!(reader.read_watermarks(user).await.unwrap().len(), 4);
 
+    // Cross a SQLite write chunk and several read pages. A stale read must not
+    // erase a newer cursor, and the baseline must not erase a manual marker.
+    let manual = Id::new();
+    let covered = Id::new();
+    first
+        .store
+        .set_manual_unread(user, conv, Some(manual), true, at(210))
+        .await
+        .unwrap();
+    let stale = first
+        .store
+        .set_read_watermark(user, conv, Some(covered), seq(3), at(215))
+        .await
+        .unwrap();
+    assert_eq!(stale.read_seq, seq(5));
+    let mut marks: Vec<_> = (0..501).map(|_| (Id::new(), seq(9))).collect();
+    marks.extend([
+        (thread_a, seq(1)),
+        (thread_b, seq(23)),
+        (thread_b, seq(4)),
+        (covered, seq(5)),
+    ]);
+    let results = first
+        .store
+        .set_read_watermarks_batch(user, conv, marks, at(220))
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 504);
+    for (thread, expected) in [(thread_a, 15), (thread_b, 23), (covered, 5)] {
+        assert_eq!(
+            results
+                .iter()
+                .find(|row| row.thread == Some(thread))
+                .unwrap()
+                .read_seq,
+            seq(expected)
+        );
+    }
+    first.store.set_read_batch_rows_for_test(100);
+    let rows = reader.read_watermarks_for(user, Some(conv)).await.unwrap();
+    assert_eq!(rows.len(), 506);
+    assert!(
+        rows.iter()
+            .any(|row| row.thread == Some(manual) && row.manual_unread)
+    );
+    assert!(!rows.iter().any(|row| row.thread == Some(covered)));
+    let other_conv = reader
+        .read_watermarks_for(user, Some(Id::new()))
+        .await
+        .unwrap();
+    assert_eq!(other_conv.len(), 1);
+    assert_eq!(other_conv[0].conversation, None);
+
     // User removal cascades read_watermarks in `first` only.
     first
         .store
@@ -12307,501 +12360,357 @@ async fn memories_and_vault_uses_read_every_row_past_one_batch<F: ContractFixtur
 }
 
 /// `user_removed_memories` returns only User-deleted entries in the exact
-/// `(bot, scope, scope_id, acting)` scope, excludes Bot-initiated `forget`
-/// removals, and clears a tombstone when the User explicitly re-adds the same
-/// text later.
+/// `(bot, scope, scope_id, acting)` scope, ignores Bot-initiated `forget`
+/// removals, isolates private Owner/User tombstones, and lets one member's
+/// re-add clear a tombstone another member left in a shared Group or Board.
 async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_readd<
     F: ContractFixture,
 >() {
+    use neha::memory::MemoryScope::{Board, Group, Owner, User};
+
+    let ev = EventDraft::new;
+
     let fixture = F::open().await;
-    let owner = Id::new();
-    let other_user = Id::new();
-    let bot = Id::new();
-    let other_bot = Id::new();
-    let group = Id::new();
-    let other_group = Id::new();
-
-    let add_draft = |memory: Id,
-                     target_bot: Id,
-                     kind: &str,
-                     scope: &str,
-                     scope_id: Option<Id>,
-                     acting: Id,
-                     text: &str| {
-        EventDraft::new(
-            EventKind::MemoryAdded,
-            Author::Bot(target_bot),
-            json!({
-                "memory": memory,
-                "bot": target_bot,
-                "kind": kind,
-                "scope": scope,
-                "scope_id": scope_id,
-                "author": if kind == "note" { target_bot } else { acting },
-                "author_bot": kind == "note",
-                "acting": acting,
-                "source": Id::new(),
-                "source_kind": "run",
-                "text": text,
-                "replaces": [],
-            }),
-        )
-        .acting(acting)
-    };
-
-    let m_user_del_1 = Id::new();
-    let m_user_del_2 = Id::new();
-    let m_bot_forget = Id::new();
-    let m_other_bot = Id::new();
-    let m_other_user = Id::new();
-    let m_other_group = Id::new();
-    let m_readded_old = Id::new();
-    let m_readded_new = Id::new();
-
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:seed",
-            vec![
-                add_draft(
-                    m_user_del_1,
-                    bot,
-                    "rule",
-                    "owner",
-                    None,
-                    owner,
-                    "Always write multiple-choice questions",
-                ),
-                add_draft(
-                    m_user_del_2,
-                    bot,
-                    "note",
-                    "owner",
-                    None,
-                    owner,
-                    "Prefers dark blue decks",
-                ),
-                add_draft(
-                    m_bot_forget,
-                    bot,
-                    "note",
-                    "owner",
-                    None,
-                    owner,
-                    "Expired travel note",
-                ),
-                add_draft(
-                    m_other_bot,
-                    other_bot,
-                    "rule",
-                    "owner",
-                    None,
-                    owner,
-                    "Other bot deleted rule",
-                ),
-                add_draft(
-                    m_other_user,
-                    bot,
-                    "rule",
-                    "user",
-                    Some(other_user),
-                    other_user,
-                    "Other user deleted rule",
-                ),
-                add_draft(
-                    m_other_group,
-                    bot,
-                    "note",
-                    "group",
-                    Some(other_group),
-                    owner,
-                    "Other group deleted note",
-                ),
-                add_draft(
-                    m_readded_old,
-                    bot,
-                    "rule",
-                    "owner",
-                    None,
-                    owner,
-                    "Use metric units",
-                ),
-                // User explicitly deletes m_user_del_1, m_readded_old, then m_user_del_2.
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_user_del_1}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_readded_old}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_user_del_2}),
-                )
-                .acting(owner),
-                // Bot self-forget must NOT create a tombstone.
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::Bot(bot),
-                    json!({"memory": m_bot_forget}),
-                )
-                .acting(owner),
-                // Other scopes/bots deleted by User must stay isolated.
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_other_bot}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(other_user),
-                    json!({"memory": m_other_user}),
-                )
-                .acting(other_user),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_other_group}),
-                )
-                .acting(owner),
-                // Re-adding "use  metric units" later supersedes the tombstone.
-                add_draft(
-                    m_readded_new,
-                    bot,
-                    "rule",
-                    "owner",
-                    None,
-                    owner,
-                    "  use  METRIC units ",
-                ),
-            ],
-        ))
+    let (owner, ou, bot) = (Id::new(), Id::new(), Id::new());
+    let (computer, chat) = (Id::new(), Id::new());
+    let (oc, group, og, board) = (Id::new(), Id::new(), Id::new(), Id::new());
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    fixture.rebuild_projections().await;
+    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
         .await
         .unwrap();
+
+    // Real parents for the other User's Chat, another Group, and a standalone
+    // Board whose Grants let both members post.
+    let mut scope = Vec::new();
+    let data = json!({"display_name": "Grace", "is_admin": false});
+    scope.push(ev(EventKind::UserJoined, Author::User(ou), data));
+    let data = json!({"bot": bot, "access": {"kind": "everyone"}});
+    scope.push(ev(EventKind::BotAccessChanged, Author::User(owner), data));
+    let data = json!({"chat": oc, "owner": ou, "bot": bot});
+    scope.push(ev(EventKind::ChatCreated, Author::User(ou), data));
+    let data = json!({"group": og, "owner": owner, "name": "Other"});
+    scope.push(ev(EventKind::GroupCreated, Author::User(owner), data));
+    let data = json!({"group": group, "member": {"kind": "user", "id": ou}, "added_by": owner});
+    scope.push(ev(EventKind::GroupMemberAdded, Author::User(owner), data));
+    let data = json!({"board": board, "owner": owner, "name": "Board", "standalone": true, "claimants": [], "tags": []});
+    scope.push(ev(EventKind::BoardCreated, Author::User(owner), data));
+    let data = json!({"board": board, "principal": {"kind": "user", "id": ou}, "role": "post"});
+    scope.push(ev(EventKind::BoardGrantSet, Author::User(owner), data));
+    let data = json!({"board": board, "principal": {"kind": "bot", "id": bot}, "role": "post"});
+    scope.push(ev(EventKind::BoardGrantSet, Author::User(owner), data));
+    let req = AppendRequest::new(Id::new(), "scope", scope);
+    projected.append(req).await.unwrap();
+
+    let (m1, m2, mf, mu) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (mo, old, new) = (Id::new(), Id::new(), Id::new());
+    let (g1, b1, g2, b2) = (Id::new(), Id::new(), Id::new(), Id::new());
+
+    // One batch orders additions, removals, and a re-add: the last change for
+    // a match key wins, so `new` clears `old`'s tombstone.
+    let memory = vec![
+        memory_added(m1, bot, "rule", Owner, None, owner, "Ask before deploying"),
+        memory_added(m2, bot, "note", Owner, None, owner, "Prefers dark decks"),
+        memory_added(mf, bot, "note", Owner, None, owner, "Old travel note"),
+        memory_added(mu, bot, "rule", User, Some(oc), ou, "User rule"),
+        memory_added(mo, bot, "note", Group, Some(og), owner, "Group note"),
+        memory_added(old, bot, "rule", Owner, None, owner, "Use metric units"),
+        memory_added(g1, bot, "rule", Group, Some(group), owner, "Friday ship"),
+        memory_added(b1, bot, "note", Board, Some(board), owner, "Q4 goals"),
+        memory_removed(m1, Author::User(owner), owner),
+        memory_removed(old, Author::User(owner), owner),
+        memory_removed(m2, Author::User(owner), owner),
+        memory_removed(mf, Author::Bot(bot), owner),
+        memory_removed(mu, Author::User(ou), ou),
+        memory_removed(mo, Author::User(owner), owner),
+        memory_removed(g1, Author::User(owner), owner),
+        memory_removed(b1, Author::User(owner), owner),
+        memory_added(new, bot, "rule", Owner, None, owner, "  USE metric units "),
+    ];
+    let req = AppendRequest::new(Id::new(), "memory", memory);
+    projected.append(req).await.unwrap();
 
     let reader = fixture.store.reader();
-    let owner_tombstones = reader
-        .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
-        .await
-        .unwrap();
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
     assert_eq!(
-        owner_tombstones,
+        removed,
         vec![
-            "Prefers dark blue decks".to_owned(),
-            "Always write multiple-choice questions".to_owned(),
-        ]
+            "Prefers dark decks".to_owned(),
+            "Ask before deploying".to_owned()
+        ],
+        "newest first; Bot forgets, other Users/Bots, and re-adds leave no tombstone"
     );
-
-    // Unrelated group sees none of the owner or other-group deletions.
-    let group_tombstones = reader
-        .user_removed_memories(
-            bot,
-            neha::memory::MemoryScope::Group,
-            Some(group),
-            owner,
-            20,
-        )
-        .await
-        .unwrap();
-    assert!(group_tombstones.is_empty());
-
-    // Container-shared scopes (Group and Board) share User-deleted Rules and
-    // Notes across members, so member B sees tombstones created by member A.
-    let board = Id::new();
-    let m_group_rule = Id::new();
-    let m_board_note = Id::new();
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:shared-containers",
-            vec![
-                add_draft(
-                    m_group_rule,
-                    bot,
-                    "rule",
-                    "group",
-                    Some(group),
-                    owner,
-                    "Group uses Friday deploys",
-                ),
-                add_draft(
-                    m_board_note,
-                    bot,
-                    "note",
-                    "board",
-                    Some(board),
-                    owner,
-                    "Board tracks Q4 milestones",
-                ),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_group_rule}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_board_note}),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-
-    let group_rule_for_other_member = reader
-        .user_removed_memories(
-            bot,
-            neha::memory::MemoryScope::Group,
-            Some(group),
-            other_user,
-            20,
-        )
-        .await
-        .unwrap();
+    let removed = removed_texts(&reader, bot, Owner, None, ou, 20).await;
+    assert!(removed.is_empty(), "owner tombstone is private");
+    let removed = removed_texts(&reader, bot, User, Some(oc), ou, 20).await;
+    assert_eq!(removed, vec!["User rule".to_owned()]);
+    let removed = removed_texts(&reader, bot, User, Some(oc), owner, 20).await;
+    assert!(removed.is_empty(), "private User tombstone stays private");
+    let removed = removed_texts(&reader, bot, Group, Some(group), ou, 20).await;
     assert_eq!(
-        group_rule_for_other_member,
-        vec!["Group uses Friday deploys".to_owned()]
+        removed,
+        vec!["Friday ship".to_owned()],
+        "shared across Group members"
+    );
+    let removed = removed_texts(&reader, bot, Group, Some(og), owner, 20).await;
+    assert_eq!(
+        removed,
+        vec!["Group note".to_owned()],
+        "Group scope is isolated"
+    );
+    let removed = removed_texts(&reader, bot, Board, Some(board), ou, 20).await;
+    assert_eq!(
+        removed,
+        vec!["Q4 goals".to_owned()],
+        "shared across Board members"
     );
 
-    let board_note_for_other_member = reader
-        .user_removed_memories(
-            bot,
-            neha::memory::MemoryScope::Board,
-            Some(board),
-            other_user,
-            20,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        board_note_for_other_member,
-        vec!["Board tracks Q4 milestones".to_owned()]
-    );
+    // A different member's re-add suppresses the shared tombstone for both.
+    let readd = vec![
+        memory_added(g2, bot, "rule", Group, Some(group), ou, "  FRIDAY ship "),
+        memory_added(b2, bot, "note", Board, Some(board), ou, "  q4   GOALS "),
+    ];
+    let req = AppendRequest::new(Id::new(), "readd", readd);
+    projected.append(req).await.unwrap();
+    for acting in [owner, ou] {
+        let removed = removed_texts(&reader, bot, Group, Some(group), acting, 20).await;
+        assert!(removed.is_empty(), "shared Group re-add clears");
+        let removed = removed_texts(&reader, bot, Board, Some(board), acting, 20).await;
+        assert!(removed.is_empty(), "shared Board re-add clears");
+    }
 }
 
-/// `user_removed_memories` still resolves a memory separated from its deletion
-/// by > 2,000 Space-wide `MemoryAdded` events, does not evict a target scope's
-/// tombstones when another Bot/User performs 100+ deletions afterward, and
-/// restores a tombstone when a re-added memory is deleted again by the User.
+// Helpers shared by the two user_removed_memories contract cases.
+fn memory_added(
+    memory: Id,
+    target_bot: Id,
+    kind: &str,
+    scope: neha::memory::MemoryScope,
+    scope_id: Option<Id>,
+    acting: Id,
+    text: &str,
+) -> EventDraft {
+    let mut data = json!({
+        "memory": memory, "bot": target_bot, "kind": kind, "scope": scope.as_str(),
+        "author": if kind == "note" { target_bot } else { acting }, "author_bot": kind == "note",
+        "acting": acting, "source": Id::new(), "source_kind": "run", "text": text, "replaces": [],
+    });
+    if let Some(scope_id) = scope_id {
+        data["scope_id"] = json!(scope_id);
+    }
+    EventDraft::new(EventKind::MemoryAdded, Author::Bot(target_bot), data).acting(acting)
+}
+
+fn memory_removed(memory: Id, author: Author, acting: Id) -> EventDraft {
+    EventDraft::new(EventKind::MemoryRemoved, author, json!({"memory": memory})).acting(acting)
+}
+
+async fn removed_texts(
+    reader: &neha_record::store::StoreReader,
+    bot: Id,
+    scope: neha::memory::MemoryScope,
+    scope_id: Option<Id>,
+    acting: Id,
+    limit: usize,
+) -> Vec<String> {
+    reader
+        .user_removed_memories(bot, scope, scope_id, acting, limit)
+        .await
+        .unwrap()
+}
+
+/// `user_removed_memories` resolves a tombstone after pruning advances
+/// `floor_seq` past every original Memory event, keeps it across other-Bot
+/// history and deletions, restores it after a re-add and re-delete, and
+/// clears it only on permanent deletion of its Bot, User, Group, or Board.
 async fn user_removed_memories_survives_deep_history_cross_bot_deletions_and_readd_redelete<
     F: ContractFixture,
 >() {
+    use neha::memory::MemoryScope::{Board, Group, Owner, User};
+
+    let ev = EventDraft::new;
+
     let fixture = F::open().await;
-    let owner = Id::new();
-    let other_user = Id::new();
-    let bot = Id::new();
-    let other_bot = Id::new();
-
-    let add_draft = |memory: Id, target_bot: Id, acting: Id, text: &str| {
-        EventDraft::new(
-            EventKind::MemoryAdded,
-            Author::Bot(target_bot),
-            json!({
-                "memory": memory,
-                "bot": target_bot,
-                "kind": "note",
-                "scope": "owner",
-                "scope_id": null,
-                "author": target_bot,
-                "author_bot": true,
-                "acting": acting,
-                "source": Id::new(),
-                "source_kind": "run",
-                "text": text,
-                "replaces": [],
-            }),
-        )
-        .acting(acting)
-    };
-
-    let m_old = Id::new();
-    let mut noise_other_bot_ids = Vec::with_capacity(100);
-    let mut seed = Vec::with_capacity(2_100);
-    seed.push(add_draft(
-        m_old,
-        bot,
-        owner,
-        "Legacy durable preference from long ago",
-    ));
-    // More than 2,000 Space-wide MemoryAdded events separate `m_old` from its
-    // deletion (old code stopped scanning MemoryAdded after 2,000 events).
-    for index in 0..2_050 {
-        let id = Id::new();
-        if index < 100 {
-            noise_other_bot_ids.push(id);
-        }
-        seed.push(add_draft(
-            id,
-            other_bot,
-            other_user,
-            &format!("Other bot memory #{index}"),
-        ));
-    }
-    fixture
-        .store
-        .append(AppendRequest::new(Id::new(), "tombstones:deep-seed", seed))
+    let (owner, ou, bot, ob) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (computer, oh, chat) = (Id::new(), Id::new(), Id::new());
+    let (oc, obc, group, board) = (Id::new(), Id::new(), Id::new(), Id::new());
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+    fixture.rebuild_projections().await;
+    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
         .await
         .unwrap();
 
-    // Delete `m_old`, then perform 100 User deletions on `other_bot` so
-    // Space-wide User deletions exceed the old 80-event eviction floor.
-    let mut removals = Vec::with_capacity(101);
-    removals.push(
-        EventDraft::new(
-            EventKind::MemoryRemoved,
-            Author::User(owner),
-            json!({"memory": m_old}),
-        )
-        .acting(owner),
+    // Real parents for the other Bot, the other User, the main Group's members,
+    // and the standalone Board holding the Board-scope tombstone.
+    let mut scope = Vec::new();
+    let data = json!({"display_name": "Grace", "is_admin": false});
+    scope.push(ev(EventKind::UserJoined, Author::User(ou), data));
+    let data = json!({"computer": oh, "owner": owner, "kind": "hosted", "workspace": "/tmp/o"});
+    scope.push(ev(EventKind::ComputerCreated, Author::User(owner), data));
+    let data = json!({"bot": ob, "owner": owner, "name": "Other", "computer": oh, "chat": obc});
+    scope.push(ev(EventKind::BotCreated, Author::User(owner), data));
+    let data = json!({"chat": obc, "owner": owner, "bot": ob});
+    scope.push(ev(EventKind::ChatCreated, Author::User(owner), data));
+    let data = json!({"bot": bot, "access": {"kind": "everyone"}});
+    scope.push(ev(EventKind::BotAccessChanged, Author::User(owner), data));
+    let data = json!({"chat": oc, "owner": ou, "bot": bot});
+    scope.push(ev(EventKind::ChatCreated, Author::User(ou), data));
+    let data = json!({"group": group, "member": {"kind": "user", "id": ou}, "added_by": owner});
+    scope.push(ev(EventKind::GroupMemberAdded, Author::User(owner), data));
+    let data = json!({"board": board, "owner": owner, "name": "Board", "standalone": true, "claimants": [], "tags": []});
+    scope.push(ev(EventKind::BoardCreated, Author::User(owner), data));
+    let data = json!({"board": board, "principal": {"kind": "user", "id": ou}, "role": "post"});
+    scope.push(ev(EventKind::BoardGrantSet, Author::User(owner), data));
+    let data = json!({"board": board, "principal": {"kind": "bot", "id": bot}, "role": "post"});
+    scope.push(ev(EventKind::BoardGrantSet, Author::User(owner), data));
+    let req = AppendRequest::new(Id::new(), "scope", scope);
+    projected.append(req).await.unwrap();
+
+    let (old, rd, esc) = (Id::new(), Id::new(), Id::new());
+    let (mu, mg, mb) = (Id::new(), Id::new(), Id::new());
+    let noise: Vec<Id> = (0..100).map(|_| Id::new()).collect();
+
+    // The old events scan needed thousands of additions and 80 Space-wide
+    // deletions to lose an old tombstone; the tombstone table indexes by scope,
+    // so bounded noise above the read cap keeps that interference covered.
+    let mut seed = vec![
+        memory_added(old, bot, "note", Owner, None, owner, "Legacy pref"),
+        memory_added(mu, bot, "rule", User, Some(oc), ou, "User durable rule"),
+        memory_added(mg, bot, "rule", Group, Some(group), owner, "Group rule"),
+        memory_added(mb, bot, "note", Board, Some(board), owner, "Board note"),
+    ];
+    for (index, memory) in noise.iter().enumerate() {
+        let text = format!("other {index}");
+        seed.push(memory_added(*memory, ob, "note", Owner, None, owner, &text));
+    }
+    let req = AppendRequest::new(Id::new(), "deep", seed);
+    projected.append(req).await.unwrap();
+
+    let mut removals = vec![
+        memory_removed(old, Author::User(owner), owner),
+        memory_removed(mu, Author::User(ou), ou),
+        memory_removed(mg, Author::User(owner), owner),
+        memory_removed(mb, Author::User(owner), owner),
+    ];
+    removals.extend(
+        noise
+            .iter()
+            .map(|memory| memory_removed(*memory, Author::User(owner), owner)),
     );
-    for noise_id in noise_other_bot_ids {
-        removals.push(
-            EventDraft::new(
-                EventKind::MemoryRemoved,
-                Author::User(other_user),
-                json!({"memory": noise_id}),
-            )
-            .acting(other_user),
-        );
-    }
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:deep-removals",
-            removals,
-        ))
-        .await
-        .unwrap();
+    let req = AppendRequest::new(Id::new(), "removals", removals);
+    let removed_seq = projected.append(req).await.unwrap().last_seq;
 
     let reader = fixture.store.reader();
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 0).await;
+    assert!(removed.is_empty(), "a zero limit returns no tombstone");
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
+    assert_eq!(
+        removed,
+        vec!["Legacy pref".to_owned()],
+        "other-Bot noise never evicts"
+    );
+    let removed = removed_texts(&reader, ob, Owner, None, owner, 20).await;
+    assert_eq!(removed.len(), 20, "other Bot tombstones stay isolated");
+
+    // Pruning removes every event through the removals; the tombstone table
+    // still answers the same reads.
+    let later_at =
+        Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 20 * 86_400 * 1_000_000)
+            .unwrap();
+    let data = json!({"message": Id::new(), "chat": chat, "text": "later"});
+    let tail = vec![ev(EventKind::MessageAdded, Author::User(owner), data)];
+    let req = AppendRequest::new(Id::new(), "tail", tail).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let pruned = fixture.store.prune_events(7, 1, later_at).await.unwrap();
     assert!(
-        reader
-            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 0)
-            .await
-            .unwrap()
-            .is_empty()
+        pruned.floor_seq >= removed_seq,
+        "floor_seq {pruned:?} < {removed_seq:?}"
     );
+    assert!(pruned.deleted_events > 0, "pruning deletes events");
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
     assert_eq!(
-        reader
-            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
-            .await
-            .unwrap(),
-        vec!["Legacy durable preference from long ago".to_owned()]
+        removed,
+        vec!["Legacy pref".to_owned()],
+        "removal survives pruning"
+    );
+    let removed = removed_texts(&reader, bot, User, Some(oc), ou, 20).await;
+    assert_eq!(removed, vec!["User durable rule".to_owned()]);
+    let removed = removed_texts(&reader, bot, Group, Some(group), owner, 20).await;
+    assert_eq!(removed, vec!["Group rule".to_owned()]);
+    let removed = removed_texts(&reader, bot, Board, Some(board), owner, 20).await;
+    assert_eq!(removed, vec!["Board note".to_owned()]);
+
+    // Re-adding the normalized text suppresses the tombstone; deleting it
+    // again restores it with the new entry's text.
+    let item = memory_added(rd, bot, "note", Owner, None, owner, "LEGACY pref");
+    let req = AppendRequest::new(Id::new(), "readd", vec![item]).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
+    assert!(removed.is_empty(), "re-add clears tombstone");
+    let redelete = vec![
+        memory_removed(rd, Author::User(owner), owner),
+        memory_added(esc, bot, "note", Owner, None, owner, r"jsonb \u0000"),
+        memory_removed(esc, Author::User(owner), owner),
+    ];
+    let req = AppendRequest::new(Id::new(), "redelete", redelete).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let expected_owner = vec![r"jsonb \u0000".to_owned(), "LEGACY pref".to_owned()];
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
+    assert_eq!(removed, expected_owner, "re-delete restores tombstone");
+
+    // Permanent deletions cascade their own tombstones only.
+    let data = json!({"user": ou, "owner": owner});
+    let removed_user = vec![ev(EventKind::UserRemoved, Author::User(ou), data)];
+    let req = AppendRequest::new(Id::new(), "user", removed_user).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let removed = removed_texts(&reader, bot, User, Some(oc), ou, 20).await;
+    assert!(removed.is_empty(), "User removal clears private tombstones");
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
+    assert_eq!(
+        removed, expected_owner,
+        "User removal keeps owner tombstones"
+    );
+    let removed = removed_texts(&reader, bot, Group, Some(group), owner, 20).await;
+    assert_eq!(
+        removed,
+        vec!["Group rule".to_owned()],
+        "shared tombstone survives"
     );
 
-    // Re-adding the same normalized key (with `scope_id` omitted, matching
-    // `MemoryAdded`'s `skip_serializing_if = "Option::is_none"`) suppresses
-    // the tombstone.
-    let m_readded = Id::new();
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:deep-readd",
-            vec![
-                EventDraft::new(
-                    EventKind::MemoryAdded,
-                    Author::Bot(bot),
-                    json!({
-                        "memory": m_readded,
-                        "bot": bot,
-                        "kind": "note",
-                        "scope": "owner",
-                        "author": bot,
-                        "author_bot": true,
-                        "acting": owner,
-                        "source": Id::new(),
-                        "source_kind": "run",
-                        "text": "  legacy   DURABLE preference from long ago ",
-                        "replaces": [],
-                    }),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-    assert!(
-        reader
-            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
-            .await
-            .unwrap()
-            .is_empty(),
-        "re-adding the memory must suppress the tombstone"
+    let data =
+        json!({"group": group, "deleted_by": owner, "members": [owner], "was_public": false});
+    let group_deleted = vec![ev(EventKind::GroupDeleted, Author::User(owner), data)];
+    let req = AppendRequest::new(Id::new(), "group", group_deleted).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let removed = removed_texts(&reader, bot, Group, Some(group), owner, 20).await;
+    assert!(removed.is_empty(), "Group deletion clears tombstones");
+    let removed = removed_texts(&reader, bot, Board, Some(board), owner, 20).await;
+    assert_eq!(
+        removed,
+        vec!["Board note".to_owned()],
+        "Board survives Group deletion"
     );
 
-    // Deleting the re-added memory again must restore the tombstone.
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:deep-redelete",
-            vec![
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_readded}),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
+    let data = json!({"board": board, "owner": owner, "members": [owner], "was_public": false});
+    let board_deleted = vec![ev(EventKind::BoardDeleted, Author::User(owner), data)];
+    let req = AppendRequest::new(Id::new(), "board", board_deleted).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let removed = removed_texts(&reader, bot, Board, Some(board), owner, 20).await;
+    assert!(removed.is_empty(), "Board deletion clears tombstones");
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
     assert_eq!(
-        reader
-            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
-            .await
-            .unwrap(),
-        vec!["  legacy   DURABLE preference from long ago ".to_owned()]
+        removed, expected_owner,
+        "Board deletion keeps private tombstones"
     );
 
-    // Literal `\u0000` text in a valid JSON string must NOT be dropped by the
-    // PostgreSQL `jsonb` safety guard (parity with SQLite).
-    let m_literal_escape = Id::new();
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "tombstones:literal-u0000",
-            vec![
-                add_draft(
-                    m_literal_escape,
-                    bot,
-                    owner,
-                    r"PostgreSQL jsonb rejects \u0000",
-                ),
-                EventDraft::new(
-                    EventKind::MemoryRemoved,
-                    Author::User(owner),
-                    json!({"memory": m_literal_escape}),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        reader
-            .user_removed_memories(bot, neha::memory::MemoryScope::Owner, None, owner, 20)
-            .await
-            .unwrap(),
-        vec![
-            r"PostgreSQL jsonb rejects \u0000".to_owned(),
-            "  legacy   DURABLE preference from long ago ".to_owned(),
-        ]
-    );
+    let data = json!({"bot": bot, "deleted_by": owner, "groups": []});
+    let bot_deleted = vec![ev(EventKind::BotDeleted, Author::User(owner), data)];
+    let req = AppendRequest::new(Id::new(), "bot", bot_deleted).with_at(later_at);
+    projected.append(req).await.unwrap();
+    let removed = removed_texts(&reader, bot, Owner, None, owner, 20).await;
+    assert!(removed.is_empty(), "Bot deletion clears tombstones");
+    let removed = removed_texts(&reader, ob, Owner, None, owner, 20).await;
+    assert_eq!(removed.len(), 20, "other Bot tombstones survive");
 }
 
 /// Thread and Vault-request reads cross the per-statement row bound without

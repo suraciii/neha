@@ -15,15 +15,15 @@ use neha::usage::Usage;
 use crate::entities::dto::{AccessDto, ApprovalCardDto, StepDto};
 use crate::projection::{
     ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
-    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow,
-    PageRow, PageVersionRow, ProjectionBase, ProjectionMaterializeError, ProjectionMutation,
-    QuestionRow, RunRow, RunScope, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
-    encode_sorted_json, folded,
+    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MemoryTombstoneRow, MessageRow,
+    PagePublicLinkProjectionRow, PageRow, PageVersionRow, ProjectionBase,
+    ProjectionMaterializeError, ProjectionMutation, QuestionRow, RunRow, RunScope, TaskRow,
+    ThreadRow, VaultRequestRow, VaultUseRow, encode_sorted_json, folded,
 };
 use crate::state::{
     ActionView, ApprovalView, Change, ColdDelta, ColdSnapshot, CompactionView, FileView,
-    GroupChange, HistoryChange, MessageView, PageVersionView, QuestionView, RunView, StateDelta,
-    TaskView, ThreadView,
+    GroupChange, HistoryChange, MemoryTombstoneChange, MessageView, PageVersionView, QuestionView,
+    RunView, StateDelta, TaskView, ThreadView,
 };
 
 use super::{
@@ -137,6 +137,7 @@ pub(super) fn collect(
     collect_automation_firings(cold_delta, event_rows, output)?;
     collect_group_bot_activity(base, delta, cold_delta, event_rows, output)?;
     collect_memories(cold_delta, output)?;
+    collect_memory_tombstones(cold_delta, output)?;
     collect_vault_requests(cold_delta, output)?;
     collect_vault_uses(cold_delta, output)?;
     Ok(())
@@ -1349,6 +1350,37 @@ fn collect_memories(
             Change::Upsert(touch) => output.upsert(&MemoryRow::from_view(&touch.value)?, false)?,
             Change::Delete { .. } | Change::Evict(_) => {
                 output.delete(ProjectionMutation::MemoryDelete(*id));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the batch's coalesced Memory tombstones.
+///
+/// The reducer already dropped writes a later permanent deletion in the same
+/// batch covers, and that deletion's SQL cascade removes stored rows, so each
+/// key here is the batch's final word for its tombstone row.
+fn collect_memory_tombstones(
+    delta: &ColdDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for (key, change) in &delta.memory_tombstones {
+        match change {
+            MemoryTombstoneChange::Upsert { text, removed_seq } => {
+                output.upsert(
+                    &MemoryTombstoneRow::from_key(key, text, *removed_seq),
+                    false,
+                )?;
+            }
+            MemoryTombstoneChange::Delete => {
+                output.delete(ProjectionMutation::MemoryTombstoneDelete {
+                    bot_id: key.bot,
+                    scope: key.scope,
+                    scope_id: key.scope_id.clone(),
+                    acting_user_id: key.acting_user_id.clone(),
+                    match_hash: MemoryTombstoneRow::match_hash(&key.normalized_text),
+                });
             }
         }
     }

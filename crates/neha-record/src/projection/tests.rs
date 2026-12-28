@@ -5,6 +5,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::*;
+use neha::id::Id;
+use neha::memory::MemoryScope;
+use neha::seq::Seq;
 
 fn sample<T: ProjectionRow + Serialize + 'static>(row: T) -> (Box<dyn ProjectionRow>, Value) {
     let json = serde_json::to_value(&row).expect("sample row serializes");
@@ -639,6 +642,15 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             entry_id: "entry_id-520".to_owned(),
             computer_id: "computer_id-521".to_owned(),
         }),
+        sample(MemoryTombstoneRow {
+            bot_id: "bot_id-522".to_owned(),
+            scope: "group".to_owned(),
+            scope_id: "scope_id-524".to_owned(),
+            acting_user_id: String::new(),
+            match_hash: "a".repeat(64),
+            text: "Keep the deploy notes current.".to_owned(),
+            removed_seq: 528,
+        }),
     ]
 }
 
@@ -749,7 +761,7 @@ fn every_projection_row_matches_its_serialized_fields_and_primary_key() {
 /// integer column.
 #[test]
 fn usage_summary_tables_carry_their_stored_catalog() {
-    assert_eq!(ProjectionTable::ALL.len(), 51);
+    assert_eq!(ProjectionTable::ALL.len(), 52);
     assert_eq!(ProjectionTable::BotUsageTotals.name(), "bot_usage_totals");
     assert_eq!(
         ProjectionTable::BotUsageCostTotals.name(),
@@ -808,5 +820,74 @@ fn usage_summary_tables_carry_their_stored_catalog() {
         !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("computer_id")
             && !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("folder_name")
             && !ProjectionTable::BotWorkspaceDirReservations.is_integer_column("owner_bot_id")
+    );
+    assert_eq!(
+        ProjectionTable::MemoryTombstones.name(),
+        "memory_tombstones"
+    );
+    assert_eq!(
+        ProjectionTable::MemoryTombstones.primary_key(),
+        &[
+            "bot_id",
+            "scope",
+            "scope_id",
+            "acting_user_id",
+            "match_hash"
+        ]
+    );
+    assert!(ProjectionTable::MemoryTombstones.is_integer_column("removed_seq"));
+    for column in ["bot_id", "scope", "scope_id", "acting_user_id", "text"] {
+        assert!(
+            !ProjectionTable::MemoryTombstones.is_integer_column(column),
+            "memory_tombstones.{column} is a TEXT column"
+        );
+    }
+}
+
+#[test]
+fn memory_tombstone_rows_canonicalize_scope_and_hash_normalized_text() {
+    let bot = Id::new();
+    let actor = Id::new();
+    let board = Id::new();
+    let seq = Seq::from_i64(7).unwrap();
+    let row = MemoryTombstoneRow::new(
+        bot,
+        MemoryScope::Board,
+        Some(board),
+        actor,
+        "  Keep   THE deploy notes. ",
+        seq,
+    )
+    .unwrap();
+    assert_eq!(row.scope, "board");
+    assert_eq!(row.scope_id, board.to_string());
+    assert!(
+        row.acting_user_id.is_empty(),
+        "a shared Board stores no acting User"
+    );
+    assert_eq!(row.text, "  Keep   THE deploy notes. ");
+    assert_eq!(row.removed_seq, 7);
+    assert_eq!(
+        row.match_hash,
+        "497452ad6c23cb8877955d06b07d363c29b2e34675d1c2f609a3cc05bdb3c86a"
+    );
+    let delete = crate::projection::ProjectionMutation::MemoryTombstoneDelete {
+        bot_id: bot,
+        scope: MemoryScope::Board,
+        scope_id: row.scope_id.clone(),
+        acting_user_id: row.acting_user_id.clone(),
+        match_hash: row.match_hash.clone(),
+    };
+    assert_eq!(delete.table(), ProjectionTable::MemoryTombstones);
+    assert!(delete.is_delete());
+    assert!(delete.row().is_none());
+    assert_eq!(delete.key(), super::ProjectionRow::key(&row));
+
+    let private = MemoryTombstoneRow::new(bot, MemoryScope::Owner, None, actor, "x", seq).unwrap();
+    assert!(private.scope_id.is_empty());
+    assert_eq!(private.acting_user_id, actor.to_string());
+    assert!(
+        MemoryTombstoneRow::new(bot, MemoryScope::Owner, None, actor, " \n ", seq).is_none(),
+        "an empty normalized text names no tombstone"
     );
 }

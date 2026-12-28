@@ -87,7 +87,7 @@ pub enum DerivedKind {
 
 impl DerivedKind {
     /// Returns the object sub-prefix one kind is stored under.
-    fn prefix(self) -> &'static str {
+    pub(super) fn prefix(self) -> &'static str {
         match self {
             Self::Vision => "derived/vision/",
             Self::PagePreview => "derived/page-preview/",

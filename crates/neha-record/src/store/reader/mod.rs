@@ -607,8 +607,17 @@ impl StoreReader {
 
     /// Reads all persisted read watermark rows for `user`.
     pub async fn read_watermarks(&self, user: Id) -> Result<Vec<ReadWatermark>, StoreError> {
+        self.read_watermarks_for(user, None).await
+    }
+
+    /// Reads the User baseline and the marks in the selected Conversation, or all of them.
+    pub async fn read_watermarks_for(
+        &self,
+        user: Id,
+        conversation: Option<Id>,
+    ) -> Result<Vec<ReadWatermark>, StoreError> {
         self.backend
-            .projection_read(read::ReadRequest::ReadWatermarks { user })
+            .projection_read(read::ReadRequest::ReadWatermarks { user, conversation })
             .await?
             .read_watermarks()
     }

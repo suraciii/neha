@@ -2,7 +2,9 @@
 //!
 //! The original File bytes stay authoritative under their SHA-256 digest. When
 //! a browser asks for `?inline=1&thumb=sm|md`, the server serves a fixed-tier
-//! thumbnail cached under `derived/thumbs/<sha256>-<tier>.thumb`.
+//! thumbnail cached under `derived/thumbs/<sha256>-<tier>.thumb`. Thumbnails
+//! are rebuildable caches keyed by content, not File id, so old entries are
+//! evicted by the Space's maintenance and regenerated on a later view.
 //!
 //! Opaque images (including RGBA PNGs whose alpha channel is fully opaque) are
 //! encoded as JPEG quality 82; images with genuine transparency are encoded as

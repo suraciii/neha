@@ -10,12 +10,12 @@ use super::{
     AutomationFiringRow, AutomationRow, BoardGrantRow, BoardRow, BotRow,
     BotTemplateLinkProjectionRow, ChatRow, CompactionRow, ComputerGrantRow, ComputerRow, FileRow,
     FileScopeRow, FirstUseConsentRow, GroupBotActivityRow, GroupMemberRow, GroupRow,
-    LabsOverrideRow, McpRow, MemoryRow, MessageRow, ModelRow, NotificationMuteRow,
-    OwnerComputerConsentRow, PagePublicLinkProjectionRow, PageRow, PageVersionRow, PluginRow,
-    ProjectionKey, ProjectionRow, ProjectionRowKey, ProjectionTable, ProviderRow, QuestionRow,
-    RunRow, RunScope, ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow,
-    SpaceSettingsRow, SpaceUserRow, TaskRow, ThreadRow, UserPreferenceRow, VaultEntryRow,
-    VaultRequestRow, VaultUseRow,
+    LabsOverrideRow, McpRow, MemoryRow, MemoryTombstoneRow, MessageRow, ModelRow,
+    NotificationMuteRow, OwnerComputerConsentRow, PagePublicLinkProjectionRow, PageRow,
+    PageVersionRow, PluginRow, ProjectionKey, ProjectionRow, ProjectionRowKey, ProjectionTable,
+    ProviderRow, QuestionRow, RunRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
+    ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, TaskRow, ThreadRow,
+    UserPreferenceRow, VaultEntryRow, VaultRequestRow, VaultUseRow,
 };
 
 /// One coalesced backend-neutral projection change.
@@ -181,6 +181,16 @@ pub enum ProjectionMutation {
     /// Deletes every Memory entry of a deleted Bot.
     MemoryBotDelete {
         bot_id: Id,
+    },
+    /// Writes or replaces one Memory tombstone row.
+    MemoryTombstoneUpsert(Box<MemoryTombstoneRow>),
+    /// Deletes one Memory tombstone row by its canonical match key.
+    MemoryTombstoneDelete {
+        bot_id: Id,
+        scope: neha::memory::MemoryScope,
+        scope_id: String,
+        acting_user_id: String,
+        match_hash: String,
     },
     VaultRequestUpsert(Box<VaultRequestRow>),
     VaultRequestDelete(Id),
@@ -348,6 +358,7 @@ impl ProjectionMutation {
                 | Self::TaskScopeDelete { .. }
                 | Self::MemoryDelete(_)
                 | Self::MemoryBotDelete { .. }
+                | Self::MemoryTombstoneDelete { .. }
                 | Self::VaultRequestDelete(_)
                 | Self::VaultRequestBotDelete { .. }
                 | Self::VaultRequestScopeDelete { .. }
@@ -439,6 +450,9 @@ impl ProjectionMutation {
             Self::GroupBotActivityUpsert(_) => ProjectionTable::GroupBotActivity,
             Self::MemoryUpsert(_) | Self::MemoryDelete(_) | Self::MemoryBotDelete { .. } => {
                 ProjectionTable::Memories
+            }
+            Self::MemoryTombstoneUpsert(_) | Self::MemoryTombstoneDelete { .. } => {
+                ProjectionTable::MemoryTombstones
             }
             Self::VaultRequestUpsert(_)
             | Self::VaultRequestDelete(_)
@@ -646,6 +660,23 @@ impl ProjectionMutation {
             Self::MemoryBotDelete { bot_id } => ProjectionRowKey {
                 table: ProjectionTable::Memories,
                 parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
+            Self::MemoryTombstoneUpsert(row) => row.key(),
+            Self::MemoryTombstoneDelete {
+                bot_id,
+                scope,
+                scope_id,
+                acting_user_id,
+                match_hash,
+            } => ProjectionRowKey {
+                table: ProjectionTable::MemoryTombstones,
+                parts: vec![
+                    ProjectionKey::Text(bot_id.to_string()),
+                    ProjectionKey::Text(scope.as_str().to_owned()),
+                    ProjectionKey::Text(scope_id.clone()),
+                    ProjectionKey::Text(acting_user_id.clone()),
+                    ProjectionKey::Text(match_hash.clone()),
+                ],
             },
             Self::VaultRequestUpsert(row) => row.key(),
             Self::VaultRequestDelete(id) => {
@@ -866,6 +897,7 @@ impl ProjectionMutation {
             Self::AutomationFiringUpsert(row) => Some(row.as_ref()),
             Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
             Self::MemoryUpsert(row) => Some(row.as_ref()),
+            Self::MemoryTombstoneUpsert(row) => Some(row.as_ref()),
             Self::VaultRequestUpsert(row) => Some(row.as_ref()),
             Self::VaultUseUpsert(row) => Some(row.as_ref()),
             Self::BotUpsert(row) => Some(row.as_ref()),

@@ -158,13 +158,13 @@ pub(super) async fn read_state_list(
 
     let mut conv_marks: HashMap<Id, ReadWatermark> = HashMap::new();
     let mut thread_marks: HashMap<(Id, Id), ReadWatermark> = HashMap::new();
-    for row in &rows {
+    for row in rows {
         match (row.conversation, row.thread) {
             (Some(conv), None) => {
-                conv_marks.insert(conv, *row);
+                conv_marks.insert(conv, row);
             }
             (Some(conv), Some(thread)) => {
-                thread_marks.insert((conv, thread), *row);
+                thread_marks.insert((conv, thread), row);
             }
             _ => {}
         }
@@ -690,19 +690,13 @@ pub(super) async fn read_mark_all_threads(
     }
     let reader = context.store.reader();
     let mut existing_rows = reader
-        .read_watermarks(account.id)
+        .read_watermarks_for(account.id, Some(conversation))
         .await
         .map_err(store_error)?;
     let baseline_seq = ensure_user_baseline(context, account.id, &mut existing_rows).await?;
     let existing_threads: HashMap<Id, ReadWatermark> = existing_rows
         .into_iter()
-        .filter_map(|row| {
-            if row.conversation == Some(conversation) {
-                row.thread.map(|thread| (thread, row))
-            } else {
-                None
-            }
-        })
+        .filter_map(|row| row.thread.map(|thread| (thread, row)))
         .collect();
     let threads = reader
         .threads_for_group(conversation)

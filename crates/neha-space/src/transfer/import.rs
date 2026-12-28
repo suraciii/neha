@@ -3,7 +3,7 @@
 //! The destination always receives a brand-new `space_id`; no archive is ever
 //! merged into an existing Space. Secrets, Vault ciphertext, master keys,
 //! events, commands, Host tables, and runtime state are never imported: only
-//! the 43 whitelisted business tables, referenced content/Plugin blobs, and
+//! the 45 whitelisted business tables, referenced content/Plugin blobs, and
 //! the non-secret record markers travel through this module.
 //!
 //! The archive is consumed with the strict streaming reader in
@@ -78,7 +78,7 @@ struct BlobStats {
 /// What one successful import created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportSummary {
-    /// Number of whitelisted business tables imported (always 42).
+    /// Number of whitelisted business tables imported (always 45).
     pub tables: usize,
     /// Total number of rows across those tables.
     pub rows: u64,

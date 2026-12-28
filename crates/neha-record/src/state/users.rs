@@ -83,6 +83,7 @@ where
     {
         return Err("a removed User still owns an MCP server".to_owned());
     }
+    cold.retire_memory_tombstones(MemoryTombstoneRetire::User(data.user));
     // Identify strictly private solo Standalone Boards owned by the departing
     // User before syncing Pages: Pages belonging to a solo Board disappear with
     // it instead of transferring private content to the Space Owner.
@@ -157,6 +158,7 @@ where
             state.remove_group(&group);
             state.retain_group_order(|known| *known != group);
             cold.remove_group_threads(group);
+            cold.retire_memory_tombstones(MemoryTombstoneRetire::Group(group));
             state.remove_chat_runs(&group);
             state.retain_notification_mutes(|(_, scope), _| {
                 *scope != neha::record::NotificationScope::Group { group }
@@ -179,6 +181,7 @@ where
         if solo_boards.contains(&board) {
             state.remove_board(&board);
             cold.remove_group_threads(board);
+            cold.retire_memory_tombstones(MemoryTombstoneRetire::Board(board));
             state.remove_chat_runs(&board);
             cold.retain_tasks(|_, task| task.group != board);
             cold.retain_vault_requests(|_, request| request.chat != board);

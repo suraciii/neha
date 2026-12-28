@@ -12,7 +12,7 @@ use neha::seq::Seq;
 use neha::surface::LibraryPinKind;
 use neha::time::Timestamp;
 
-use crate::db::{DbExec, DbRow, DbVal, Sql, batch_chunks};
+use crate::db::{DbExec, DbRow, DbVal, Dialect, Sql, batch_chunks};
 
 use super::sql_error::SqlError as StoreError;
 use super::{
@@ -923,7 +923,7 @@ fn parse_optional_watermark_id(raw: String, field: &str) -> Result<Option<Id>, S
     }
 }
 
-fn read_watermark_from_row(row: &DbRow) -> Result<ReadWatermark, StoreError> {
+pub(super) fn read_watermark_from_row(row: &DbRow) -> Result<ReadWatermark, StoreError> {
     let conversation =
         parse_optional_watermark_id(row.get_str("conversation_id")?, "conversation_id")?;
     let thread = parse_optional_watermark_id(row.get_str("thread_id")?, "thread_id")?;
@@ -939,27 +939,6 @@ fn read_watermark_from_row(row: &DbRow) -> Result<ReadWatermark, StoreError> {
         manual_unread,
         updated_at,
     })
-}
-
-/// Reads all persisted read watermarks for `user`.
-pub async fn read_watermarks(
-    exec: &mut DbExec<'_>,
-    user: Id,
-) -> Result<Vec<ReadWatermark>, StoreError> {
-    let mut q = exec.sql();
-    q.push(
-        "SELECT conversation_id, thread_id, read_seq, manual_unread, updated_at \
-         FROM read_watermarks WHERE ",
-    )
-    .where_space()
-    .push("user_id = ")
-    .bind(user)
-    .push(" ORDER BY conversation_id ASC, thread_id ASC");
-    exec.fetch_all(q)
-        .await?
-        .iter()
-        .map(read_watermark_from_row)
-        .collect()
 }
 
 async fn read_watermark_one(
@@ -1022,20 +1001,68 @@ pub async fn set_read_watermark(
     seq: Seq,
     at: Timestamp,
 ) -> Result<ReadWatermark, StoreError> {
-    let conv_key = conversation.to_string();
     let thread_key = thread.map(|id| id.to_string()).unwrap_or_default();
-    let mut q = exec.sql();
-    q.insert("read_watermarks")
-        .col("user_id", user)
-        .col("conversation_id", conv_key.as_str())
-        .col("thread_id", thread_key.as_str())
-        .col("read_seq", seq.as_i64())
-        .col("manual_unread", 0_i32)
-        .col("updated_at", at.as_microseconds())
-        .finish()
-        .on_conflict(&["user_id", "conversation_id", "thread_id"])
-        .push(
-            " DO UPDATE SET \
+    let mut rows =
+        upsert_read_marks(exec, user, conversation, &[(thread_key, seq.as_i64())], at).await?;
+    rows.pop()
+        .ok_or_else(|| corrupt("read watermark missing after upsert"))
+}
+
+/// Use the database's post-conflict cursor, not the incoming value: a stale
+/// device must not prune a newer mark. All writes share the fenced transaction.
+async fn upsert_read_marks(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    conversation: Id,
+    marks: &[(String, i64)],
+    at: Timestamp,
+) -> Result<Vec<ReadWatermark>, StoreError> {
+    let mut updated = Vec::with_capacity(marks.len());
+    for chunk in batch_chunks(exec.dialect(), marks) {
+        let mut q = exec.sql();
+        q.push("INSERT INTO read_watermarks (")
+            .push_space_col()
+            .push("user_id, conversation_id, thread_id, read_seq, manual_unread, updated_at) ");
+        match exec.dialect() {
+            Dialect::Sqlite => {
+                q.push("VALUES ");
+                for (i, (thread, seq)) in chunk.iter().enumerate() {
+                    if i > 0 {
+                        q.push(", ");
+                    }
+                    q.push("(")
+                        .bind(user)
+                        .push(", ")
+                        .bind(conversation)
+                        .push(", ")
+                        .bind(thread.as_str())
+                        .push(", ")
+                        .bind(*seq)
+                        .push(", 0, ")
+                        .bind(at.as_microseconds())
+                        .push(")");
+                }
+            }
+            #[cfg(feature = "postgres")]
+            Dialect::Postgres => {
+                let (ids, seqs) = chunk.iter().cloned().unzip();
+                q.push("SELECT ")
+                    .bind_space_col()
+                    .bind(user)
+                    .push(", ")
+                    .bind(conversation)
+                    .push(", thread_id, read_seq, 0, ")
+                    .bind(at.as_microseconds())
+                    .push(" FROM unnest(")
+                    .bind(DbVal::TextArray(ids))
+                    .push("::text[], ")
+                    .bind(DbVal::I64Array(seqs))
+                    .push("::bigint[]) AS marks(thread_id, read_seq)");
+            }
+        }
+        q.on_conflict(&["user_id", "conversation_id", "thread_id"])
+            .push(
+                " DO UPDATE SET \
               read_seq = CASE \
                 WHEN read_watermarks.read_seq >= excluded.read_seq \
                 THEN read_watermarks.read_seq \
@@ -1048,9 +1075,40 @@ pub async fn set_read_watermark(
                 ELSE excluded.updated_at \
               END \
              RETURNING conversation_id, thread_id, read_seq, manual_unread, updated_at",
-        );
-    let row = exec.fetch_one(q).await?;
-    read_watermark_from_row(&row)
+            );
+        for row in exec.fetch_all(q).await? {
+            updated.push(read_watermark_from_row(&row)?);
+        }
+    }
+    if updated.first().is_some_and(|row| row.thread.is_some())
+        && let Some(baseline) = read_watermark_one(exec, user, "", "").await?
+    {
+        let mut redundant = Vec::new();
+        for row in &mut updated {
+            if let Some(thread) = row.thread
+                && !row.manual_unread
+                && row.read_seq <= baseline.read_seq
+            {
+                row.read_seq = baseline.read_seq;
+                redundant.push(thread.to_string());
+            }
+        }
+        if !redundant.is_empty() {
+            let mut q = exec.sql();
+            q.push("DELETE FROM read_watermarks WHERE ")
+                .where_space()
+                .push("user_id = ")
+                .bind(user)
+                .push(" AND conversation_id = ")
+                .bind(conversation)
+                .push(" AND thread_id ")
+                .in_json_or_array(&redundant);
+            exec.execute(q).await?;
+        }
+    }
+    // RETURNING does not guarantee input order on either backend.
+    updated.sort_unstable_by_key(|row| row.thread);
+    Ok(updated)
 }
 
 /// Sets or clears a User's manual-unread marker on one Conversation or Thread
@@ -1099,13 +1157,14 @@ pub async fn set_read_watermarks_batch(
     threads: &[(Id, Seq)],
     at: Timestamp,
 ) -> Result<Vec<ReadWatermark>, StoreError> {
-    let mut sorted: Vec<(Id, Seq)> = threads.to_vec();
-    sorted.sort_by_key(|(thread, _)| *thread);
-    let mut updated = Vec::with_capacity(sorted.len());
-    for (thread, seq) in sorted {
-        updated.push(set_read_watermark(exec, user, conversation, Some(thread), seq, at).await?);
-    }
-    Ok(updated)
+    // PostgreSQL cannot update the same conflict key twice in one statement.
+    let mut marks: Vec<_> = threads
+        .iter()
+        .map(|(id, seq)| (id.to_string(), seq.as_i64()))
+        .collect();
+    marks.sort_unstable_by(|(a, x), (b, y)| a.cmp(b).then_with(|| y.cmp(x)));
+    marks.dedup_by(|a, b| a.0 == b.0);
+    upsert_read_marks(exec, user, conversation, &marks, at).await
 }
 
 // ---------------------------------------------------------------------------

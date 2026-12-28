@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 75;
+pub const SCHEMA_VERSION: i64 = 76;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -99,12 +99,8 @@ pub const CODING_CONVERSATION_SCHEMA_VERSION: i64 = 71;
 
 /// Space schema version that added the `messages.source_channel` column.
 ///
-/// The column is nullable and additive, so a schema 71 reader keeps its
-/// explicit column lists and a missing value reads as "no external channel
-/// delivered this Message". A writer names it only once
-/// `min_reader_version` reaches this version, because `MessageAdded` refuses
-/// unknown fields: an N-1 reader would otherwise fail to decode the event
-/// during a mixed-version rollout.
+/// All supported online readers understand the field. A missing value in
+/// historical data means no external channel delivered this Message.
 pub const MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION: i64 = 72;
 
 /// Space schema version that added the `tasks.title` and `groups.archived`
@@ -136,6 +132,18 @@ pub const READ_WATERMARKS_SCHEMA_VERSION: i64 = 74;
 /// `None` (falling back to session-filtered anchor-message lineage).
 pub const BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION: i64 = 75;
 
+/// Space schema version that added the `memory_tombstones` projection table.
+///
+/// A tombstone records a Memory entry a User removed: the Bot, Memory scope and
+/// scope id, the acting User (empty for shared Group/Board containers), the
+/// SHA-256 hex digest of the normalized match text, the original text, and the
+/// removing event's sequence. Tombstones outlive the `memory.added` event that
+/// carried the text, so removals still block compaction after event pruning.
+/// Readers use the table once `min_reader_version` reaches this version and
+/// fall back to the event log while an older Pod may still serve; offline
+/// migration gates copying the table on this version.
+pub const MEMORY_TOMBSTONES_SCHEMA_VERSION: i64 = 76;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -150,6 +158,7 @@ const _: () = assert!(MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(UNIFIED_GROUP_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(READ_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(MEMORY_TOMBSTONES_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

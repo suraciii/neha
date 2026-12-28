@@ -157,10 +157,11 @@ pub enum ProjectionTable {
     BotUsageTotals,
     BotUsageCostTotals,
     BotWorkspaceDirReservations,
+    MemoryTombstones,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -212,6 +213,7 @@ impl ProjectionTable {
         Self::BotUsageTotals,
         Self::BotUsageCostTotals,
         Self::BotWorkspaceDirReservations,
+        Self::MemoryTombstones,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -267,6 +269,7 @@ impl ProjectionTable {
             Self::BotUsageTotals => "bot_usage_totals",
             Self::BotUsageCostTotals => "bot_usage_cost_totals",
             Self::BotWorkspaceDirReservations => "bot_workspace_dir_reservations",
+            Self::MemoryTombstones => "memory_tombstones",
         }
     }
 
@@ -288,10 +291,9 @@ impl ProjectionTable {
 
     /// Returns the first projection table `known` does not contain.
     ///
-    /// Every projection table belongs to the schema 69 baseline; a database
-    /// missing any of them is corrupt or unverified, never a fresh Space.
-    /// The offline migrator exempts the tables a trusted N-1/N-2 SQLite source
-    /// predates.
+    /// A database missing a table its schema version requires is corrupt or
+    /// unverified, never a fresh Space. The offline migrator exempts the
+    /// additive tables a trusted N-1/N-2 SQLite source predates.
     pub fn missing_core(known: impl Fn(&str) -> bool) -> Option<&'static str> {
         Self::ALL
             .iter()
@@ -353,6 +355,13 @@ impl ProjectionTable {
             Self::BotUsageTotals => &["bot_id"],
             Self::BotUsageCostTotals => &["acting_user_id", "bot_id"],
             Self::BotWorkspaceDirReservations => &["computer_id", "folder_name"],
+            Self::MemoryTombstones => &[
+                "bot_id",
+                "scope",
+                "scope_id",
+                "acting_user_id",
+                "match_hash",
+            ],
         }
     }
 
@@ -423,6 +432,7 @@ impl ProjectionTable {
             Self::AutomationFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
             Self::Memories => matches!(column, "author_bot" | "at" | "seq" | "superseded"),
+            Self::MemoryTombstones => matches!(column, "removed_seq"),
             Self::VaultRequests => matches!(
                 column,
                 "step"
@@ -715,14 +725,16 @@ pub fn folded(value: &str) -> String {
 // Declared below `projection_row!` so both row modules inherit the macro.
 mod cold_rows;
 mod hot_rows;
+mod memory_tombstones;
 mod mutation;
 #[cfg(test)]
 mod tests;
 
 pub use cold_rows::{
     ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
-    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow,
-    PageRow, PageVersionRow, QuestionRow, RunRow, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
+    FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MemoryTombstoneRow, MessageRow,
+    PagePublicLinkProjectionRow, PageRow, PageVersionRow, QuestionRow, RunRow, TaskRow, ThreadRow,
+    VaultRequestRow, VaultUseRow,
 };
 pub use hot_rows::{
     ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, AutomationRow,
@@ -732,4 +744,5 @@ pub use hot_rows::{
     ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, UserPreferenceRow,
     VaultEntryRow,
 };
+pub use memory_tombstones::MemoryTombstoneBackfill;
 pub use mutation::ProjectionMutation;
