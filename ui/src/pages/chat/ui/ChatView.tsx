@@ -75,6 +75,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
@@ -90,10 +91,12 @@ import {
   type GroupView,
   groupViewRequest,
   readGroupViewPreference,
+  showGroupViewSwitch,
   writeGroupViewPreference,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
 import { clearPageOpenRequest, PAGE_OPEN_REQUEST_TTL_MS, pageOpenRequest } from "../model/pageOpen";
+import { waitingByThread } from "../model/threadWaiting";
 import type { ModelPickerHandle } from "./BotModelPicker";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -102,6 +105,7 @@ import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
 import DigestCard from "./chat/DigestCard";
+import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
@@ -431,6 +435,18 @@ export default function ChatView(props: ChatViewProps) {
     }
     return ids;
   });
+  // Waiting decisions from Questions, Approvals, and credential requests,
+  // computed once and shared by the Stream rows and the Threads workbench.
+  const threadWaitingByThread = createMemo(() =>
+    waitingByThread({
+      group: props.group,
+      accountId: props.account.id,
+      messages: props.messages,
+      questions: props.questions,
+      groupApprovals: props.groupApprovals,
+      credentials: props.credentials,
+    }),
+  );
   // Tracks which unread Thread roots currently rendered in the Group stream
   // have scrolled outside the visible viewport. Roots absent from the loaded
   // message page are always treated as off-screen.
@@ -790,15 +806,20 @@ export default function ChatView(props: ChatViewProps) {
       const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
       if (!hasActiveTasks && untrack(groupView) === "board") {
         setGroupView("stream");
+        writeGroupViewPreference(props.account.id, group, "stream");
       }
+      const savedView = readGroupViewPreference(props.account.id, group);
       if (
         hasActiveTasks &&
         appliedSavedGroupViewFor !== group &&
         untrack(groupView) === "stream" &&
-        readGroupViewPreference(props.account.id, group) === "board"
+        savedView === "board"
       ) {
         appliedSavedGroupViewFor = group;
         setGroupView("board");
+      } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
+        appliedSavedGroupViewFor = group;
+        writeGroupViewPreference(props.account.id, group, "stream");
       } else if (appliedSavedGroupViewFor !== group) {
         appliedSavedGroupViewFor = group;
       }
@@ -842,16 +863,15 @@ export default function ChatView(props: ChatViewProps) {
           setGroupView("stream");
           if (group !== undefined) untrack(openCanvas);
         } else {
-          const preferred =
-            !matching &&
-            group !== undefined &&
-            readGroupViewPreference(accountId, group) === "board"
-              ? "board"
-              : requested === "threads"
-                ? "threads"
-                : requested === "board"
-                  ? "board"
-                  : "stream";
+          const saved =
+            !matching && group !== undefined ? readGroupViewPreference(accountId, group) : "stream";
+          const preferred: GroupMainView = matching
+            ? requested === "threads" || requested === "board"
+              ? requested
+              : "stream"
+            : saved === "threads"
+              ? "threads"
+              : "stream";
           setGroupView(preferred);
         }
         appliedSavedGroupViewFor = matching ? (group ?? null) : null;
@@ -2039,9 +2059,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     const next: GroupMainView =
       view === "threads" ? "threads" : view === "board" ? "board" : "stream";
-    if (next === "stream" || next === "board") {
-      writeGroupViewPreference(props.account.id, props.group.id, next);
-    }
+    writeGroupViewPreference(props.account.id, props.group.id, next);
     if (next === groupView()) return;
     setGroupView(next);
     if (threadId() !== null) closeThread();
@@ -2409,6 +2427,7 @@ export default function ChatView(props: ChatViewProps) {
         threadSummaries={summaries()}
         tasks={tasks()}
         titles={taskTitles()}
+        waitingByThread={threadWaitingByThread()}
         onOpenPage={showPage}
         onSuggest={(text) => {
           composer.edit(text);
@@ -2500,6 +2519,23 @@ export default function ChatView(props: ChatViewProps) {
   const activeTaskCount = createMemo(
     () => tasks().filter((task) => task.state !== "canceled").length,
   );
+  const hasGroupThreads = createMemo(() => summaries().length > 0 || streamMessages().length > 0);
+  const hasWaitingGroupThread = createMemo(
+    () => threadWaitingByThread().size > 0 || waitingThreadIds().size > 0,
+  );
+  const groupSwitchShown = () =>
+    showGroupViewSwitch({
+      hasThreads: hasGroupThreads(),
+      hasTasks: activeTaskCount() > 0,
+      groupView: groupView(),
+    });
+  const mobileGroupViewItems = () =>
+    groupViewItems({
+      hasTasks: activeTaskCount() > 0,
+      groupView: groupView(),
+      hasWaitingThread: hasWaitingGroupThread(),
+      unreadThreadCount: unreadThreadList().length,
+    });
 
   let chatDisposed = false;
   onCleanup(() => {
@@ -2944,8 +2980,9 @@ export default function ChatView(props: ChatViewProps) {
           groupView={groupView()}
           onGroupView={chooseGroupView}
           taskCount={activeTaskCount()}
+          hasThreads={hasGroupThreads()}
           unreadThreadCount={unreadThreadList().length}
-          hasWaitingThread={waitingThreadIds().size > 0}
+          hasWaitingThread={hasWaitingGroupThread()}
           canvasOpen={canvasOpen()}
           onCanvasToggle={openCanvas}
           onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}
@@ -2959,6 +2996,17 @@ export default function ChatView(props: ChatViewProps) {
           onExportGroup={props.group ? () => void exportActiveGroup() : undefined}
           exportBusy={exportBusy()}
         />
+        <Show when={props.group && groupPhone() && groupSwitchShown()}>
+          <div class="chat__group-views">
+            <SegmentedControl<GroupMainView>
+              class="chat__group-views-switch"
+              label={t("group.view.switch")}
+              value={groupView()}
+              items={mobileGroupViewItems()}
+              onChange={(next) => chooseGroupView(next)}
+            />
+          </div>
+        </Show>
         <Show when={(!props.group || !groupPhone()) && coding.hostDirectory().active.length > 0}>
           <div
             class="chat__coding-bar"
@@ -3257,7 +3305,9 @@ export default function ChatView(props: ChatViewProps) {
                   error={threadView().error}
                   onRetry={() => void loadThreads(group().id)}
                   onOpen={openThread}
-                  onBack={() => chooseGroupView("stream")}
+                  waitingByThread={threadWaitingByThread()}
+                  codingThread={codingThread}
+                  activeThreadId={threadId()}
                   accountId={props.account.id}
                   drafts={props.threadDrafts}
                   unreadThreads={props.unreadThreads}
@@ -3272,9 +3322,9 @@ export default function ChatView(props: ChatViewProps) {
           )}
         </Show>
 
-        {/* The composer stays with Stream; Board and Threads own their own
-            surfaces, and the Canvas is a modal document. */}
-        <Show when={groupView() === "stream" && !hideComposer()}>
+        {/* Stream and Threads share the composer; Board owns its own surface
+            and the Canvas is a modal document. */}
+        <Show when={(groupView() === "stream" || groupView() === "threads") && !hideComposer()}>
           <Show
             when={unavailable()}
             fallback={
@@ -3294,6 +3344,9 @@ export default function ChatView(props: ChatViewProps) {
                     onLocateQuote={timeline.locateQuote}
                     modelChoice={modelChoice}
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
+                    placeholder={
+                      groupView() === "threads" ? t("group.threads.newPlaceholder") : undefined
+                    }
                     deploymentCredit={quotaStatus()?.deployment_credit ?? null}
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}
@@ -3314,16 +3367,32 @@ export default function ChatView(props: ChatViewProps) {
                       variant="ghost"
                       ariaLabel={
                         props.draft.trim() !== ""
-                          ? t("group.composer.groupDraftAria")
-                          : t("group.composer.groupAria")
+                          ? t(
+                              groupView() === "threads"
+                                ? "group.composer.threadDraftAria"
+                                : "group.composer.groupDraftAria",
+                            )
+                          : t(
+                              groupView() === "threads"
+                                ? "group.composer.threadStubAria"
+                                : "group.composer.groupAria",
+                            )
                       }
                       onClick={backToGroupComposer}
                     >
                       <Icon name="edit" size="sm" />
                       <span>
                         {props.draft.trim() !== ""
-                          ? t("group.composer.groupDraft")
-                          : t("group.composer.writeGroup")}
+                          ? t(
+                              groupView() === "threads"
+                                ? "group.composer.threadDraft"
+                                : "group.composer.groupDraft",
+                            )
+                          : t(
+                              groupView() === "threads"
+                                ? "group.composer.threadStub"
+                                : "group.composer.writeGroup",
+                            )}
                       </span>
                       <Show when={props.draft.trim() !== ""}>
                         <span class="chat__composer-stub-preview">

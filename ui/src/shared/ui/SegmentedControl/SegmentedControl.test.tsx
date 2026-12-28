@@ -261,4 +261,29 @@ describe("SegmentedControl", () => {
     flush(() => fireEvent.click(buttons[1] as HTMLButtonElement));
     expect(onChange).toHaveBeenCalledWith("threads");
   });
+
+  it("renders optional default and waiting dots with an accessible description", () => {
+    const view = render(() => (
+      <SegmentedControl
+        items={[
+          { value: "a", label: "Alpha" },
+          { value: "b", label: "Beta", dot: "waiting", dotLabel: "Waiting" },
+          { value: "c", label: "Gamma", dot: "default", dotLabel: "New replies" },
+        ]}
+        value="a"
+        label="Views"
+        onChange={() => undefined}
+      />
+    ));
+    const plain = view.getByRole("button", { name: "Alpha" });
+    expect(plain.querySelector("span[aria-hidden='true']")).toBeNull();
+
+    const waiting = view.getByRole("button", { name: "Beta — Waiting" });
+    const waitingDot = waiting.querySelector("span[aria-hidden='true']");
+    expect(waitingDot?.getAttribute("class")).toContain("segmented__dot--waiting");
+
+    const unread = view.getByRole("button", { name: "Gamma — New replies" });
+    const unreadDot = unread.querySelector("span[aria-hidden='true']");
+    expect(unreadDot?.getAttribute("class")).toContain("segmented__dot--default");
+  });
 });

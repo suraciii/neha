@@ -7,6 +7,7 @@ import type {
   FileSummary,
   Group,
   Message,
+  TaskView,
   ThreadSummary,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
@@ -133,6 +134,25 @@ function groupThread(preview = "Kickoff notes", id = "t1"): ThreadSummary {
   };
 }
 
+function groupTaskFixture(root = "t1"): TaskView {
+  return {
+    task: "tk1",
+    group: "g1",
+    root_message: root,
+    thread: root,
+    title: "Ship the launch",
+    owner: "u1",
+    assignee: "b1",
+    tags: [],
+    needs: [],
+    state: "ready",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "1",
+  };
+}
+
 function touchPointer(type: string, x = 0, y = 0): MouseEvent {
   const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
   Object.defineProperties(event, {
@@ -158,12 +178,35 @@ async function openGroup(messages: Message[] = [], group = groupFixture()): Prom
   return view;
 }
 
+function groupViewControl(
+  view: View,
+  name: "stream" | "threads" | "board",
+): HTMLButtonElement | null {
+  const control = view.baseElement.querySelector<HTMLFieldSetElement>('[aria-label="Group view"]');
+  return control?.querySelector<HTMLButtonElement>(`[data-value="${name}"]`) ?? null;
+}
+
+function headerGroupMore(view: View, name = "Launch"): HTMLButtonElement {
+  const found = [
+    ...view.baseElement.querySelectorAll<HTMLButtonElement>(
+      `[aria-label="More actions for ${name}"]`,
+    ),
+  ].find((button) => !button.hasAttribute("data-group-menu"));
+  if (!found) throw new Error(`no header More action for ${name}`);
+  return found;
+}
+
 async function openThreadsView(view: View): Promise<void> {
-  flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__group-more")));
-  await waitFor(() =>
-    expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeTruthy(),
-  );
-  flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-group-action="threads"]')));
+  const direct = groupViewControl(view, "threads");
+  if (direct) {
+    flush(() => fireEvent.click(direct));
+  } else {
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__group-more")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-group-action="threads"]')));
+  }
   await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
 }
 
@@ -314,8 +357,11 @@ describe("App Groups", () => {
       name: "Launch crew",
       description: "Ships the launch.",
     });
-    await waitFor(() =>
-      expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch."),
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Open members of Launch crew" })));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
+    expect(document.querySelector("[data-group-description]")?.textContent).toBe(
+      "Ships the launch.",
     );
   });
 
@@ -344,7 +390,6 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
     );
-    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
     expect(rosterRow(view, "Launch crew")).toBeTruthy();
 
     // An emptied field goes back to no line at all, not to an empty one.
@@ -359,9 +404,9 @@ describe("App Groups", () => {
       expect(space.groupUpdates.at(-1)).toMatchObject({ group: "g1", clear_description: true }),
     );
     await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
-    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Open members of Launch crew" })));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
+    expect(document.querySelector("[data-group-description]")).toBeNull();
   });
 
   it("opens Group settings from the Group header menu", async () => {
@@ -587,7 +632,9 @@ describe("App Groups", () => {
     const view = await openChat();
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
     await waitFor(() =>
-      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+      expect(view.getByRole("button", { name: "Open members of Launch" }).textContent).toContain(
+        "Launch",
+      ),
     );
     const opsRow = rosterRow(view, "Ops");
 
@@ -656,13 +703,15 @@ describe("App Groups", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
     );
-    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
     expect(rosterRow(view, "Launch crew")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Open members of Launch crew" })));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
+    expect(document.querySelector("[data-group-description]")?.textContent).toBe(
+      "Ships the launch.",
+    );
 
     record("neha.group.updated", { group: "g1", clear_description: true });
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
-    );
+    await waitFor(() => expect(document.querySelector("[data-group-description]")).toBeNull());
   });
 
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {
@@ -1190,12 +1239,15 @@ describe("App Groups", () => {
     const view = await openChat();
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
     await waitFor(() =>
-      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+      expect(view.getByRole("button", { name: "Open members of Launch" }).textContent).toContain(
+        "Launch",
+      ),
     );
     await openThreadsView(view);
-    expect(localStorage.getItem("neha.group_view.g1")).toBeNull();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".group-threads__back")));
+    expect(localStorage.getItem("neha.group.view.u1:g1")).toBe("threads");
+    flush(() => fireEvent.click(groupViewControl(view, "stream")!));
     await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeNull());
+    expect(localStorage.getItem("neha.group.view.u1:g1")).toBeNull();
 
     flush(() => fireEvent.click(rosterRow(view, "Second")));
     await waitFor(() =>
@@ -1210,6 +1262,167 @@ describe("App Groups", () => {
     );
     expect(view.baseElement.querySelector(".group-threads")).toBeNull();
     expect(element(view, "#group-stream-panel")).toBeTruthy();
+  });
+
+  it("shows the view switch progressively and remembers Threads per account and Group", async () => {
+    const first = { ...groupFixture(), id: "g1", name: "Launch" };
+    const second = { ...groupFixture(), id: "g2", name: "Second" };
+    space.groups = [first, second];
+    space.groupMessages = [groupMessage("t1", "Topic one", "user", "u1")];
+    space.groupThreads = [groupThread("Topic one", "t1")];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    const control = await waitFor(() =>
+      element<HTMLFieldSetElement>(view, '[aria-label="Group view"]'),
+    );
+    expect(
+      [...control.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+    ).toEqual(["Chat", "Threads"]);
+    expect(control.querySelector('[data-value="board"]')).toBeNull();
+
+    flush(() => fireEvent.click(headerGroupMore(view)));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group-action="board"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeNull();
+    flush(() =>
+      fireEvent.click(control.querySelector<HTMLButtonElement>('[data-value="threads"]')!),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[aria-label="Threads of Launch"]')).toBeTruthy(),
+    );
+    expect(localStorage.getItem("neha.group.view.u1:g1")).toBe("threads");
+
+    flush(() => fireEvent.click(rosterRow(view, "Second")));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Open members of Second" }).textContent).toContain(
+        "Second",
+      ),
+    );
+    expect(view.baseElement.querySelector('[aria-label="Threads of Launch"]')).toBeNull();
+    expect(view.baseElement.querySelector('[aria-label="Group view"]')).toBeNull();
+
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Open members of Launch" }).textContent).toContain(
+        "Launch",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[aria-label="Threads of Launch"]')).toBeTruthy(),
+    );
+  });
+
+  it("reopens a quiet Group on remembered Threads before its Task read lands", async () => {
+    space.groups = [groupFixture()];
+    space.groupMessages = [];
+    space.groupThreads = [];
+    localStorage.setItem("neha.group.view.u1:g1", "threads");
+    const release = space.holdCommand("task_list");
+    try {
+      const view = await openChat();
+      flush(() => fireEvent.click(rosterRow(view, "Launch")));
+      await waitFor(() =>
+        expect(view.getByRole("button", { name: "Open members of Launch" }).textContent).toContain(
+          "Launch",
+        ),
+      );
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[aria-label="Threads of Launch"]')).toBeTruthy(),
+      );
+      const control = element<HTMLFieldSetElement>(view, '[aria-label="Group view"]');
+      expect(
+        [...control.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+      ).toEqual(["Chat", "Threads"]);
+    } finally {
+      release();
+    }
+  });
+
+  it("restores Board only after active Tasks confirm and falls back to stream without them", async () => {
+    localStorage.setItem("neha.group.view.u1:g1", "board");
+    const view = await openGroup([], groupFixture());
+    await waitFor(() => expect(view.baseElement.querySelector("#group-stream-panel")).toBeTruthy());
+    expect(view.baseElement.querySelector("#group-board-panel")).toBeNull();
+    expect(localStorage.getItem("neha.group.view.u1:g1")).toBeNull();
+    view.unmount();
+
+    localStorage.setItem("neha.group.view.u1:g1", "board");
+    space.tasks = [groupTaskFixture("m1")];
+    const restored = await openGroup([groupMessage("m1", "Ship it", "user", "u1")]);
+    await waitFor(() =>
+      expect(restored.baseElement.querySelector("#group-board-panel")).toBeTruthy(),
+    );
+    expect(localStorage.getItem("neha.group.view.u1:g1")).toBe("board");
+    const control = element<HTMLFieldSetElement>(restored, '[aria-label="Group view"]');
+    expect(
+      [...control.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+    ).toEqual(["Chat", "Threads", "Board"]);
+    flush(() => fireEvent.click(headerGroupMore(restored)));
+    await waitFor(() =>
+      expect(restored.baseElement.querySelector('[data-group-action="mute"]')).toBeTruthy(),
+    );
+    expect(restored.baseElement.querySelector('[data-group-action="board"]')).toBeNull();
+    expect(restored.baseElement.querySelector('[data-group-action="threads"]')).toBeNull();
+  });
+
+  it("sends a new Thread from the Threads composer without leaving Threads and folds to a stub beside an open Thread", async () => {
+    const root = groupMessage("t1", "Existing topic", "user", "u1");
+    space.groupThreads = [groupThread("Existing topic", "t1")];
+    const view = await openGroup([root]);
+    await openThreadsView(view);
+    const input = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: "Start a new Thread…",
+    });
+    expect(input.getAttribute("placeholder")).toBe("Start a new Thread…");
+    const threadReadsBefore = space.frames.filter(
+      (frame) => frame.name === "group_threads_list",
+    ).length;
+    flush(() => fireEvent.input(input, { target: { value: "Brand new topic" } }));
+    fireEvent.submit(view.container.querySelector("form")!);
+    await waitFor(() => expect(space.sent).toContainEqual({ chat: "g1", text: "Brand new topic" }));
+    expect(space.sent.at(-1)).not.toHaveProperty("reply_to");
+    expect(view.baseElement.querySelector('[aria-label="Threads of Launch"]')).toBeTruthy();
+    expect(groupViewControl(view, "threads")?.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() =>
+      expect(
+        space.frames.filter((frame) => frame.name === "group_threads_list").length,
+      ).toBeGreaterThan(threadReadsBefore),
+    );
+
+    const row = element<HTMLButtonElement>(view, '[aria-label="Open Thread: Existing topic"]');
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(view.baseElement.querySelector("#thread-pane")).toBeTruthy());
+    const stub = element<HTMLElement>(view, "#group-composer-stub");
+    expect(stub.textContent).toContain("Start a new Thread");
+    expect(stub.querySelector("button")?.getAttribute("aria-label")).toBe(
+      "Return to Threads and edit the new Thread",
+    );
+    const composerWrap = element<HTMLElement>(view, "[inert]");
+    expect(composerWrap.hasAttribute("inert")).toBe(true);
+    expect(composerWrap.getAttribute("class")).toContain("chat__group-composer--hidden");
+
+    flush(() => fireEvent.click(stub.querySelector<HTMLButtonElement>("button")!));
+    await waitFor(() => expect(view.baseElement.querySelector("#thread-pane")).toBeNull());
+    const composerInput = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: "Start a new Thread…",
+    });
+    flush(() => fireEvent.input(composerInput, { target: { value: "Half-written topic" } }));
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(view, '[aria-label="Open Thread: Existing topic"]'),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector("#thread-pane")).toBeTruthy());
+    const draftStub = element<HTMLElement>(view, "#group-composer-stub");
+    expect(draftStub.textContent).toContain("Thread draft");
+    expect(draftStub.textContent).toContain("Half-written topic");
+    expect(draftStub.querySelector("button")?.getAttribute("aria-label")).toBe(
+      "Return to Threads and continue the draft",
+    );
   });
 
   it("hides an empty Thread summary until that Thread has a reply or a draft", async () => {
@@ -2810,19 +3023,15 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(element(readView, ".thread-view__close")));
     await waitFor(() => expect(readView.container.querySelector(".thread-view")).toBeNull());
     await openThreadsView(readView);
-    expect(readView.baseElement.querySelector(".composer")).toBeNull();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(readView, ".group-threads__back")));
-    await waitFor(() => expect(readView.baseElement.querySelector(".group-threads")).toBeNull());
-    expect(element<HTMLTextAreaElement>(readView, ".composer__input").disabled).toBe(true);
+    const threadsInput = element<HTMLTextAreaElement>(readView, ".composer__input");
+    expect(threadsInput.disabled).toBe(true);
     expect(element<HTMLButtonElement>(readView, ".composer__attach").disabled).toBe(true);
     expect(readView.baseElement.querySelector(".composer__mention")).toBeNull();
+    expect(threadsInput.getAttribute("placeholder")).toBe("Start a new Thread…");
 
     readView.unmount();
     const writeView = await openGroup([], groupFixture());
     await openThreadsView(writeView);
-    expect(writeView.baseElement.querySelector(".composer")).toBeNull();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(writeView, ".group-threads__back")));
-    await waitFor(() => expect(writeView.baseElement.querySelector(".group-threads")).toBeNull());
     expect(element<HTMLTextAreaElement>(writeView, ".composer__input").disabled).toBe(false);
   });
 

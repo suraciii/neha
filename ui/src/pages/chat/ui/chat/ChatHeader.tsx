@@ -34,7 +34,7 @@ import StatePill from "@/shared/ui/StatePill";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { BackgroundProcessPill } from "@/widgets/background-processes";
 import { computerCanControl } from "../../model/computer";
-import type { GroupView } from "../../model/groupView";
+import { type GroupMainView, type GroupView, showGroupViewSwitch } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
 import {
   readSubagent,
@@ -45,6 +45,7 @@ import {
 import type { GroupAction } from "../GroupActionDialog";
 import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
 import { backgroundItem, backgroundStatus } from "./background";
+import { groupViewItems } from "./groupViewTabs";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 
@@ -135,6 +136,8 @@ type ChatHeaderProps = Pick<
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
   taskCount?: number;
+  /** Whether the Group already has Threads or root Messages to list. */
+  hasThreads?: boolean;
   unreadThreadCount?: number;
   hasWaitingThread?: boolean;
   canvasOpen: boolean;
@@ -675,6 +678,28 @@ export default function ChatHeader(props: ChatHeaderProps) {
           runningProcessesHere().length > 0)));
   const menuLabel = () =>
     props.group ? t("group.more", { name: props.group.name }) : t("chat.more");
+  const mainGroupView = (): GroupMainView =>
+    props.groupView === "board" || props.groupView === "threads" ? props.groupView : "stream";
+  const hasThreads = () =>
+    props.hasThreads ??
+    props.messages.some((message) => !message.thread_id || message.thread_id === message.id);
+  const hasTasks = () => (props.taskCount ?? 0) > 0;
+  const groupSwitchVisible = () =>
+    props.group != null &&
+    showGroupViewSwitch({
+      hasThreads: hasThreads(),
+      hasTasks: hasTasks(),
+      groupView: mainGroupView(),
+    });
+  const groupSwitchShowsBoard = () =>
+    groupSwitchVisible() && (hasTasks() || mainGroupView() === "board");
+  const groupSwitchItems = () =>
+    groupViewItems({
+      hasTasks: hasTasks(),
+      groupView: mainGroupView(),
+      hasWaitingThread: props.hasWaitingThread === true,
+      unreadThreadCount: props.unreadThreadCount ?? 0,
+    });
 
   // Close secondary popovers only when leaving the compact layout. A Group
   // refresh (for example, a mute change) doesn't remove its menu trigger.
@@ -755,30 +780,24 @@ export default function ChatHeader(props: ChatHeaderProps) {
         <Show when={props.group}>
           {(_group) => (
             <>
-              <MenuItem
-                icon="message"
-                label={t("group.menu.threads")}
-                hint={
-                  (props.unreadThreadCount ?? 0) > 0 ? t("group.threads.newReplies") : undefined
-                }
-                data-group-action="threads"
-                data-unread={(props.unreadThreadCount ?? 0) > 0 ? "true" : undefined}
-                onSelect={() => props.onGroupView("threads")}
-              />
-              <Show when={props.groupView !== "board"}>
+              <Show when={!groupSwitchVisible()}>
+                <MenuItem
+                  icon="message"
+                  label={t("group.menu.threads")}
+                  hint={
+                    (props.unreadThreadCount ?? 0) > 0 ? t("group.threads.newReplies") : undefined
+                  }
+                  data-group-action="threads"
+                  data-unread={(props.unreadThreadCount ?? 0) > 0 ? "true" : undefined}
+                  onSelect={() => props.onGroupView("threads")}
+                />
+              </Show>
+              <Show when={mainGroupView() !== "board" && !groupSwitchShowsBoard()}>
                 <MenuItem
                   icon="kanban"
                   label={t("group.menu.board")}
                   data-group-action="board"
                   onSelect={() => props.onGroupView("board")}
-                />
-              </Show>
-              <Show when={props.groupView !== "stream"}>
-                <MenuItem
-                  icon="message"
-                  label={t("group.menu.chat")}
-                  data-group-action="stream"
-                  onSelect={() => props.onGroupView("stream")}
                 />
               </Show>
               <Show when={compactActions() && available()}>
@@ -1001,13 +1020,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   <Icon name="users" size="sm" class="chat__name-chev" />
                 </button>
               </h1>
-              <Show when={group().description}>
-                {(description) => (
-                  <p class="chat__group-description" data-group-description>
-                    {description()}
-                  </p>
-                )}
-              </Show>
             </div>
           )}
         </Show>
@@ -1018,21 +1030,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
           headEndEl = element;
         }}
       >
-        <Show
-          when={
-            props.group &&
-            props.groupView !== "threads" &&
-            ((props.taskCount ?? 0) > 0 || props.groupView === "board")
-          }
-        >
-          <SegmentedControl<"stream" | "board">
+        <Show when={groupSwitchVisible() && !groupPhone()}>
+          <SegmentedControl<GroupMainView>
             class="chat__group-switch"
             label={t("group.view.switch")}
-            value={props.groupView === "board" ? "board" : "stream"}
-            items={[
-              { value: "stream", label: t("group.view.chat") },
-              { value: "board", label: t("group.view.board") },
-            ]}
+            value={mainGroupView()}
+            items={groupSwitchItems()}
             onChange={(next) => props.onGroupView(next)}
           />
         </Show>
