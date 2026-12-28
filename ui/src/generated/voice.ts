@@ -115,7 +115,16 @@ tts_wire: string | null,
 /**
  * The conversation's starting mode.
  */
-mode: string, } | { "type": "state",
+mode: string,
+/**
+ * Whether hands-free audio may stream continuously for the Space's
+ * upstream voice activity detection, without client `start`/`stop`.
+ */
+server_vad?: boolean | null, } | { "type": "turn_detection",
+/**
+ * Whether the Space still drives utterances from upstream VAD.
+ */
+server_vad: boolean, } | { "type": "state",
 /**
  * `listening`, `thinking`, `speaking`, `working`, or `waiting`.
  */

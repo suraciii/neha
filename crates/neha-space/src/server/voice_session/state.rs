@@ -54,6 +54,11 @@ impl EchoGuard {
         self.aec_active = active;
     }
 
+    /// Whether the client reports an active echo-cancellation reference.
+    pub(super) fn aec_active(&self) -> bool {
+        self.aec_active
+    }
+
     /// Remembers a sentence the Bot is about to speak, at `at`.
     pub(super) fn remember(&mut self, text: &str, at: Instant) {
         let trimmed = text.trim();

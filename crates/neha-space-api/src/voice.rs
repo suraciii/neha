@@ -158,6 +158,19 @@ pub enum VoiceServerFrame {
         tts_wire: Option<String>,
         /// The conversation's starting mode.
         mode: String,
+        /// Whether hands-free audio may stream continuously for the Space's
+        /// upstream voice activity detection, without client `start`/`stop`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        server_vad: Option<bool>,
+    },
+    /// The Space changed whether hands-free audio streams continuously.
+    ///
+    /// A fallback to client-side voice activity detection is announced this
+    /// way so the listener does not lose the conversation.
+    TurnDetection {
+        /// Whether the Space still drives utterances from upstream VAD.
+        server_vad: bool,
     },
     /// The conversation's state changed.
     State {

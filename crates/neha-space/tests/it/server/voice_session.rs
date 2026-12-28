@@ -18,6 +18,8 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use neha::surface::{
     GroupCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderProtocol,
     SpaceQuotaDefaultSet,
@@ -73,6 +75,41 @@ struct RealtimeScript {
     sessions: Arc<AtomicUsize>,
     appends: Arc<AtomicUsize>,
     commits: Arc<AtomicUsize>,
+    closed_sessions: Arc<AtomicUsize>,
+    /// When set, the session is driven by cumulative appended audio bytes
+    /// instead of a commit; each step sends its frames without a commit.
+    vad: Option<VadScript>,
+}
+
+/// One step of a VAD-scripted realtime session.
+#[derive(Clone, Debug)]
+struct VadStep {
+    /// Cumulative appended audio bytes at which the frames become due.
+    at_bytes: usize,
+    /// Provider frames sent when this step comes due.
+    frames: Vec<Value>,
+}
+
+/// The VAD script of one realtime session, with its cursor kept per
+/// connection.
+#[derive(Clone, Debug, Default)]
+struct VadScript {
+    steps: Vec<VadStep>,
+    bytes: usize,
+    next: usize,
+}
+
+impl VadScript {
+    /// Feeds one append's decoded audio length and returns the frames due.
+    fn advance(&mut self, appended: usize) -> Vec<Value> {
+        self.bytes += appended;
+        let mut due = Vec::new();
+        while self.next < self.steps.len() && self.steps[self.next].at_bytes <= self.bytes {
+            due.extend(self.steps[self.next].frames.iter().cloned());
+            self.next += 1;
+        }
+        due
+    }
 }
 
 /// What the CosyVoice endpoint does with a task.
@@ -105,6 +142,10 @@ struct Upstream {
     realtime: Arc<Mutex<RealtimeScript>>,
     /// Wakes when the realtime session receives its first audio append.
     realtime_appended: Arc<Notify>,
+    /// Wakes when a VAD-scripted session sends a completed transcript.
+    realtime_vad_completed: Arc<Notify>,
+    /// Wakes when a realtime session's socket closes.
+    realtime_closed: Arc<Notify>,
     /// The `transcription_session.update` frames realtime sessions received.
     realtime_updates: Arc<Mutex<Vec<Value>>>,
     cosyvoice: Arc<Mutex<CosyScript>>,
@@ -240,6 +281,22 @@ impl FakeUpstream {
         self.state.realtime.lock().unwrap().fail_mid = true;
     }
 
+    /// Drives realtime sessions by cumulative appended audio bytes, sending
+    /// the given frames at each threshold without any client commit.
+    fn script_vad(&self, steps: Vec<(usize, Vec<Value>)>) {
+        self.state.realtime.lock().unwrap().vad = Some(VadScript {
+            steps: steps
+                .into_iter()
+                .map(|(at_bytes, frames)| VadStep { at_bytes, frames })
+                .collect(),
+            ..VadScript::default()
+        });
+    }
+
+    fn clear_vad(&self) {
+        self.state.realtime.lock().unwrap().vad = None;
+    }
+
     fn speech_inputs(&self) -> Vec<String> {
         self.state
             .tts_requests
@@ -280,6 +337,33 @@ impl FakeUpstream {
             .lock()
             .unwrap()
             .commits
+            .load(Ordering::SeqCst)
+    }
+
+    fn realtime_sessions(&self) -> usize {
+        self.state
+            .realtime
+            .lock()
+            .unwrap()
+            .sessions
+            .load(Ordering::SeqCst)
+    }
+
+    fn realtime_appends(&self) -> usize {
+        self.state
+            .realtime
+            .lock()
+            .unwrap()
+            .appends
+            .load(Ordering::SeqCst)
+    }
+
+    fn realtime_closed_sessions(&self) -> usize {
+        self.state
+            .realtime
+            .lock()
+            .unwrap()
+            .closed_sessions
             .load(Ordering::SeqCst)
     }
 
@@ -438,11 +522,59 @@ async fn realtime_handler(
 /// partial, every commit a final transcript.
 async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
     let mut appended = false;
+    let mut vad = state.realtime.lock().unwrap().vad.clone();
     while let Some(Ok(WsMessage::Text(text))) = socket.recv().await {
         let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
             continue;
         };
         let script = state.realtime.lock().unwrap().clone();
+        if let Some(vad) = vad.as_mut() {
+            match frame["type"].as_str().unwrap_or_default() {
+                "transcription_session.update" | "session.update" => {
+                    state.realtime_updates.lock().unwrap().push(frame.clone());
+                    script.sessions.fetch_add(1, Ordering::SeqCst);
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({ "type": "session.updated" }).to_string().into(),
+                        ))
+                        .await;
+                }
+                "input_audio_buffer.append" => {
+                    script.appends.fetch_add(1, Ordering::SeqCst);
+                    let bytes = frame["audio"]
+                        .as_str()
+                        .and_then(|audio| STANDARD.decode(audio).ok())
+                        .map_or(0, |audio| audio.len());
+                    for event in vad.advance(bytes) {
+                        let completed = event["type"]
+                            .as_str()
+                            .is_some_and(|kind| kind.ends_with(".completed"));
+                        let _ = socket.send(WsMessage::Text(event.to_string().into())).await;
+                        if completed {
+                            state.realtime_vad_completed.notify_one();
+                        }
+                    }
+                }
+                "input_audio_buffer.commit" => {
+                    script.commits.fetch_add(1, Ordering::SeqCst);
+                    // A VAD session should never be committed; answer anyway
+                    // so a mistaken commit fails the assertion without
+                    // hanging the conversation.
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": script.final_text,
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                }
+                _ => {}
+            }
+            continue;
+        }
         let reply = match frame["type"].as_str().unwrap_or_default() {
             "transcription_session.update" => {
                 state.realtime_updates.lock().unwrap().push(frame.clone());
@@ -488,6 +620,13 @@ async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
         };
         let _ = socket.send(WsMessage::Text(reply.to_string().into())).await;
     }
+    state
+        .realtime
+        .lock()
+        .unwrap()
+        .closed_sessions
+        .fetch_add(1, Ordering::SeqCst);
+    state.realtime_closed.notify_one();
 }
 
 async fn cosyvoice_handler(
@@ -896,6 +1035,42 @@ fn pcm(milliseconds: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Provider bytes of OpenAI realtime audio (24 kHz PCM16) for this much of
+/// the 16 kHz input.
+fn openai_bytes(milliseconds: usize) -> usize {
+    milliseconds * 48
+}
+
+/// The frames a VAD-scripted realtime session sends when speech starts.
+fn vad_started(partial: &str) -> Vec<Value> {
+    vec![
+        json!({ "type": "input_audio_buffer.speech_started" }),
+        json!({
+            "type": "conversation.item.input_audio_transcription.delta",
+            "delta": partial,
+        }),
+    ]
+}
+
+/// The frames a VAD-scripted realtime session sends when an utterance ends.
+fn vad_finished(final_text: &str) -> Vec<Value> {
+    vec![
+        json!({ "type": "input_audio_buffer.speech_stopped" }),
+        json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "transcript": final_text,
+        }),
+    ]
+}
+
+/// The frames a VAD-scripted realtime session sends for a failed item.
+fn vad_item_failed(message: &str) -> Vec<Value> {
+    vec![json!({
+        "type": "conversation.item.input_audio_transcription.failed",
+        "error": { "message": message },
+    })]
+}
+
 /// The sequence numbers and byte counts of the audio frames read.
 fn audio_log(frames: &[Frame]) -> Vec<(u32, usize)> {
     frames
@@ -921,6 +1096,12 @@ async fn wait_spoken(voice: &mut Voice, text: &str) {
     let seq = speaking["seq"].clone();
     let (end, _) = voice.until("audio_end").await;
     assert_eq!(end["seq"], seq, "{end}");
+}
+
+/// Asserts no frame of `kind` arrives within a short bounded window.
+async fn assert_no_frame(voice: &mut Voice, kind: &str) {
+    let outcome = tokio::time::timeout(Duration::from_millis(250), voice.until(kind)).await;
+    assert!(outcome.is_err(), "unexpected {kind}: {:?}", outcome.ok());
 }
 
 /// Waits for a condition a background task settles, bounded by the test
@@ -1403,6 +1584,770 @@ async fn sentences_are_synthesized_together_but_spoken_in_order() {
     expected.sort();
     assert_eq!(spoken, expected);
 
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continuous_hands_free_audio_transcribes_two_utterances_in_one_session() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let reply = "A continuous reply is spoken.";
+    fixture.upstream.set_reply(&[reply]);
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("first partial")),
+        (openai_bytes(300), vad_finished("first streamed words")),
+        (openai_bytes(620), vad_started("second partial")),
+        (openai_bytes(900), vad_finished("second streamed words")),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    // Raw PCM without a start opens one continuous upstream-VAD session.
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("first streamed words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    // The next utterance streams into the same persistent session.
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("second streamed words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    assert_eq!(fixture.upstream.realtime_sessions(), 1);
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+    assert!(fixture.upstream.realtime_appends() >= 2);
+    let updates = fixture.upstream.realtime_updates();
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(updates[0]["type"], json!("transcription_session.update"));
+    assert_eq!(
+        updates[0]["session"]["turn_detection"],
+        json!({"type": "semantic_vad", "eagerness": "auto"})
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    let user = user_messages(&messages);
+    assert_eq!(
+        user.iter()
+            .map(|message| message["text"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!("first streamed words"),
+            json!("second streamed words")
+        ]
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message["author"]["kind"] == json!("bot"))
+            .count(),
+        2,
+        "{messages:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 2, "{rows:?}");
+    assert!(
+        transcribe
+            .iter()
+            .all(|row| row.model_name == "gpt-4o-transcribe")
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapped_vad_utterances_dispatch_both_after_the_first_final() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A reply is spoken after the utterance."]);
+    fixture.upstream.script_vad(vec![
+        (
+            openai_bytes(20),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(100),
+            vec![json!({"type": "input_audio_buffer.speech_stopped"})],
+        ),
+        (
+            openai_bytes(150),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(200),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "first words",
+            })],
+        ),
+        (
+            openai_bytes(300),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "second words",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(600)).await;
+    let (first, _) = voice.until("final_transcript").await;
+    assert_eq!(first["text"], json!("first words"));
+    let (second, _) = voice.until("final_transcript").await;
+    assert_eq!(
+        second["text"],
+        json!("second words"),
+        "the speech started while the first recorded is not lost"
+    );
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    let user = user_messages(&messages);
+    assert_eq!(
+        user.iter()
+            .map(|message| message["text"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("first words"), json!("second words")]
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 2, "{rows:?}");
+    assert_eq!(fixture.upstream.realtime_sessions(), 1);
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+    assert_eq!(fixture.upstream.stt_requests(), 0);
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_failure_releases_only_its_utterance_and_the_session_continues() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A recovered reply is spoken."]);
+    fixture.upstream.script_vad(vec![
+        (
+            openai_bytes(20),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(100),
+            vec![json!({"type": "input_audio_buffer.speech_stopped"})],
+        ),
+        (
+            openai_bytes(150),
+            vec![json!({"type": "input_audio_buffer.speech_started"})],
+        ),
+        (
+            openai_bytes(200),
+            vad_item_failed("the item could not be transcribed"),
+        ),
+        (
+            openai_bytes(300),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "recovered words",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(600)).await;
+    let (empty, before) = voice.until("transcript_empty").await;
+    assert_eq!(empty["type"], json!("transcript_empty"));
+    assert!(
+        before.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value) if value["type"] == "error"
+        )),
+        "an item failure is not a session error: {before:?}"
+    );
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("recovered words"));
+    voice.send(json!({"type": "ping"})).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value) if value["type"] == "error"
+        )),
+        "the session reports no error after the failed item: {after:?}"
+    );
+
+    assert_eq!(fixture.upstream.realtime_sessions(), 1);
+    assert_eq!(
+        fixture.upstream.realtime_closed_sessions(),
+        0,
+        "the persistent session stays open"
+    );
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        0,
+        "an item failure is not sent to the WAV fallback"
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    let user = user_messages(&messages);
+    assert_eq!(user.len(), 1, "{messages:?}");
+    assert_eq!(user[0]["text"], json!("recovered words"));
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_vad_speech_start_barges_in_while_speaking_and_the_next_words_steer() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (second_chunk_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("hello")),
+        (
+            openai_bytes(300),
+            vad_finished("hello from the streaming words"),
+        ),
+        (openai_bytes(620), vad_started("please also")),
+        (
+            openai_bytes(900),
+            vad_finished("please also check the logs"),
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+    voice
+        .send(json!({ "type": "client_info", "aec_active": true }))
+        .await;
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the streaming words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+
+    // Speech while the Bot is speaking: the server stops playback without
+    // cancelling the Run, and the next transcript steers it.
+    voice.send_pcm(pcm(600)).await;
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"), "{seen:?}");
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("please also check the logs"));
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("thinking"), "{seen:?}");
+
+    // The stopped sentence's held second chunk must not reach the listener.
+    tokio::time::timeout(Duration::from_secs(5), second_chunk_arrived.notified())
+        .await
+        .expect("the Provider holds the sentence's second chunk");
+    release_speech.notify_one();
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio follows the barge-in: {after:?}"
+    );
+
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    let run: Id = serde_json::from_value(user_messages(&messages)[0]["run"].clone()).unwrap();
+    assert_eq!(
+        show_run(&mut fixture.socket, run).await["status"],
+        json!("running"),
+        "a server-VAD barge-in stops only the speech"
+    );
+    use neha::record::EventKind;
+    let events = live_record(&fixture.running).await;
+    let steers: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunSteered)
+        .collect();
+    assert_eq!(steers.len(), 1, "{steers:?}");
+    assert_eq!(steers[0].data["run"], json!(run));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["chat"] == json!(fixture.chat))
+            .count(),
+        1,
+        "the steer queued no second Run"
+    );
+
+    fixture
+        .upstream
+        .set_reply(&["A fresh reply after the steer is spoken."]);
+    release_reply.notify_one();
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(
+        speaking["text"],
+        json!("A fresh reply after the steer is spoken.")
+    );
+    voice.until("done").await;
+    let requests = fixture.upstream.chat_requests();
+    assert!(requests.len() >= 2, "{requests:?}");
+    assert!(
+        requests[1]
+            .to_string()
+            .contains("please also check the logs"),
+        "the continuation request reads the steer: {}",
+        requests[1]
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        json!("succeeded")
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_during_playback_without_aec_is_ignored() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (_speech_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("hello")),
+        (
+            openai_bytes(300),
+            vad_finished("hello from the streaming words"),
+        ),
+        (openai_bytes(620), vad_started("ignored speech")),
+        (openai_bytes(900), vad_finished("ignored words")),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the streaming words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+    // Consume the first utterance's completed notification before the second.
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the first VAD utterance completed");
+
+    // No client_info: AEC is off. Speech the Provider hears while the Bot
+    // speaks must not barge in, preview, or become a Message.
+    voice.send_pcm(pcm(600)).await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the ignored speech's VAD utterance completed");
+    assert_no_frame(&mut voice, "final_transcript").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    // Playback continues: releasing the held chunk sends its audio.
+    release_speech.notify_one();
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value) if value["type"] == "final_transcript"
+        )),
+        "a held speech start is not transcribed: {after:?}"
+    );
+    assert!(!has_state(&after, "listening"));
+    release_reply.notify_one();
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_while_a_screen_wait_is_open_is_ignored() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture.upstream.set_reply(&["All done now."]);
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("ignored speech")),
+        (openai_bytes(300), vad_finished("ignored words")),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::time::Timestamp;
+    let run = Id::new();
+    let approval = Id::new();
+    let event = |offset: i64, kind: EventKind, data: Value| Event {
+        seq: Seq::from_i64(1_000_000 + offset).unwrap(),
+        kind,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: None,
+        command: None,
+        data,
+    };
+    neha_space::test_support::server::broadcast(
+        &fixture.running,
+        &[
+            event(
+                1,
+                EventKind::RunQueued,
+                json!({"run": run, "chat": fixture.chat}),
+            ),
+            event(
+                2,
+                EventKind::ApprovalRequested,
+                json!({
+                    "run": run,
+                    "chat": fixture.chat,
+                    "approval": approval,
+                    "summary": "the approval",
+                }),
+            ),
+        ],
+    );
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    wait_spoken(&mut voice, "I need your approval: the approval").await;
+
+    // The screen owns the answer: raw speech while the Approval is open does
+    // not reserve an utterance, preview, or send a Message.
+    voice.send_pcm(pcm(600)).await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the ignored speech's VAD utterance completed");
+    assert_no_frame(&mut voice, "final_transcript").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 0, "{messages:?}");
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value) if value["type"] == "final_transcript"
+        )),
+        "speech while a screen wait is open is not transcribed: {after:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_to_push_to_talk_closes_the_persistent_session_and_manual_speech_returns() {
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let reply = "A reply after switching modes is spoken.";
+    fixture.upstream.set_reply(&[reply]);
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("first")),
+        (openai_bytes(300), vad_finished("first continuous words")),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("first continuous words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+
+    // Push-to-talk closes the persistent session and keeps the manual path.
+    voice
+        .send(json!({ "type": "mode", "mode": "push_to_talk" }))
+        .await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_closed.notified(),
+    )
+    .await
+    .expect("the mode switch closes the continuous session");
+    assert_eq!(fixture.upstream.realtime_closed_sessions(), 1);
+    fixture.upstream.clear_vad();
+    {
+        let mut realtime = fixture.upstream.state.realtime.lock().unwrap();
+        realtime.partial = "ptt partial".to_owned();
+        realtime.final_text = "ptt words".to_owned();
+    }
+    voice
+        .send(json!({ "type": "start", "mode": "push_to_talk" }))
+        .await;
+    voice.send_pcm(pcm(20)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("ptt partial"));
+    voice.send_pcm(pcm(580)).await;
+    voice.send(json!({ "type": "stop" })).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("ptt words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_closed.notified(),
+    )
+    .await
+    .expect("the manual session closes after its final");
+
+    // Hands-free raw audio lazily enters continuous streaming again.
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("third")),
+        (openai_bytes(300), vad_finished("third continuous words")),
+    ]);
+    voice
+        .send(json!({ "type": "mode", "mode": "hands_free" }))
+        .await;
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("third continuous words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+
+    assert_eq!(fixture.upstream.realtime_sessions(), 3);
+    assert_eq!(fixture.upstream.realtime_commits(), 1);
+    let updates = fixture.upstream.realtime_updates();
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    assert_eq!(
+        updates[0]["session"]["turn_detection"],
+        json!({"type": "semantic_vad", "eagerness": "auto"})
+    );
+    assert_eq!(
+        updates[1]["session"]["turn_detection"],
+        json!(null),
+        "push-to-talk manual sessions keep the commit protocol"
+    );
+    assert_eq!(
+        updates[2]["session"]["turn_detection"],
+        json!({"type": "semantic_vad", "eagerness": "auto"})
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continuous_session_failure_announces_local_vad_and_falls_back_to_the_recording() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let reply = "A fallback reply is spoken.";
+    fixture.upstream.set_reply(&[reply]);
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("half")),
+        (
+            openai_bytes(260),
+            vec![json!({
+                "type": "error",
+                "error": {"message": "the Provider failed mid-utterance"},
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(350)).await;
+    let (turn, seen) = voice.until("turn_detection").await;
+    assert_eq!(turn["server_vad"], json!(false), "{turn}");
+    assert!(
+        !seen
+            .iter()
+            .any(|frame| matches!(frame, Frame::Text(value) if value["type"] == "error")),
+        "the fallback comes before any error: {seen:?}"
+    );
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+
+    assert_eq!(fixture.upstream.realtime_sessions(), 1);
+    assert_eq!(fixture.upstream.realtime_commits(), 0);
+    assert_eq!(fixture.upstream.stt_requests(), 1);
+    let updates = fixture.upstream.realtime_updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates[0]["session"]["turn_detection"],
+        json!({"type": "semantic_vad", "eagerness": "auto"})
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    assert_eq!(texts_of(&messages)[0], "hello from the recording");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_continuous_handshake_failure_announces_local_vad_and_serves_manual_fallback() {
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let reply = "A manual fallback reply is spoken.";
+    fixture.upstream.set_reply(&[reply]);
+    fixture.upstream.refuse_realtime();
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    voice.send_pcm(pcm(200)).await;
+    let (turn, seen) = voice.until("turn_detection").await;
+    assert_eq!(turn["server_vad"], json!(false), "{turn}");
+    assert!(
+        !seen
+            .iter()
+            .any(|frame| matches!(frame, Frame::Text(value) if value["type"] == "error")),
+        "the HTTP fallback serves without an error: {seen:?}"
+    );
+    assert_eq!(fixture.upstream.realtime_sessions(), 0);
+
+    // The client returns to local VAD and sends the manual start/stop.
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("audio_end").await;
+    voice.until("done").await;
+    assert_eq!(fixture.upstream.stt_requests(), 1);
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(transcribe.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_vad_query_overrides_openai_detection_and_off_keeps_manual_commits() {
+    // An explicit server_vad keeps continuous streaming but uses OpenAI's
+    // fixed-threshold server VAD settings.
+    let server_fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    server_fixture
+        .upstream
+        .set_reply(&["A server vad reply is spoken."]);
+    server_fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("server partial")),
+        (openai_bytes(300), vad_finished("server vad words")),
+    ]);
+    let query = format!("chat={}&vad=server_vad", server_fixture.chat);
+    let (mut voice, ready) =
+        open_voice_query(&server_fixture.running, &server_fixture.token, &query).await;
+    assert_eq!(ready["server_vad"], json!(true));
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("server vad words"));
+    voice.until("speaking").await;
+    voice.until("done").await;
+    let updates = server_fixture.upstream.realtime_updates();
+    assert_eq!(
+        updates[0]["session"]["turn_detection"],
+        json!({
+            "type": "server_vad",
+            "threshold": 0.5,
+            "prefix_padding_ms": 300,
+            "silence_duration_ms": 500,
+        })
+    );
+    assert_eq!(server_fixture.upstream.realtime_commits(), 0);
+    voice.close().await;
+    shutdown(server_fixture).await;
+
+    // off turns upstream VAD off and keeps the manual start/stop/commit path.
+    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture.upstream.set_reply(&["A manual reply is spoken."]);
+    {
+        let mut realtime = fixture.upstream.state.realtime.lock().unwrap();
+        realtime.partial = "manual partial".to_owned();
+        realtime.final_text = "manual words".to_owned();
+    }
+    let query = format!("chat={}&vad=off", fixture.chat);
+    let (mut voice, ready) = open_voice_query(&fixture.running, &fixture.token, &query).await;
+    assert_eq!(ready["server_vad"], json!(false));
+    voice.send(json!({ "type": "start" })).await;
+    voice.send_pcm(pcm(20)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("manual partial"));
+    voice.send_pcm(pcm(580)).await;
+    voice.send(json!({ "type": "stop" })).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("manual words"));
+    voice.until("speaking").await;
+    voice.until("done").await;
+    let updates = fixture.upstream.realtime_updates();
+    assert_eq!(updates[0]["session"]["turn_detection"], json!(null));
+    assert_eq!(fixture.upstream.realtime_commits(), 1);
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_qwen_session_reports_semantic_vad_as_ready() {
+    let fixture = fixture(&["qwen3-asr-flash-realtime"], &["tts-1"]).await;
+    let query = format!("chat={}&vad=semantic_vad", fixture.chat);
+    let (voice, ready) = open_voice_query(&fixture.running, &fixture.token, &query).await;
+    assert_eq!(ready["stt"], json!("qwen3-asr-flash-realtime"));
+    assert_eq!(
+        ready["server_vad"],
+        json!(true),
+        "Qwen's semantic request resolves to its server VAD"
+    );
     voice.close().await;
     shutdown(fixture).await;
 }
@@ -3743,6 +4688,7 @@ async fn a_session_query_rejects_incomplete_or_invalid_preferences() {
         format!("chat={chat}&tts_model={model}"),
         format!("chat={chat}&voice=bad%20voice"),
         format!("chat={chat}&language=zh_CN"),
+        format!("chat={chat}&vad=bogus"),
         format!("chat={chat}&stt_provider={provider}&stt_model={model}"),
         format!("chat={chat}&tts_provider={provider}&tts_model={model}"),
     ];
