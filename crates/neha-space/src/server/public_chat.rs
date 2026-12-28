@@ -366,6 +366,13 @@ async fn serve_messages(
         }
     }
 
+    // Hold passivation open across model resolution, prompt build, CAS counter
+    // persistence, LLM streaming + usage settlement, and SSE response delivery.
+    // Early error returns drop the guard automatically.
+    let active_guard = Arc::new(ActiveTempChatGuard::new(Arc::clone(
+        &server.active_temp_chats,
+    )));
+
     let resolved = match resolve_temp_chat_model(&server, &active.bot).await {
         Ok(target) => target,
         Err(()) => {
@@ -447,8 +454,10 @@ async fn serve_messages(
     let (abort_tx, abort_rx) = watch::channel(false);
     let model_client = Arc::clone(&server.plane.model);
     let space_closed = Arc::clone(&server.plane.closed);
+    let task_active_guard = Arc::clone(&active_guard);
 
     tokio::spawn(async move {
+        let _active_guard = task_active_guard;
         let streamed_any = Arc::new(AtomicBool::new(false));
         let delta_tx = tx.clone();
         let delta_flag = Arc::clone(&streamed_any);
@@ -536,7 +545,6 @@ async fn serve_messages(
         }
     });
 
-    let active_guard = ActiveTempChatGuard::new(Arc::clone(&server.active_temp_chats));
     let stream = TempChatSseStream {
         rx,
         abort_tx,
@@ -576,7 +584,7 @@ impl Drop for ActiveTempChatGuard {
 struct TempChatSseStream {
     rx: mpsc::UnboundedReceiver<Bytes>,
     abort_tx: watch::Sender<bool>,
-    _active_guard: ActiveTempChatGuard,
+    _active_guard: Arc<ActiveTempChatGuard>,
 }
 
 impl Stream for TempChatSseStream {

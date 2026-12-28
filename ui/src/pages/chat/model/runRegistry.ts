@@ -11,6 +11,7 @@ export interface RunRegistry {
   noteRunContext?(run: string, origin?: unknown, externalTaint?: unknown): void;
   noteExternalPageRead?(run: string, action: string): void;
   takeExternalPageRead?(run: string, action: string): boolean;
+  forgetExternalPageReads?(run: string): void;
   markExternalTaint?(run: string): void;
   reviewContextOf?(run: string): ApprovalReviewContext | undefined;
   noteTaskBoundRun(run: string): void;
@@ -103,6 +104,9 @@ export function createRunRegistry(): RunRegistry {
       const existed = actions.delete(action);
       if (actions.size === 0) pendingExternalPageReads.delete(run);
       return existed;
+    },
+    forgetExternalPageReads: (run) => {
+      pendingExternalPageReads.delete(run);
     },
     markExternalTaint: (run) => {
       const current = runReviewContexts.get(run);

@@ -792,7 +792,6 @@ impl Secrets {
             .await?)
     }
 
-    /// Removes one named auxiliary secret. An absent row is already clean.
     /// Returns the VAPID signing key, creating it on first use.
     ///
     /// The insert-only first use makes concurrent calls converge on one key.

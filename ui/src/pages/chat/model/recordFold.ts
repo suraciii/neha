@@ -1098,6 +1098,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // for the Run. Only the followed Run may settle the Chat on screen.
     if (!run) return;
     host.activity.forgetRunIntents(run);
+    host.registry?.forgetExternalPageReads?.(run);
     // A Subagent's end retires its background line and nothing else. The
     // caller already removed the line; the title and ownership it kept must
     // not outlive the Run, and no Chat state may settle from a child's end.

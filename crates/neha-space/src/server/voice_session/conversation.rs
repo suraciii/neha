@@ -1068,5 +1068,9 @@ mod tests {
             spoken_sentence("Here is your **summary**."),
             Some("Here is your summary.".to_owned())
         );
+        assert_eq!(
+            spoken_sentence("The sentinel NO_REPLY means silence."),
+            Some("The sentinel NO_REPLY means silence.".to_owned())
+        );
     }
 }
