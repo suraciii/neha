@@ -109,7 +109,28 @@ const COMPANION_SPECIAL_KEYS = new Map([
 ]);
 const COMPANION_PUNCTUATION_KEY = /^[.,/;'[\]\\\-=`]$/;
 const MAX_COMPANION_BOT_MEMORY = 32;
+const MAX_SCREEN_COORD = 1_000_000;
 const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/**
+ * @param {unknown} raw
+ * @returns {{ x: number, y: number } | null}
+ */
+function readScreenPoint(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const pos = /** @type {Record<string, unknown>} */ (raw);
+  if (
+    typeof pos.x !== "number" ||
+    !Number.isFinite(pos.x) ||
+    typeof pos.y !== "number" ||
+    !Number.isFinite(pos.y) ||
+    Math.abs(pos.x) > MAX_SCREEN_COORD ||
+    Math.abs(pos.y) > MAX_SCREEN_COORD
+  ) {
+    return null;
+  }
+  return { x: Math.round(pos.x), y: Math.round(pos.y) };
+}
 
 /** @param {unknown} key */
 function isSafeCompanionSpaceKey(key) {
@@ -203,28 +224,10 @@ function readCompanion(raw) {
     const normalized = normalizeCompanionShortcut(obj.shortcut);
     if (normalized !== null) base.shortcut = normalized;
   }
-  if (obj.orbPosition && typeof obj.orbPosition === "object") {
-    const pos = /** @type {Record<string, unknown>} */ (obj.orbPosition);
-    if (
-      typeof pos.x === "number" &&
-      Number.isFinite(pos.x) &&
-      typeof pos.y === "number" &&
-      Number.isFinite(pos.y)
-    ) {
-      base.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
-    }
-  }
-  if (obj.barPosition && typeof obj.barPosition === "object") {
-    const pos = /** @type {Record<string, unknown>} */ (obj.barPosition);
-    if (
-      typeof pos.x === "number" &&
-      Number.isFinite(pos.x) &&
-      typeof pos.y === "number" &&
-      Number.isFinite(pos.y)
-    ) {
-      base.barPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
-    }
-  }
+  const orbPosition = readScreenPoint(obj.orbPosition);
+  if (orbPosition !== null) base.orbPosition = orbPosition;
+  const barPosition = readScreenPoint(obj.barPosition);
+  if (barPosition !== null) base.barPosition = barPosition;
   if (
     obj.lastBotBySpace &&
     typeof obj.lastBotBySpace === "object" &&
@@ -2082,29 +2085,15 @@ function setCompanion(model, patch) {
   }
   if (patch.orbPosition === null) {
     next.orbPosition = null;
-  } else if (patch.orbPosition && typeof patch.orbPosition === "object") {
-    const pos = /** @type {Record<string, unknown>} */ (patch.orbPosition);
-    if (
-      typeof pos.x === "number" &&
-      Number.isFinite(pos.x) &&
-      typeof pos.y === "number" &&
-      Number.isFinite(pos.y)
-    ) {
-      next.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
-    }
+  } else {
+    const orbPosition = readScreenPoint(patch.orbPosition);
+    if (orbPosition !== null) next.orbPosition = orbPosition;
   }
   if (patch.barPosition === null) {
     next.barPosition = null;
-  } else if (patch.barPosition && typeof patch.barPosition === "object") {
-    const pos = /** @type {Record<string, unknown>} */ (patch.barPosition);
-    if (
-      typeof pos.x === "number" &&
-      Number.isFinite(pos.x) &&
-      typeof pos.y === "number" &&
-      Number.isFinite(pos.y)
-    ) {
-      next.barPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
-    }
+  } else {
+    const barPosition = readScreenPoint(patch.barPosition);
+    if (barPosition !== null) next.barPosition = barPosition;
   }
   return { ...model, companion: next };
 }

@@ -217,6 +217,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           ...current,
           status: current.text ? "streaming" : "working",
           activity: summary,
+          pendingKind: null,
         };
       });
       return;
@@ -233,6 +234,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           status: "streaming",
           text: content,
           activity: null,
+          pendingKind: null,
         };
       });
       return;
@@ -252,6 +254,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           messageId: messageId ?? current.messageId,
           text: text || current.text,
           activity: null,
+          pendingKind: null,
         };
       });
       return;
@@ -270,6 +273,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
             ...current,
             status: "done",
             activity: null,
+            pendingKind: null,
             error: null,
           };
         }
@@ -277,6 +281,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           ...current,
           status: failed ? "error" : "done",
           activity: null,
+          pendingKind: null,
           error: failed
             ? typeof data.error === "string" && data.error.trim() !== ""
               ? data.error.trim()
@@ -294,7 +299,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       ((data.reason as string) === "control_request" || (data.reason as string) === "takeover")
     ) {
       updateTrackedReply((current) => {
-        if (!current) return current;
+        if (!current || current.status === "done" || current.status === "error") return current;
         return {
           ...current,
           status: "waiting",
@@ -312,9 +317,13 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           : event.kind === "neha.vault.requested"
             ? "credential"
             : null;
-    if (pendingKind && data.chat === trackedChatId) {
+    if (
+      pendingKind &&
+      data.chat === trackedChatId &&
+      !(typeof data.run === "string" && trackedRunId !== null && data.run !== trackedRunId)
+    ) {
       updateTrackedReply((current) => {
-        if (!current) return current;
+        if (!current || current.status === "done" || current.status === "error") return current;
         return {
           ...current,
           status: "waiting",
@@ -482,7 +491,9 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         }
         setReply((current) => {
           if (!current || current.requestId !== command.requestId) return current;
-          return current.text.trim() === "" ? null : { ...current, status: "done", activity: null };
+          return current.text.trim() === ""
+            ? null
+            : { ...current, status: "done", activity: null, pendingKind: null };
         });
         return;
       }
@@ -529,11 +540,40 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     stopRequestedSeq = sendSeq;
     const run = trackedRunId;
     if (run) {
-      void deps.commands.command("run_stop", { run }).catch(() => {});
+      const requestId = current ? current.requestId : (command.requestId ?? null);
+      void deps.commands.command("run_stop", { run }).catch((reason) => {
+        if (trackedRunId !== run) return;
+        setReply((latest) => {
+          if (
+            !latest ||
+            latest.requestId !== requestId ||
+            latest.status === "done" ||
+            latest.status === "error"
+          ) {
+            return latest;
+          }
+          return {
+            ...latest,
+            status: "error",
+            activity: null,
+            pendingKind: null,
+            error: reason instanceof Error ? reason.message : "Could not stop request.",
+          };
+        });
+      });
       return;
     }
-    if (current && current.status === "sending") {
-      setReply(null);
+    if (
+      current &&
+      (current.status === "sending" ||
+        current.status === "working" ||
+        current.status === "streaming")
+    ) {
+      setReply(
+        current.text.trim() === ""
+          ? null
+          : { ...current, status: "done", activity: null, pendingKind: null },
+      );
     }
   }
 

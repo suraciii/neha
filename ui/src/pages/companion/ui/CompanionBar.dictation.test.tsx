@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/desktop";
 
 const recorderState = vi.hoisted(() => ({
+  createCalls: 0,
   cancelCalls: 0,
   nextTake: {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
@@ -19,14 +20,17 @@ vi.mock("@/shared/audio", async (importOriginal) => {
     ...actual,
     openDictationAudioContext: () => null,
     closeDictationAudioContext: () => {},
-    createDictationRecorder: () => ({
-      start: async () => {},
-      stop: async () => recorderState.nextTake,
-      cancel: async () => {
-        recorderState.cancelCalls += 1;
-      },
-      dispose: () => {},
-    }),
+    createDictationRecorder: () => {
+      recorderState.createCalls += 1;
+      return {
+        start: async () => {},
+        stop: async () => recorderState.nextTake,
+        cancel: async () => {
+          recorderState.cancelCalls += 1;
+        },
+        dispose: () => {},
+      };
+    },
   };
 });
 
@@ -68,7 +72,9 @@ function baseState(overrides: Partial<CompanionState> = {}): CompanionState {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
+  recorderState.createCalls = 0;
   recorderState.cancelCalls = 0;
   recorderState.nextTake = {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
@@ -230,5 +236,191 @@ describe("CompanionBar in-bar dictation", () => {
     push(baseState({ barVisible: false }));
     await waitFor(() => expect(recorderState.cancelCalls).toBe(2));
     expect(view.queryByText("Recording…")).toBeNull();
+  });
+
+  it("cancels active recording or transcription on submit and clears consumed dictation from snapshot", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByPlaceholderText(/Grader/)) as HTMLTextAreaElement;
+
+    // 1. Submitting while recording cancels the recorder while keeping Send visible.
+    fireEvent.input(input, { target: { value: "Typed prompt" } });
+    fireEvent.click(view.getByRole("button", { name: "Voice input" }));
+    await view.findByRole("button", { name: "Finish voice input" });
+    expect(view.getByRole("button", { name: "Send" })).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(recorderState.cancelCalls).toBe(1));
+    expect(actions.some((a) => a.type === "sendMessage" && a.text === "Typed prompt")).toBe(true);
+
+    // 2. Submitting while transcribing dispatches cancelDictation and ignores late transcripts.
+    fireEvent.click(view.getByRole("button", { name: "Voice input" }));
+    fireEvent.click(await view.findByRole("button", { name: "Finish voice input" }));
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
+    const inFlight = actions.find((a) => a.type === "transcribeDictation") as Extract<
+      CompanionAction,
+      { type: "transcribeDictation" }
+    >;
+
+    // Allow sending again by clearing sending state via snapshot push.
+    push(baseState({ barSubmitting: false, reply: null }));
+    fireEvent.input(input, { target: { value: "Second prompt" } });
+    fireEvent.click(await view.findByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(actions).toContainEqual({ type: "cancelDictation", requestId: inFlight.requestId }),
+    );
+
+    // Late transcript for the cancelled request must not pollute the cleared draft.
+    push(
+      baseState({
+        dictation: {
+          requestId: inFlight.requestId,
+          status: "done",
+          text: "Stale transcript",
+          error: null,
+          errorKind: null,
+          retryable: false,
+        },
+      }),
+    );
+    expect(input.value).toBe("");
+
+    // 3. Consuming a done or error dictation result sends cancelDictation to clear snapshot.
+    fireEvent.click(view.getByRole("button", { name: "Voice input" }));
+    fireEvent.click(await view.findByRole("button", { name: "Finish voice input" }));
+    await waitFor(() =>
+      expect(actions.filter((a) => a.type === "transcribeDictation")).toHaveLength(2),
+    );
+    const second = actions.filter((a) => a.type === "transcribeDictation")[1] as Extract<
+      CompanionAction,
+      { type: "transcribeDictation" }
+    >;
+    push(
+      baseState({
+        dictation: {
+          requestId: second.requestId,
+          status: "done",
+          text: "Fresh text",
+          error: null,
+          errorKind: null,
+          retryable: false,
+        },
+      }),
+    );
+    await waitFor(() => expect(input.value).toBe("Fresh text"));
+    expect(actions).toContainEqual({ type: "cancelDictation", requestId: second.requestId });
+
+    fireEvent.click(view.getByRole("button", { name: "Voice input" }));
+    fireEvent.click(await view.findByRole("button", { name: "Finish voice input" }));
+    await waitFor(() =>
+      expect(actions.filter((a) => a.type === "transcribeDictation")).toHaveLength(3),
+    );
+    const third = actions.filter((a) => a.type === "transcribeDictation")[2] as Extract<
+      CompanionAction,
+      { type: "transcribeDictation" }
+    >;
+    push(
+      baseState({
+        dictation: {
+          requestId: third.requestId,
+          status: "error",
+          text: "",
+          error: "Timed out",
+          errorKind: "upstream",
+          retryable: true,
+        },
+      }),
+    );
+    await view.findByText("Timed out");
+    expect(actions).toContainEqual({ type: "cancelDictation", requestId: third.requestId });
+  });
+
+  it("aborts pending dictation startup on unmount without creating a recorder", async () => {
+    let resolveDictating!: (value: { ok: boolean }) => void;
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn((action) => {
+        if (action.type === "setBarDictating" && action.active) {
+          return new Promise<{ ok: boolean }>((resolve) => {
+            resolveDictating = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true });
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    await view.findByPlaceholderText(/Grader/);
+    const micBtn = view.getByRole("button", { name: "Voice input" });
+    fireEvent.click(micBtn);
+    await waitFor(() => expect(resolveDictating).toBeTypeOf("function"));
+
+    view.unmount();
+    resolveDictating({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(recorderState.createCalls).toBe(0);
+  });
+
+  it("places role=status on the phase label only, hides the timer from screen readers, and auto-finishes at 5 minutes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    await view.findByPlaceholderText(/Grader/);
+    const micBtn = view.getByRole("button", { name: "Voice input" });
+    fireEvent.click(micBtn);
+    await view.findByRole("button", { name: "Finish voice input" });
+
+    // role="status" wraps only the phase label, not the 1s timer.
+    const status = view.getByRole("status");
+    expect(status.textContent).toBe("Recording…");
+    const timer = view.getByText("0:00");
+    expect(timer.getAttribute("aria-hidden")).toBe("true");
+    expect(status.contains(timer)).toBe(false);
+
+    // Advancing to the 5-minute cap automatically finishes recording and dispatches transcribeDictation.
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await vi.advanceTimersByTimeAsync(100);
+    vi.useRealTimers();
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
   });
 });
