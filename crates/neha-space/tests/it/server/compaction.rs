@@ -345,10 +345,13 @@ async fn a_stop_during_pre_run_compaction_records_no_summary_and_starts_no_step(
         text("must not be sent after the stop"),
     ])
     .await;
+    // 64,000 tokens with a 100-token output prunes at 51,200 and has a
+    // 39,936-token soft line: both seed turns stay below the soft line, so the
+    // third Run is the one that compacts before its first step.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 12_500, 100),
+        provider_add_limits(base, 64_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
@@ -356,11 +359,11 @@ async fn a_stop_during_pre_run_compaction_records_no_summary_and_starts_no_step(
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
     for index in 0..2 {
-        let message = long_text(&format!("note {index}: "), 4_000);
+        let message = long_text(&format!("note {index}: "), 60_000);
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
     }
-    let third = run_of(&submit(&mut socket, chat, &long_text("note 2: ", 4_000), None).await);
+    let third = run_of(&submit(&mut socket, chat, &long_text("note 2: ", 60_000), None).await);
     wait_for_requests(&recorded, 4).await;
     wait_status(&mut socket, third, "running").await;
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: third }).await;
