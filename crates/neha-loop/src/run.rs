@@ -832,6 +832,7 @@ pub trait Recorder {
         _step: u32,
         _call: &RecordedCall,
         _request: &tools::LoadToolsCall,
+        _offered: &[ToolSpec],
     ) -> impl Future<Output = Result<LoadedTools, LoopError>> + Send {
         std::future::ready(Err(LoopError::Resume(
             "this run cannot load tools".to_owned(),
@@ -2146,7 +2147,9 @@ where
                     && let Ok(tools::Call::Space(tools::SpaceCall::LoadTools(request))) =
                         &call.parsed
                 {
-                    let loaded = recorder.load_tools(step, &call.recorded, request).await?;
+                    let loaded = recorder
+                        .load_tools(step, &call.recorded, request, &tools)
+                        .await?;
                     observe_record_success(&mut repeat_streak, &call, step, &loaded.text);
                     messages.push(Message::tool_result(call.recorded.call, loaded.text));
                     for tool in loaded.tools {

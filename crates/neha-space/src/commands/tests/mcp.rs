@@ -6912,7 +6912,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         .expect("the computer group's catalog name resolves");
     assert_eq!(resolved.model_name(), "mcp__computer_fake-dev__tool_0");
     assert!(
-        catalog.prompt_catalog().contains("[computer:fake-dev]"),
+        catalog.prompt_catalog().contains("[\"computer:fake-dev\"]"),
         "the on-demand catalog groups the server as computer:<server>: {}",
         catalog.prompt_catalog()
     );
@@ -9406,10 +9406,10 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
     recorder.mcp = pending;
     let request = LoadToolsCall {
         tools: vec!["computer:fake".to_owned()],
-        query: None,
+        ..Default::default()
     };
     let loaded = recorder
-        .load_tools(1, &call, &request)
+        .load_tools(1, &call, &request, &[])
         .await
         .expect("the pending server starts on demand");
     assert_eq!(loaded.tools.len(), 1);
@@ -9419,6 +9419,60 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
         recorder.mcp.pending_computer_groups().is_empty(),
         "the loaded server leaves the pending list"
     );
+    // Asking to load a tool already present in `offered` reports it as
+    // `already_available` rather than re-loading or reporting `not_found`.
+    let already_call = LoopCall {
+        call: "load-already".to_owned(),
+        tool: "load_tools".to_owned(),
+        arguments: json!({"tools": ["computer:fake/echo"]}),
+        ..LoopCall::default()
+    };
+    let already = recorder
+        .load_tools(
+            2,
+            &already_call,
+            &LoadToolsCall {
+                tools: vec!["computer:fake/echo".to_owned()],
+                ..Default::default()
+            },
+            &loaded.tools,
+        )
+        .await
+        .expect("already-offered check succeeds");
+    assert!(already.tools.is_empty());
+    let already_json: serde_json::Value = serde_json::from_str(&already.text).unwrap();
+    assert_eq!(
+        already_json["already_available"],
+        json!(["mcp__computer_fake__echo"])
+    );
+    // Cold-starting a pending `computer:<server>` via `group` (case-insensitive)
+    // lists the discovered tools without loading schemas yet.
+    recorder.mcp = McpCatalog::default().with_pending_computer(vec![PendingComputerMcp {
+        computer: fixture.computer,
+        server: "fake".to_owned(),
+        server_name: "computer:fake".to_owned(),
+    }]);
+    let group_call = LoopCall {
+        call: "group-computer".to_owned(),
+        tool: "load_tools".to_owned(),
+        arguments: json!({"group": "computer:FAKE"}),
+        ..LoopCall::default()
+    };
+    let listed = recorder
+        .load_tools(
+            3,
+            &group_call,
+            &LoadToolsCall {
+                group: Some("computer:FAKE".to_owned()),
+                ..Default::default()
+            },
+            &[],
+        )
+        .await
+        .expect("group cold-start succeeds");
+    assert!(listed.tools.is_empty(), "group listing loads no schemas");
+    let listed_json: serde_json::Value = serde_json::from_str(&listed.text).unwrap();
+    assert_eq!(listed_json["matches"][0]["name"], "computer:fake/echo");
     responder.abort();
 }
 
@@ -9546,8 +9600,9 @@ async fn a_short_discovery_timeout_keeps_the_shared_cold_start_for_load_tools() 
             &call,
             &LoadToolsCall {
                 tools: vec!["computer:fake".to_owned()],
-                query: None,
+                ..Default::default()
             },
+            &[],
         )
         .await
         .expect("load_tools reuses the in-flight cold start");
@@ -9697,8 +9752,9 @@ async fn a_cold_loaded_computer_mcp_tool_resumes_after_the_link_cache_is_cleared
             &load_call,
             &LoadToolsCall {
                 tools: vec!["computer:slow".to_owned()],
-                query: None,
+                ..Default::default()
             },
+            &[],
         )
         .await
         .expect("load_tools starts the cold Computer MCP server");
@@ -11875,7 +11931,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
             .iter()
             .map(|name| (*name).to_owned())
             .collect(),
-        query: None,
+        ..Default::default()
     });
     assert_eq!(loaded.specs.len(), AUTOMATION_NAMES.len());
     assert_eq!(loaded.specs, neha_loop::tools::automation_specs());

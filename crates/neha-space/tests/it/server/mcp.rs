@@ -1079,7 +1079,7 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
     );
     assert_eq!(loaded[initial.len()], "mcp__docs__tool-7");
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("[docs]"), "the prompt lists the server");
+    assert!(system.contains("[\"docs\"]"), "the prompt lists the server");
     assert!(
         system.contains("docs/tool-7"),
         "the prompt names an exact catalog name"

@@ -215,6 +215,14 @@ fn load_tools_takes_exact_names_or_a_query() {
     assert_eq!(query["type"], "string");
     assert_eq!(query["minLength"], 1);
     assert_eq!(query["maxLength"], 200);
+    let group = &spec.parameters["properties"]["group"];
+    assert_eq!(group["type"], "string");
+    assert_eq!(group["minLength"], 1);
+    assert_eq!(group["maxLength"], 200);
+    let offset = &spec.parameters["properties"]["offset"];
+    assert_eq!(offset["type"], "integer");
+    assert_eq!(offset["minimum"], 0);
+    assert_eq!(offset["maximum"], 10_000);
 
     assert_eq!(
         parse(
@@ -228,6 +236,8 @@ fn load_tools_takes_exact_names_or_a_query() {
                 "mcp__linear__create_issue".to_owned(),
             ],
             query: None,
+            group: None,
+            offset: None,
         }))
     );
     assert_eq!(
@@ -235,6 +245,8 @@ fn load_tools_takes_exact_names_or_a_query() {
         Call::Space(SpaceCall::LoadTools(LoadToolsCall {
             tools: Vec::new(),
             query: Some("list issues".to_owned()),
+            group: None,
+            offset: None,
         }))
     );
     assert_eq!(
@@ -246,6 +258,8 @@ fn load_tools_takes_exact_names_or_a_query() {
         Call::Space(SpaceCall::LoadTools(LoadToolsCall {
             tools: vec!["linear/list_issues".to_owned()],
             query: Some("issue".to_owned()),
+            group: None,
+            offset: None,
         }))
     );
     assert_eq!(
@@ -257,8 +271,19 @@ fn load_tools_takes_exact_names_or_a_query() {
         Call::Space(SpaceCall::LoadTools(LoadToolsCall {
             tools: vec!["linear/list_issues".to_owned()],
             query: None,
+            group: None,
+            offset: None,
         })),
         "a blank query is no query"
+    );
+    assert_eq!(
+        parse(LOAD_TOOLS, r#"{"group":"  linear  ","offset":15}"#).unwrap(),
+        Call::Space(SpaceCall::LoadTools(LoadToolsCall {
+            tools: Vec::new(),
+            query: None,
+            group: Some("linear".to_owned()),
+            offset: Some(15),
+        }))
     );
     let sixteen = (0..16)
         .map(|index| format!("linear/tool_{index}"))
@@ -286,6 +311,14 @@ fn load_tools_takes_exact_names_or_a_query() {
         serde_json::json!({"tools": [format!(" {} ", "x".repeat(200))]}).to_string(),
         serde_json::json!({"tools": ["x".repeat(201)]}).to_string(),
         serde_json::json!({"query": "x".repeat(201)}).to_string(),
+        r#"{"group":""}"#.to_owned(),
+        r#"{"group":"   "}"#.to_owned(),
+        r#"{"group":123}"#.to_owned(),
+        serde_json::json!({"group": "x".repeat(201)}).to_string(),
+        r#"{"offset":5}"#.to_owned(),
+        r#"{"group":"neha","offset":-1}"#.to_owned(),
+        r#"{"group":"neha","offset":1.5}"#.to_owned(),
+        r#"{"group":"neha","offset":10001}"#.to_owned(),
         serde_json::json!({"tools": (0..17).map(|index| format!("t{index}")).collect::<Vec<_>>()})
             .to_string(),
     ] {
@@ -300,6 +333,8 @@ fn load_tools_takes_exact_names_or_a_query() {
         Call::Space(SpaceCall::LoadTools(LoadToolsCall {
             tools: Vec::new(),
             query: Some("issues".to_owned()),
+            group: None,
+            offset: None,
         }))
     );
     assert!(is_load_tools(LOAD_TOOLS));
