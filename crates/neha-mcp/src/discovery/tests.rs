@@ -12,8 +12,8 @@ use super::{
     DiscoveryError, DiscoveryOptions, FetchFailure, MAX_ICON_BYTES, MAX_NAME_BYTES,
     MAX_TOOL_DESCRIPTION_CHARS, MAX_TOOLS, default_name_for_host, discovery_client,
     discovery_public_client, fetch, fetch_first_icon, homepage_for, homepage_redirect_allowed,
-    parse_homepage, parse_server_card, public_resolution_allowed, read_details_within,
-    read_homepage, registrable_domain, resolve_icon_url, sanitize_plugin_name,
+    homepage_redirect_permitted, parse_homepage, parse_server_card, public_resolution_allowed,
+    read_details_within, read_homepage, registrable_domain, resolve_icon_url, sanitize_plugin_name,
 };
 use crate::SecurityPolicy;
 use crate::mcp::PROTOCOL_VERSION;
@@ -1540,22 +1540,10 @@ async fn allowed_domains_and_fetch_icon_gate_initial_icon_and_homepage_fetches()
         "disallowed icon candidate must never be fetched"
     );
 
-    // 4. Disallowed eTLD+1 homepage is never fetched, and disallowed homepage redirect target is never fetched.
-    let redirect_target = serve(|_method, _path, _body, _base| {
-        bytes_response(
-            StatusCode::OK,
-            "text/html",
-            b"<title>Target</title>".to_vec(),
-        )
-    })
-    .await;
-    let target_port = reqwest::Url::parse(&redirect_target.base)
-        .unwrap()
-        .port()
-        .unwrap();
-    let homepage_server = serve(move |_method, path, _body, _base| match path {
-        "/redir" => redirect(&format!("http://localhost:{target_port}/landing")),
-        _ => bytes_response(StatusCode::OK, "text/html", b"<title>Home</title>".to_vec()),
+    // 4. Disallowed homepage is never fetched, and a true same-site redirect is
+    // gated by allowed_domains even when homepage_redirect_allowed passes.
+    let homepage_server = serve(|_method, _path, _body, _base| {
+        bytes_response(StatusCode::OK, "text/html", b"<title>Home</title>".to_vec())
     })
     .await;
 
@@ -1575,16 +1563,39 @@ async fn allowed_domains_and_fetch_icon_gate_initial_icon_and_homepage_fetches()
         "disallowed homepage must never be fetched"
     );
 
-    // Allow 127.0.0.1 for start, but not localhost for redirect target.
-    let redir_url = reqwest::Url::parse(&format!("{}/redir", homepage_server.base)).unwrap();
+    // Same-site HTTPS redirect: https://example.com/ -> https://www.example.com/
+    // passes homepage_redirect_allowed, so allowed_domains must be the gate that rejects it.
+    let www_next = reqwest::Url::parse("https://www.example.com/").unwrap();
     assert!(
-        read_homepage(&client, &redir_url, &security, &["127.0.0.1".to_owned()])
-            .await
-            .is_none()
+        homepage_redirect_allowed(&www_next, "https", "example.com"),
+        "precondition: same-site HTTPS redirect passes homepage_redirect_allowed"
     );
     assert!(
-        redirect_target.log.lock().unwrap().is_empty(),
-        "disallowed homepage redirect target must never be fetched"
+        !homepage_redirect_permitted(
+            &www_next,
+            "https",
+            "example.com",
+            &["example.com".to_owned()]
+        ),
+        "exact-host allowlist must reject same-site redirect to www subdomain"
+    );
+    assert!(
+        homepage_redirect_permitted(
+            &www_next,
+            "https",
+            "example.com",
+            &["*.example.com".to_owned()],
+        ),
+        "wildcard allowlist permits same-site redirect to www subdomain"
+    );
+    assert!(
+        homepage_redirect_permitted(
+            &www_next,
+            "https",
+            "example.com",
+            &["www.example.com".to_owned()],
+        ),
+        "explicit target-host allowlist permits same-site redirect to www subdomain"
     );
 
     // Verify eTLD+1 homepage URL is rejected by narrow subdomain allowlist.

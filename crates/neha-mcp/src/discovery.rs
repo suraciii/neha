@@ -736,9 +736,7 @@ async fn read_homepage(
                 return None;
             }
             let next = current.join(&location).ok()?;
-            if !homepage_redirect_allowed(&next, current.scheme(), &site)
-                || !neha::config::mcp_url_matches_allowed_domains(next.as_str(), allowed_domains)
-            {
+            if !homepage_redirect_permitted(&next, current.scheme(), &site, allowed_domains) {
                 return None;
             }
             redirects = redirects.saturating_add(1);
@@ -748,6 +746,18 @@ async fn read_homepage(
         let html = String::from_utf8_lossy(&fetched.body);
         return Some(parse_homepage(&html, &current));
     }
+}
+
+/// Whether a homepage redirect obeys both the same-site transport rule and the
+/// deployment's MCP domain allowlist.
+fn homepage_redirect_permitted(
+    next: &Url,
+    base_scheme: &str,
+    site: &str,
+    allowed_domains: &[String],
+) -> bool {
+    homepage_redirect_allowed(next, base_scheme, site)
+        && neha::config::mcp_url_matches_allowed_domains(next.as_str(), allowed_domains)
 }
 
 /// Whether a homepage redirect stays on the same site and transport rule.

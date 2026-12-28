@@ -10,6 +10,11 @@ use crate::commands::bot_capabilities::{AppliedCapabilities, mcp_connected};
 use crate::commands::plane::CommandPlane;
 use crate::seam::DeploymentPluginSnapshot;
 
+fn is_local_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+
 pub(in crate::commands) async fn policy(
     plane: &CommandPlane,
     url: &str,
@@ -22,7 +27,7 @@ pub(in crate::commands) async fn policy(
     let host = parsed.host_str().unwrap_or_default();
     let security = &plane.config.policy.security;
     if !neha_net::net::endpoint_is_allowed(security, host, false)
-        || (parsed.scheme() == "http"
+        || (is_local_name(host)
             && !security.allow_private_endpoints
             && security.outbound_proxy.is_none()
             && !security

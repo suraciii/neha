@@ -230,7 +230,7 @@ impl TestSpaceBuilder {
         if let Some(security) = security {
             config.policy.security = security;
         }
-        let model = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
+        let model = Arc::new(ModelClient::new(config.policy.security.clone()).unwrap());
         let ssh = neha_ssh::SshPool::new(
             secrets.clone(),
             neha_ssh::SshEgress::of(&config.policy.security),

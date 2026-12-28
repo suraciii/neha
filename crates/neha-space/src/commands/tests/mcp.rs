@@ -12549,7 +12549,10 @@ async fn present_action_add_url_refuses_private_and_localhost_when_private_endpo
 
     for refused_url in [
         "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
         "http://localhost:8080/mcp",
+        "https://localhost/mcp",
+        "https://sub.localhost/mcp",
         "https://10.0.0.5/mcp",
         "https://127.0.0.1/mcp",
     ] {
@@ -12584,6 +12587,48 @@ async fn present_action_add_url_refuses_private_and_localhost_when_private_endpo
     .await
     .expect("public HTTPS add_url remains allowed");
     assert_eq!(recorder.log.cards.lock().unwrap().len(), 1);
+
+    // Explicitly allowlisted loopback IPs (CIDR entries) and localhost are permitted
+    // even when allow_private_endpoints is false.
+    let allowlisted_space = TestSpace::builder()
+        .security(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_allowlist: Arc::from([
+                neha::config::OutboundAllowEntry::parse("127.0.0.1").unwrap(),
+                neha::config::OutboundAllowEntry::parse("::1").unwrap(),
+                neha::config::OutboundAllowEntry::parse("localhost").unwrap(),
+            ]),
+            ..Default::default()
+        })
+        .open()
+        .await;
+    let (owner2, bot2, chat2, run2, _) =
+        primary_bot_fixture(&allowlisted_space, Id::new(), "Ada", true, &[]).await;
+    for allowed_url in [
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+        "http://localhost:8080/mcp",
+    ] {
+        let allow_recorder = vault_recorder(
+            &allowlisted_space,
+            &model,
+            (owner2, bot2, chat2, run2),
+            Vec::new(),
+        );
+        let input = serde_json::from_value(
+            json!({"label": "Preview", "target": {"kind": "plugins", "add_url": allowed_url}}),
+        )
+        .unwrap();
+        crate::commands::management::present_action(
+            &allowlisted_space.plane,
+            &allow_recorder.log,
+            Id::new(),
+            input,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("allowlisted {allowed_url} should be allowed: {err}"));
+        assert_eq!(allow_recorder.log.cards.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
