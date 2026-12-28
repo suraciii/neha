@@ -954,7 +954,7 @@ impl PageLocale {
             },
             Self::Zh => PageCopy {
                 html_lang: "zh-CN",
-                title_suffix: "临时对话 — Neha",
+                title_suffix: "限时对话 — Neha",
                 expires_prefix: "临时外链 · 约 ",
                 expires_suffix: " 小时后失效",
                 new_chat: "新对话",
@@ -963,7 +963,7 @@ impl PageLocale {
                 placeholder: "输入消息…",
                 send: "发送",
                 sending: "发送中…",
-                footer: "临时对话 — 对话仅保存在当前浏览器标签页，不会存入 Space，且不含工具或文件访问。",
+                footer: "限时对话 — 对话仅保存在当前浏览器标签页，不会存入 Space，且不含工具或文件访问。",
                 you_label: "你",
                 err_generic: "暂时无法获取回复，请稍后重试。",
                 err_expired: "该临时链接已过期或已被撤销。",
@@ -1835,7 +1835,7 @@ mod tests {
                 .method("GET")
                 .uri(format!("/c/{token}"))
                 .header(HOST, PUBLIC_HOST)
-                .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                .header(ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
                 .body(Body::empty())
                 .unwrap(),
         );
@@ -1855,7 +1855,10 @@ mod tests {
             .unwrap_or("");
         assert!(csp.contains("connect-src 'self'"), "{csp}");
         let html = body_string(resp).await;
-        assert!(html.contains("Guide &lt;Bot&gt;"), "{html}");
+        assert!(
+            html.contains("Guide &lt;Bot&gt; — 限时对话 — Neha"),
+            "{html}"
+        );
         assert!(html.contains("Answers &lt;b&gt;guest&lt;/b&gt; questions."));
         assert!(!html.contains("SecretOwnerName"));
         assert!(!html.contains("PRIVATE_NOTE_SHOULD_NOT_LEAK"));

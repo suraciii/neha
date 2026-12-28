@@ -71,7 +71,7 @@ pub(super) enum ChatCommand {
         /// A file to upload and send with the Message; repeat for up to 10.
         #[arg(long)]
         file: Vec<std::path::PathBuf>,
-        /// The directory this run works in; defaults to the Bot's Workspace.
+        /// The directory this run works in; defaults to the Bot's working directory.
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
         /// Print the run's steps and actions while it works.
@@ -1788,7 +1788,7 @@ fn card_rows(message: &MessageView, escape: bool) -> Vec<String> {
         WIDGET_CARD_KIND => WidgetCardInput::from_json_value(input)
             .ok()
             .map(|widget| {
-                let mut rows = vec![format!("  Interactive widget: {}", show(&widget.title))];
+                let mut rows = vec![format!("  Interactive view: {}", show(&widget.title))];
                 if let Some(description) = widget.description.as_deref() {
                     for line in description.lines() {
                         rows.push(format!("  {}", show(line)));

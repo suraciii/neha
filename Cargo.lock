@@ -4149,7 +4149,6 @@ dependencies = [
  "subtle",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -4258,7 +4257,6 @@ dependencies = [
  "neha-mcp",
  "neha-model-client",
  "neha-net",
- "neha-push-relay",
  "neha-record",
  "neha-record-sql",
  "neha-space-api",

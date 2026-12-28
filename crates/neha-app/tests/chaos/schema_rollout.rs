@@ -26,10 +26,7 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 74 baseline (eng/chaos-baseline.lock), which writes Host schema 22. It is one
-// Space release behind this build's Space schema 75 / Host schema 22.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+// Only the Space schema is always exactly one version behind.
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -103,6 +100,7 @@ struct Rollout {
     runtime_url: String,
     admin_url: String,
     old_binary: PathBuf,
+    old_host: i64,
     s3_endpoint: Option<String>,
 }
 
@@ -117,6 +115,11 @@ impl Rollout {
         let old_binary = std::env::var_os("NEHA_TEST_OLD_BINARY")
             .map(PathBuf::from)
             .context("NEHA_TEST_OLD_BINARY must name the real N-1 binary")?;
+        let old_host: i64 = include_str!("../../../../eng/chaos-baseline.lock")
+            .lines()
+            .find_map(|line| line.strip_prefix("host_schema = "))
+            .context("missing host_schema in the generated chaos baseline")?
+            .parse()?;
         let s3_endpoint = std::env::var("NEHA_TEST_S3_ENDPOINT").ok();
         let root = TempDir::new()?;
         let (runtime, schema) = pg_test::test_pool(&base_url).await?;
@@ -124,7 +127,7 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 72 layout and rewinds the
+        // The fixture starts from the current layout and rewinds the
         // additive objects the requested baseline predates: schema 71 predates
         // the schema 72 message source column, schema 70 predates
         // the schema 71 coding-conversation columns, schema 69 predates the
@@ -244,16 +247,15 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // Rewind Host schema 20/21/22 additive objects only when the pinned old
-        // binary predates them.
-        if OLD_HOST_SCHEMA_VERSION < 22 {
+        // Rewind Host objects only when the pinned binary predates them.
+        if old_host < 22 {
             sqlx::query(
                 "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
             )
             .execute(&admin)
             .await?;
         }
-        if OLD_HOST_SCHEMA_VERSION < 21 {
+        if old_host < 21 {
             for statement in [
                 "DROP TABLE IF EXISTS push_relay_messages",
                 "DROP TABLE IF EXISTS push_relay_channels",
@@ -263,7 +265,7 @@ impl Rollout {
                     .await?;
             }
         }
-        if OLD_HOST_SCHEMA_VERSION < 20 {
+        if old_host < 20 {
             for statement in [
                 "DROP TABLE IF EXISTS host_account_credit_grants",
                 "DROP TABLE IF EXISTS host_account_credits",
@@ -277,16 +279,12 @@ impl Rollout {
                     .await?;
             }
         }
-        // The old binary is the pinned Space schema 72 / Host schema 19
-        // baseline; its Host 19 objects stay in place while the Host 20
-        // Account-credit and Host 21 Push Relay objects were rewound above
-        // until expand installs them.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
             .await?;
         sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
-            .bind(OLD_HOST_SCHEMA_VERSION)
+            .bind(old_host)
             .execute(&admin)
             .await?;
         Ok(Self {
@@ -297,6 +295,7 @@ impl Rollout {
             runtime_url,
             admin_url,
             old_binary,
+            old_host,
             s3_endpoint,
         })
     }
@@ -722,17 +721,21 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         !rollout.v75_objects_present().await?,
         "the unexpanded old-binary fixture must not have the schema 75 background_processes.origin_run_id column"
     );
-    assert!(
+    let old_host = rollout.old_host;
+    assert_eq!(
         rollout.host_v20_objects_present().await?,
-        "the unexpanded old-binary Host 22 fixture already has the Host 20 Account-credit objects"
+        old_host >= 20,
+        "Host 20 Account-credit objects"
     );
-    assert!(
+    assert_eq!(
         rollout.host_v21_objects_present().await?,
-        "the unexpanded old-binary Host 22 fixture already has the Host 21 Push Relay objects"
+        old_host >= 21,
+        "Host 21 Push Relay objects"
     );
-    assert!(
+    assert_eq!(
         rollout.host_v22_objects_present().await?,
-        "the unexpanded old-binary Host 22 fixture already has the Host 22 catalog_credits_per_usd column"
+        old_host >= 22,
+        "Host 22 catalog_credits_per_usd column"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -744,7 +747,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     assert!(
         output.contains(&format!(
-            "Host schema: {OLD_HOST_SCHEMA_VERSION}; minimum reader: {OLD_HOST_SCHEMA_VERSION}"
+            "Host schema: {old_host}; minimum reader: {old_host}"
         )),
         "{output}"
     );
@@ -753,8 +756,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         (
             OLD_BINARY_SCHEMA_VERSION,
             OLD_BINARY_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION
+            old_host,
+            old_host
         )
     );
     for table in RETIRED_V39_TABLES
@@ -888,8 +891,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         (
             OLDEST_SUPPORTED_SPACE_VERSION,
             OLDEST_SUPPORTED_SPACE_VERSION,
-            OLD_HOST_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION
+            rollout.old_host,
+            rollout.old_host
         )
     );
     for (_, clean) in V54_TABLE_RENAMES {
@@ -1069,8 +1072,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         (
             OLDEST_SUPPORTED_SPACE_VERSION,
             OLDEST_SUPPORTED_SPACE_VERSION,
-            OLD_HOST_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION
+            rollout.old_host,
+            rollout.old_host
         ),
         "expand rebased the previous release's expanded database"
     );
@@ -1151,8 +1154,8 @@ async fn contract_refuses_while_real_n_minus_one_pod_heartbeats() -> Result<()> 
         (
             OLD_BINARY_SCHEMA_VERSION,
             OLD_BINARY_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION,
-            OLD_HOST_SCHEMA_VERSION
+            rollout.old_host,
+            rollout.old_host
         )
     );
     for table in RETIRED_V39_TABLES {

@@ -88,7 +88,7 @@ pub(super) enum PageCommand {
     Get {
         /// The Page identifier.
         page: Id,
-        /// Write here (`-` for stdout). In a Bot's shell, defaults to the Workspace directory.
+        /// Write here (`-` for stdout). In a Bot's shell, defaults to the working directory.
         #[arg(long)]
         out: Option<PathBuf>,
     },

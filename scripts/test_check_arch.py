@@ -218,6 +218,27 @@ def test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment() -> N
         ), joined
 
 
+def test_space_cannot_depend_on_push_relay() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-push-relay = { path = "../neha-push-relay" }\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-push-relay`"
+            in joined
+        ), joined
+
+
 def test_forbidden_crate_deps_are_transitive_in_metadata() -> None:
     arch = {
         "neha-record-sql": ("infra", False, False),
@@ -1594,6 +1615,7 @@ def main() -> int:
         test_multiline_nested_groups_mod_rs_super_and_char_literals,
         test_forbidden_crate_dependencies_including_renamed_packages,
         test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment,
+        test_space_cannot_depend_on_push_relay,
         test_forbidden_crate_deps_are_transitive_in_metadata,
         test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,

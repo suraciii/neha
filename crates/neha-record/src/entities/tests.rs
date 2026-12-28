@@ -26,6 +26,13 @@ fn event(kind: EventKind, author: Author, data: Value, seq: i64) -> Event {
     }
 }
 
+fn acted_event(kind: EventKind, author: Author, acting: Id, data: Value, seq: i64) -> Event {
+    Event {
+        acting: Some(acting),
+        ..event(kind, author, data, seq)
+    }
+}
+
 fn bot_events(owner: Id, computer: Id, bot: Id, chat: Id, folder: Option<&str>) -> Vec<Event> {
     let mut created = json!({
         "bot": bot,
@@ -331,6 +338,7 @@ fn legacy_standing_work_hot_dtos_decode_into_automation_fields() {
 /// hydrate from `BotRow` without errors.
 #[test]
 fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
+    use neha::record::{RunOrigin, RunStatus};
     use neha::surface::{BotPicture, GummyMaterial};
 
     let owner = Id::new();
@@ -341,6 +349,12 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
     let chat_red = Id::new();
     let bot_gray = Id::new();
     let chat_gray = Id::new();
+    let run = Id::new();
+    let automation = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    let declined_request = Id::new();
+    let accepted_request = Id::new();
 
     let events = vec![
         event(
@@ -439,6 +453,121 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
             }),
             10,
         ),
+        // Historical `neha.run.queued` from an Automation: the retired
+        // `standing_work` origin and field name must replay into the
+        // current Run origin and Automation.
+        acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "chat": chat_gray,
+                "bot": bot_gray,
+                "command": command,
+                "message": message,
+                "origin": "standing_work",
+                "standing_work": automation,
+            }),
+            11,
+        ),
+        acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "chat": chat_gray,
+                "bot": bot_gray,
+                "command": command,
+                "message": message,
+            }),
+            12,
+        ),
+        // Historical `neha.run.waiting`/`neha.run.resumed` records used
+        // `takeover`, `takeover_declined`, and `takeover_accepted`.
+        acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in, then tell me.",
+                "request": declined_request,
+            }),
+            13,
+        ),
+        acted_event(
+            EventKind::RunWaiting,
+            Author::User(owner),
+            owner,
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in, then tell me.",
+                "answer": "not_now",
+                "request": declined_request,
+            }),
+            14,
+        ),
+        acted_event(
+            EventKind::RunResumed,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "reason": "takeover_declined",
+                "instruction": "The User cannot take over; continue.",
+            }),
+            15,
+        ),
+        acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Take over to continue.",
+                "request": accepted_request,
+            }),
+            16,
+        ),
+        acted_event(
+            EventKind::RunWaiting,
+            Author::User(owner),
+            owner,
+            json!({
+                "run": run,
+                "reason": "control",
+                "answer": "take_control",
+                "request": accepted_request,
+            }),
+            17,
+        ),
+        acted_event(
+            EventKind::RunResumed,
+            Author::Bot(bot_gray),
+            owner,
+            json!({
+                "run": run,
+                "reason": "takeover_accepted",
+                "instruction": "The User has control; continue when released.",
+            }),
+            18,
+        ),
+        // Historical Space quotas keyed by their retired
+        // `desktops_*` names.
+        event(
+            EventKind::SpaceQuotasUpdated,
+            Author::User(owner),
+            json!({
+                "desktops_per_user": 3,
+                "desktops_per_space": 9,
+            }),
+            19,
+        ),
     ];
 
     let mut state = State::default();
@@ -452,6 +581,22 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
         state.automations_paused,
         "legacy standing_work_paused setting event replays into automations_paused"
     );
+    assert_eq!(
+        state.computers[&computer].working_dir, "/var/lib/neha",
+        "a historical Computer event workspace replays into the Computer's working directory"
+    );
+    assert_eq!(
+        state.runs[&run].origin,
+        RunOrigin::Automation,
+        "legacy standing_work Run origin replays as Automation"
+    );
+    assert_eq!(state.runs[&run].automation, Some(automation));
+    assert_eq!(state.runs[&run].status, RunStatus::Running);
+    assert!(
+        state.runs[&run].waiting.is_none(),
+        "the legacy takeover resumes end the wait"
+    );
+    assert_eq!(state.desktop_quotas, Some((3, 9)));
     assert_eq!(
         state.bots[&bot_cyan].picture,
         Some(BotPicture::Gummy {
@@ -475,7 +620,7 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
     // hydrate cleanly on cold boot.
     let mut legacy_row = BotRow::from_view(&state.bots[&bot_cyan]).expect("bot row encodes");
     legacy_row.picture_json = Some(r#"{"engine":"dice","colour":"cyan","value":17}"#.to_owned());
-    let seq = Seq::from_i64(10).expect("sequence fits");
+    let seq = Seq::from_i64(19).expect("sequence fits");
     let hydrated = hydrate_hot_state(&HotProjectionRows {
         bots: vec![legacy_row],
         space_settings: vec![SpaceSettingsRow::from_state(&state, seq).expect("settings encode")],

@@ -8,7 +8,6 @@ publish.workspace = true
 
 [package.metadata.arch]
 layer = "infra"
-base = true
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
@@ -23,7 +22,6 @@ sha2.workspace = true
 subtle.workspace = true
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
-url.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

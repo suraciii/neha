@@ -24,6 +24,8 @@ use thiserror::Error;
 mod accounts;
 mod billing;
 mod identities;
+#[cfg(test)]
+mod persisted_tests;
 mod plugin_settings;
 pub mod push_relay;
 mod rows;

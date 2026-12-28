@@ -115,7 +115,7 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: OperatorModelCommand,
     },
-    /// Manage per-Account Deployment credit balances, initial credits, and global pause.
+    /// Manage Account credit balances, initial credits, and global pause.
     Credit {
         #[command(subcommand)]
         command: OperatorCreditCommand,

@@ -78,7 +78,7 @@ neha subagent list --board "$BOARD"
 neha question list --board "$BOARD"
 ```
 
-在 Bot 或其子代理工作期间，任务会保持已领取状态。出现提问或审批时，任务会阻塞直到有人回应。`neha task cancel "$TASK"` 会终止该任务的工作（包括所有活跃子代理）。`neha task reopen "$TASK"` 可将已完成或失败的任务重新放回就绪状态。
+在 Bot 或其子智能体工作期间，任务会保持已领取状态。出现提问或审批时，任务会阻塞直到有人回应。`neha task cancel "$TASK"` 会终止该任务的工作（包括所有活跃子智能体）。`neha task reopen "$TASK"` 可将已完成或失败的任务重新放回就绪状态。
 
 在 Bot 自己的 Shell 环境中，Bot 可以凭运行令牌直接拉取同一份记录而无需登录：
 

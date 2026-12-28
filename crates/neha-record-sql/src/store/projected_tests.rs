@@ -4349,45 +4349,60 @@ async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
     store.close().await.unwrap();
 }
 
-#[tokio::test]
-async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
+fn golden_dice_bot_events(owner: Id, computer: Id, bot: Id, chat: Id) -> Vec<EventDraft> {
+    vec![
+        joined(owner, "Ada"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/golden",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Neha Dev",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+    ]
+}
+
+fn assert_golden_dice_bot_hydrates(projected: &ProjectedStore, bot: Id) {
     use neha::surface::{BotPicture, GummyMaterial};
 
+    let state = projected.shared_state();
+    let guard = state.read().unwrap();
+    assert_eq!(
+        guard.bots[&bot].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::SeaSalt,
+        })
+    );
+}
+
+#[tokio::test]
+async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
     let (directory, _record, projected) = sqlite_store().await;
     let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
     projected
         .append(AppendRequest::new(
             Id::new(),
             "golden-dice-bot".to_owned(),
-            vec![
-                joined(owner, "Ada"),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "hosted",
-                        "workspace": "/tmp/golden",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": "Neha Dev",
-                        "computer": computer,
-                        "chat": chat,
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-            ],
+            golden_dice_bot_events(owner, computer, bot, chat),
         ))
         .await
         .unwrap();
@@ -4412,14 +4427,56 @@ async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
     // avatar JSON and deterministically map it to `BotPicture::Gummy`.
     let record = Arc::new(Store::open(&db).await.unwrap());
     let reopened = ProjectedStore::open(record).await.unwrap();
-    let state = reopened.shared_state();
-    let guard = state.read().unwrap();
-    assert_eq!(
-        guard.bots[&bot].picture,
-        Some(BotPicture::Gummy {
-            material: GummyMaterial::SeaSalt,
-        })
+    assert_golden_dice_bot_hydrates(&reopened, bot);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+    let space = Id::new();
+    let record = Arc::new(
+        Store::open_postgres((*pool).clone(), space)
+            .await
+            .expect("open postgres store"),
     );
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "golden-dice-bot".to_owned(),
+            golden_dice_bot_events(owner, computer, bot, chat),
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+
+    // Simulate a pre-migration database whose `bots.picture_json` column still
+    // stores the retired `dice` engine JSON.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        let updated = sqlx::query("UPDATE bots SET picture_json = $1 WHERE bot_id = $2")
+            .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
+            .bind(bot.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        tx.commit().await.unwrap();
+    }
+
+    // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
+    // avatar JSON and deterministically map it to `BotPicture::Gummy`.
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    assert_golden_dice_bot_hydrates(&reopened, bot);
+    drop(reopened);
+    pool.close().await;
 }
 
 #[cfg(feature = "postgres")]

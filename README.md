@@ -12,7 +12,7 @@
 
 **简体中文** · [English](README.en.md)
 
-Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服务器上，使用你自己的模型。它可以直接使用电脑、各类软件与 Coding Agent，帮你把事情做完。
+Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服务器上，使用你自己的模型。它可以直接使用电脑、各类软件与编程智能体，帮你把事情做完。
 
 [快速开始](#快速开始) · [使用示例](#使用示例) · [工作原理](#工作原理) · [隐私与安全](#隐私与安全) · [文档](docs/zh-CN/README.md) · [愿景](specs/VISION.md)
 
@@ -43,7 +43,7 @@ Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服�
 ## 主要特性
 
 - **卡片与页面**：除文本回复外，Bot 可在对话中输出包含指标、标签页与快捷操作的卡片，并生成可长期保存、带版本记录且支持分享的[页面](docs/zh-CN/pages.md)，支持[语音](docs/voice.md)与 Office 文档，适配手机与桌面阅读。
-- **真实电脑与屏幕接管**：Bot 可在隔离的托管电脑、本地电脑或 SSH 电脑上运行命令、读写文件、使用浏览器和桌面软件，并调用 Claude Code、Codex、`pi` 等 Coding Agent。你可以实时[观看并接管 Bot 的屏幕](docs/screen.md)。
+- **真实电脑与屏幕控制**：Bot 可在隔离的托管电脑、本地电脑或 SSH 电脑上运行命令、读写文件、使用浏览器和桌面软件，并调用 Claude Code、Codex、`pi` 等 Coding Agent。你可以实时[观看并控制 Bot 的屏幕](docs/screen.md)。
 - **记忆、自动化与审批**：Bot 会在不同对话间保留记忆，支持后台定时自动化与命令监听；触及发送[邮件](docs/zh-CN/email.md)等边界操作时，会发起[审批](docs/approvals.md)、提问或凭证请求。
 - **凭证库隔离**：账号密码、API 密钥与个人资料保存在 Space [凭证库](docs/vault.md)中，仅在经允许的工具执行时注入，返回给模型前自动脱敏。
 - **个人与团队**：默认从与主 Bot 的一对一对话开始；需要多人协作或并行推进时，可扩展至[群组](docs/zh-CN/groups.md)、[看板](docs/zh-CN/boards.md)、任务与共享 Bot，或通过 `.neha-bot` [Bot 模板](docs/bot-templates.md)离线与公开链接分享。
@@ -54,9 +54,9 @@ Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服�
 
 本机体验可下载桌面端（目前为实验性版本）或 Linux 单文件二进制；需要常驻运行并从手机远程连接时，推荐使用 Docker Compose 部署。所有构建产物均发布在 [GitHub Releases](https://github.com/suraciii/neha/releases)。
 
-### 通过 AI Agent 了解 Neha
+### 通过 AI 智能体了解 Neha
 
-将下面的提示词粘贴给你的 AI Agent：
+将下面的提示词粘贴给你的 AI 智能体：
 
 > 阅读 `https://raw.githubusercontent.com/suraciii/neha/main/llms.txt`，向我介绍 Neha。
 

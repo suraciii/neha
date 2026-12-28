@@ -74,6 +74,9 @@ HEAVY_IO_CRATES = frozenset({
     "eventsource-stream",
     "hyper",
     "hyper-util",
+    "iroh",
+    "iroh-relay",
+    "jsonwebtoken",
     "k8s-openapi",
     "kube",
     "lettre",
@@ -81,6 +84,7 @@ HEAVY_IO_CRATES = frozenset({
     "opentelemetry",
     "opentelemetry-prometheus",
     "opentelemetry_sdk",
+    "p256",
     "prometheus",
     "reqwest",
     "russh",
@@ -91,7 +95,9 @@ HEAVY_IO_CRATES = frozenset({
     "tokio-tungstenite",
     "tower",
     "tracing-opentelemetry",
+    "uniffi",
     "webauthn-rs",
+    "yamux",
 })
 
 # Shrinking ratchet of legacy workspace crate edges violating the 3-layer
@@ -115,13 +121,14 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-gateway",
             "neha-deployment",
             "neha-relay",
+            "neha-push-relay",
             "neha-supervisor-docker",
             "neha-supervisor-k8s",
             "webauthn-rs",
             "argon2",
             "kube",
         },
-        "keep `neha-space` strictly below Control Plane, Gateway, and Kubernetes RBAC; use `neha_space::seam`",
+        "keep `neha-space` strictly below Control Plane, Gateway, Kubernetes RBAC, and Push Relay; use `neha_space::seam` (and `neha::routing` for Push Relay URLs)",
     ),
     "neha-host": (
         {

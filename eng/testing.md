@@ -7,7 +7,7 @@ Apply these rules to all new and modified tests; migrate legacy tests opportunis
 `just ci` is the single gate; the [Justfile](../Justfile) lists its recipes, and [ci.yml](../.github/workflows/ci.yml), [cross-platform.yml](../.github/workflows/cross-platform.yml), and [nextest.toml](../.config/nextest.toml) hold the runner, concurrency, and container settings.
 
 - Pull requests classify changed paths with [ci_changes.py](../scripts/ci_changes.py) (unrecognized paths fail closed) and run the affected Linux, Windows, and MSRV jobs. `macOS` runs on schedule or with the `run-macos` label.
-- `Cluster chaos` runs on failover, schema rollout, hosting, gateway, or toolchain changes (or with `run-chaos`) and verifies the pinned N-1 binary in [chaos-baseline.lock](chaos-baseline.lock). Regenerate that lockfile with `just chaos-baseline` whenever `SCHEMA_VERSION` bumps.
+- `Cluster chaos` runs on failover, Record, schema rollout, hosting, gateway, or toolchain changes (or with `run-chaos`). It verifies the [pinned binary](chaos-baseline.lock) with the previous Space schema and that binary's actual Host schema (within the Host N-2 window). Run `just chaos-baseline` after committing a Space `SCHEMA_VERSION` bump; a Host-only bump does not move the pin.
 - Only `main` writes CI caches, pull requests restore caches read-only, release builds never read mutable CI caches, and CI runs with `retries = 0`.
 - Do not attach a persistent self-hosted runner to a public repository unless it is isolated and ephemeral; workflow edits in pull requests are untrusted input.
 - `just verify` writes gate evidence outside the repository; see [Building and verification](../docs/building.md#evidence).

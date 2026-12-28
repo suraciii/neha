@@ -23,7 +23,7 @@ pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 ///
 /// This is a fixed Required Upgrade Stop rather than a sliding `N - 2` window:
 /// every additive upgrade from schema 63 through `SCHEMA_VERSION` (`ensure_v62`
-/// through `ensure_v71`, concurrent indexes, and pre-contract backfills) lives
+/// through `ensure_v75`, concurrent indexes, and pre-contract backfills) lives
 /// idempotently in this build, so maintenance-window and Standalone upgrades
 /// can cross multiple schema bumps in one step without widening Cluster
 /// mixed-version runtime compatibility.

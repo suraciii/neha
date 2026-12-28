@@ -1649,6 +1649,27 @@ fn read_rows_name_an_action_card_with_its_cli_equivalent() {
 }
 
 #[test]
+fn read_rows_name_an_interactive_view_card() {
+    let card = json!({
+        "kind": "widget",
+        "input": {
+            "title": "Compound Interest Calculator",
+            "description": "Compare 10-year vs 30-year returns.",
+        },
+    });
+    let rows = chat_read_rows(&[carded_fixture("1", "", card)]);
+    assert_eq!(
+        rows,
+        [
+            "[1] Bot:".to_owned(),
+            "  Interactive view: Compound Interest Calculator".to_owned(),
+            "  Compare 10-year vs 30-year returns.".to_owned(),
+        ],
+        "the CLI read labels the Card as the app does"
+    );
+}
+
+#[test]
 fn every_action_target_names_the_app_and_only_real_commands() {
     use neha::record::{
         ActionCardInput, ActionTarget, BoardOpen, GroupOpen, PluginsTab, SettingsSection,

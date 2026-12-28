@@ -471,7 +471,7 @@ fn local_push_relay_url_from_lookup(
     if trimmed.is_empty() {
         return Ok(None);
     }
-    neha_push_relay::normalize_custom_relay_url(trimmed)
+    neha::routing::normalize_custom_relay_url(trimmed)
         .map(Some)
         .ok_or_else(|| {
             ConfigError::Invalid(

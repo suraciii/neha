@@ -8,10 +8,12 @@ prose in `specs/`, English `docs/`, and `README.en.md` (`README.md` is Simplifie
 Chinese). Presentation warnings report violations of the length, file-budget,
 and code-cache limits in `specs/AGENTS.md` as well as developer paths, internal
 version numbers, internal storage tables, and transient release-delta phrasing in
-`README.md`, `README.en.md`, and `docs/` (`docs/AGENTS.md`);
-`--strict` turns both presentation and term warnings into errors. Transient
-warnings report release-relative language in `specs/` and `CONTEXT.md`;
-single-line bullets under `## Gaps` are exempt.
+`README.md`, `README.en.md`, and `docs/` (`docs/AGENTS.md`); term warnings
+enforce retired English `_Avoid_` aliases in `docs/` (excluding `docs/zh-CN/`),
+`README.en.md`, and `llms.txt`, and retired Chinese terms in `README.md` and
+`docs/zh-CN/`. `--strict` turns both presentation and term warnings into errors.
+Transient warnings report release-relative language in `specs/` and
+`CONTEXT.md`; single-line bullets under `## Gaps` are exempt.
 """
 
 from __future__ import annotations
@@ -166,6 +168,17 @@ DOCS_AVOID_PATTERNS = tuple(
         re.compile(r"(?<![A-Za-z0-9-])" + re.escape(alias) + r"s?\b", re.IGNORECASE),
     )
     for alias, preferred in AVOID_TERMS
+)
+# Retired Simplified Chinese product-doc terms, scanned separately from English
+# aliases so localized docs are never checked as English prose and vice versa.
+ZH_AVOID_TERMS = (
+    ("屏幕接管", "屏幕控制"),
+    ("子代理", "子智能体"),
+    ("部署额度", "账号积分"),
+)
+ZH_AVOID_PATTERNS = tuple(
+    (alias, preferred, re.compile(re.escape(alias)))
+    for alias, preferred in ZH_AVOID_TERMS
 )
 
 
@@ -473,6 +486,15 @@ def is_product_doc(relative: Path) -> bool:
         Path("README.en.md"),
         Path("llms.txt"),
     }
+
+
+def is_english_product_doc(relative: Path) -> bool:
+    """Product docs scanned for retired English aliases; localized copies stay out."""
+    return (
+        is_product_doc(relative)
+        and not is_localized_product_doc(relative)
+        and relative != Path("docs/AGENTS.md")
+    )
 
 
 def check_non_english(root: Path, files: list[Path]) -> list[str]:
@@ -807,14 +829,16 @@ def check_context_terms(root: Path, files: list[Path]) -> list[tuple[str, int, s
     for path in files:
         relative = path.relative_to(root)
         in_specs = relative.parts[0] == "specs"
-        in_docs = (
-            relative.parts[0] == "docs"
-            and relative.name != "AGENTS.md"
-            and (len(relative.parts) < 2 or relative.parts[1] != "zh-CN")
-        )
-        if not in_specs and not in_docs:
+        in_english_docs = is_english_product_doc(relative)
+        in_chinese_docs = is_localized_product_doc(relative)
+        if not in_specs and not in_english_docs and not in_chinese_docs:
             continue
         rel_posix = relative.as_posix()
+        patterns = (
+            ZH_AVOID_PATTERNS
+            if in_chinese_docs
+            else DOCS_AVOID_PATTERNS if in_english_docs else AVOID_PATTERNS
+        )
         fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             fence, skip = update_fence(fence, line)
@@ -829,13 +853,12 @@ def check_context_terms(root: Path, files: list[Path]) -> list[tuple[str, int, s
                             f"term also defined in CONTEXT.md: {term}",
                         ))
             prose = strip_inline_code(line)
-            if in_docs:
+            if in_english_docs:
                 for exemption in DOCS_AVOID_EXEMPTIONS:
                     prose = exemption.sub(" ", prose)
-            patterns = DOCS_AVOID_PATTERNS if in_docs else AVOID_PATTERNS
             for alias, preferred, pattern in patterns:
                 if (
-                    in_docs
+                    in_english_docs
                     and alias == "private chat"
                     and rel_posix in DOCS_PRIVATE_CHAT_EXEMPT_FILES
                     and re.search(r"\bTelegram\b|t\.me/", line, re.IGNORECASE)
