@@ -1048,11 +1048,12 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
       this.ignoreMouse = false;
       this.events = new Map();
       this.wcEvents = new Map();
+      this.sent = [];
       this.webContents = {
         isDestroyed: () => this.destroyed,
         setWindowOpenHandler() {},
         on: (ev, fn) => this.wcEvents.set(ev, fn),
-        send() {},
+        send: (ch, payload) => this.sent.push({ ch, payload }),
       };
       createdWindows.push(this);
     }
@@ -1074,7 +1075,9 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     focus() {}
     moveTop() {}
     destroy() {
+      if (this.destroyed) return;
       this.destroyed = true;
+      this.events.get("closed")?.();
     }
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
@@ -1235,7 +1238,29 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     assert.notEqual(freshBarWin, barWin);
     assert.equal(freshBarWin.visible, true);
 
-    // 3. Unexpected `closed` tears down overlays, flags, reply, and history.
+    // 3. Overlay crash during drag restores barWindow opacity/mouse-events and avoids sending IPC to crashed overlay.
+    shell.handleCompanionAction({ type: "setPickerDragging", active: true });
+    assert.equal(freshBarWin.opacity, 0.18);
+    assert.equal(freshBarWin.ignoreMouse, true);
+    const overlaySentBeforeCrash = overlayWin.sent.length;
+    overlayWin.wcEvents.get("render-process-gone")();
+    assert.equal(overlayWin.destroyed, true);
+    assert.equal(overlayWin.sent.length, overlaySentBeforeCrash);
+    assert.equal(shell.companionStateView().picker.active, false);
+    assert.equal(freshBarWin.opacity, 1);
+    assert.equal(freshBarWin.ignoreMouse, false);
+
+    // 4. OS close when quitting does NOT preventDefault.
+    ctx.quitting = true;
+    let quittingPrevented = false;
+    freshBarWin.events.get("close")({ preventDefault: () => (quittingPrevented = true) });
+    assert.equal(quittingPrevented, false);
+    ctx.quitting = false;
+
+    // 5. Unexpected `closed` tears down overlays, flags, reply, and history.
+    shell.handleCompanionAction({ type: "pickerStart" });
+    const freshOverlayWin = createdWindows.at(-1);
+    assert.equal(freshOverlayWin.visible, true);
     shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
       signedIn: true,
       bots: [{ id: "b1", name: "Grader", primary: true }],
@@ -1244,7 +1269,7 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     });
     shell.handleCompanionAction({ type: "setBarPinned", pinned: true });
     freshBarWin.events.get("closed")();
-    assert.equal(overlayWin.visible, false);
+    assert.equal(freshOverlayWin.visible, false);
     assert.equal(shell.companionStateView().picker.active, false);
     assert.equal(shell.companionStateView().barPinned, false);
     assert.equal(shell.companionStateView().reply, null);

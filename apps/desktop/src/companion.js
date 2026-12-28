@@ -522,7 +522,10 @@ function createCompanionShell({ ctx, electron, lib }) {
     isEnabled,
     companionPageUrl,
     lockCompanionNavigation,
-    onStateChange: () => broadcastCompanionState(),
+    onStateChange: () => {
+      if (barDodging && !picker.isActive()) setBarDodging(false);
+      broadcastCompanionState();
+    },
     onBeforeBarTop: () => {
       if (barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.()) {
         if (typeof barWindow.setAlwaysOnTop === "function") {
@@ -1190,13 +1193,6 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof spaceKey !== "string" || spaceKey === "") return;
     const clean = sanitizeCompanionSnapshot(rawSnapshot);
     snapshots.set(spaceKey, clean);
-    if (!clean.signedIn && spaceKey === activeSpaceKey()) {
-      setBarDodging(false);
-      barPinned = false;
-      dismissedReplyRequestId = null;
-      preferredBarPosition = null;
-      picker.stop({ keepContexts: false });
-    }
     if (barSubmitting !== null && barSubmitting.spaceKey === spaceKey) {
       const matchedRequest = clean.reply?.requestId === barSubmitting.requestId;
       const supersededByDifferentReply =
@@ -1206,6 +1202,13 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!clean.signedIn || matchedRequest || supersededByDifferentReply) {
         clearBarSubmitting();
       }
+    }
+    if (!clean.signedIn && spaceKey === activeSpaceKey()) {
+      setBarDodging(false);
+      barPinned = false;
+      dismissedReplyRequestId = null;
+      preferredBarPosition = null;
+      picker.stop({ keepContexts: false });
     }
     if (spaceKey === activeSpaceKey()) {
       broadcastCompanionState();

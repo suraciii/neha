@@ -26,7 +26,7 @@ const DRAG_TEXT_MAX_AREA_RATIO = 1.5;
 function sanitizeChipLine(raw, maxLen) {
   if (typeof raw !== "string") return "";
   return raw
-    .replace(/[\r\n]+/g, " ")
+    .replace(/[\r\n\t]+/g, " ")
     .replace(CHIP_CONTROL_CHARS, "")
     .trim()
     .slice(0, maxLen);
@@ -661,10 +661,10 @@ function createPointAndChatController({
           }
         });
         overlay.webContents?.on?.("render-process-gone", () => {
-          stop({ keepContexts: true });
           if (overlayWindows.get(capturedDisplayId)?.win === overlay) {
             overlayWindows.delete(capturedDisplayId);
           }
+          stop({ keepContexts: true });
           if (!overlay.isDestroyed?.()) overlay.destroy?.();
         });
         overlayWindows.set(display.id, {

@@ -295,7 +295,8 @@ export default function CompanionBar() {
   const bots = createMemo(() => state()?.bots ?? []);
   const contexts = createMemo((prev?: CompanionContextChip[]) => {
     const next = state()?.contexts ?? [];
-    if (!prev || prev.length === 0) return next;
+    if (!prev) return next;
+    if (prev.length === 0) return next.length === 0 ? prev : next;
     const prevById = new Map(prev.map((item) => [item.id, item]));
     let reusedAll = prev.length === next.length;
     const stabilized = next.map((item, idx) => {
@@ -311,7 +312,8 @@ export default function CompanionBar() {
   });
   const history = createMemo((prev?: CompanionHistoryTurn[]) => {
     const next = state()?.history ?? [];
-    if (!prev || prev.length === 0) return next;
+    if (!prev) return next;
+    if (prev.length === 0) return next.length === 0 ? prev : next;
     const prevById = new Map(prev.map((item) => [item.requestId, item]));
     let reusedAll = prev.length === next.length;
     const stabilized = next.map((item, idx) => {

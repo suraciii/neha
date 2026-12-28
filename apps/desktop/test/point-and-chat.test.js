@@ -103,7 +103,7 @@ test("appendContextChip deduplicates same bounds and caps at MAX_CONTEXT_CHIPS",
     {
       id: "ctx-1",
       appName: "Chrome\r\nFake\u0007",
-      windowTitle: "Docs\nLine 2\u0000",
+      windowTitle: "Docs\tLine 2\u0000",
       role: "article\nblock",
       label: "Section\r\nHeading\u001b",
       url: "https://example.test/path\r\nignored\u007f",
