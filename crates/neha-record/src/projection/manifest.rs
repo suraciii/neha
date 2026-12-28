@@ -164,16 +164,55 @@ impl ProjectionMetadata {
         }
     }
 
-    fn fail_trust(&self, reason: String) -> HydratedProjectionTrust {
-        let detail = if self.floor_seq > Seq::ZERO {
+    fn trust_detail(&self, reason: String) -> String {
+        if self.floor_seq > Seq::ZERO {
             format!(
                 "saved history is pruned at floor_seq={}: {reason}",
                 self.floor_seq.as_i64()
             )
         } else {
             reason
-        };
-        HydratedProjectionTrust::Refuse(detail)
+        }
+    }
+
+    fn fail_trust(&self, reason: String) -> HydratedProjectionTrust {
+        HydratedProjectionTrust::Refuse(self.trust_detail(reason))
+    }
+
+    /// Runs the structural trust checks without decoding Hot entities.
+    ///
+    /// Offline export copies canonical SQL tables instead of adopting the live
+    /// `State`, so it needs the same refusal conditions for an unfinished
+    /// rebuild, a pruned shape, a fresh Space with saved rows, and the cursor
+    /// compatibility gate without hydrating every Hot entity.
+    pub fn trust_without_hydration(&self) -> ProjectionTrust {
+        if self.floor_seq > self.last_seq {
+            return ProjectionTrust::Refuse(self.trust_detail(format!(
+                "floor_seq {} exceeds last_seq {}",
+                self.floor_seq.as_i64(),
+                self.last_seq.as_i64()
+            )));
+        }
+        if self.rebuild_cursor.is_some() {
+            return ProjectionTrust::Refuse(
+                self.trust_detail("previous projection rebuild did not finish".to_owned()),
+            );
+        }
+        if self.is_fresh_candidate() {
+            return if self.has_projection_rows == Some(false) {
+                ProjectionTrust::Fresh
+            } else {
+                ProjectionTrust::Refuse(
+                    self.trust_detail(
+                        "a new Space has saved rows without a saved cursor".to_owned(),
+                    ),
+                )
+            };
+        }
+        match self.compatibility_gate() {
+            Ok(()) => ProjectionTrust::Trusted,
+            Err(reason) => ProjectionTrust::Refuse(self.trust_detail(reason)),
+        }
     }
 
     /// Validates canonical trust and hydrates Hot [`crate::state::State`] from

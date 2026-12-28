@@ -44,7 +44,11 @@ use super::format::{
 };
 #[cfg(feature = "postgres")]
 use neha_blob::blobs::{BlobStream, Blobs, BlobsError};
+use neha_record::projection::ProjectionTrust;
+use neha_record_sql::db::DbExec;
 use neha_record_sql::schema::SCHEMA_VERSION;
+use neha_record_sql::store::SqlError;
+use neha_record_sql::store::projection_metadata::read_projection_metadata;
 
 const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -1470,6 +1474,27 @@ fn sqlite_row_to_map(
     Ok(map)
 }
 
+/// Refuses a source whose canonical projection state is not trusted at
+/// `last_seq` (unfinished offline rebuild, pruned history shape, a fresh Space
+/// with saved rows, or a stale compatibility marker). The check runs on the
+/// same snapshot connection the export spools from, and exports only
+/// synthesized marker values afterwards.
+async fn validate_source_projection_trust(exec: &mut DbExec<'_>) -> Result<(), TransferError> {
+    let metadata = read_projection_metadata(exec).await.map_err(|error| match error {
+        SqlError::Database(_) => TransferError::database(error),
+        other => TransferError::source(format!(
+            "cannot verify source Space projection state ({other}); restore the Space from a backup or open it with the previous release before exporting"
+        )),
+    })?;
+    match metadata.trust_without_hydration() {
+        ProjectionTrust::Fresh | ProjectionTrust::Trusted => Ok(()),
+        ProjectionTrust::Refuse(reason) => Err(TransferError::source(format!(
+            "source Space projection state at last_seq={} is not trusted ({reason}); restore the Space from a backup or open it with the previous release before exporting",
+            metadata.last_seq.as_i64()
+        ))),
+    }
+}
+
 async fn spool_sqlite(
     connection: &mut sqlx::SqliteConnection,
     meta: &SpaceExportMeta,
@@ -1482,6 +1507,10 @@ async fn spool_sqlite(
         return Err(TransferError::source(format!(
             "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
         )));
+    }
+    {
+        let mut exec = DbExec::Sqlite(&mut *connection);
+        validate_source_projection_trust(&mut exec).await?;
     }
     let table_rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
         .fetch_all(&mut *connection)
@@ -1817,6 +1846,13 @@ async fn spool_postgres(
         return Err(TransferError::source(format!(
             "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
         )));
+    }
+    {
+        let mut exec = DbExec::Postgres {
+            conn: &mut *connection,
+            space_id: Some(*space_id.as_uuid()),
+        };
+        validate_source_projection_trust(&mut exec).await?;
     }
 
     let column_rows = sqlx::query(
@@ -2267,6 +2303,15 @@ mod tests {
             .await
             .unwrap();
         }
+        // The export trust check proves the physical tail event exists at
+        // `last_seq`; the fixture's projection rows stand for the rest.
+        sqlx::query(
+            "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+             VALUES (7, 'space_updated', 'authority', 1, 0, '{}', NULL, NULL, '{}')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
         for folder in ["old-bot-folder", "neha"] {
             sqlx::query(
                 "INSERT INTO bot_workspace_dir_reservations \
@@ -3947,6 +3992,82 @@ mod tests {
         assert_no_export_leftovers(out_dir.path());
     }
 
+    #[tokio::test]
+    async fn sqlite_export_refuses_untrusted_projection_state() {
+        let fixture = build_sqlite_fixture().await;
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&fixture.db_path)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        for (case, refusal) in [
+            (
+                "missing cursor",
+                "DELETE FROM meta WHERE key = 'projection_seq'",
+            ),
+            (
+                "stale cursor",
+                "UPDATE meta SET value = '6' WHERE key = 'projection_seq'",
+            ),
+            (
+                "unfinished rebuild",
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')",
+            ),
+        ] {
+            sqlx::query(refusal).execute(&pool).await.unwrap();
+            let out = out_dir.path().join("refused.tar.gz");
+            let error = export_sqlite_snapshot(
+                &fixture.db_path,
+                &fixture.blobs_dir,
+                &meta_for(&fixture),
+                &out,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(error, TransferError::InvalidSource(_)),
+                "{case}: unexpected error {error:?}"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains("not trusted") && message.contains("previous release"),
+                "{case}: {message}"
+            );
+            assert!(
+                !out.exists(),
+                "{case}: a refused export produced an archive"
+            );
+            assert_no_export_leftovers(out_dir.path());
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES ('projection_seq', '7') \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        // Restored trust still exports normally.
+        let out = out_dir.path().join("trusted.tar.gz");
+        let summary = export_sqlite_snapshot(
+            &fixture.db_path,
+            &fixture.blobs_dir,
+            &meta_for(&fixture),
+            &out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.manifest.meta.projection_seq, 7);
+        assert!(out.is_file());
+        pool.close().await;
+    }
+
     #[test]
     fn export_manifest_synthesizes_canonical_markers_from_last_seq() {
         let space_id = Id::new();
@@ -4026,51 +4147,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_space_without_blobs_dir_exports() {
+    async fn minimal_space_without_blobs_dir_exports() {
         let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("neha.sqlite3");
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&db_path)
-            .create_if_missing(true);
-        let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        let home = crate::Home::open(dir.path()).unwrap();
+        let store = std::sync::Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let space_id: Id = store.space_scope().parse().unwrap();
+        let projected = neha_record_sql::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
-        neha_record_sql::schema::migrate(&mut conn).await.unwrap();
-        let space_id = Id::new();
-        let owner_id = Id::new().to_string();
-        for (key, value) in [
-            ("space_scope", space_id.to_string()),
-            ("last_seq", "0".to_owned()),
-            ("min_reader_version", SCHEMA_VERSION.to_string()),
-        ] {
-            sqlx::query(
-                "INSERT INTO meta (key, value) VALUES (?, ?) \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
-            .bind(key)
-            .bind(value)
-            .execute(&mut conn)
+        let owner = Id::new();
+        projected
+            .append(neha_record_sql::store::AppendRequest::new(
+                Id::new(),
+                "export:minimal",
+                vec![neha::record::EventDraft::new(
+                    neha::record::EventKind::UserJoined,
+                    neha::record::Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                )],
+            ))
             .await
             .unwrap();
-        }
-        sqlx::query(
-            "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
-             VALUES (?, 'Owner', 'secret-hash', 1, 1, 'owner')",
-        )
-        .bind(&owner_id)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
-             VALUES (?, 'Owner', 'owner', 1, 0)",
-        )
-        .bind(&owner_id)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-        conn.close().await.unwrap();
-        let out = dir.path().join("empty.tar.gz");
+        drop(projected);
+        std::sync::Arc::try_unwrap(store)
+            .ok()
+            .expect("the projection released its record")
+            .close()
+            .await
+            .unwrap();
+        let out = dir.path().join("minimal.tar.gz");
         // The blobs directory intentionally does not exist.
         let meta = SpaceExportMeta {
             space_id,
@@ -4079,13 +4184,14 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             host_schema_version: 18,
         };
-        let summary = export_sqlite_snapshot(&db_path, &dir.path().join("absent"), &meta, &out)
-            .await
-            .unwrap();
-        assert_eq!(summary.rows, 2);
+        let summary =
+            export_sqlite_snapshot(&home.db_path(), &dir.path().join("absent"), &meta, &out)
+                .await
+                .unwrap();
+        assert!(summary.rows >= 1);
         assert_eq!(summary.blobs, 0);
-        assert_eq!(summary.manifest.meta.last_seq, 0);
-        assert_eq!(summary.manifest.meta.projection_seq, 0);
+        assert_eq!(summary.manifest.meta.last_seq, 1);
+        assert_eq!(summary.manifest.meta.projection_seq, 1);
         assert!(out.is_file());
     }
 
@@ -4145,6 +4251,16 @@ mod tests {
                 .await
                 .unwrap();
             }
+            // The export trust check proves the physical tail event exists at
+            // `last_seq`; the fixture's projection rows stand for the rest.
+            sqlx::query(
+                "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
+                 VALUES ($1::uuid, 4, 'space_updated', 'authority', 1, 0, '{}', NULL, NULL, '{}')",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
             sqlx::query(
                 "INSERT INTO bot_workspace_dir_reservations \
                  (space_id, computer_id, folder_name, owner_bot_id) \
@@ -4265,7 +4381,6 @@ mod tests {
                 .await
                 .unwrap();
             insert_fixture(&admin, space_id, &owner_id, &content_sha, &plugin_digest).await;
-            admin.close().await;
             let out_dir = tempfile::tempdir().unwrap();
             let out = out_dir.path().join("pg-export.tar.gz");
             let meta = SpaceExportMeta {
@@ -4311,6 +4426,33 @@ mod tests {
             assert!(!messages[0].contains_key("space_id"));
             assert_eq!(entries.len(), EXPORT_TABLES.len() + 2 + 1);
             assert!(!out_dir.path().join("pg-export.tar.gz.partial").exists());
+
+            // A stale compatibility marker refuses the export and leaves no
+            // archive or staging directory behind.
+            sqlx::query(
+                "UPDATE meta SET value = '3' WHERE space_id = $1::uuid AND key = 'projection_seq'",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            let refused = out_dir.path().join("pg-refused.tar.gz");
+            let error = export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &refused)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, TransferError::InvalidSource(_)),
+                "unexpected error {error:?}"
+            );
+            assert!(error.to_string().contains("not trusted"), "{error}");
+            assert!(!refused.exists());
+            let leftovers: Vec<_> = std::fs::read_dir(out_dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "pg-export.tar.gz")
+                .collect();
+            assert!(leftovers.is_empty(), "leftover export files: {leftovers:?}");
+            admin.close().await;
         }
     }
 }

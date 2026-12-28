@@ -15,7 +15,7 @@ use sqlx::postgres::{PgConnection, PgRow};
 
 use super::{
     DepartureAutomationRow, DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact,
-    DeparturePageRow, DepartureTaskRow,
+    DeparturePageRow, DepartureTaskRow, offline_metadata_trusted,
 };
 use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
@@ -94,6 +94,8 @@ struct DirectDirectory {
 
 const ROSTER_WATERMARK_SQL: &str = "SELECT \
        c.last_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
        GREATEST( \
          COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
          COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
@@ -105,6 +107,17 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
+    let floor_seq: Option<String> = row.try_get("floor_seq")?;
+    let rebuild_cursor: Option<String> = row.try_get("rebuild_cursor")?;
+    let Some(floor_seq) = parse_optional_meta_seq(floor_seq) else {
+        return Ok(None);
+    };
+    let Some(rebuild_cursor) = parse_optional_meta_seq(rebuild_cursor) else {
+        return Ok(None);
+    };
+    if rebuild_cursor.is_some() || floor_seq.unwrap_or(Seq::ZERO) > last_seq {
+        return Ok(None);
+    }
     let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
         return Ok(None);
     };
@@ -197,6 +210,11 @@ impl PgSpaceBackend {
             else {
                 return Ok(None);
             };
+            if !offline_metadata_trusted(&metadata) {
+                return Err(super::corrupt_space(
+                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
+                ));
+            }
             if metadata.last_seq == Seq::ZERO {
                 return Ok(Some(DirectDirectory {
                     roles: Vec::new(),
@@ -251,6 +269,11 @@ impl PgSpaceBackend {
             else {
                 return Ok(Some(DepartureImpact::default()));
             };
+            if !offline_metadata_trusted(&metadata) {
+                return Err(super::corrupt_space(
+                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
+                ));
+            }
             if metadata.last_seq == Seq::ZERO {
                 return Ok(Some(DepartureImpact::default()));
             }

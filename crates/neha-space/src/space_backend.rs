@@ -125,6 +125,12 @@ pub struct SqliteSpaceBackend {
     spaces_root: PathBuf,
 }
 
+/// Whether an offline roster reader may trust the metadata cursors it read.
+/// A finished Space has no rebuild cursor and `floor_seq <= last_seq`.
+pub(crate) fn offline_metadata_trusted(metadata: &ProjectionMetadata) -> bool {
+    metadata.rebuild_cursor.is_none() && metadata.floor_seq <= metadata.last_seq
+}
+
 impl SqliteSpaceBackend {
     /// Creates the backend for `spaces/` under a hosting root.
     #[doc(hidden)]
@@ -260,6 +266,11 @@ impl SqliteSpaceBackend {
                     )
                 })?
                 .ok_or_else(|| corrupt_space("the Space database has no readable cursor"))?;
+            if !offline_metadata_trusted(&metadata) {
+                return Err(corrupt_space(
+                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
+                ));
+            }
             let v52_tables: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master \
                  WHERE type = 'table' AND name IN ('space_users', 'space_settings')",
@@ -356,6 +367,9 @@ impl SqliteSpaceBackend {
             else {
                 return None;
             };
+            if !offline_metadata_trusted(&metadata) {
+                return None;
+            }
             let v52_tables: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master \
                  WHERE type = 'table' AND name IN ('space_users', 'space_settings')",
