@@ -114,8 +114,8 @@ addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
   `/api/host/admin/spaces/import` rule accepts an Operator Space archive without
   that cap. Keep that split if you replace the bundled Ingress, and patch both
   public Ingresses (`neha-gateway` and `neha-gateway-import`): patching only
-  `neha-gateway` leaves the root import on 36 MiB, so a larger import fails
-  with 413. Every newly uploaded File is still capped at 32 MiB by the Space
+  `neha-gateway` leaves the root import on 110 MiB, so a larger import fails
+  with 413. Every newly uploaded File is still capped at 100 MB by the Space
   itself. The `cluster-single` overlay deletes the import Ingress because
   SingleOrigin rejects every import.
 - A CNI that enforces NetworkPolicy.

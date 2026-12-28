@@ -106,7 +106,14 @@ function mountComposer(
     quote?: ChatQuote | null;
     quoteRevision?: number;
     onQuote?: (quote: ChatQuote | null) => void;
-    onSend?: (text: string, files: File[], route?: MessageRoute) => Promise<SendOutcome>;
+    onSend?: (
+      text: string,
+      files: File[],
+      route?: MessageRoute,
+      inFlightMode?: undefined,
+      onSent?: undefined,
+      options?: import("@/shared/api").SendOptions,
+    ) => Promise<SendOutcome>;
     keep?: ComposerContextKeep;
     blocked?: () => boolean;
     editsAllowed?: () => boolean;
@@ -151,8 +158,12 @@ function mountComposer(
       state.quoteRevision += 1;
       options.onQuote?.(quote);
     },
-    onSend: async (text, files, route) =>
-      options.onSend ? options.onSend(text, files, route) : ("sent" as SendOutcome),
+    onSend: async (text, files, route, _inFlightMode, _onSent, sendOptions) =>
+      options.onSend
+        ? sendOptions === undefined
+          ? options.onSend(text, files, route)
+          : options.onSend(text, files, route, undefined, undefined, sendOptions)
+        : ("sent" as SendOutcome),
   };
   let controller: ComposerController | undefined;
   const view = render(() => {
@@ -612,9 +623,14 @@ describe("the composer's quotes", () => {
     expect(controller.canSend()).toBe(true);
     await controller.send();
 
-    expect(sent).toHaveBeenCalledWith("> A bell breaks the silence.\n> The sun rises.", [file], {
-      replyTo: "m1",
-    });
+    expect(sent).toHaveBeenCalledWith(
+      "> A bell breaks the silence.\n> The sun rises.",
+      [file],
+      { replyTo: "m1" },
+      undefined,
+      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(state.quote).toBeNull();
     expect(state.quoteRevision).toBe(5);
   });
@@ -1063,7 +1079,7 @@ describe("the composer's pending attachments", () => {
     });
     const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
     const big = new File(["audio"], "listening-exam.mp3", { type: "audio/mpeg" });
-    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
+    Object.defineProperty(big, "size", { value: 120_000_000 });
     const event = {
       shiftKey: false,
       preventDefault: vi.fn(),
@@ -1077,7 +1093,43 @@ describe("the composer's pending attachments", () => {
     await waitFor(() => expect(state.draft).toBe("`/Users/ada/H/listening-exam.mp3` "));
     expect(resolveFile).toHaveBeenCalledWith(big);
     expect(controller.attachments()).toEqual([]);
-    expect(controller.dropNotice()).toBe("Large file referenced by local path on this computer.");
+    expect(controller.dropNotice()).toBe(
+      "“listening-exam.mp3” is over the 100 MB limit, so its local path on this computer was referenced instead.",
+    );
+  });
+
+  it("references an oversized picked or pasted file by local path in the desktop app", async () => {
+    const resolveFile = vi
+      .fn()
+      .mockResolvedValueOnce("/Users/ada/H/listening-exam.mp3")
+      .mockResolvedValueOnce("/Users/ada/H/recording.wav");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: vi.fn(async () => "p1"),
+        resolveDroppedFolderPath: vi.fn(async () => null),
+        resolveDroppedFilePath: resolveFile,
+      },
+    });
+    const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const picked = new File(["audio"], "listening-exam.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(picked, "size", { value: 120_000_000 });
+    pickFiles(controller, [picked]);
+    await waitFor(() => expect(state.draft).toBe("`/Users/ada/H/listening-exam.mp3` "));
+    expect(controller.attachments()).toEqual([]);
+    expect(controller.attachmentError()).toBeNull();
+
+    const pasted = new File(["audio"], "recording.wav", { type: "audio/wav" });
+    Object.defineProperty(pasted, "size", { value: 150_000_000 });
+    controller.onPaste({
+      preventDefault: vi.fn(),
+      clipboardData: { files: [pasted] },
+    } as unknown as ClipboardEvent);
+    await waitFor(() => expect(state.draft).toContain("`/Users/ada/H/recording.wav`"));
+    expect(state.draft).toContain("`/Users/ada/H/listening-exam.mp3`");
+    expect(resolveFile).toHaveBeenCalledTimes(2);
+    expect(controller.attachments()).toEqual([]);
   });
 
   it("references any dropped file by local path when Shift is held in the desktop app", async () => {
@@ -1154,7 +1206,7 @@ describe("the composer's pending attachments", () => {
     const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
     const small = new File(["notes"], "notes.txt", { type: "text/plain" });
     const big = new File(["audio"], "huge.mp3", { type: "audio/mpeg" });
-    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
+    Object.defineProperty(big, "size", { value: 120_000_000 });
     const event = {
       shiftKey: false,
       preventDefault: vi.fn(),
@@ -1174,24 +1226,33 @@ describe("the composer's pending attachments", () => {
     expect(controller.attachments().map((item) => item.file.name)).toEqual(["notes.txt"]);
   });
 
-  it("keeps browser oversized drops on the upload error path and never uploads on Shift drop", async () => {
+  it("rejects browser oversized files immediately inline while keeping valid files, and never uploads on Shift drop", async () => {
     Reflect.deleteProperty(window, "nehaDesktop");
     const { controller, state } = mountComposer({ bot: namedBot("b1", "p1", "Sage") });
+    const valid = new File(["notes"], "notes.txt", { type: "text/plain" });
     const big = new File(["audio"], "huge.mp3", { type: "audio/mpeg" });
-    Object.defineProperty(big, "size", { value: 40 * 1024 * 1024 });
-    controller.onDrop({
-      shiftKey: false,
-      preventDefault: vi.fn(),
-      dataTransfer: {
-        files: [big],
-        items: [{ webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => big }],
-      },
-    } as unknown as DragEvent);
-    await waitFor(() =>
-      expect(controller.attachments().map((item) => item.file.name)).toEqual(["huge.mp3"]),
+    Object.defineProperty(big, "size", { value: 142_000_000 });
+    flush(() =>
+      controller.onDrop({
+        shiftKey: false,
+        preventDefault: vi.fn(),
+        dataTransfer: {
+          files: [valid, big],
+          items: [
+            { webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => valid },
+            { webkitGetAsEntry: () => ({ isDirectory: false }), getAsFile: () => big },
+          ],
+        },
+      } as unknown as DragEvent),
     );
+    expect(controller.attachments().map((item) => item.file.name)).toEqual(["notes.txt"]);
+    expect(controller.attachmentError()).toContain("huge.mp3");
+    expect(controller.attachmentError()).toContain("142 MB");
+    expect(controller.attachmentError()).toContain("100 MB");
     expect(state.draft).toBe("");
-    controller.setAttachments([]);
+    flush(() => controller.dismissAttachmentError());
+    expect(controller.attachmentError()).toBeNull();
+    flush(() => controller.setAttachments([]));
 
     const small = new File(["notes"], "notes.txt", { type: "text/plain" });
     controller.onDrop({
@@ -1208,6 +1269,37 @@ describe("the composer's pending attachments", () => {
       ),
     );
     expect(controller.attachments()).toEqual([]);
+  });
+
+  it("keeps the draft and attachments intact when an in-flight upload is cancelled", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "Please transcribe this audio",
+      onSend: (_text, _files, _route, _mode, _onSent, options) => {
+        capturedSignal = options?.signal;
+        return new Promise<SendOutcome>((resolve) => {
+          options?.signal?.addEventListener("abort", () => resolve("failed"));
+        });
+      },
+    });
+    const audio = new File(["audio"], "listening.mp3", { type: "audio/mpeg" });
+    pickFiles(controller, [audio]);
+    let sending!: Promise<void>;
+    flush(() => {
+      sending = controller.send();
+    });
+    expect(controller.uploading()).toBe(true);
+
+    controller.cancelUpload();
+    expect(capturedSignal?.aborted).toBe(true);
+    await sending;
+    flush();
+    expect(controller.uploading()).toBe(false);
+    expect(state.draft).toBe("Please transcribe this audio");
+    expect(controller.attachments().map((item) => item.file.name)).toEqual(["listening.mp3"]);
+    expect(controller.sendFailure()).toBeNull();
+    expect(controller.attachmentError()).toBeNull();
   });
 });
 

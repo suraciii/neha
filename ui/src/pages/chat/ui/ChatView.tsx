@@ -1407,17 +1407,25 @@ export default function ChatView(props: ChatViewProps) {
     files: File[],
     route?: Parameters<ChatViewProps["onSend"]>[2],
     inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
+    options?: Parameters<ChatViewProps["onSend"]>[5],
   ) {
-    return props.onSend(text, files, route, inFlightMode, () => {
-      if (props.group) {
-        void loadThreads(props.group.id);
-      }
-    });
+    return props.onSend(
+      text,
+      files,
+      route,
+      inFlightMode,
+      () => {
+        if (props.group) {
+          void loadThreads(props.group.id);
+        }
+      },
+      options,
+    );
   }
 
   function sendFromView(...args: Parameters<ChatViewProps["onSend"]>) {
     if (!props.group) return props.onSend(...args);
-    return sendFromGroup(args[0], args[1], args[2], args[3]);
+    return sendFromGroup(args[0], args[1], args[2], args[3], args[5]);
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {
@@ -1815,7 +1823,19 @@ export default function ChatView(props: ChatViewProps) {
   // hide a later failure (a stop, an approval, a refresh) once the send is
   // delivered; only the upload failure belongs to the composer. A Group keeps
   // the shared Banner path.
-  const composerOwnsError = () => !props.group && composer.sendFailure() === "upload";
+  const [threadOwnsError, setThreadOwnsError] = createSignal(false);
+  createEffect(
+    () => openedThread(),
+    (thread) => {
+      if (thread === null) setThreadOwnsError(false);
+    },
+  );
+  const composerOwnsError = () =>
+    composer.uploading() ||
+    (!props.group && composer.sendFailure() === "upload") ||
+    composer.sendFailure() === "file_too_large" ||
+    (props.error != null && composer.dismissedError() === props.error) ||
+    (openedThread() !== null && threadOwnsError());
   const [exportBusy, setExportBusy] = createSignal(false);
   const [exportStatus, setExportStatus] = createSignal<string | null>(null);
   const [exportError, setExportError] = createSignal<string | null>(null);
@@ -3370,6 +3390,7 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   }}
                   onClose={closeThread}
+                  onComposerErrorOwned={setThreadOwnsError}
                   onOpenPage={showPage}
                   openedFromBoard={openedThreadFromBoard()}
                   onRestoreGroup={props.onRestoreGroup ? restoreArchivedGroup : undefined}

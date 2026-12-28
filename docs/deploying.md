@@ -86,7 +86,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $connection_upgrade;
-client_max_body_size 36m;
+client_max_body_size 110m;
 proxy_read_timeout 3600s;
 proxy_request_buffering off;
 ```

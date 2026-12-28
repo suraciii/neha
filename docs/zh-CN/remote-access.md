@@ -139,12 +139,12 @@ proxy_set_header X-Forwarded-For $remote_addr;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $connection_upgrade;
-client_max_body_size 36m;
+client_max_body_size 110m;
 proxy_read_timeout 3600s;
 proxy_request_buffering off;
 ```
 
-36m 请求体上限为 32 MiB 附件上传预留了头部余量；1 小时读取超时可防止大文件上传和 WebSocket 长连接中断；`proxy_request_buffering off` 让上传数据流式发往 Space，而不在 Nginx 本地缓冲。
+110m 请求体上限为 100 MB 附件上传预留了头部余量；1 小时读取超时可防止大文件上传和 WebSocket 长连接中断；`proxy_request_buffering off` 让上传数据流式发往 Space，而不在 Nginx 本地缓冲。
 
 启动 Space：
 

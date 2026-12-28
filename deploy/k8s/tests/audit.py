@@ -4652,7 +4652,7 @@ def validate_public_ingress_split(
     gateway = ingresses[PUBLIC_INGRESS]
     annotations = gateway["metadata"]["annotations"]
     for key, expected_value in (
-        ("proxy-body-size", "36m"),
+        ("proxy-body-size", "110m"),
         ("proxy-read-timeout", "3600"),
         ("proxy-send-timeout", "3600"),
     ):
@@ -4772,9 +4772,9 @@ def audit_public_ingress_negative_controls(
         return mutate
 
     rejects(
-        "import Ingress capped at 36 MiB",
+        "import Ingress capped at 110 MiB",
         cluster,
-        wrong_import_annotation("proxy-body-size", "36m"),
+        wrong_import_annotation("proxy-body-size", "110m"),
         multi_space=True,
     )
     rejects(

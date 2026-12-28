@@ -290,6 +290,18 @@ export interface PasskeyOptions {
   options: unknown;
 }
 
+/** Live byte progress for one File upload. */
+export interface UploadFileProgress {
+  loaded: number;
+  total: number;
+}
+
+/** Optional progress callback and cancellation signal for `api.uploadFile`. */
+export interface UploadFileOptions {
+  onProgress?: (progress: UploadFileProgress) => void;
+  signal?: AbortSignal;
+}
+
 /** Internal switches for the transport, not part of the Space's HTTP contract. */
 interface TransportOptions {
   /** Repeat the request on a handoff or a network failure; only for safe requests. */
@@ -359,6 +371,96 @@ async function fetchWithRetry(path: string, init: RequestInit, retries: number):
     attempt += 1;
     await pause(retryDelayMs(), signal);
   }
+}
+
+function sendFileXhr(
+  path: string,
+  file: Blob,
+  mediaType: string,
+  options: UploadFileOptions,
+): Promise<{ status: number; text: string }> {
+  const signal = options.signal;
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", mediaType);
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      xhr.abort();
+      cleanup();
+      reject(abortReason(signal as AbortSignal));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    xhr.upload.addEventListener("progress", (event) => {
+      const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
+      if (total > 0) {
+        options.onProgress?.({ loaded: Math.min(event.loaded, total), total });
+      }
+    });
+    xhr.addEventListener("load", () => {
+      cleanup();
+      resolve({ status: xhr.status, text: xhr.responseText ?? "" });
+    });
+    xhr.addEventListener("error", () => {
+      cleanup();
+      reject(new TypeError("Failed to upload file"));
+    });
+    xhr.addEventListener("abort", () => {
+      cleanup();
+      reject(
+        signal?.aborted
+          ? abortReason(signal)
+          : new DOMException("The operation was aborted.", "AbortError"),
+      );
+    });
+    xhr.send(file);
+  });
+}
+
+async function uploadFileWithProgress(
+  path: string,
+  file: Blob,
+  mediaType: string,
+  options: UploadFileOptions,
+): Promise<FileSummary> {
+  const signal = options.signal;
+  let attempt = 0;
+  let result: { status: number; text: string };
+  for (;;) {
+    try {
+      result = await sendFileXhr(path, file, mediaType, options);
+      if (attempt >= MAX_RETRIES || !RETRYABLE_STATUS.has(result.status)) break;
+    } catch (error) {
+      if (attempt >= MAX_RETRIES || signal?.aborted || isAbortError(error)) throw error;
+    }
+    if (signal?.aborted) throw abortReason(signal);
+    attempt += 1;
+    await pause(retryDelayMs(), signal);
+  }
+  if (result.status < 200 || result.status >= 300) {
+    let body: ApiErrorBody = { code: "http_error", message: `Request failed (${result.status})` };
+    try {
+      const parsed: unknown = JSON.parse(result.text);
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        "code" in parsed &&
+        typeof parsed.code === "string" &&
+        "message" in parsed &&
+        typeof parsed.message === "string"
+      ) {
+        body = parsed as ApiErrorBody;
+      }
+    } catch {
+      // Plain-text or proxy rejections keep the default ApiErrorBody shape.
+    }
+    throw new ApiError(result.status, body.code, body.message, body);
+  }
+  return JSON.parse(result.text) as FileSummary;
 }
 
 export async function apiRequest<T>(
@@ -812,10 +914,20 @@ export const api = {
     file: Blob,
     name: string,
     mediaType: string,
+    options?: UploadFileOptions,
   ): Promise<FileSummary> => {
+    const path = `/api/chats/${encodeURIComponent(chat)}/files?${new URLSearchParams({ name, media_type: mediaType })}`;
+    if (options?.onProgress !== undefined && typeof XMLHttpRequest !== "undefined") {
+      return uploadFileWithProgress(path, file, mediaType, options);
+    }
     return apiRequest<FileSummary>(
-      `/api/chats/${encodeURIComponent(chat)}/files?${new URLSearchParams({ name, media_type: mediaType })}`,
-      { method: "POST", body: file, headers: { "content-type": mediaType } },
+      path,
+      {
+        method: "POST",
+        body: file,
+        headers: { "content-type": mediaType },
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      },
       // The Space records an upload by (sha256, name, media_type), so repeating
       // one is safe even though the method is POST.
       { retry: true },

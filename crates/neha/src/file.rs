@@ -3,8 +3,19 @@
 //! A File belongs to the Chat or Group it was sent in, and the Space holds its
 //! bytes. A Bot takes a File into its Workspace or delivers one from it.
 
-/// The largest File a Space accepts.
-pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest File a Space accepts (100 MB, decimal SI).
+///
+/// Matches the 100 MB single-request edge body limit common across public
+/// proxies and covers everyday long audio recordings, presentations, and
+/// scanned documents without requiring chunked upload protocols.
+pub const MAX_FILE_BYTES: u64 = 100_000_000;
+
+/// The largest single-file byte buffer copied directly between Computers over
+/// the daemon WebSocket or SFTP `transfer_file` channel (32 MiB).
+///
+/// Kept separate from [`MAX_FILE_BYTES`] so streamed HTTP Space uploads can
+/// grow without inflating resident per-Computer WebSocket queue budgets.
+pub const MAX_TRANSFER_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The media type a File's name suggests.
 ///

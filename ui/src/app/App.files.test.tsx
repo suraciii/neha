@@ -163,7 +163,7 @@ describe("App with Files", () => {
     expect(download.getAttribute("aria-label")).toBe("Download report.pdf");
     const card = element<HTMLElement>(view, ".file-card-doc");
     expect(card.textContent).toContain("report.pdf");
-    expect(card.textContent).toContain("2.0 MiB");
+    expect(card.textContent).toContain("2.0 MB");
     expect(view.baseElement.querySelector(".chat__text")?.textContent).toBe("Here it is.");
   });
 
@@ -232,7 +232,13 @@ describe("App with Files", () => {
     );
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
 
-    expect(upload).toHaveBeenCalledWith("h1", file, "notes.txt", "text/plain");
+    expect(upload).toHaveBeenCalledWith(
+      "h1",
+      file,
+      "notes.txt",
+      "text/plain",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(space.sent).toEqual([{ chat: "h1", text: "", file: "f1", files: ["f1"] }]);
     expect(space.asked.indexOf("upload")).toBeLessThan(space.asked.indexOf("message_send"));
     const card = element<HTMLElement>(view, ".file-card-doc");
@@ -305,7 +311,10 @@ describe("App with Files", () => {
     type(view, "retry");
     submit(view);
 
-    await waitFor(() => expect(alertText(view)).toBe("b.txt is larger than 32 MiB."));
+    await waitFor(() => expect(alertText(view)).toContain("100 MB"));
+    expect(alertText(view)).toContain("b.txt");
+    expect(view.baseElement.querySelector("form")?.textContent).toContain("100 MB");
+    expect(view.baseElement.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(space.sent).toEqual([]);
     await waitFor(() => expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("retry"));
     expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2);
@@ -351,7 +360,19 @@ describe("App with Files", () => {
     type(view, "please summarize");
     submit(view);
 
-    await waitFor(() => expect(alertText(view)).toBe("notes.txt is larger than 32 MiB."));
+    await waitFor(() => expect(alertText(view)).toContain("100 MB"));
+    expect(alertText(view)).toContain("notes.txt");
+    expect(view.baseElement.querySelector("form")?.textContent).toContain("100 MB");
+    expect(view.baseElement.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    // Dismissing the inline 413 keeps it out of the top Banner as well.
+    const dismiss = view.baseElement.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss notice"]',
+    );
+    expect(dismiss).toBeTruthy();
+    flush(() => fireEvent.click(dismiss as HTMLButtonElement));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll('[role="alert"]')).toHaveLength(0),
+    );
     // Nothing left the composer, so it still holds the Message.
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("please summarize"),
@@ -360,14 +381,18 @@ describe("App with Files", () => {
     expect(space.sent).toEqual([]);
   });
 
-  it("never uploads a file larger than the limit", async () => {
+  it("rejects an oversized file inline at attach time without adding it to the draft", async () => {
     const view = await openChat();
     const upload = vi.spyOn(api, "uploadFile");
-    attach(view, new File([new Uint8Array(MAX_FILE_BYTES + 1)], "big.bin"));
-    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
-    submit(view);
+    const big = new File(["x"], "big.bin");
+    Object.defineProperty(big, "size", { value: MAX_FILE_BYTES + 1 });
+    attach(view, big);
 
-    await waitFor(() => expect(alertText(view)).toBe("big.bin is larger than 32 MiB."));
+    await waitFor(() => expect(alertText(view)).toContain("big.bin"));
+    expect(alertText(view)).toContain("100 MB");
+    expect(view.baseElement.querySelector(".attachment")).toBeNull();
+    expect(view.baseElement.querySelector("form")?.textContent).toContain("big.bin");
+    expect(view.baseElement.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(upload).not.toHaveBeenCalled();
     expect(space.sent).toEqual([]);
   });

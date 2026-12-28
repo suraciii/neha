@@ -10,8 +10,8 @@ use neha::surface::PROTOCOL_VERSION;
 use tokio_tungstenite::tungstenite::Message;
 
 use neha_app::client::test_support::{
-    disposition_name, pair_body, pair_url, pairing_code, read_for_upload, socket_url, ticket_url,
-    wait_for_run_within,
+    disposition_name, open_upload_body, pair_body, pair_url, pairing_code, read_page_for_upload,
+    socket_url, ticket_url, wait_for_run_within,
 };
 use neha_app::client::{
     Credential, PairedComputer, PairingPoll, SignedIn, pair_with_ticket, poll_pairing,
@@ -183,22 +183,39 @@ async fn a_waiting_run_returns_before_the_deadline() {
 }
 
 #[test]
-fn a_file_larger_than_the_limit_is_refused_before_upload() {
+fn a_page_larger_than_the_limit_is_refused_before_upload() {
+    let directory = tempfile::tempdir().unwrap();
+    let big = directory.path().join("big.html");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(neha::record::MAX_PAGE_BYTES + 1)
+        .unwrap();
+    std::fs::write(directory.path().join("small.html"), "<p>hi</p>").unwrap();
+
+    let error = read_page_for_upload(&big).unwrap_err().to_string();
+    assert!(error.contains("at most 2 MiB"), "{error}");
+    assert_eq!(
+        read_page_for_upload(&directory.path().join("small.html")).unwrap(),
+        b"<p>hi</p>"
+    );
+    assert!(read_page_for_upload(directory.path()).is_err());
+}
+
+#[tokio::test]
+async fn streamed_upload_body_validates_size_and_file_type_before_streaming() {
     let directory = tempfile::tempdir().unwrap();
     let big = directory.path().join("big.bin");
     std::fs::File::create(&big)
         .unwrap()
         .set_len(MAX_FILE_BYTES + 1)
         .unwrap();
-    std::fs::write(directory.path().join("small.txt"), "hi").unwrap();
+    let small = directory.path().join("small.txt");
+    std::fs::write(&small, "streamed").unwrap();
 
-    let error = read_for_upload(&big).unwrap_err().to_string();
+    let error = open_upload_body(&big).await.unwrap_err().to_string();
     assert!(error.contains("at most"), "{error}");
-    assert_eq!(
-        read_for_upload(&directory.path().join("small.txt")).unwrap(),
-        b"hi"
-    );
-    assert!(read_for_upload(directory.path()).is_err());
+    assert!(open_upload_body(directory.path()).await.is_err());
+    assert!(open_upload_body(&small).await.is_ok());
 }
 
 #[test]

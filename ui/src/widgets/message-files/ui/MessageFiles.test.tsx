@@ -243,7 +243,7 @@ describe("the single-Chat document list", () => {
     expect(firstDownload?.download).toBe("西湖晨读 · 学生版.pdf");
     expect(firstDownload?.getAttribute("aria-label")).toBe("Download 西湖晨读 · 学生版.pdf");
     expect(rows[0]?.querySelector(".file-card-doc__meta")?.textContent).toContain("PDF");
-    expect(rows[0]?.querySelector(".file-card-doc__meta")?.textContent).toContain("2.0 KiB");
+    expect(rows[0]?.querySelector(".file-card-doc__meta")?.textContent).toContain("2.0 KB");
     // One download control per row; the PDF main area is the preview button.
     expect(rows[0]?.querySelectorAll("a[download]")).toHaveLength(1);
     const preview = rows[0]?.querySelector<HTMLButtonElement>(".file-card-doc__open");

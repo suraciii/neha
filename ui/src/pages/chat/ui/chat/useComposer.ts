@@ -1,5 +1,14 @@
 import { createEffect, createSignal, createUniqueId, onCleanup, untrack } from "solid-js";
-import { type Bot, MAX_FILE_BYTES, type Message, type MessageRoute } from "@/shared/api";
+import {
+  type Bot,
+  formatBytes,
+  formatOversizedBytes,
+  MAX_FILE_BYTES,
+  MAX_FILE_LABEL,
+  type Message,
+  type MessageRoute,
+  type UploadProgress,
+} from "@/shared/api";
 import {
   localComputerId,
   resolveDroppedFilePath,
@@ -40,6 +49,7 @@ type ComposerProps = Pick<
 
 export const MAX_ATTACHMENTS = 10;
 const QUOTE_UNDO_MS = 6500;
+const UPLOAD_PROGRESS_DELAY_MS = 300;
 
 interface DraftCursor {
   start: number;
@@ -51,6 +61,28 @@ interface QuoteUndo {
   previous: ChatQuote;
   next: ChatQuote;
   revision: number;
+}
+
+// Reports whether `error` is a Space-limit or proxy-413 refusal naming any File
+// in `files`, so Chat and Thread composers can own it inline without duplicating
+// it in the top Banner or generic Thread failure notice.
+export function isAttachmentSizeError(
+  error: string | null | undefined,
+  files: readonly File[],
+): boolean {
+  if (!error) return false;
+  return files.some((file) => {
+    const oversizedSize = formatOversizedBytes(file.size);
+    const size = formatBytes(file.size);
+    return (
+      error ===
+        t("error.fileTooLarge", {
+          name: file.name,
+          size: oversizedSize,
+          limit: MAX_FILE_LABEL,
+        }) || error === t("error.fileRejectedByProxy", { name: file.name, size })
+    );
+  });
 }
 
 // One File the composer has picked but not sent yet. Its id keeps removal and
@@ -243,6 +275,9 @@ export function createComposer(
     ...initialAttachments,
   ]);
   const [attachmentNotice, setAttachmentNotice] = createSignal<string | null>(null);
+  const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
+  const [uploading, setUploading] = createSignal(false);
+  const [uploadProgress, setUploadProgress] = createSignal<UploadProgress | null>(null);
   const [dragging, setDragging] = createSignal(false);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
@@ -275,10 +310,40 @@ export function createComposer(
   // Why the last dropped folder did not become a path, when it did not. One
   // quiet line replaces the attachment the drop would otherwise have left.
   const [dropNotice, setDropNotice] = createSignal<string | null>(null);
-  // A known upload failure stays beside the draft it will retry, instead of
-  // only in the Chat's top Banner. The Chat view reads this to leave the
-  // Banner to the composer's own line.
-  const [sendFailure, setSendFailure] = createSignal<"upload" | "send" | null>(null);
+  // A known upload or oversized-file failure stays beside the draft instead of
+  // escaping to the Chat's top Banner. The Chat view reads this to leave the
+  // Banner to errors the composer does not own.
+  const [sendFailure, setSendFailure] = createSignal<"upload" | "file_too_large" | "send" | null>(
+    null,
+  );
+  // Remembers a composer-owned shell 413 error after the User dismisses or
+  // replaces it, so the same stale string does not bounce back into the top Banner.
+  const [dismissedError, setDismissedError] = createSignal<string | null>(null);
+  let activeUploadAbort: AbortController | null = null;
+  let uploadProgressTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearUploadUi = () => {
+    if (uploadProgressTimer !== undefined) {
+      clearTimeout(uploadProgressTimer);
+      uploadProgressTimer = undefined;
+    }
+    activeUploadAbort = null;
+    setUploading(false);
+    setUploadProgress(null);
+  };
+  const clearUploadUiFor = (target: AbortController | null) => {
+    if (target !== null && activeUploadAbort !== target) return;
+    clearUploadUi();
+  };
+  const cancelUpload = () => {
+    activeUploadAbort?.abort();
+  };
+  const dismissAttachmentError = () => {
+    setAttachmentError(null);
+    if (sendFailure() === "file_too_large") {
+      if (props.error) setDismissedError(props.error);
+      setSendFailure(null);
+    }
+  };
   // A Message whose send receipt never arrived: the draft stays sent, and the
   // reader can ask the record again instead of sending it twice.
   const [unconfirmed, setUnconfirmed] = createSignal<UnconfirmedDelivery | null>(null);
@@ -383,6 +448,28 @@ export function createComposer(
     if (changed) return publishField("attachments", value, options);
     return true;
   };
+  const rejectOversizedFiles = (files: File[]) => {
+    const first = files[0];
+    if (!first) return;
+    if (files.length === 1) {
+      setAttachmentError(
+        t("error.fileTooLarge", {
+          name: first.name,
+          size: formatOversizedBytes(first.size),
+          limit: MAX_FILE_LABEL,
+        }),
+      );
+    } else {
+      setAttachmentError(
+        t("error.filesTooLarge", {
+          name: first.name,
+          size: formatOversizedBytes(first.size),
+          count: files.length,
+          limit: MAX_FILE_LABEL,
+        }),
+      );
+    }
+  };
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
     const available = Math.max(0, MAX_ATTACHMENTS - contextState.attachments.length);
@@ -392,6 +479,28 @@ export function createComposer(
       setAttachments([...contextState.attachments, ...accepted]);
     }
     setAttachmentNotice(truncated ? t("chat.attachments.limit") : null);
+  };
+  const admitFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    setAttachmentError(null);
+    if (sendFailure() === "file_too_large") {
+      if (props.error) setDismissedError(props.error);
+      setSendFailure(null);
+    }
+    const normal: File[] = [];
+    const oversized: File[] = [];
+    for (const file of files) {
+      if (file.size > MAX_FILE_BYTES) oversized.push(file);
+      else normal.push(file);
+    }
+    if (normal.length > 0) addFiles(normal);
+    if (oversized.length > 0) {
+      if (desktopCanResolveDroppedFile()) {
+        void admitDroppedLocalFiles(oversized, "oversized");
+      } else {
+        rejectOversizedFiles(oversized);
+      }
+    }
   };
   const removeAttachment = (id: string) => {
     const next = contextState.attachments.filter((attachment) => attachment.id !== id);
@@ -509,14 +618,18 @@ export function createComposer(
     (leaving) => {
       if (!leaving) return;
       setVisit((count) => count + 1);
+      activeUploadAbort?.abort();
+      clearUploadUi();
       setAttachments([]);
       setAttachmentNotice(null);
+      setAttachmentError(null);
       setDragging(false);
       setDropNotice(null);
       setMentionOpen(false);
       setReply(null);
       clearQuoteUndo();
       setSendFailure(null);
+      setDismissedError(null);
       setUnconfirmed(null);
     },
   );
@@ -524,11 +637,14 @@ export function createComposer(
   // A failure the Space replaced with another answer (or cleared on the next
   // send) no longer belongs beside the composer.
   createEffect(
-    () => [props.error, sendFailure(), t("error.upload")] as const,
-    ([error, failure, uploadError]) => {
+    () => [props.error, sendFailure(), dismissedError(), t("error.upload")] as const,
+    ([error, failure, dismissed, uploadError]) => {
+      if (dismissed !== null && error !== dismissed) {
+        setDismissedError(null);
+      }
       if (failure === "upload" && error !== uploadError) {
         setSendFailure(null);
-      } else if (failure === "send" && error === null) {
+      } else if ((failure === "send" || failure === "file_too_large") && error === null) {
         setSendFailure(null);
       }
     },
@@ -572,7 +688,15 @@ export function createComposer(
       document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     }
     if (quoteUndoTimer !== undefined) clearTimeout(quoteUndoTimer);
-    if (!keep) releaseAttachments(contextState.attachments);
+    if (uploadProgressTimer !== undefined) {
+      clearTimeout(uploadProgressTimer);
+      uploadProgressTimer = undefined;
+    }
+    if (!keep) {
+      activeUploadAbort?.abort();
+      activeUploadAbort = null;
+      releaseAttachments(contextState.attachments);
+    }
   });
 
   // Close the Group mention listbox on outside press, Escape, or iframe focus.
@@ -734,45 +858,58 @@ export function createComposer(
   }
 
   // References regular local files by path in the desktop app when the User
-  // holds Shift (explicit path reference) or drops a file larger than the
-  // Space upload cap onto a Bot running on this computer.
+  // holds Shift (explicit path reference) or selects/drops/pastes a file larger
+  // than the Space upload cap onto a Bot running on this computer.
   async function admitDroppedLocalFiles(files: File[], reason: "oversized" | "explicit") {
     const activeVisit = visit();
     if (!desktopCanResolveDroppedFile()) {
       if (reason === "explicit") setDropNotice(t("chatActions.composer.dropFileHint"));
-      else addFiles(files);
+      else rejectOversizedFiles(files);
       return;
     }
     const worksHere = await anAddressedBotWorksHere();
     if (visit() !== activeVisit) return;
     if (!worksHere) {
       if (reason === "explicit") setDropNotice(t("chat.composer.dropFileUnavailable"));
-      else addFiles(files);
+      else rejectOversizedFiles(files);
       return;
     }
     const resolvedPaths: string[] = [];
+    const resolvedFiles: File[] = [];
     const fallbackFiles: File[] = [];
     for (const file of files) {
       const path = await resolveDroppedFilePath(file);
       if (visit() !== activeVisit) return;
-      if (path !== null) resolvedPaths.push(path);
-      else fallbackFiles.push(file);
+      if (path !== null) {
+        resolvedPaths.push(path);
+        resolvedFiles.push(file);
+      } else {
+        fallbackFiles.push(file);
+      }
     }
     if (resolvedPaths.length > 0) {
       insertLocalPaths(resolvedPaths);
-      setDropNotice(
-        t(
-          reason === "oversized"
-            ? "chat.composer.dropFileOversizedReferenced"
-            : "chat.composer.dropFileReferenced",
-        ),
-      );
+      if (reason === "oversized") {
+        setDropNotice(
+          resolvedFiles.length === 1
+            ? t("chat.composer.dropFileOversizedReferenced", {
+                name: resolvedFiles[0]?.name ?? "",
+                limit: MAX_FILE_LABEL,
+              })
+            : t("chat.composer.dropFilesOversizedReferenced", {
+                count: resolvedFiles.length,
+                limit: MAX_FILE_LABEL,
+              }),
+        );
+      } else {
+        setDropNotice(t("chat.composer.dropFileReferenced"));
+      }
     }
     if (fallbackFiles.length > 0) {
       if (reason === "explicit") {
         setDropNotice(t("chatActions.composer.dropFileHint"));
       } else {
-        addFiles(fallbackFiles);
+        rejectOversizedFiles(fallbackFiles);
       }
     }
   }
@@ -844,6 +981,15 @@ export function createComposer(
   // composer itself is locked for a Bot with no usable Model.
   const canEditAttachments = () => (editsAllowed ? editsAllowed() : !blocked()) || choosingModel();
 
+  const matchesAttachmentSizeError = (
+    error: string | null | undefined,
+    files: readonly PendingAttachment[],
+  ): boolean =>
+    isAttachmentSizeError(
+      error,
+      files.map((attachment) => attachment.file),
+    );
+
   async function send(event?: SubmitEvent) {
     event?.preventDefault();
     if (choosingModel()) {
@@ -868,6 +1014,7 @@ export function createComposer(
     if (!canSend()) return;
     const before = new Set((props.messages ?? []).map((message) => message.id));
     setSendFailure(null);
+    setAttachmentError(null);
     setUnconfirmed(null);
     setDropNotice(null);
     clearQuoteUndo();
@@ -878,6 +1025,7 @@ export function createComposer(
     // Hold the object URLs through the send outcome: a refusal may restore
     // these exact attachments, while a delivery releases them below.
     setAttachments([], { revoke: false });
+    const hasFiles = sentAttachments.length > 0;
     const route: MessageRoute | undefined = props.group
       ? {
           mentions: sentMentions,
@@ -890,14 +1038,52 @@ export function createComposer(
         : undefined;
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
+    const uploadAbort = hasFiles ? new AbortController() : null;
+    let latestProgress: UploadProgress | null = hasFiles
+      ? {
+          index: 1,
+          total: sentAttachments.length,
+          name: sentAttachments[0]?.file.name ?? "",
+          percent: 0,
+        }
+      : null;
+    let revealProgress = false;
+    if (hasFiles) {
+      if (uploadProgressTimer !== undefined) {
+        clearTimeout(uploadProgressTimer);
+        uploadProgressTimer = undefined;
+      }
+      activeUploadAbort = uploadAbort;
+      setUploading(true);
+      uploadProgressTimer = setTimeout(() => {
+        if (activeUploadAbort !== uploadAbort) return;
+        uploadProgressTimer = undefined;
+        revealProgress = true;
+        if (latestProgress !== null) setUploadProgress(latestProgress);
+      }, UPLOAD_PROGRESS_DELAY_MS);
+    }
     sendingInFlightCount += 1;
     let outcome: Awaited<ReturnType<ComposerProps["onSend"]>>;
     try {
-      outcome = await sendMessage(
-        sentText,
-        sentAttachments.map((attachment) => attachment.file),
-        route,
-      );
+      const files = sentAttachments.map((attachment) => attachment.file);
+      outcome = uploadAbort
+        ? await sendMessage(sentText, files, route, undefined, undefined, {
+            signal: uploadAbort.signal,
+            onUploadProgress: (progress) => {
+              if (activeUploadAbort !== uploadAbort) return;
+              latestProgress = progress;
+              if (progress === null) {
+                if (uploadProgressTimer !== undefined) {
+                  clearTimeout(uploadProgressTimer);
+                  uploadProgressTimer = undefined;
+                }
+                setUploadProgress(null);
+              } else if (revealProgress) {
+                setUploadProgress(progress);
+              }
+            },
+          })
+        : await sendMessage(sentText, files, route);
     } finally {
       sendingInFlightCount -= 1;
     }
@@ -905,6 +1091,7 @@ export function createComposer(
     // given, and only while the User has written nothing since. The File
     // belongs to that same draft, so it returns while no newer File replaced
     // it; a newer reply target does not take the failed File away.
+    const aborted = uploadAbort?.signal.aborted === true;
     let restoredAttachments = false;
     if (outcome === "failed") {
       if (props.edits === edits) {
@@ -918,10 +1105,17 @@ export function createComposer(
         }
       }
       if (!restoredAttachments) releaseAttachments(sentAttachments);
-      if (!props.group && props.edits === edits) {
-        setSendFailure(props.error === t("error.upload") ? "upload" : "send");
+      if (!aborted && props.edits === edits) {
+        if (matchesAttachmentSizeError(props.error, sentAttachments)) {
+          setDismissedError(null);
+          setSendFailure("file_too_large");
+        } else if (!props.group) {
+          setSendFailure(props.error === t("error.upload") ? "upload" : "send");
+        }
       }
+      if (hasFiles) clearUploadUiFor(uploadAbort);
     } else {
+      if (hasFiles) clearUploadUiFor(uploadAbort);
       if (outcome === "unknown" && !props.group) {
         const delivered = recordedMessage(sentText, before);
         setUnconfirmed({
@@ -1005,7 +1199,7 @@ export function createComposer(
   function pick(event: Event) {
     setDropNotice(null);
     const input = event.currentTarget as HTMLInputElement;
-    addFiles(Array.from(input.files ?? []));
+    admitFiles(Array.from(input.files ?? []));
     // Clearing lets the same file be picked again after it is removed.
     input.value = "";
   }
@@ -1016,7 +1210,7 @@ export function createComposer(
     const pasted = Array.from(event.clipboardData?.files ?? []);
     if (pasted.length === 0) return;
     event.preventDefault();
-    addFiles(pasted);
+    admitFiles(pasted);
   }
 
   function onDragOver(event: DragEvent) {
@@ -1055,20 +1249,7 @@ export function createComposer(
       void admitDroppedLocalFiles(dropped, "explicit");
       return;
     }
-    const normal: File[] = [];
-    const oversized: File[] = [];
-    for (const file of dropped) {
-      if (file.size > MAX_FILE_BYTES) oversized.push(file);
-      else normal.push(file);
-    }
-    if (normal.length > 0) addFiles(normal);
-    if (oversized.length > 0) {
-      if (desktopCanResolveDroppedFile()) {
-        void admitDroppedLocalFiles(oversized, "oversized");
-      } else {
-        addFiles(oversized);
-      }
-    }
+    admitFiles(dropped);
   }
 
   // The field's hint is visually hidden, so the field names it: a stable id per
@@ -1085,6 +1266,12 @@ export function createComposer(
   return {
     attachments,
     attachmentNotice,
+    attachmentError,
+    dismissAttachmentError,
+    dismissedError,
+    uploading,
+    uploadProgress,
+    cancelUpload,
     setAttachments,
     removeAttachment,
     dragging,

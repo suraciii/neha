@@ -990,10 +990,10 @@ export default function ChatPage(props: ChatPageProps) {
                 questionDrafts={chat.questionDrafts}
                 onQuestionDraft={(question, draft) => setQuestionDraft(setChat, question, draft)}
                 inFlightMode={inFlightMode()}
-                onSend={(text, files, route, inFlightMode, onSent) =>
+                onSend={(text, files, route, inFlightMode, onSent, options) =>
                   retiring()
                     ? Promise.resolve("failed")
-                    : sendMessage(text, files, route, inFlightMode, onSent)
+                    : sendMessage(text, files, route, inFlightMode, onSent, options)
                 }
                 onChangeMember={(member, add) => {
                   const shownGroup = group();

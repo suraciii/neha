@@ -1,7 +1,7 @@
 import { createStore, flush, type StoreSetter } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Chat, Commands, FileSummary, Group } from "@/shared/api";
-import { api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
+import { ApiError, api, MAX_FILE_BYTES, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { type ComposerDeps, createComposer } from "./composer";
 import { type ChatState, emptyChatState } from "./store";
@@ -131,9 +131,51 @@ describe("composer File uploads", () => {
     expect(world.updateShell).toHaveBeenCalledWith({
       error: {
         key: "error.fileTooLarge",
-        params: { name: "first.bin", limit: "32 MiB" },
+        params: { name: "first.bin", size: "100.1 MB", limit: "100 MB" },
       },
     });
+  });
+
+  it("distinguishes an upstream proxy 413 from the Space file limit and supports abort", async () => {
+    const world = harness();
+    const medium = file("listening.mp3", 45_000_000);
+    vi.spyOn(api, "uploadFile").mockRejectedValueOnce(
+      new ApiError(413, "http_error", "Request failed (413)"),
+    );
+
+    const proxyOutcome = await world.composer.sendMessage("", [medium]);
+    expect(proxyOutcome).toBe("failed");
+    expect(world.updateShell).toHaveBeenCalledWith({
+      error: {
+        key: "error.fileRejectedByProxy",
+        params: { name: "listening.mp3", size: "45 MB" },
+      },
+    });
+
+    const controller = new AbortController();
+    const progressCalls: Array<{ percent: number } | null> = [];
+    vi.spyOn(api, "uploadFile").mockImplementationOnce(
+      (_chat, _file, _name, _type, options) =>
+        new Promise((_resolve, reject) => {
+          options?.onProgress?.({ loaded: 22_500_000, total: 45_000_000 });
+          options?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("The operation was aborted.", "AbortError")),
+          );
+        }),
+    );
+
+    world.updateShell.mockClear();
+    const pending = world.composer.sendMessage("", [medium], undefined, undefined, undefined, {
+      signal: controller.signal,
+      onUploadProgress: (progress) => progressCalls.push(progress),
+    });
+    await vi.waitFor(() =>
+      expect(progressCalls.some((item) => item !== null && item.percent === 50)).toBe(true),
+    );
+    controller.abort();
+    expect(await pending).toBe("failed");
+    expect(progressCalls.at(-1)).toBeNull();
+    expect(world.updateShell.mock.calls.filter(([patch]) => patch.error != null)).toEqual([]);
   });
 
   it("writes nothing and starts no next upload when the Chat changes during the first", async () => {

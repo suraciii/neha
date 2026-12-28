@@ -146,7 +146,7 @@ Because a Local Computer runs commands natively as your OS user, it starts in **
 
 ## Send and view Files
 
-Drag and drop up to 10 files (up to 32 MiB each) into any Chat, or attach them from the CLI:
+Drag and drop up to 10 files (up to 100 MB each) into any Chat, or attach them from the CLI:
 
 ```bash
 printf 'remember the milk\n' > notes.txt

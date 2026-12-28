@@ -1234,7 +1234,7 @@ impl BotSession {
 
     /// Uploads one File into the token's Chat.
     pub async fn upload(&self, path: &Path) -> Result<FileSummary> {
-        let bytes = read_for_upload(path)?;
+        let body = open_upload_body(path).await?;
         let name = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -1250,7 +1250,7 @@ impl BotSession {
             ])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .bearer_auth(&self.token)
-            .body(bytes)
+            .body(body)
             .send()
             .await
             .context(SPACE_UNREACHABLE)?;
@@ -1313,10 +1313,7 @@ impl BotSession {
         title: Option<&str>,
         page: Option<Id>,
     ) -> Result<PageSaveResult> {
-        let bytes = read_for_upload(path)?;
-        if bytes.len() as u64 > neha::record::MAX_PAGE_BYTES {
-            bail!("a Page must be at most 2 MiB");
-        }
+        let bytes = read_page_for_upload(path)?;
         let command = Id::new();
         let url = page.map_or_else(
             || format!("{}/api/bot/pages", self.url),
@@ -1560,7 +1557,7 @@ impl BotSession {
 /// The size is checked before anything leaves this machine, so a File the
 /// Space cannot hold never starts an upload.
 pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Result<FileSummary> {
-    let bytes = read_for_upload(path)?;
+    let body = open_upload_body(path).await?;
     let name = path
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
@@ -1576,7 +1573,7 @@ pub async fn upload_file(credential: &Credential, chat: Id, path: &Path) -> Resu
         ])
         .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
         .bearer_auth(&credential.token)
-        .body(bytes)
+        .body(body)
         .send()
         .await
         .context(space_unreachable(credential))?;
@@ -1802,9 +1799,22 @@ pub async fn export_space(credential: &Credential, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads a File for upload, refusing one larger than the Space holds.
-fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
-    let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+/// Opens a File for streamed upload, refusing one larger than the Space holds
+/// without buffering its bytes in memory.
+///
+/// The stream is capped at `MAX_FILE_BYTES + 1` bytes so a file that grows
+/// concurrently after `metadata()` never streams unbounded bytes while still
+/// letting the Space reject it cleanly with 413 instead of silently truncating.
+async fn open_upload_body(path: &Path) -> Result<reqwest::Body> {
+    use tokio::io::AsyncReadExt as _;
+
+    let file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
     if !metadata.is_file() {
         bail!("{} is not a file", path.display());
     }
@@ -1815,7 +1825,26 @@ fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
             metadata.len()
         );
     }
-    fs::read(path).with_context(|| format!("cannot read {}", path.display()))
+    Ok(reqwest::Body::wrap_stream(
+        tokio_util::io::ReaderStream::new(file.take(MAX_FILE_BYTES + 1)),
+    ))
+}
+
+/// Reads a Page HTML file for upload, refusing anything larger than
+/// [`neha::record::MAX_PAGE_BYTES`] before buffering it into memory.
+fn read_page_for_upload(path: &Path) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    if metadata.len() > neha::record::MAX_PAGE_BYTES {
+        bail!("a Page must be at most 2 MiB");
+    }
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.len() as u64 > neha::record::MAX_PAGE_BYTES {
+        bail!("a Page must be at most 2 MiB");
+    }
+    Ok(bytes)
 }
 
 /// Reads the File name out of a `filename*=UTF-8''…` disposition parameter.
@@ -2187,8 +2216,12 @@ pub mod test_support {
     }
 
     /// Reads a File for upload, refusing one larger than the Space holds.
-    pub fn read_for_upload(path: &Path) -> anyhow::Result<Vec<u8>> {
-        super::read_for_upload(path)
+    pub fn read_page_for_upload(path: &Path) -> anyhow::Result<Vec<u8>> {
+        super::read_page_for_upload(path)
+    }
+
+    pub async fn open_upload_body(path: &Path) -> anyhow::Result<reqwest::Body> {
+        super::open_upload_body(path).await
     }
 
     /// Polls one run for at most `timeout`, reporting each view on the way.

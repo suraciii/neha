@@ -136,7 +136,7 @@ describe("the Bot's Library tab", () => {
     const link = element<HTMLAnchorElement>(view, '[data-library-file="lf1"]');
     expect(link.getAttribute("href")).toBe("/api/files/lf1");
     expect(link.getAttribute("download")).toBe("report.html");
-    expect(link.textContent).toContain("2.0 KiB");
+    expect(link.textContent).toContain("2.0 KB");
     // The row carries the time the record reported the File.
     expect(link.textContent).toContain("Today");
     expect(view.container.querySelector(".bot-panel")).toBeNull();

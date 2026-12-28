@@ -2825,6 +2825,68 @@
     flex: none;
   }
 
+  .composer__failure-dismiss {
+    flex: none;
+  }
+
+  /* Calm, delayed upload progress for large Files: one truncated row with
+     tabular digits, a cancel button, and a 2px monochrome hairline track. */
+  .composer__upload {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+  }
+
+  .composer__upload-head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .composer__upload-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__upload-cancel {
+    flex: none;
+  }
+
+  .composer__upload-track {
+    position: relative;
+    height: 2px;
+    overflow: hidden;
+    border-radius: var(--r-pill);
+    background: var(--line);
+  }
+
+  .composer__upload-bar {
+    height: 100%;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    transition: width var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (forced-colors: active) {
+    .composer__upload-track {
+      border: 1px solid CanvasText;
+    }
+
+    .composer__upload-bar {
+      background: Highlight;
+    }
+  }
+
   /* A lost send receipt: the one quiet row that says the Message may have
      arrived and asks the record again through a real read. */
   .composer__delivery {

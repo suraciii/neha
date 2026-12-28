@@ -229,6 +229,8 @@ const app: Record<AppKey, string> = {
   "boards.library.updated": "更新于 {when}",
   "boards.library.upload": "上传文件",
   "boards.library.uploading": "上传中…",
+  "boards.library.uploadingProgress": "上传中 · {percent}%",
+  "boards.library.cancelUpload": "取消",
   "boards.readOnly": "此看板已归档，只能阅读。",
   "boards.restore": "恢复",
   "boards.retry": "重试",
@@ -1174,8 +1176,15 @@ const app: Record<AppKey, string> = {
   "chat.composer.dropFolderUnavailable": "当前 Bot 无法访问这台电脑上的文件夹。",
   "chat.composer.dropFileUnavailable": "当前 Bot 无法访问这台电脑上的文件。",
   "chat.composer.dropFileReferenced": "已直接引用本机文件路径。",
-  "chat.composer.dropFileOversizedReferenced": "文件超过上传上限，已直接引用本机路径。",
+  "chat.composer.dropFileOversizedReferenced":
+    "《{name}》超过 {limit} 上限，已改为直接引用本机文件，无需上传。",
+  "chat.composer.dropFilesOversizedReferenced":
+    "{count} 个超过 {limit} 的文件已改为直接引用本机路径，无需上传。",
   "chat.composer.dropLocalHint": "松开上传 · 按住 Shift 直接引用本机路径",
+  "chat.composer.uploadingFile": "正在上传 {name} · {percent}%",
+  "chat.composer.uploadingFiles": "正在上传第 {current}/{total} 个文件 · {percent}%",
+  "chat.composer.cancelUpload": "取消",
+  "chat.composer.dismissError": "关闭提示",
   "chat.export.action": "导出对话",
   "chat.export.failed": "对话导出失败，请稍后重试。",
   "chat.export.saved": "已导出",
@@ -1738,7 +1747,11 @@ const app: Record<AppKey, string> = {
   "computer.work.title": "正在做的事",
   "connection.reconnecting": "正在重新连接 Space…",
   "console.invitations.pending.aria": "邀请，{count} 个待处理",
-  "error.fileTooLarge": "{name} 超过 {limit}。",
+  "error.fileTooLarge": "《{name}》（{size}）超过 {limit} 上限。请先压缩或分段后再上传。",
+  "error.filesTooLarge":
+    "《{name}》（{size}）等 {count} 个文件超过 {limit} 上限。请先压缩或分段后再上传。",
+  "error.fileRejectedByProxy":
+    "《{name}》（{size}）被服务器或代理拒绝，体积超出网关限制。请检查代理上传上限或换小一点的文件。",
   "error.multipleFilesUnsupported":
     "当前 Space 暂不支持在一条消息中发送多个文件，请升级 Space，或每次发送一个文件。",
   "error.upload": "文件上传失败，请重试。",

@@ -229,6 +229,8 @@ const app = {
   "boards.library.updated": "Updated {when}",
   "boards.library.upload": "Upload file",
   "boards.library.uploading": "Uploading…",
+  "boards.library.uploadingProgress": "Uploading · {percent}%",
+  "boards.library.cancelUpload": "Cancel",
   "boards.readOnly": "This Board is archived, so it is read-only.",
   "boards.restore": "Restore",
   "boards.retry": "Try again",
@@ -1234,8 +1236,14 @@ const app = {
   "chat.composer.dropFileUnavailable": "This Bot cannot access files on this computer.",
   "chat.composer.dropFileReferenced": "Referenced local file path on this computer.",
   "chat.composer.dropFileOversizedReferenced":
-    "Large file referenced by local path on this computer.",
+    "“{name}” is over the {limit} limit, so its local path on this computer was referenced instead.",
+  "chat.composer.dropFilesOversizedReferenced":
+    "{count} files over the {limit} limit were referenced by their local paths on this computer.",
   "chat.composer.dropLocalHint": "Drop to attach · Hold Shift to reference local path",
+  "chat.composer.uploadingFile": "Uploading {name} · {percent}%",
+  "chat.composer.uploadingFiles": "Uploading {current} of {total} · {percent}%",
+  "chat.composer.cancelUpload": "Cancel",
+  "chat.composer.dismissError": "Dismiss notice",
   "chat.export.action": "Export conversation",
   "chat.export.failed": "The conversation could not be exported.",
   "chat.export.saved": "Exported",
@@ -1837,7 +1845,12 @@ const app = {
   "computer.work.title": "Current work",
   "connection.reconnecting": "Reconnecting to the Space…",
   "console.invitations.pending.aria": "Invitations, {count} pending",
-  "error.fileTooLarge": "{name} is larger than {limit}.",
+  "error.fileTooLarge":
+    "“{name}” ({size}) is larger than the {limit} limit. Compress or split it before uploading.",
+  "error.filesTooLarge":
+    "{count} files, including “{name}” ({size}), are larger than the {limit} limit. Compress or split them before uploading.",
+  "error.fileRejectedByProxy":
+    "“{name}” ({size}) was rejected by the server or proxy as too large. Check the proxy upload limit or try a smaller file.",
   "error.multipleFilesUnsupported":
     "This Space cannot accept several files in one message yet. Update it or send one file at a time.",
   "error.upload": "The file could not be uploaded. Try again.",

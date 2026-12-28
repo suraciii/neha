@@ -10,11 +10,15 @@ import type {
   InFlightMode,
   Message,
   MessageRoute,
+  SendOptions,
   SendOutcome,
 } from "@/shared/api";
 import {
   ApiError,
   api,
+  classifyPayloadTooLarge,
+  formatBytes,
+  formatOversizedBytes,
   isGroup,
   MAX_FILE_BYTES,
   MAX_FILE_LABEL,
@@ -69,6 +73,7 @@ export interface Composer {
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
+    options?: SendOptions,
   ): Promise<SendOutcome>;
 }
 
@@ -79,6 +84,7 @@ export function createComposer(deps: ComposerDeps): Composer {
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
+    options?: SendOptions,
   ): Promise<SendOutcome> {
     const chat = deps.activeConversation();
     if (!chat || deps.chat.submitting) return "failed";
@@ -105,7 +111,7 @@ export function createComposer(deps: ComposerDeps): Composer {
 
     deps.updateChat({ submitting: true });
     deps.updateShell({ error: null });
-    const uploaded = await uploadAll(chat, files, generation);
+    const uploaded = await uploadAll(chat, files, generation, options);
     if (uploaded === null) {
       if (deps.isCurrentChat(chat, generation)) deps.updateChat({ submitting: false });
       return "failed";
@@ -210,16 +216,23 @@ export function createComposer(deps: ComposerDeps): Composer {
     return reason instanceof ProtocolError && !reason.certain;
   }
 
+  function isAbortError(reason: unknown): boolean {
+    return (
+      (reason instanceof DOMException || reason instanceof Error) && reason.name === "AbortError"
+    );
+  }
+
   // Uploads the batch in order, or shows why it failed and resolves null.
   async function uploadAll(
     chat: Conversation,
     files: File[],
     generation: number,
+    options?: SendOptions,
   ): Promise<FileSummary[] | null> {
     if (!deps.isCurrentChat(chat, generation)) return null;
     const tooLarge = (file: File) => ({
       key: "error.fileTooLarge",
-      params: { name: file.name, limit: MAX_FILE_LABEL },
+      params: { name: file.name, size: formatOversizedBytes(file.size), limit: MAX_FILE_LABEL },
     });
     // Validate the whole batch before the first upload: a later oversized
     // File must not leave earlier Files orphaned in the Space.
@@ -228,20 +241,61 @@ export function createComposer(deps: ComposerDeps): Composer {
       deps.updateShell({ error: tooLarge(oversized) });
       return null;
     }
+    const totalBytes = files.reduce((sum, file) => sum + Math.max(1, file.size), 0);
+    let completedBytes = 0;
     const uploaded: FileSummary[] = [];
-    for (const file of files) {
-      if (!deps.isCurrentChat(chat, generation)) return null;
-      const saved = await upload(chat, file, generation);
-      // A switch during the request makes both the File and the next upload
-      // belong to the Chat the reader left. Never write either into live state.
-      if (!deps.isCurrentChat(chat, generation)) return null;
-      if (saved === null) return null;
-      uploaded.push(saved);
-      deps.setChatState((draft) => {
-        draft.files[saved.id] = saved;
-      });
+    try {
+      for (const [index, file] of files.entries()) {
+        if (!deps.isCurrentChat(chat, generation) || options?.signal?.aborted) return null;
+        const fileWeight = Math.max(1, file.size);
+        const report = (loadedInFile: number) => {
+          if (!options?.onUploadProgress || !deps.isCurrentChat(chat, generation)) return;
+          const clamped = Math.min(fileWeight, Math.max(0, loadedInFile));
+          const percent = Math.min(
+            100,
+            Math.round(((completedBytes + clamped) / totalBytes) * 100),
+          );
+          options.onUploadProgress({
+            index: index + 1,
+            total: files.length,
+            name: file.name,
+            percent,
+          });
+        };
+        report(0);
+        const saved = await upload(
+          chat,
+          file,
+          generation,
+          options?.onUploadProgress || options?.signal
+            ? {
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+                ...(options.onUploadProgress === undefined
+                  ? {}
+                  : {
+                      onProgress: ({ loaded, total }) => {
+                        const fraction = total > 0 ? loaded / total : 0;
+                        report(fraction * fileWeight);
+                      },
+                    }),
+              }
+            : undefined,
+        );
+        // A switch during the request makes both the File and the next upload
+        // belong to the Chat the reader left. Never write either into live state.
+        if (!deps.isCurrentChat(chat, generation)) return null;
+        if (saved === null) return null;
+        completedBytes += fileWeight;
+        report(fileWeight);
+        uploaded.push(saved);
+        deps.setChatState((draft) => {
+          draft.files[saved.id] = saved;
+        });
+      }
+      return uploaded;
+    } finally {
+      options?.onUploadProgress?.(null);
     }
-    return uploaded;
   }
 
   // Uploads one File, or shows why that failed and resolves null.
@@ -249,18 +303,31 @@ export function createComposer(deps: ComposerDeps): Composer {
     chat: Conversation,
     file: File,
     generation: number,
+    uploadOptions?: Parameters<typeof api.uploadFile>[4],
   ): Promise<FileSummary | null> {
     const tooLarge = () => ({
       key: "error.fileTooLarge",
-      params: { name: file.name, limit: MAX_FILE_LABEL },
+      params: { name: file.name, size: formatOversizedBytes(file.size), limit: MAX_FILE_LABEL },
+    });
+    const proxyTooLarge = () => ({
+      key: "error.fileRejectedByProxy",
+      params: { name: file.name, size: formatBytes(file.size) },
     });
     try {
-      return await api.uploadFile(chat.id, file, file.name, await mediaTypeFor(file));
+      const mediaType = await mediaTypeFor(file);
+      return uploadOptions === undefined
+        ? await api.uploadFile(chat.id, file, file.name, mediaType)
+        : await api.uploadFile(chat.id, file, file.name, mediaType, uploadOptions);
     } catch (reason) {
       if (!deps.isCurrentChat(chat, generation)) return null;
+      if (uploadOptions?.signal?.aborted || isAbortError(reason)) return null;
       deps.updateShell({
         error:
-          reason instanceof ApiError && reason.status === 413 ? tooLarge() : uploadFailure(reason),
+          reason instanceof ApiError && reason.status === 413
+            ? classifyPayloadTooLarge(file.size, reason.code) === "space_limit"
+              ? tooLarge()
+              : proxyTooLarge()
+            : uploadFailure(reason),
       });
       return null;
     }

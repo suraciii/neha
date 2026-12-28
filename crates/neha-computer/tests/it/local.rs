@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use neha::file::MAX_FILE_BYTES;
+use neha::file::MAX_TRANSFER_BYTES;
 use neha_computer::test_support::{
     LocalRuntime, MAX_SCRIPT_ARGUMENT_BYTES, MAX_SCRIPT_ARGUMENTS, MAX_SCRIPT_NAME_BYTES,
     MAX_WRITE_BYTES, RuntimeError, file_runtime, file_runtime_without_hidden, find_bwrap,
@@ -511,8 +511,8 @@ async fn read_bytes_refuses_what_is_not_a_file() {
 async fn byte_transfers_refuse_more_than_the_file_limit() {
     let (_dir, runtime) = runtime();
     for (name, length) in [
-        ("at-limit.bin", MAX_FILE_BYTES),
-        ("over.bin", MAX_FILE_BYTES + 1),
+        ("at-limit.bin", MAX_TRANSFER_BYTES),
+        ("over.bin", MAX_TRANSFER_BYTES + 1),
     ] {
         std::fs::File::create(runtime.workspace().join(name))
             .unwrap()
@@ -527,7 +527,7 @@ async fn byte_transfers_refuse_more_than_the_file_limit() {
         .to_string();
     assert!(error.contains("larger than"), "{error}");
     let error = runtime
-        .write_bytes("over.bin", vec![0; MAX_FILE_BYTES as usize + 1])
+        .write_bytes("over.bin", vec![0; MAX_TRANSFER_BYTES as usize + 1])
         .await
         .unwrap_err()
         .to_string();
@@ -536,11 +536,11 @@ async fn byte_transfers_refuse_more_than_the_file_limit() {
         std::fs::metadata(runtime.workspace().join("over.bin"))
             .unwrap()
             .len(),
-        MAX_FILE_BYTES + 1,
+        MAX_TRANSFER_BYTES + 1,
         "a refused write leaves the file alone"
     );
 
-    let at_limit = vec![0_u8; MAX_FILE_BYTES as usize];
+    let at_limit = vec![0_u8; MAX_TRANSFER_BYTES as usize];
     runtime
         .write_bytes("writable.bin", at_limit.clone())
         .await
@@ -1348,8 +1348,8 @@ fn a_byte_read_stops_a_file_that_grows_past_the_limit() {
 
     // A file that reported a small length and then grew: the reader keeps
     // producing bytes past the limit.
-    let growing = std::io::repeat(0u8).take(MAX_FILE_BYTES + 1);
-    let error = read_file_bounded(growing, MAX_FILE_BYTES, "growing.bin").unwrap_err();
+    let growing = std::io::repeat(0u8).take(MAX_TRANSFER_BYTES + 1);
+    let error = read_file_bounded(growing, MAX_TRANSFER_BYTES, "growing.bin").unwrap_err();
     assert!(error.to_string().contains("larger than"), "{error}");
 }
 
@@ -1372,7 +1372,7 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
             };
             let chunk = vec![b'x'; 256 * 1024];
             let mut written = 0u64;
-            while !stop.load(Ordering::Relaxed) && written <= MAX_FILE_BYTES + 2 * 1024 * 1024 {
+            while !stop.load(Ordering::Relaxed) && written <= MAX_TRANSFER_BYTES + 2 * 1024 * 1024 {
                 if file.write_all(&chunk).is_err() {
                     break;
                 }
@@ -1386,8 +1386,8 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
         match runtime.read_bytes("growing.bin").await {
             Ok(bytes) => {
                 assert!(
-                    bytes.len() as u64 <= MAX_FILE_BYTES,
-                    "a byte read returned more than one File"
+                    bytes.len() as u64 <= MAX_TRANSFER_BYTES,
+                    "a byte read returned more than one transfer"
                 );
             }
             Err(error) => {

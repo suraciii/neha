@@ -7,7 +7,7 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-body-size: "36m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "110m"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
   ingressClassName: nginx
@@ -38,11 +38,11 @@ spec:
                 port:
                   number: 7337
 ---
-# Ordinary public traffic is bounded by the Ingress above: 36 MiB, buffered.
+# Ordinary public traffic is bounded by the Ingress above: 110 MiB, buffered.
 # A Space export is streamed as one raw request body, so the exact
 # Operator-only import rule streams without a body cap; the archive limits
 # (1 GiB per blob, 16 GiB compressed, 64 GiB decompressed) bound it instead.
-# The running Space's File quota and 32 MiB upload cap apply to normal uploads
+# The running Space's File quota and 100 MB upload cap apply to normal uploads
 # after the import, not to the archive itself. The Host authenticates a fresh
 # Operator before it reads the body.
 apiVersion: networking.k8s.io/v1

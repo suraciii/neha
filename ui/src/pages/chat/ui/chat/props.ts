@@ -31,6 +31,7 @@ import type {
   RunActivity,
   RunProgress,
   RunWait,
+  SendOptions,
   SendOutcome,
   SpaceSettings,
   ThinkingLevel,
@@ -316,6 +317,7 @@ export interface ChatViewProps {
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
+    options?: SendOptions,
   ) => Promise<SendOutcome>;
   onChangeMember?: (
     member: Group["members"][number]["member"],

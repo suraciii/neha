@@ -12,7 +12,16 @@ import type {
   PageSummary,
   User,
 } from "@/shared/api";
-import { ApiError, api, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  classifyPayloadTooLarge,
+  formatBytes,
+  formatOversizedBytes,
+  MAX_FILE_BYTES,
+  MAX_FILE_LABEL,
+  mediaTypeFor,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { canDeleteBoardFile, canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -88,6 +97,17 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
   const [pinError, setPinError] = createSignal<string | null>(null);
   const [uploading, setUploading] = createSignal(false);
+  const [uploadPercent, setUploadPercent] = createSignal<number | null>(null);
+  let activeUploadAbort: AbortController | null = null;
+  let uploadProgressTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearUploadProgress = () => {
+    if (uploadProgressTimer !== undefined) {
+      clearTimeout(uploadProgressTimer);
+      uploadProgressTimer = undefined;
+    }
+    activeUploadAbort = null;
+    setUploadPercent(null);
+  };
   const [dragging, setDragging] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [armedFile, setArmedFile] = createSignal<string | null>(null);
@@ -120,6 +140,12 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
   onCleanup(() => {
     disposed = true;
+    if (uploadProgressTimer !== undefined) {
+      clearTimeout(uploadProgressTimer);
+      uploadProgressTimer = undefined;
+    }
+    activeUploadAbort?.abort();
+    activeUploadAbort = null;
     generation += 1;
     uploadGeneration += 1;
     deleteGeneration += 1;
@@ -284,6 +310,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       if (previous === undefined || previous[0] !== board) {
         uploadGeneration += 1;
         deleteGeneration += 1;
+        activeUploadAbort?.abort();
+        clearUploadProgress();
         dragDepth = 0;
         scrolledFor = null;
         openedFocus = null;
@@ -314,26 +342,94 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     if (!writable() || uploading() || picked.length === 0) return;
     const targetBoard = props.board.board;
     const op = ++uploadGeneration;
+    const abortController = new AbortController();
+    activeUploadAbort = abortController;
     setUploading(true);
     setActionError(null);
     let uploadedAny = false;
     let firstError: string | null = null;
 
+    const valid: File[] = [];
+    const oversized: File[] = [];
+    for (const file of picked) {
+      if (file.size > MAX_FILE_BYTES) oversized.push(file);
+      else valid.push(file);
+    }
+    if (oversized.length > 0) {
+      const first = oversized[0] as File;
+      firstError =
+        oversized.length === 1
+          ? t("error.fileTooLarge", {
+              name: first.name,
+              size: formatOversizedBytes(first.size),
+              limit: MAX_FILE_LABEL,
+            })
+          : t("error.filesTooLarge", {
+              name: first.name,
+              size: formatOversizedBytes(first.size),
+              count: oversized.length,
+              limit: MAX_FILE_LABEL,
+            });
+    }
+
+    const totalBytes = valid.reduce((sum, file) => sum + Math.max(1, file.size), 0);
+    let completedBytes = 0;
+    let latestPercent = 0;
+    let revealProgress = false;
+    if (valid.length > 0) {
+      uploadProgressTimer = setTimeout(() => {
+        uploadProgressTimer = undefined;
+        revealProgress = true;
+        if (!disposed && op === uploadGeneration) setUploadPercent(latestPercent);
+      }, 300);
+    }
+
     try {
-      for (const file of picked) {
+      for (const file of valid) {
         if (disposed || props.board.board !== targetBoard || op !== uploadGeneration) return;
-        if (file.size > MAX_FILE_BYTES) {
-          firstError ??= t("error.fileTooLarge", { name: file.name, limit: MAX_FILE_LABEL });
-          continue;
-        }
+        if (abortController.signal.aborted) break;
+        const fileWeight = Math.max(1, file.size);
+        const report = (loadedInFile: number) => {
+          const clamped = Math.min(fileWeight, Math.max(0, loadedInFile));
+          latestPercent = Math.min(
+            100,
+            Math.round(((completedBytes + clamped) / totalBytes) * 100),
+          );
+          if (revealProgress && !disposed && op === uploadGeneration) {
+            setUploadPercent(latestPercent);
+          }
+        };
         try {
-          await api.uploadFile(targetBoard, file, file.name, await mediaTypeFor(file));
+          await api.uploadFile(targetBoard, file, file.name, await mediaTypeFor(file), {
+            signal: abortController.signal,
+            onProgress: ({ loaded, total }) => {
+              report(total > 0 ? (loaded / total) * fileWeight : 0);
+            },
+          });
+          completedBytes += fileWeight;
+          report(fileWeight);
           uploadedAny = true;
         } catch (reason) {
           if (disposed || props.board.board !== targetBoard || op !== uploadGeneration) return;
+          if (
+            abortController.signal.aborted ||
+            ((reason instanceof DOMException || reason instanceof Error) &&
+              reason.name === "AbortError")
+          ) {
+            break;
+          }
           firstError ??=
             reason instanceof ApiError && reason.status === 413
-              ? t("error.fileTooLarge", { name: file.name, limit: MAX_FILE_LABEL })
+              ? classifyPayloadTooLarge(file.size, reason.code) === "space_limit"
+                ? t("error.fileTooLarge", {
+                    name: file.name,
+                    size: formatOversizedBytes(file.size),
+                    limit: MAX_FILE_LABEL,
+                  })
+                : t("error.fileRejectedByProxy", {
+                    name: file.name,
+                    size: formatBytes(file.size),
+                  })
               : boardCommandError(reason);
         }
       }
@@ -341,7 +437,10 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       if (firstError !== null) setActionError(firstError);
       if (uploadedAny) await load();
     } finally {
-      if (!disposed && op === uploadGeneration) setUploading(false);
+      if (op === uploadGeneration) {
+        clearUploadProgress();
+        if (!disposed) setUploading(false);
+      }
     }
   }
 
@@ -797,13 +896,26 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               }
               action={
                 <Show when={writable()}>
-                  <Button
-                    variant="primary"
-                    disabled={uploading()}
-                    onClick={() => fileInput?.click()}
-                  >
-                    {uploading() ? t("boards.library.uploading") : t("boards.library.upload")}
-                  </Button>
+                  <div class="board-library__upload-actions">
+                    <Button
+                      variant="primary"
+                      disabled={uploading()}
+                      onClick={() => fileInput?.click()}
+                    >
+                      {uploading()
+                        ? uploadPercent() !== null
+                          ? t("boards.library.uploadingProgress", {
+                              percent: uploadPercent() ?? 0,
+                            })
+                          : t("boards.library.uploading")
+                        : t("boards.library.upload")}
+                    </Button>
+                    <Show when={uploading() && uploadPercent() !== null}>
+                      <Button variant="ghost" onClick={() => activeUploadAbort?.abort()}>
+                        {t("boards.library.cancelUpload")}
+                      </Button>
+                    </Show>
+                  </div>
                 </Show>
               }
             />
@@ -842,15 +954,26 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               </FilterChip>
             </fieldset>
             <Show when={writable()}>
-              <Button
-                variant="primary"
-                size="sm"
-                class="board-library__upload"
-                disabled={uploading()}
-                onClick={() => fileInput?.click()}
-              >
-                {uploading() ? t("boards.library.uploading") : t("boards.library.upload")}
-              </Button>
+              <div class="board-library__upload-actions">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  class="board-library__upload"
+                  disabled={uploading()}
+                  onClick={() => fileInput?.click()}
+                >
+                  {uploading()
+                    ? uploadPercent() !== null
+                      ? t("boards.library.uploadingProgress", { percent: uploadPercent() ?? 0 })
+                      : t("boards.library.uploading")
+                    : t("boards.library.upload")}
+                </Button>
+                <Show when={uploading() && uploadPercent() !== null}>
+                  <Button variant="ghost" size="sm" onClick={() => activeUploadAbort?.abort()}>
+                    {t("boards.library.cancelUpload")}
+                  </Button>
+                </Show>
+              </div>
             </Show>
           </div>
 

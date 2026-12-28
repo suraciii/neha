@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
 
-import { formatBytes, mediaTypeFor } from "./files";
+import {
+  classifyPayloadTooLarge,
+  formatBytes,
+  formatOversizedBytes,
+  MAX_FILE_BYTES,
+  mediaTypeFor,
+} from "./files";
 
 describe("files", () => {
   it("formats a size the way a reader expects", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(20)).toBe("20 B");
-    expect(formatBytes(1536)).toBe("1.5 KiB");
-    expect(formatBytes(32 * 1024 * 1024)).toBe("32 MiB");
-    expect(formatBytes(1.5 * 1024 * 1024 * 1024)).toBe("1.5 GiB");
+    expect(formatBytes(1500)).toBe("1.5 KB");
+    expect(formatBytes(MAX_FILE_BYTES)).toBe("100 MB");
+    expect(formatBytes(1_500_000_000)).toBe("1.5 GB");
+    expect(formatOversizedBytes(MAX_FILE_BYTES + 1)).toBe("100.1 MB");
+    expect(formatOversizedBytes(142_000_000)).toBe("142 MB");
+  });
+
+  it("distinguishes Space 100 MB refusals from upstream proxy 413 responses", () => {
+    expect(classifyPayloadTooLarge(MAX_FILE_BYTES + 1, "http_error")).toBe("space_limit");
+    expect(classifyPayloadTooLarge(50_000_000, "invalid_argument")).toBe("space_limit");
+    expect(classifyPayloadTooLarge(50_000_000, "http_error")).toBe("proxy_limit");
   });
 
   it("keeps the browser's type and names the rest as opaque bytes", async () => {

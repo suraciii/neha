@@ -3518,7 +3518,7 @@ pub enum FileError {
     #[error("a File's media type must be 1 to 127 bytes of valid MIME syntax")]
     MediaType,
     /// The size is over the largest File a Space accepts.
-    #[error("a File must be at most 32 MiB")]
+    #[error("a File must be at most 100 MB")]
     Size,
     /// The digest is not a lowercase hex SHA-256.
     #[error("a File's sha256 must be 64 lowercase hexadecimal digits")]
