@@ -77,6 +77,42 @@ impl ContractStores {
     }
 }
 
+/// Runs `backfill_memory_tombstones` inside a transaction on the fixture's
+/// backend, matching the schema-76 upgrade/contract path on both SQLite and
+/// PostgreSQL.
+async fn run_backfill_memory_tombstones(fixture: &ContractStores) {
+    match &fixture.rebuild {
+        RebuildMode::Runtime => {
+            let path = fixture
+                .store
+                .backend()
+                .database_file()
+                .expect("SQLite record path")
+                .to_path_buf();
+            let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+            let mut connection =
+                <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+                    .await
+                    .unwrap();
+            let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+            crate::projection::backfill_memory_tombstones(&mut crate::db::DbExec::Sqlite(&mut tx))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        #[cfg(feature = "postgres")]
+        RebuildMode::PostgresOffline { pool, space_id } => {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, *space_id)
+                .await
+                .unwrap();
+            crate::projection::backfill_memory_tombstones(&mut tx.exec())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+}
+
 /// Reads the canonical Question answer-context columns directly from the
 /// projection table for one contract backend.
 async fn question_answer_context(
@@ -6507,6 +6543,67 @@ async fn read_watermarks_cap_ordinary_threads_and_cascade_permanent_deletes<F: C
         assert!(marks.iter().any(|m| m.thread == Some(*kept_thread)));
     }
 
+    // Single-Conversation read is uncapped: returns baseline + group mark +
+    // manual_unread thread + all 2,005 ordinary thread rows (2,008 total),
+    // excluding other Conversations.
+    let group_marks = reader
+        .read_watermarks_for(owner, Some(group))
+        .await
+        .unwrap();
+    assert_eq!(group_marks.len(), 2_008);
+    assert!(
+        group_marks
+            .iter()
+            .any(|m| m.conversation.is_none() && m.thread.is_none())
+    );
+    assert!(
+        group_marks
+            .iter()
+            .any(|m| m.conversation == Some(group) && m.thread.is_none())
+    );
+    assert!(group_marks.iter().any(|m| {
+        m.conversation == Some(group) && m.thread == Some(manual_thread) && m.manual_unread
+    }));
+    assert!(
+        !group_marks
+            .iter()
+            .any(|m| { m.conversation == Some(bot_chat) || m.conversation == Some(board) })
+    );
+    for (thread, expected_seq) in &ordinary {
+        assert!(
+            group_marks.iter().any(|m| {
+                m.conversation == Some(group)
+                    && m.thread == Some(*thread)
+                    && m.read_seq == *expected_seq
+            }),
+            "uncapped single-Conversation read must include thread {thread}"
+        );
+    }
+
+    // Point-fetching the 5 capped-out threads returns their exact persisted rows.
+    let capped_targets: Vec<(Id, Id)> =
+        ordinary[..5].iter().map(|(tid, _)| (group, *tid)).collect();
+    let fetched = reader
+        .read_watermarks_for_threads(owner, capped_targets)
+        .await
+        .unwrap();
+    assert_eq!(fetched.len(), 5);
+    for (dropped_thread, expected_seq) in &ordinary[..5] {
+        assert!(fetched.iter().any(|m| {
+            m.conversation == Some(group)
+                && m.thread == Some(*dropped_thread)
+                && m.read_seq == *expected_seq
+                && !m.manual_unread
+        }));
+    }
+    assert!(
+        reader
+            .read_watermarks_for_threads(owner, Vec::new())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     // Reversible Group/Board archiving preserves their read_watermarks.
     projected
         .append(AppendRequest::new(
@@ -12706,6 +12803,153 @@ async fn user_removed_memories_isolates_scope_ignores_bot_forgets_and_clears_on_
     }
 }
 
+/// `backfill_memory_tombstones` excludes stale tombstones belonging to a solo
+/// Group or solo Board that `UserRemoved` cascade-deleted without emitting
+/// standalone `GroupDeleted` / `BoardDeleted` events, while preserving live
+/// shared-Group tombstones.
+async fn backfill_memory_tombstones_excludes_solo_group_and_board_deleted_by_user_removed<
+    F: ContractFixture,
+>() {
+    use neha::memory::MemoryScope::{Board, Group};
+
+    let ev = EventDraft::new;
+
+    let fixture = F::open().await;
+    let (owner, member, bot) = (Id::new(), Id::new(), Id::new());
+    let (computer, chat, shared_group) = (Id::new(), Id::new(), Id::new());
+    let (solo_group, solo_board) = (Id::new(), Id::new());
+    append_keyset_scope(&fixture, owner, bot, computer, chat, shared_group).await;
+    fixture.rebuild_projections().await;
+    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
+        .await
+        .unwrap();
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstone-backfill:setup",
+            vec![
+                ev(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                ev(
+                    EventKind::BotAccessChanged,
+                    Author::User(owner),
+                    json!({"bot": bot, "access": {"kind": "everyone"}}),
+                ),
+                ev(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({"group": shared_group, "member": {"kind": "user", "id": member}, "added_by": owner}),
+                ),
+                ev(
+                    EventKind::GroupCreated,
+                    Author::User(member),
+                    json!({"group": solo_group, "owner": member, "name": "Solo Group"}),
+                ),
+                ev(
+                    EventKind::GroupMemberAdded,
+                    Author::User(member),
+                    json!({"group": solo_group, "member": {"kind": "bot", "id": bot}, "added_by": member}),
+                ),
+                ev(
+                    EventKind::BoardCreated,
+                    Author::User(member),
+                    json!({"board": solo_board, "owner": member, "name": "Solo Board", "standalone": true, "claimants": [], "tags": []}),
+                ),
+                ev(
+                    EventKind::BoardGrantSet,
+                    Author::User(member),
+                    json!({"board": solo_board, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let (m_solo_group, m_solo_board, m_shared_group) = (Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstone-backfill:memories",
+            vec![
+                memory_added(
+                    m_solo_group,
+                    bot,
+                    "rule",
+                    Group,
+                    Some(solo_group),
+                    member,
+                    "solo group fact",
+                ),
+                memory_added(
+                    m_solo_board,
+                    bot,
+                    "note",
+                    Board,
+                    Some(solo_board),
+                    member,
+                    "solo board note",
+                ),
+                memory_added(
+                    m_shared_group,
+                    bot,
+                    "rule",
+                    Group,
+                    Some(shared_group),
+                    owner,
+                    "shared group rule",
+                ),
+                memory_removed(m_solo_group, Author::User(member), member),
+                memory_removed(m_solo_board, Author::User(member), member),
+                memory_removed(m_shared_group, Author::User(owner), owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // Removing `member` cascade-deletes `solo_group` and `solo_board` without
+    // emitting `GroupDeleted` or `BoardDeleted`.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "tombstone-backfill:user-removed",
+            vec![ev(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+        ))
+        .await
+        .unwrap();
+
+    // Running the schema-76 backfill must not resurrect tombstones for the
+    // cascade-deleted solo Group and solo Board, while keeping the live
+    // shared-Group tombstone intact.
+    run_backfill_memory_tombstones(&fixture).await;
+
+    let reader = fixture.store.reader();
+    assert!(
+        removed_texts(&reader, bot, Group, Some(solo_group), owner, 20)
+            .await
+            .is_empty(),
+        "solo Group deleted by UserRemoved must not leave a backfilled tombstone"
+    );
+    assert!(
+        removed_texts(&reader, bot, Board, Some(solo_board), owner, 20)
+            .await
+            .is_empty(),
+        "solo Board deleted by UserRemoved must not leave a backfilled tombstone"
+    );
+    assert_eq!(
+        removed_texts(&reader, bot, Group, Some(shared_group), owner, 20).await,
+        vec!["shared group rule".to_owned()],
+        "live shared-Group tombstone must survive backfill"
+    );
+}
+
 // Helpers shared by the two user_removed_memories contract cases.
 fn memory_added(
     memory: Id,
@@ -15401,6 +15645,9 @@ macro_rules! contract_tests {
             );
             contract_case!(
                 user_removed_memories_survives_deep_history_cross_bot_deletions_and_readd_redelete
+            );
+            contract_case!(
+                backfill_memory_tombstones_excludes_solo_group_and_board_deleted_by_user_removed
             );
 
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);

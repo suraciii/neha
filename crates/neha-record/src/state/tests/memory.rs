@@ -1050,6 +1050,58 @@ fn memory_tombstones_coalesce_by_record_position() {
 }
 
 #[test]
+fn removing_an_orphaned_memory_emits_no_tombstone() {
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
+    a_space_owner(&mut state, owner, 4);
+    let group = a_group(&mut state, owner, 5);
+    let memory = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                memory,
+                bot,
+                "rule",
+                "group",
+                Some(group),
+                owner,
+                false,
+                owner,
+                "stale group rule",
+                &[],
+            ),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({"group": group, "deleted_by": owner, "members": [owner], "was_public": false}),
+            7,
+        ))
+        .unwrap();
+
+    // The Group is gone, so the remaining entry is orphaned. Removing it as a
+    // User succeeds and clears cold state without emitting a tombstone.
+    let remove = acted_event(
+        EventKind::MemoryRemoved,
+        Author::User(owner),
+        owner,
+        serde_json::json!({"memory": memory}),
+        8,
+    );
+    assert!(
+        tombstone_mutations_at(&state, 7, vec![remove.clone()]).is_empty(),
+        "removing an orphaned Memory entry must not emit a tombstone"
+    );
+    state.apply(&remove).unwrap();
+    assert!(state.cold().memories_iter().next().is_none());
+}
+
+#[test]
 fn memory_tombstone_backfill_merges_seeded_rows_and_skips_pruned_adds() {
     let owner = Id::new();
     let bot = Id::new();

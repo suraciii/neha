@@ -19,6 +19,7 @@ use neha::record::Author;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_record::state::{ContainerKind, HasGrants, State, StateAccess};
+use neha_record::store::read::ORDINARY_THREAD_WATERMARK_LIMIT;
 use neha_record::store::{ReadWatermark, ThreadSnapshot};
 use neha_space_api::responses::{
     ConversationReadState, ReadMarkAllThreadsResult, ReadMarkResult, ReadStateListResult,
@@ -169,6 +170,12 @@ pub(super) async fn read_state_list(
             _ => {}
         }
     }
+    // Measure ordinary thread marks before any readable-container filtering so
+    // archived or revoked rows cannot hide truncation at the Space-wide cap.
+    let ordinary_thread_marks = thread_marks
+        .values()
+        .filter(|row| !row.manual_unread)
+        .count();
 
     let snapshot = {
         let state = context
@@ -261,6 +268,32 @@ pub(super) async fn read_state_list(
                     .entry(snap.thread.chat)
                     .or_default()
                     .push(snap);
+            }
+        }
+    }
+
+    // If the Space-wide ordinary thread watermark read hit its cap, fetch the
+    // exact watermarks for any active Threads missing from the capped window so
+    // already-read Threads never reappear as ghost unreads.
+    if ordinary_thread_marks >= ORDINARY_THREAD_WATERMARK_LIMIT {
+        let missing_targets: Vec<(Id, Id)> = active_threads
+            .iter()
+            .flat_map(|(conv, list)| {
+                list.iter().filter_map(|snap| {
+                    let key = (*conv, snap.thread.id);
+                    (!thread_marks.contains_key(&key)).then_some(key)
+                })
+            })
+            .collect();
+        if !missing_targets.is_empty() {
+            for row in reader
+                .read_watermarks_for_threads(user, missing_targets)
+                .await
+                .map_err(store_error)?
+            {
+                if let (Some(conv), Some(thread)) = (row.conversation, row.thread) {
+                    thread_marks.insert((conv, thread), row);
+                }
             }
         }
     }
@@ -765,4 +798,211 @@ pub(super) async fn read_mark_all_threads(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::fixtures::TestSpace;
+    use neha::record::{EventDraft, EventKind};
+    use neha::role::Role;
+    use neha_record::store::AppendRequest;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn read_state_list_and_mark_all_threads_avoid_ghost_unread_and_write_burst_past_cap() {
+        let space = TestSpace::open().await;
+        let owner = space
+            .plane
+            .identity
+            .create_delegated_account(crate::seam::DELEGATED_ISSUER, "owner", "Ada", Role::Owner)
+            .await
+            .unwrap();
+        let member = space
+            .plane
+            .identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "member",
+                "Grace",
+                Role::Member,
+            )
+            .await
+            .unwrap();
+
+        let group = Id::new();
+        let archived_group = Id::new();
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "read-state-cap:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Grace", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner.id),
+                        json!({"group": group, "owner": owner.id, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner.id),
+                        json!({
+                            "group": group,
+                            "member": {"kind": "user", "id": member.id},
+                            "added_by": owner.id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner.id),
+                        json!({"group": archived_group, "owner": owner.id, "name": "Old"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupArchived,
+                        Author::User(owner.id),
+                        json!({"group": archived_group, "archived": true}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let now = Timestamp::now();
+        let baseline_seq = space.plane.store.last_seq().await.unwrap();
+        space
+            .plane
+            .store
+            .ensure_read_baseline(owner.id, baseline_seq, now)
+            .await
+            .unwrap();
+
+        // Create an active Thread in `group` with a reply from `member` and mark
+        // it completely read for `owner`.
+        let capped_thread = Id::new();
+        let reply = Id::new();
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "read-state-cap:thread",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        json!({
+                            "message": capped_thread,
+                            "chat": group,
+                            "text": "root topic",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(member.id),
+                        json!({
+                            "message": reply,
+                            "chat": group,
+                            "reply_to": capped_thread,
+                            "text": "member reply",
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let reply_seq = space.plane.store.last_seq().await.unwrap();
+        space
+            .plane
+            .store
+            .set_read_watermark(owner.id, group, Some(capped_thread), reply_seq, now)
+            .await
+            .unwrap();
+        space
+            .plane
+            .store
+            .set_read_watermark(owner.id, group, None, reply_seq, now)
+            .await
+            .unwrap();
+
+        // Fill the Space-wide ordinary thread watermark cap with newer marks in
+        // `archived_group` so `capped_thread` is pushed out of `read_watermarks`
+        // AND all 2,000 capped rows belong to an archived (non-readable) Group.
+        let archived_marks: Vec<(Id, Seq)> = (0..ORDINARY_THREAD_WATERMARK_LIMIT)
+            .map(|idx| {
+                let s =
+                    Seq::from_i64(reply_seq.as_i64() + 100 + i64::try_from(idx).unwrap()).unwrap();
+                (Id::new(), s)
+            })
+            .collect();
+        space
+            .plane
+            .store
+            .set_read_watermarks_batch(owner.id, archived_group, archived_marks, now)
+            .await
+            .unwrap();
+
+        let ctx = space.context();
+        let listed: ReadStateListResult =
+            serde_json::from_value(read_state_list(&ctx, &owner).await.unwrap().result).unwrap();
+        let group_state = listed
+            .conversations
+            .iter()
+            .find(|conv| conv.conversation == group)
+            .expect("active group present in read_state_list");
+        assert!(
+            group_state.unread_threads.is_empty(),
+            "capped-out already-read Thread must not surface as a ghost unread: {:?}",
+            group_state.unread_threads
+        );
+        assert!(
+            !group_state.has_unread,
+            "active group must remain fully read past the 2,000 watermark cap"
+        );
+        assert!(
+            listed.threads.iter().any(|wm| {
+                wm.conversation == group && wm.thread == capped_thread && wm.read_seq == reply_seq
+            }),
+            "point-fetched watermark for the active Thread must be included"
+        );
+
+        // Now push `capped_thread` past 2,000 ordinary marks inside `group`
+        // itself and verify `read_mark_all_threads` produces zero writes.
+        let group_marks: Vec<(Id, Seq)> = (0..ORDINARY_THREAD_WATERMARK_LIMIT)
+            .map(|idx| {
+                let s = Seq::from_i64(reply_seq.as_i64() + 10_000 + i64::try_from(idx).unwrap())
+                    .unwrap();
+                (Id::new(), s)
+            })
+            .collect();
+        space
+            .plane
+            .store
+            .set_read_watermarks_batch(owner.id, group, group_marks, now)
+            .await
+            .unwrap();
+
+        let marked: ReadMarkAllThreadsResult = serde_json::from_value(
+            read_mark_all_threads(&ctx, &owner, group)
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        assert!(
+            marked.marked.is_empty(),
+            "read_mark_all_threads must not re-mark already-read Threads past 2,000 rows: {:?}",
+            marked.marked
+        );
+    }
 }
