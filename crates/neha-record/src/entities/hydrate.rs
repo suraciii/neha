@@ -306,6 +306,7 @@ fn hydrate_hot_projections(
             automation_instruction: dto.automation_instruction,
             session_time_zone: dto.session_time_zone,
             locale: dto.locale,
+            queued_at: dto.queued_at,
             message: dto.message,
             thread_id: dto.thread_id,
             subagent: dto.subagent,

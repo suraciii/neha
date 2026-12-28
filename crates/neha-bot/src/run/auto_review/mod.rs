@@ -934,6 +934,21 @@ fn format_process_wake_metadata(
     Some(lines.join("\n"))
 }
 
+/// Returns an Automation's prompt only when its recorded author is the acting
+/// User.
+///
+/// The projection keeps `standing_works.prompt_author_id`. A record written
+/// before the projection kept the author, or one whose events were already
+/// pruned before the author was materialized, reads `None` and therefore fails
+/// closed: an unverifiable prompt must not authorize an Automation write.
+fn verified_automation_prompt(
+    automation_meta: Option<(Id, String, Option<Id>)>,
+    acting: Id,
+) -> Option<String> {
+    let (creator, prompt, prompt_author) = automation_meta?;
+    (creator == acting && prompt_author == Some(acting)).then_some(prompt)
+}
+
 /// Reads the User's request, verified follow-ups, and the Bot's name and role.
 ///
 /// The review never reads a tool result, a file, a Question's Bot-written
@@ -976,7 +991,7 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
             state
                 .automation
                 .get(&work)
-                .map(|view| (work, view.creator, view.prompt.clone(), view.prompt_author))
+                .map(|view| (view.creator, view.prompt.clone(), view.prompt_author))
         });
         // Every Message recorded as steering this Run, consumed or not, in
         // record order. Each is verified again against the record below.
@@ -1031,34 +1046,11 @@ async fn review_context(log: &RunLog<'_>) -> Option<ReviewContext> {
     // An Automation Run (or a scheduled Subagent) has a synthetic or delegated
     // Message; the User-authored prompt lives on the Automation. The
     // projection keeps the prompt's author, so the usual answer is a
-    // constant-time comparison. A record written before the projection kept
-    // the author falls back to one bounded event read; a deleted work has no
-    // verifiable creator and fails closed rather than trusting a replay-only
-    // instruction.
+    // constant-time comparison. A record whose author was never materialized
+    // has no verifiable prompt author and fails closed rather than trusting a
+    // prompt that cannot be attributed to the acting User.
     let automation_prompt = if origin == RunOrigin::Automation || automation_id.is_some() {
-        let (work, creator, prompt, prompt_author) = automation_meta?;
-        if creator != acting {
-            return None;
-        }
-        let prompt = if let Some(author) = prompt_author {
-            if author != acting {
-                return None;
-            }
-            prompt
-        } else {
-            let (prompt, author) = log
-                .store()
-                .reader()
-                .automation_prompt_source(work)
-                .await
-                .ok()
-                .flatten()?;
-            if author != acting {
-                return None;
-            }
-            prompt
-        };
-        Some(prompt)
+        verified_automation_prompt(automation_meta, acting)
     } else {
         None
     };
@@ -1680,8 +1672,8 @@ mod tests {
         may_name_a_target, merge_cold_deliveries, outside_read_text, outside_targets_after_scrub,
         own_computer_read, parse_verdict, reads_library_page, request_text,
         request_text_with_exceptions, resolve_base_request, review_exceptions,
-        review_exceptions_body, subagent_detail_taint, verified_follow_ups, verified_origin_text,
-        verified_user_text,
+        review_exceptions_body, subagent_detail_taint, verified_automation_prompt,
+        verified_follow_ups, verified_origin_text, verified_user_text,
     };
 
     fn computer_view(id: Id, kind: &str) -> ComputerView {
@@ -3642,6 +3634,7 @@ mod tests {
     fn outside_read_text_excludes_clean_process_event_input_but_keeps_tainted_or_legacy() {
         let state = State::default();
         let make_run = |external_taint: Option<bool>| RunView {
+            queued_at: None,
             id: Id::new(),
             chat: Id::new(),
             bot: Id::new(),
@@ -3710,6 +3703,31 @@ mod tests {
                 "{flag:?}: tainted/legacy wake input stays in outside_read_text: {outside}"
             );
         }
+    }
+    #[test]
+    fn an_automation_prompt_requires_its_materialized_author() {
+        let creator = Id::new();
+        let other = Id::new();
+        assert_eq!(
+            verified_automation_prompt(Some((creator, "do it".to_owned(), Some(creator))), creator,),
+            Some("do it".to_owned())
+        );
+        assert_eq!(
+            verified_automation_prompt(Some((creator, "do it".to_owned(), None)), creator),
+            None,
+            "a prompt whose author was never materialized fails closed"
+        );
+        assert_eq!(
+            verified_automation_prompt(Some((creator, "do it".to_owned(), Some(other))), creator,),
+            None,
+            "a prompt edited by another User fails closed"
+        );
+        assert_eq!(
+            verified_automation_prompt(Some((other, "do it".to_owned(), Some(other))), creator,),
+            None,
+            "a prompt created by another User fails closed"
+        );
+        assert_eq!(verified_automation_prompt(None, creator), None);
     }
 }
 

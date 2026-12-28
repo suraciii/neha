@@ -1334,6 +1334,7 @@ mod tests {
 
     fn blank_run(status: RunStatus) -> RunView {
         RunView {
+            queued_at: None,
             cwd_configured: false,
             id: Id::new(),
             chat: Id::new(),

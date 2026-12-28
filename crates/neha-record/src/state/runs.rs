@@ -216,6 +216,7 @@ where
             automation_instruction: data.automation_instruction,
             session_time_zone: data.session_time_zone,
             locale: data.locale,
+            queued_at: Some(event.at),
             message: data.message,
             thread_id,
             subagent: data.subagent,
@@ -343,6 +344,7 @@ where
                 automation_instruction: None,
                 session_time_zone: None,
                 locale: None,
+                queued_at: None,
                 message: data.message,
                 thread_id,
                 subagent: data.subagent,
@@ -1220,6 +1222,7 @@ where
         return Err("a Message steers a Run once".to_owned());
     }
     steers.push(data.message);
+    cold.record_run_steer(data.run, data.message, event.seq);
     // A Handoff suppresses the reply only until the next User steer: a Run the
     // User addresses again must answer, so the new steer clears the entry.
     state.remove_handed_off_run(&data.run);

@@ -10,7 +10,6 @@ use crate::state::{
 };
 use crate::store::StoreError;
 use neha::id::Id;
-use neha::record::{Event, EventKind};
 use neha::seq::Seq;
 use neha::surface::PageView;
 use neha::time::Timestamp;
@@ -24,8 +23,8 @@ pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRu
 pub use decode::{
     ActionImageRow, AutomationHistoryRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow,
     RunReadRow, SubagentReadRow, automation_baseline_runs, boolean, bytes, corrupt, count, id,
-    json, optional_id, optional_seq, optional_timestamp, ordered_events, page_summary, read_limit,
-    scalar, search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
+    json, optional_id, optional_seq, optional_timestamp, page_summary, read_limit, scalar,
+    search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, timestamp, total,
 };
 pub use history::{
     AutomationBaselineRequest, AutomationOccurrence, BotReplyQuery, HandoffBudgetRequest,
@@ -110,6 +109,13 @@ pub enum ReadRequest {
     },
     RunIdentity {
         run: Id,
+    },
+    /// Returns the Schedule Automation a Run's `RunQueued` fact named for its
+    /// inherited lineage, when any. `queued_seq` locates the queuing event for
+    /// the pre-schema-77 PostgreSQL fallback.
+    RunOriginAutomation {
+        run: Id,
+        queued_seq: Seq,
     },
     Runs(RunReadRequest),
     /// Follow-up input Message IDs (Question answers and steer Messages) that
@@ -207,11 +213,6 @@ pub enum ReadRequest {
     },
     PageLibrary {
         bot: Id,
-    },
-    PluginEvents {
-        kinds: Vec<EventKind>,
-        after: Seq,
-        limit: Option<usize>,
     },
     SearchMessages(MessageSearch),
     SearchFiles(FileSearch),
@@ -455,6 +456,7 @@ pub enum ReadResponse {
     Message(Box<Option<MessageView>>),
     Run(Box<Option<RunView>>),
     RunIdentity(Box<Option<RunIdentity>>),
+    RunOriginAutomation(Option<Id>),
     Runs(RunSnapshotBatch),
     RunInputMessages(HashMap<Id, Vec<Id>>),
     Subagents(SubagentBatch),
@@ -477,7 +479,6 @@ pub enum ReadResponse {
     ParticipatedThreads(ParticipatedThreadsResult),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
-    PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
     SearchFiles(Vec<FileSearchMatch>),
     ThreadActivity(Vec<ThreadActivity>),
@@ -583,6 +584,7 @@ impl ReadResponse {
             (task_assignments, TaskAssignments, Vec<TaskAssignment>, "task assignments"),
             (runs, Runs, RunSnapshotBatch, "Run history"),
             (run_input_messages, RunInputMessages, HashMap<Id, Vec<Id>>, "Run input Messages"),
+            (run_origin_automation, RunOriginAutomation, Option<Id>, "Run origin Automation"),
             (subagents, Subagents, SubagentBatch, "Subagent history"),
             (bot_usages, BotUsages, HashMap<Id, BotUsage>, "bot usages"),
             (bot_workspace_dir_reservations, BotWorkspaceDirReservations, HashMap<String, Option<Id>>, "Bot workspace folder reservations"),
@@ -590,7 +592,6 @@ impl ReadResponse {
             (action_image, ActionImage, Option<ActionImageSnapshot>, "action image"),
             (page, Page, Option<PageView>, "page"),
             (page_library, PageLibrary, PageLibraryRows, "page library"),
-            (plugin_events, PluginEvents, Vec<Event>, "plugin events"),
             (search_messages, SearchMessages, Vec<MessageView>, "Message search"),
             (search_files, SearchFiles, Vec<FileSearchMatch>, "File search"),
             (thread_activity, ThreadActivity, Vec<ThreadActivity>, "Group Thread activity"),

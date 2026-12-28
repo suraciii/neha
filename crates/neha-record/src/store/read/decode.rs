@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use neha::id::Id;
+use neha::record::AutomationOutcome;
 #[cfg(test)]
 use neha::record::RunStatus;
-use neha::record::{AutomationOutcome, Event};
 use neha::seq::Seq;
 use neha::surface::{PageSummary, PageView};
 use neha::time::Timestamp;
@@ -63,16 +63,6 @@ pub fn search_like_pattern(query: &str) -> String {
     }
     pattern.push('%');
     pattern
-}
-
-/// Orders an indexed kind scan without forcing PostgreSQL to walk the record's
-/// sequence-primary-key index. The optional bound is applied after decoding.
-pub fn ordered_events(mut events: Vec<Event>, limit: Option<usize>) -> Vec<Event> {
-    events.sort_by_key(|event| event.seq);
-    if let Some(limit) = limit {
-        events.truncate(limit);
-    }
-    events
 }
 
 #[derive(Debug)]
@@ -359,8 +349,8 @@ impl TaskRow {
             assignee: optional_id(self.assignee_id)?,
             tags: json(&self.tags_json)?,
             needs: json(&self.needs_json)?,
-            origin_message: None,
-            external_taint: None,
+            origin_message: optional_id(self.origin_message_id)?,
+            external_taint: self.external_taint.map(boolean).transpose()?,
             state: scalar(self.state)?,
             active_run: optional_id(self.active_run_id)?,
             claimed_by: optional_id(self.claimed_by_id)?,
@@ -425,7 +415,7 @@ impl RunRow {
             allow_silent: false,
             origin: scalar(self.origin)?,
             origin_attended: false,
-            origin_automation: None,
+            origin_automation: optional_id(self.origin_automation_id)?,
             automation: optional_id(self.automation_id)?,
             quiet: boolean(self.quiet)?,
             automation_command: self.automation_command,
@@ -435,7 +425,8 @@ impl RunRow {
             automation_manual: boolean(self.automation_manual)?,
             automation_instruction: None,
             session_time_zone: None,
-            locale: None,
+            locale: self.locale,
+            queued_at: optional_timestamp(self.queued_at)?,
             budget_deadline: None,
             message: id(self.message_id)?,
             thread_id: optional_id(self.thread_id)?,
@@ -790,6 +781,9 @@ mod tests {
             delivered: 0,
             taint_code: None,
             finished_at: Some(4),
+            origin_automation_id: None,
+            queued_at: None,
+            locale: None,
         }
     }
 
@@ -820,5 +814,47 @@ mod tests {
             assert_eq!(run.error.as_deref(), Some(error));
             assert_eq!(run.error_code.as_deref(), code, "{error}");
         }
+    }
+
+    #[test]
+    fn a_task_row_decodes_the_created_event_facts_and_refuses_an_invalid_taint() {
+        let origin = Id::new();
+        let row = |external_taint| TaskRow {
+            task_id: Id::new().to_string(),
+            group_id: Id::new().to_string(),
+            root_message_id: Id::new().to_string(),
+            thread_id: Id::new().to_string(),
+            owner_id: Id::new().to_string(),
+            assignee_id: None,
+            state: "ready".to_owned(),
+            active_run_id: None,
+            claimed_by_id: None,
+            created: 1,
+            changed_seq: 1,
+            tags_json: "[]".to_owned(),
+            needs_json: "[]".to_owned(),
+            title: None,
+            external_taint,
+            origin_message_id: Some(origin.to_string()),
+        };
+        for (taint, expected) in [(None, None), (Some(0), Some(false)), (Some(1), Some(true))] {
+            let task = row(taint).into_view().expect("a valid task row");
+            assert_eq!(task.origin_message, Some(origin));
+            assert_eq!(task.external_taint, expected);
+        }
+        assert!(row(Some(2)).into_view().is_err());
+    }
+
+    #[test]
+    fn a_run_row_decodes_its_queued_facts() {
+        let automation = Id::new();
+        let mut row = failed_run_row("The Model returned an empty reply.");
+        row.origin_automation_id = Some(automation.to_string());
+        row.queued_at = Some(4_242);
+        row.locale = Some("zh-CN".to_owned());
+        let run = row.into_view().expect("a valid run row");
+        assert_eq!(run.origin_automation, Some(automation));
+        assert_eq!(run.queued_at.map(|at| at.as_microseconds()), Some(4_242));
+        assert_eq!(run.locale.as_deref(), Some("zh-CN"));
     }
 }

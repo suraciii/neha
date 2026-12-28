@@ -218,6 +218,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
         state.runs.insert(
             run,
             neha_record::state::RunView {
+                queued_at: None,
                 cwd_configured: false,
                 result: None,
                 delivered: false,
@@ -516,6 +517,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
         state.runs.insert(
             run,
             neha_record::state::RunView {
+                queued_at: None,
                 cwd_configured: false,
                 result: None,
                 delivered: false,

@@ -574,6 +574,7 @@ mod tests {
         let clock = Arc::new(FixedClock(Timestamp::UNIX_EPOCH));
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
         let run = RunView {
+            queued_at: None,
             cwd_configured: false,
             result: None,
             delivered: false,
@@ -639,6 +640,7 @@ mod tests {
 
     fn running_run(now: Timestamp) -> RunView {
         RunView {
+            queued_at: None,
             cwd_configured: false,
             result: None,
             delivered: false,

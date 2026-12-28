@@ -1400,12 +1400,6 @@ impl ReadBackend for ProjectedStore {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         self.inner.record.routing_for(ids)
     }
-    fn automation_prompt_source(
-        &self,
-        _work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        self.inner.record.automation_prompt_source(_work)
-    }
     fn task_created_origin(
         &self,
         _task: Id,

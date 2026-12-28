@@ -13,7 +13,7 @@ use super::{
     LabsOverrideRow, McpRow, MemoryRow, MemoryTombstoneRow, MessageRow, ModelRow,
     NotificationMuteRow, OwnerComputerConsentRow, PagePublicLinkProjectionRow, PageRow,
     PageVersionRow, PluginRow, ProjectionKey, ProjectionRow, ProjectionRowKey, ProjectionTable,
-    ProviderRow, QuestionRow, RunRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
+    ProviderRow, QuestionRow, RunRow, RunScope, RunSteerRow, ScreenGenerationRow, ScreenMoveRow,
     ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, TaskRow, ThreadRow,
     UserPreferenceRow, VaultEntryRow, VaultRequestRow, VaultUseRow,
 };
@@ -192,6 +192,8 @@ pub enum ProjectionMutation {
         acting_user_id: String,
         match_hash: String,
     },
+    /// Writes or replaces one durable `RunSteered` fact row.
+    RunSteerUpsert(Box<RunSteerRow>),
     VaultRequestUpsert(Box<VaultRequestRow>),
     VaultRequestDelete(Id),
     /// Deletes every Vault request of a deleted Bot.
@@ -454,6 +456,7 @@ impl ProjectionMutation {
             Self::MemoryTombstoneUpsert(_) | Self::MemoryTombstoneDelete { .. } => {
                 ProjectionTable::MemoryTombstones
             }
+            Self::RunSteerUpsert(_) => ProjectionTable::RunSteers,
             Self::VaultRequestUpsert(_)
             | Self::VaultRequestDelete(_)
             | Self::VaultRequestBotDelete { .. }
@@ -678,6 +681,7 @@ impl ProjectionMutation {
                     ProjectionKey::Text(match_hash.clone()),
                 ],
             },
+            Self::RunSteerUpsert(row) => row.key(),
             Self::VaultRequestUpsert(row) => row.key(),
             Self::VaultRequestDelete(id) => {
                 ProjectionRowKey::text(ProjectionTable::VaultRequests, *id)
@@ -898,6 +902,7 @@ impl ProjectionMutation {
             Self::GroupBotActivityUpsert(row) => Some(row.as_ref()),
             Self::MemoryUpsert(row) => Some(row.as_ref()),
             Self::MemoryTombstoneUpsert(row) => Some(row.as_ref()),
+            Self::RunSteerUpsert(row) => Some(row.as_ref()),
             Self::VaultRequestUpsert(row) => Some(row.as_ref()),
             Self::VaultUseUpsert(row) => Some(row.as_ref()),
             Self::BotUpsert(row) => Some(row.as_ref()),

@@ -26,7 +26,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 52] = [
+const PROJECTION_TABLES: [&str; 53] = [
     "messages",
     "threads",
     "files",
@@ -79,6 +79,7 @@ const PROJECTION_TABLES: [&str; 52] = [
     "bot_usage_totals",
     "bot_usage_cost_totals",
     "bot_workspace_dir_reservations",
+    "run_steers",
 ];
 
 #[test]
@@ -4120,6 +4121,27 @@ fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
     }
 }
 
+fn task_row(id: Id, group: Id) -> TaskRow {
+    TaskRow {
+        task_id: id.to_string(),
+        group_id: group.to_string(),
+        root_message_id: Id::new().to_string(),
+        thread_id: Id::new().to_string(),
+        owner_id: Id::new().to_string(),
+        assignee_id: None,
+        state: "ready".to_owned(),
+        active_run_id: None,
+        claimed_by_id: None,
+        created: 1,
+        changed_seq: 1,
+        tags_json: "[]".to_owned(),
+        needs_json: "[]".to_owned(),
+        title: None,
+        external_taint: None,
+        origin_message_id: None,
+    }
+}
+
 fn run_row(id: Id, chat: Id, thread: Id, status: &str, seq: i64) -> RunRow {
     run_row_with_origin(id, chat, thread, status, seq, "user")
 }
@@ -4179,6 +4201,9 @@ fn run_row_with_origin(
         delivered: 0,
         taint_code: None,
         finished_at: None,
+        origin_automation_id: None,
+        queued_at: None,
+        locale: None,
     }
 }
 
@@ -4504,6 +4529,96 @@ fn thread_row(thread: Id, group: Id) -> ThreadRow {
         last_activity_seq: 1,
         last_run_status: "idle".to_owned(),
     }
+}
+
+#[tokio::test]
+async fn sqlite_new_event_fact_columns_survive_later_task_and_run_upserts() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    neha_record_sql::schema::migrate(&mut connection)
+        .await
+        .unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+
+    let task = Id::new();
+    let group = Id::new();
+    let origin = Id::new();
+    let mut created = task_row(task, group);
+    created.external_taint = Some(1);
+    created.origin_message_id = Some(origin.to_string());
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
+        &[ProjectionMutation::TaskUpsert(Box::new(created))],
+    )
+    .await
+    .unwrap();
+    let mut updated = task_row(task, group);
+    updated.state = "completed".to_owned();
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
+        &[ProjectionMutation::TaskUpsert(Box::new(updated))],
+    )
+    .await
+    .unwrap();
+    let row =
+        sqlx::query("SELECT state, external_taint, origin_message_id FROM tasks WHERE task_id = ?")
+            .bind(task.to_string())
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+    assert_eq!(row.get::<String, _>("state"), "completed");
+    assert_eq!(row.get::<Option<i64>, _>("external_taint"), Some(1));
+    assert_eq!(
+        row.get::<Option<String>, _>("origin_message_id"),
+        Some(origin.to_string())
+    );
+
+    let run = Id::new();
+    let chat = Id::new();
+    let thread = Id::new();
+    let automation = Id::new();
+    let mut queued = run_row(run, chat, thread, "queued", 1);
+    queued.origin_automation_id = Some(automation.to_string());
+    queued.queued_at = Some(4_242);
+    queued.locale = Some("zh-CN".to_owned());
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
+        &[ProjectionMutation::RunUpsert(Box::new(queued))],
+    )
+    .await
+    .unwrap();
+    let started = run_row(run, chat, thread, "running", 2);
+    neha_record_sql::projection::writer::write_projections(
+        &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
+        &[ProjectionMutation::RunUpsert(Box::new(started))],
+    )
+    .await
+    .unwrap();
+    let row = sqlx::query(
+        "SELECT status, origin_automation_id, queued_at, locale FROM runs WHERE run_id = ?",
+    )
+    .bind(run.to_string())
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(row.get::<String, _>("status"), "running");
+    assert_eq!(
+        row.get::<Option<String>, _>("origin_automation_id"),
+        Some(automation.to_string())
+    );
+    assert_eq!(row.get::<Option<i64>, _>("queued_at"), Some(4_242));
+    assert_eq!(
+        row.get::<Option<String>, _>("locale"),
+        Some("zh-CN".to_owned())
+    );
+
+    transaction.commit().await.unwrap();
+    drop(connection);
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -5784,4 +5899,606 @@ async fn bot_deleted_removes_group_compactions_from_compactions() {
             .summary,
         "Beta summary"
     );
+}
+
+#[tokio::test]
+async fn sqlite_run_steers_survive_finish_rebuild_and_event_pruning() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let root = Id::new();
+    let steer = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let started_at = Timestamp::now();
+    let later_at =
+        Timestamp::from_microseconds(started_at.as_microseconds() + 20 * 86_400 * 1_000_000)
+            .unwrap();
+    let run_data = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": root,
+    });
+    let appended = projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "projection:run-steers:start".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/run-steers",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": chat, "text": "start"}),
+                    ),
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                        .acting(owner),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data)
+                        .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": steer, "chat": chat, "text": "steer"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": run, "message": steer}),
+                    ),
+                ],
+            )
+            .with_at(started_at),
+        )
+        .await
+        .unwrap();
+    let steer_seq = appended
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunSteered)
+        .expect("the batch appended its RunSteered event")
+        .seq;
+    let expected = vec![(run.to_string(), steer.to_string(), steer_seq.as_i64())];
+    let stored = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored, expected,
+        "the RunSteered event stores its Run, Message, and event sequence"
+    );
+
+    // Finishing the Run moves it out of Hot state and removes its hot steer
+    // entry, while the durable steer fact stays.
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "projection:run-steers:finish".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(started_at),
+        )
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE run_id = ?")
+        .bind(run.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "succeeded");
+    assert_eq!(
+        count(&pool, "active_run_entries").await,
+        0,
+        "a finished Run must drop its hot steer entry"
+    );
+    let stored = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, expected, "the steer fact outlives Run eviction");
+
+    // A later event lets retention pruning remove the RunSteered event; a
+    // full replay first recreates the same single row without duplication.
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "projection:run-steers:tail".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "later"}),
+                )],
+            )
+            .with_at(later_at),
+        )
+        .await
+        .unwrap();
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let replayed = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        replayed, expected,
+        "replaying the record recreates one steer row per (run, message)"
+    );
+
+    let pruned = record.prune_events(7, 1, later_at).await.unwrap();
+    assert!(
+        pruned.floor_seq >= steer_seq,
+        "expected floor_seq ({:?}) to advance past the steer sequence ({:?})",
+        pruned.floor_seq,
+        steer_seq
+    );
+    assert!(pruned.deleted_events > 0, "pruning deletes the steer event");
+    let remaining_events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE kind = ?")
+        .bind(EventKind::RunSteered.as_str())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining_events, 0, "the RunSteered event was pruned");
+    let stored = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, expected, "the steer fact outlives event pruning");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_run_steer_upsert_keeps_one_row_per_run_and_message() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    neha_record_sql::schema::migrate(&mut connection)
+        .await
+        .unwrap();
+    let mut transaction = connection.begin().await.unwrap();
+    let run = Id::new();
+    let message = Id::new();
+    let upsert = || {
+        ProjectionMutation::RunSteerUpsert(Box::new(RunSteerRow {
+            run_id: run.to_string(),
+            message_id: message.to_string(),
+            seq: 7,
+        }))
+    };
+    for _ in 0..2 {
+        neha_record_sql::projection::writer::write_projections(
+            &mut neha_sql::db::DbExec::Sqlite(&mut transaction),
+            &[upsert()],
+        )
+        .await
+        .unwrap();
+    }
+    let stored = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        vec![(run.to_string(), message.to_string(), 7)],
+        "writing the same (run, message) twice keeps one row"
+    );
+    transaction.commit().await.unwrap();
+    drop(connection);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_run_steers_cascade_with_a_permanently_deleted_bot() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let root = Id::new();
+    let steer = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let run_data = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": root,
+    });
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-steers-delete:start".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/run-steers-delete",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": root, "chat": chat, "text": "start"}),
+                ),
+                EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                    .acting(owner),
+                EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data).acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": steer, "chat": chat, "text": "steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": run, "message": steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "run_steers").await, 1);
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-steers-delete:bot".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": bot, "deleted_by": owner, "groups": []}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(
+        count(&pool, "run_steers").await,
+        0,
+        "deleting a Bot cascades its Runs' steer facts"
+    );
+
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(
+        count(&pool, "run_steers").await,
+        0,
+        "a rebuild drops a same-batch steer write for a deleted Bot's Run"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_backfill_run_steers_replays_retained_events_and_skips_deleted_runs() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let owner = Id::new();
+    let live_computer = Id::new();
+    let deleted_computer = Id::new();
+    let live_bot = Id::new();
+    let deleted_bot = Id::new();
+    let live_chat = Id::new();
+    let deleted_chat = Id::new();
+    let live_root = Id::new();
+    let deleted_root = Id::new();
+    let live_steer = Id::new();
+    let deleted_steer = Id::new();
+    let live_run = Id::new();
+    let deleted_run = Id::new();
+    let live_command = Id::new();
+    let deleted_command = Id::new();
+    let live_data = json!({
+        "run": live_run,
+        "chat": live_chat,
+        "bot": live_bot,
+        "command": live_command,
+        "message": live_root,
+    });
+    let deleted_data = json!({
+        "run": deleted_run,
+        "chat": deleted_chat,
+        "bot": deleted_bot,
+        "command": deleted_command,
+        "message": deleted_root,
+    });
+    let appended = projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-steers-backfill".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": live_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/run-steers-live",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": deleted_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/run-steers-deleted",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": live_bot,
+                        "owner": owner,
+                        "name": "Live",
+                        "computer": live_computer,
+                        "chat": live_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": deleted_bot,
+                        "owner": owner,
+                        "name": "Deleted",
+                        "computer": deleted_computer,
+                        "chat": deleted_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": live_chat, "owner": owner, "bot": live_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": deleted_chat, "owner": owner, "bot": deleted_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": live_root, "chat": live_chat, "text": "live"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": deleted_root, "chat": deleted_chat, "text": "deleted"}),
+                ),
+                EventDraft::new(EventKind::RunQueued, Author::Bot(live_bot), live_data.clone())
+                    .acting(owner),
+                EventDraft::new(EventKind::RunStarted, Author::Bot(live_bot), live_data)
+                    .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": live_steer, "chat": live_chat, "text": "live steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": live_run, "message": live_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(live_bot),
+                    json!({
+                        "run": live_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(deleted_bot),
+                    deleted_data.clone(),
+                )
+                .acting(owner),
+                EventDraft::new(EventKind::RunStarted, Author::Bot(deleted_bot), deleted_data)
+                    .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": deleted_steer, "chat": deleted_chat, "text": "deleted steer"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunSteered,
+                    Author::User(owner),
+                    json!({"run": deleted_run, "message": deleted_steer}),
+                ),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(deleted_bot),
+                    json!({
+                        "run": deleted_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let live_steer_seq = appended
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunSteered
+                && event.data.get("message") == Some(&json!(live_steer))
+        })
+        .expect("the batch appended the live RunSteered event")
+        .seq
+        .as_i64();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:run-steers-backfill:delete".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotDeleted,
+                Author::User(owner),
+                json!({"bot": deleted_bot, "deleted_by": owner, "groups": []}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap(),
+        vec![(live_run.to_string(), live_steer.to_string(), live_steer_seq)]
+    );
+
+    // Simulate a pre-77 Space: the retained events exist but the table is
+    // empty. The backfill recreates the live Run's row and leaves the deleted
+    // Bot's Run out even though its RunSteered event is still retained.
+    sqlx::query("DELETE FROM run_steers")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    neha_record_sql::projection::backfill_run_steers(&mut neha_sql::db::DbExec::Sqlite(
+        &mut transaction,
+    ))
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap(),
+        vec![(live_run.to_string(), live_steer.to_string(), live_steer_seq)],
+        "backfill restores retained steers and drops a deleted Run's steer"
+    );
+
+    // Running the backfill again is idempotent.
+    let mut transaction = pool.begin().await.unwrap();
+    neha_record_sql::projection::backfill_run_steers(&mut neha_sql::db::DbExec::Sqlite(
+        &mut transaction,
+    ))
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    assert_eq!(count(&pool, "run_steers").await, 1);
+    pool.close().await;
 }

@@ -158,10 +158,11 @@ pub enum ProjectionTable {
     BotUsageCostTotals,
     BotWorkspaceDirReservations,
     MemoryTombstones,
+    RunSteers,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -214,6 +215,7 @@ impl ProjectionTable {
         Self::BotUsageCostTotals,
         Self::BotWorkspaceDirReservations,
         Self::MemoryTombstones,
+        Self::RunSteers,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -270,6 +272,7 @@ impl ProjectionTable {
             Self::BotUsageCostTotals => "bot_usage_cost_totals",
             Self::BotWorkspaceDirReservations => "bot_workspace_dir_reservations",
             Self::MemoryTombstones => "memory_tombstones",
+            Self::RunSteers => "run_steers",
         }
     }
 
@@ -362,6 +365,7 @@ impl ProjectionTable {
                 "acting_user_id",
                 "match_hash",
             ],
+            Self::RunSteers => &["run_id", "message_id"],
         }
     }
 
@@ -394,6 +398,7 @@ impl ProjectionTable {
                     | "delivered"
                     | "tainted"
                     | "finished_at"
+                    | "queued_at"
             ),
             Self::Actions => matches!(
                 column,
@@ -428,11 +433,12 @@ impl ProjectionTable {
                 matches!(column, "published_at" | "updated_at" | "revoked_at" | "seq")
             }
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
-            Self::Tasks => matches!(column, "created" | "changed_seq"),
+            Self::Tasks => matches!(column, "created" | "changed_seq" | "external_taint"),
             Self::AutomationFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
             Self::Memories => matches!(column, "author_bot" | "at" | "seq" | "superseded"),
             Self::MemoryTombstones => matches!(column, "removed_seq"),
+            Self::RunSteers => matches!(column, "seq"),
             Self::VaultRequests => matches!(
                 column,
                 "step"
@@ -733,8 +739,8 @@ mod tests;
 pub use cold_rows::{
     ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
     FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MemoryTombstoneRow, MessageRow,
-    PagePublicLinkProjectionRow, PageRow, PageVersionRow, QuestionRow, RunRow, TaskRow, ThreadRow,
-    VaultRequestRow, VaultUseRow,
+    PagePublicLinkProjectionRow, PageRow, PageVersionRow, QuestionRow, RunRow, RunSteerRow,
+    TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
 };
 pub use hot_rows::{
     ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, AutomationRow,

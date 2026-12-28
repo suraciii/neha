@@ -174,7 +174,9 @@ where
         group: data.group,
         root_message: data.root_message,
         origin_message: data.origin_message,
-        external_taint: data.external_taint,
+        // `TaskCreated` omits the field for a clean Task; record the resolved
+        // fact so the projection stores 0/1 instead of NULL for new Tasks.
+        external_taint: Some(data.external_taint.unwrap_or(false)),
         thread,
         title: data.title,
         owner: data.owner,
@@ -1569,5 +1571,58 @@ mod tests {
             state.groups[&group].canvas.as_ref().unwrap().content,
             "open"
         );
+    }
+
+    #[test]
+    fn task_created_records_a_clean_external_taint_fact() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let group = Id::new();
+        state
+            .apply(&event(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Ops"}),
+                2,
+            ))
+            .unwrap();
+        let root = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root, "chat": group, "text": "work item"}),
+                3,
+            ))
+            .unwrap();
+        let clean = Id::new();
+        let tainted = Id::new();
+        for (task, taint, seq) in [(clean, None, 4), (tainted, Some(true), 5)] {
+            let mut data = json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": "ready",
+            });
+            if let Some(taint) = taint {
+                data["external_taint"] = json!(taint);
+            }
+            state
+                .apply(&event(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    data,
+                    seq,
+                ))
+                .unwrap();
+        }
+        assert_eq!(
+            state.task(clean).unwrap().external_taint,
+            Some(false),
+            "an omitted TaskCreated.external_taint is a known-clean fact"
+        );
+        assert_eq!(state.task(tainted).unwrap().external_taint, Some(true));
     }
 }

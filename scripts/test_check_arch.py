@@ -27,6 +27,7 @@ def run_checks(
 ) -> list[str]:
     """Run the checker on a synthetic repo without the real-world IO allowlist."""
     kwargs.setdefault("domain_io_allowlist", frozenset())
+    kwargs.setdefault("event_read_allowlist", frozenset())
     return check_arch.run_checks(root, allowlist, layer_allowlist, **kwargs)
 
 
@@ -2175,6 +2176,52 @@ def test_domain_peer_allowlist_and_cleaned_forbidden_deps() -> None:
         assert "neha-bot/Cargo.toml" not in joined, joined
 
 
+def test_event_table_reads_only_in_allowlisted_modules() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        allowed = "crates/neha-record/src/store/projected.rs"
+        write(
+            root,
+            allowed,
+            'pub const SQL: &str = "SELECT * FROM events WHERE seq > $1";\n',
+        )
+        write(
+            root,
+            "crates/neha-record/src/store/reader/mod.rs",
+            "pub fn events_from() {}\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            'pub const SQL: &str = "SELECT data FROM events WHERE seq = 1";\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/billing.rs",
+            "// SELECT * FROM events\n/* JOIN events */\npub fn ok() {}\n"
+            "#[cfg(test)]\n"
+            'mod tests { const SQL: &str = "SELECT * FROM events"; }\n',
+        )
+        problems = run_checks(
+            root,
+            event_read_allowlist=frozenset({
+                allowed,
+                "crates/neha-record/src/store/reader/mod.rs",
+                "crates/neha-space/src/billing.rs",
+            }),
+        )
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert (
+            "crates/neha-space/src/store.rs:1: production code must not read events" in problems[0]
+        ), joined
+        assert (
+            "crates/neha-space/src/billing.rs: EVENT_READ_ALLOWLIST entry is stale" in joined
+        ), joined
+        assert "crates/neha-record" not in joined, joined
+
+
 def main() -> int:
     tests = (
         test_clean_repo_and_ignores_tests_comments_strings,
@@ -2210,6 +2257,7 @@ def main() -> int:
         test_domain_io_token_fence_allowlist_and_stale_ratchet,
         test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix,
         test_domain_peer_allowlist_and_cleaned_forbidden_deps,
+        test_event_table_reads_only_in_allowlisted_modules,
     )
     for test in tests:
         test()
