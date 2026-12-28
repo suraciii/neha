@@ -359,12 +359,17 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
         </Show>
 
-        <AdminCatalogScaleCard
-          scale={catalogScale()}
-          hasModels={props.billing.adminModels().length > 0}
-          busy={props.busy}
-          onSave={(scale, resync) => props.billing.saveCatalogCreditScale(scale, resync)}
-        />
+        {/* Never offer saving the fallback scale before the server's effective rate loads. */}
+        <Show when={props.billing.deploymentConfig()?.catalog_credits_per_usd}>
+          {(scale) => (
+            <AdminCatalogScaleCard
+              scale={scale()}
+              hasModels={props.billing.adminModels().length > 0}
+              busy={props.busy}
+              onSave={(value, resync) => props.billing.saveCatalogCreditScale(value, resync)}
+            />
+          )}
+        </Show>
 
         <AdminWebSearchSection billing={props.billing} busy={props.busy} />
       </section>

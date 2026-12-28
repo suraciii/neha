@@ -17,8 +17,8 @@ use neha_record::billing::{build_credit_summary_with_compute, period_start_micro
 
 use super::routes::BillingConfigResponse;
 use super::store::{
-    HostAccountCreditRecord, HostComputeUsageAggregate, HostDefaultModelUpdate,
-    HostDeploymentConfig, HostError, HostModelUsageAggregate, HostProviderRecord,
+    HostAccountCreditRecord, HostComputeUsageAggregate, HostDeploymentConfig, HostError,
+    HostModelUsageAggregate, HostProviderRecord,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -137,7 +137,7 @@ impl ControlPlane {
             }
             config.default_model_id = default_model_id;
         }
-        // Load the catalog before persisting config so an unavailable catalog
+        // Load the catalog before persisting anything so an unavailable catalog
         // never leaves a half-applied scale update when resync was requested.
         let resync_catalog = if patch.resync_catalog_prices == Some(true) {
             Some(
@@ -151,11 +151,10 @@ impl ControlPlane {
         };
         let now = Timestamp::now().as_microseconds();
         config.updated_at = now;
-        self.store.set_deployment_config(&config).await?;
-        let refreshed = self.effective_deployment_config().await?;
-        compute_policy_changed |=
-            refreshed.hosted_compute_rate_micro_usd_per_hour != effective_rate;
         let resynced_models = if let Some(catalog) = resync_catalog {
+            // Price with the effective scale before persistence normalization so
+            // the Models match the scale this request commits and returns.
+            let catalog_scale = config.catalog_credits_per_usd;
             let providers: HashMap<Id, HostProviderRecord> = self
                 .store
                 .list_host_providers()
@@ -164,8 +163,8 @@ impl ControlPlane {
                 .map(|provider| (provider.id, provider))
                 .collect();
             let models = self.store.list_host_models(None).await?;
-            let mut updated = 0u64;
-            for mut model in models {
+            let mut prices = Vec::new();
+            for model in models {
                 let Some(provider) = providers.get(&model.provider_id) else {
                     continue;
                 };
@@ -179,23 +178,23 @@ impl ControlPlane {
                 let Some(raw_pricing) = matched.and_then(|item| item.pricing) else {
                     continue;
                 };
-                let scaled = scale_catalog_pricing_to_credits(
-                    &raw_pricing,
-                    refreshed.catalog_credits_per_usd,
-                );
-                if model.pricing.as_ref() != Some(&scaled) {
-                    model.pricing = Some(scaled);
-                    model.updated_at = now;
-                    self.store
-                        .update_host_model(&model, HostDefaultModelUpdate::Keep)
-                        .await?;
-                    updated = updated.saturating_add(1);
-                }
+                prices.push((
+                    model.id,
+                    scale_catalog_pricing_to_credits(&raw_pricing, catalog_scale),
+                ));
             }
-            Some(updated)
+            Some(
+                self.store
+                    .set_deployment_config_and_sync_catalog_prices(&config, &prices)
+                    .await?,
+            )
         } else {
+            self.store.set_deployment_config(&config).await?;
             None
         };
+        let refreshed = self.effective_deployment_config().await?;
+        compute_policy_changed |=
+            refreshed.hosted_compute_rate_micro_usd_per_hour != effective_rate;
         if compute_policy_changed && let Ok(control) = self.space_control() {
             let space_ids: Vec<Id> = self
                 .store
