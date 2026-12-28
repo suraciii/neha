@@ -277,7 +277,7 @@ describe("PluginConnection credential scope", () => {
     );
   });
 
-  it("prioritizes Use access token silently for both Admin and Member when discovery requires a preconfigured OAuth client", async () => {
+  it("hides Sign in and auto-expands the token form when discovery requires a preconfigured OAuth client", async () => {
     const authNeeded: McpServer = {
       ...disconnected,
       reason: "auth_required",
@@ -293,6 +293,8 @@ describe("PluginConnection credential scope", () => {
     await waitFor(() =>
       expect(memberView.view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
     );
+    expect(memberView.view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(memberView.view.getByLabelText(t("integrations.token"))).toBeTruthy();
     expect(memberView.view.container.textContent).toContain("ask a Space Admin to configure OAuth");
     expect(memberView.view.container.querySelector('[data-oauth-toggle="s1"]')).toBeNull();
     cleanup();
@@ -306,13 +308,64 @@ describe("PluginConnection credential scope", () => {
     await waitFor(() =>
       expect(view.container.querySelector("[data-token-preferred]")).toBeTruthy(),
     );
+    // Guaranteed-to-fail Sign in is hidden and the Access Token form opens automatically.
+    expect(view.queryByRole("button", { name: t("integrations.signIn") })).toBeNull();
+    expect(view.getByLabelText(t("integrations.token"))).toBeTruthy();
+    const connectBtn = button(view, t("integrations.connect"));
+    expect(connectBtn.className).toContain("btn--primary");
     const tokenBtn = button(view, t("plugins.connection.useToken"));
-    expect(tokenBtn.className).toContain("btn--primary");
+    expect(tokenBtn.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.textContent).toContain(
       "Browser sign-in requires a preconfigured OAuth app on this server.",
     );
+    // Collapsing the token form stays collapsed and promotes the toggle button.
+    flush(() => fireEvent.click(tokenBtn));
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(tokenBtn.className).toContain("btn--primary");
     // OAuth client settings stay folded until explicitly opened.
     expect(view.container.querySelector('[data-oauth-settings="s1"]')).toBeNull();
+  });
+
+  it("shows GitHub PAT guidance and creation link only for the official built-in github plugin", async () => {
+    const authNeeded: McpServer = {
+      ...disconnected,
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [authNeeded],
+      packageName: "github",
+      packageSource: "builtin://official",
+    });
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    const link = view.getByRole("link", { name: "Create token on GitHub" }) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/settings/personal-access-tokens/new",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(view.container.textContent).toContain(
+      "Create a GitHub personal access token with repository and account read access.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(view.getByRole("link", { name: "前往 GitHub 创建令牌" })).toBeTruthy();
+    expect(view.container.textContent).toContain(
+      "在 GitHub 创建访问令牌（按需授予仓库与用户资料读取权限）。",
+    );
+    cleanup();
+
+    // A third-party package named "github" does not receive official GitHub guidance.
+    const external = renderConnection({
+      servers: [authNeeded],
+      packageName: "github",
+      packageSource: "https://example.com/github.zip",
+    });
+    await waitFor(() =>
+      expect(external.view.queryByLabelText(t("integrations.token"))).toBeTruthy(),
+    );
+    expect(external.view.queryByRole("link", { name: "Create token on GitHub" })).toBeNull();
   });
 
   it("shows a historical stdio server's refusal and offers no token or sign-in", () => {

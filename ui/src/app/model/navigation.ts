@@ -403,12 +403,21 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       case "remote_access":
         return openRemoteAccess();
       case "plugins": {
+        const chatBotId =
+          route.view() === "chats" && chatState.activeGroup === null
+            ? (chatState.activeChat?.bot ?? null)
+            : null;
+        const options = chatBotId !== null ? { returnToChat: true } : undefined;
         if ("plugin" in target && target.plugin !== undefined) {
           requestPluginFocus(target.plugin);
-          route.openPluginsTab("added");
+          route.openPluginsTab("added", chatBotId, options);
           return null;
         }
-        route.openPluginsTab("tab" in target && target.tab !== undefined ? target.tab : "discover");
+        route.openPluginsTab(
+          "tab" in target && target.tab !== undefined ? target.tab : "discover",
+          chatBotId,
+          options,
+        );
         return null;
       }
       case "automations":

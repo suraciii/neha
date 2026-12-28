@@ -867,7 +867,7 @@ fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
 /// The Primary Bot loads the Space tools through `load_tools` on demand; the
 /// guide remains the one authority for organic-growth rules and the approval
 /// boundary.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` with domain queries (`bot`, `computer`, `group`, `board`, `invitation`) or exact names from `primary-bot` to load `neha` Space tools (avoid broad `query: \"neha\"`, which truncates at 15 hits). Read the `neha:doc` reference `primary-bot` before organizing a project, creating a Group or Bot, routing Tasks, or answering capability or progress questions; it holds the organic-growth workflow and the approval boundary.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\nSpace management: call `load_tools` with domain queries (`bot`, `computer`, `group`, `board`, `invitation`, `plugin`) or exact names from `primary-bot` (such as `space_list_capabilities`) to load `neha` Space tools (avoid broad `query: \"neha\"`, which truncates at 15 hits). Read the `neha:doc` reference `primary-bot` before organizing a project, creating a Group or Bot, routing Tasks, or answering capability, external-service/Plugin, or progress questions—never assume from currently loaded tools that no Plugin exists before checking `space_list_capabilities`; it holds the organic-growth workflow and the approval boundary.";
 
 /// The one-line pointer offered only to a non-Primary Bot in its owner's 1:1
 /// attended Chat, where the on-demand `containers` tool group is open.
@@ -12433,10 +12433,14 @@ mod tests {
         assert!(!text.contains("ephemeral_only"));
         assert!(!text.contains("one_time_code"));
         assert!(!text.contains("x-secret"));
-        // Space management prompt steers away from broad `query: "neha"` truncation.
+        // Space management prompt steers away from broad `query: "neha"` truncation
+        // and directs external-service/Plugin capability checks to `space_list_capabilities`.
         assert!(
-            SPACE_MANAGEMENT_PROMPT.contains("`bot`, `computer`, `group`, `board`, `invitation`")
+            SPACE_MANAGEMENT_PROMPT
+                .contains("`bot`, `computer`, `group`, `board`, `invitation`, `plugin`")
         );
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("space_list_capabilities"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("external-service/Plugin"));
         assert!(SPACE_MANAGEMENT_PROMPT.contains("15 hits"));
     }
 

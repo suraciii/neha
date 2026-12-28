@@ -45,8 +45,8 @@ function type(input: HTMLInputElement, value: string) {
   flush(() => fireEvent.input(input, { target: { value } }));
 }
 
-async function boot(): Promise<View> {
-  const view = renderApp();
+async function boot(options?: Parameters<typeof renderApp>[0]): Promise<View> {
+  const view = renderApp(options);
   await waitFor(() => expect(view.baseElement.querySelector(".roster")).toBeTruthy());
   await openPlugins(view);
   await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
@@ -254,30 +254,14 @@ describe("Plugins Discover", () => {
     expect(row(view, "context7").querySelector(".browse__actions")).toBeTruthy();
   });
 
-  it("confirms a built-in install once, cancels with zero writes, and enables the only Bot", async () => {
+  it("installs a built-in plugin in one click with no confirmation dialog and enables the only Bot", async () => {
     space.chats = [space.chat];
     const view = await boot();
 
     const trigger = rowButton(row(view, "context7"), "Install");
-    trigger.focus();
     click(trigger);
-    const dialog = await confirmDialog(view);
-    expect(dialog.textContent).toContain("Install “Context7” in this Space?");
-    expect(dialog.textContent).toContain(
-      "Installing does not run the plugin's code. If it needs an account, connect it, then choose which Bots can use it. When you own one Bot, it is enabled once automatically and you can undo that.",
-    );
-    expect(space.asked).not.toContain("plugin_preview_index");
-    expect(space.asked).not.toContain("plugin_install_index");
-
-    click(button(view, "Cancel"));
-    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
-    expect(space.asked).not.toContain("plugin_preview_index");
-    expect(space.asked).not.toContain("plugin_install_index");
-    expect(document.activeElement).toBe(rowButton(row(view, "context7"), "Install"));
-
-    click(rowButton(row(view, "context7"), "Install"));
-    await confirmDialog(view);
-    click(button(view, "Confirm install"));
+    // Built-in official plugins install immediately without a ConfirmDialog.
+    expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
     await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
     expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy();
@@ -307,12 +291,114 @@ describe("Plugins Discover", () => {
     expect(space.bot.mcps).not.toContain(server?.server);
   });
 
+  it("shows a single inline error banner with retry when a built-in 1-click install fails", async () => {
+    const { ProtocolError } = await import("@/shared/api");
+    space.refuse.plugin_install_index = new ProtocolError("unavailable", "try again");
+    const view = await boot();
+    const discover = element(view, '[data-plugins-tab="discover"]');
+    const baselineAlerts = discover.querySelectorAll('[role="alert"]').length;
+
+    click(rowButton(row(view, "context7"), "Install"));
+    await waitFor(() => {
+      const alerts = [...discover.querySelectorAll('[role="alert"]')];
+      expect(alerts).toHaveLength(baselineAlerts + 1);
+      const installErrors = alerts.filter((node) =>
+        node.textContent?.includes("The Space is temporarily unavailable. Please try again."),
+      );
+      expect(installErrors).toHaveLength(1);
+    });
+    expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
+
+    // Retry re-attempts the failed built-in install and clears the banner.
+    delete space.refuse.plugin_install_index;
+    const retryBtn = await waitFor(() => button(view, "Try again"));
+    click(retryBtn);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
+    );
+    expect(element(view, "[data-package-detail]").querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("clears a stale built-in install retry handler when a subsequent unrelated Discover error occurs", async () => {
+    const { ProtocolError } = await import("@/shared/api");
+    space.refuse.plugin_install_index = new ProtocolError("unavailable", "try again");
+    const view = await boot();
+
+    click(rowButton(row(view, "context7"), "Install"));
+    await waitFor(() => expect(button(view, "Try again")).toBeTruthy());
+
+    // A subsequent unrelated preview error must not carry over the stale retry
+    // action from the earlier context7 install failure.
+    space.refuse.plugin_preview_index = new ProtocolError("conflict", "changed");
+    click(openRow(row(view, "github")));
+    const discover = element(view, '[data-plugins-tab="discover"]');
+    await waitFor(() =>
+      expect(discover.textContent).toContain(
+        "This item changed before your request finished. Refresh and try again.",
+      ),
+    );
+    expect(maybeButton(view, "Try again")).toBeNull();
+  });
+
+  it("uses personal ConfirmDialog copy for external plugins in a solo Local Space", async () => {
+    space.users = space.users.filter((user) => user.id === space.account.id);
+    const index = space.browse.indexes[1];
+    if (index === undefined) throw new Error("the fake Space has no configured index");
+    index.trusted = true;
+    const view = await boot({
+      deployment: { deployment_mode: "local", address_mode: "single_origin" },
+    });
+
+    click(rowButton(row(view, "search"), "Install"));
+    const dialog = await confirmDialog(view);
+    expect(dialog.textContent).toContain("Install “search”?");
+    expect(dialog.textContent).not.toContain("in this Space");
+    expect(dialog.textContent).toContain(
+      "Once installed, you can enable it for your Bots and remove it anytime.",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(dialog.textContent).toContain("安装「search」？");
+    expect(dialog.textContent).toContain("安装后可在你的 Bot 中启用，随时可以移除。");
+  });
+
+  it("keeps external plugin install errors inside ConfirmDialog only and leaves zero stale error on Cancel", async () => {
+    const { ProtocolError } = await import("@/shared/api");
+    const index = space.browse.indexes[1];
+    if (index === undefined) throw new Error("the fake Space has no configured index");
+    index.trusted = true;
+    space.refuse.plugin_install_index = new ProtocolError("internal", "boom");
+    const view = await boot();
+    const discover = element(view, '[data-plugins-tab="discover"]');
+    const baselineAlerts = discover.querySelectorAll('[role="alert"]').length;
+
+    click(rowButton(row(view, "search"), "Install"));
+    const dialog = await confirmDialog(view);
+    expect(dialog.textContent).toContain("Install “search” in this Space?");
+    expect(dialog.textContent).toContain(
+      "Space members can enable this plugin for their Bots and connect their own accounts when needed.",
+    );
+
+    click(button(view, "Confirm install"));
+    await waitFor(() =>
+      expect(dialog.textContent).toContain("Could not install “search”. Please try again."),
+    );
+    // Only the dialog owns the error — never duplicated on Discover behind it.
+    expect(dialog.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(discover.querySelectorAll('[role="alert"]')).toHaveLength(baselineAlerts);
+    expect(discover.textContent).not.toContain("Could not install");
+
+    click(button(view, "Cancel"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(discover.querySelectorAll('[role="alert"]')).toHaveLength(baselineAlerts);
+    expect(discover.textContent).not.toContain("Could not install");
+  });
+
   it("offers per-Bot switches and Enable all only for the missing Bots", async () => {
     space.chats = [space.chat, space.otherChat];
     const view = await boot();
 
     click(rowButton(row(view, "context7"), "Install"));
-    await confirmInstall(view);
     await waitFor(() => expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy());
     expect(view.baseElement.textContent).not.toContain("Enabled for Scout");
     expect(element(view, "[data-bots-summary]").textContent).toContain("Choose Bots");
@@ -672,7 +758,9 @@ describe("Plugins Discover", () => {
       expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
     );
 
-    click(button(view, "Use access token"));
+    if (view.baseElement.querySelector('input[type="password"]') === null) {
+      click(button(view, "Use access token"));
+    }
     const token = element<HTMLInputElement>(view, 'input[type="password"]');
     type(token, "search-token");
     space.holdBrowse();
@@ -1131,15 +1219,13 @@ describe("Plugins Discover", () => {
       expect(view.baseElement.querySelector('[data-package="g1"]')).toBeNull();
     });
 
-    it("confirms Coding by its display name and installs only the Skill", async () => {
+    it("installs Coding in one click and installs only the Skill", async () => {
       space.chats = [space.chat, space.otherChat];
       const preview = previewCoding();
       const view = await boot();
 
       click(rowButton(row(view, "coding"), "Install"));
-      const dialog = await confirmDialog(view);
-      expect(dialog.textContent).toContain("Install “Coding” in this Space?");
-      click(button(view, "Confirm install"));
+      expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
       );
@@ -1176,7 +1262,6 @@ describe("Plugins Discover", () => {
       previewCoding();
       const view = await boot();
       click(rowButton(row(view, "coding"), "Install"));
-      await confirmInstall(view);
       await waitFor(() => expect(view.baseElement.textContent).toContain("Enabled for Scout"));
 
       const { installed, skill } = installedCoding();
@@ -1225,7 +1310,6 @@ describe("Plugins Discover", () => {
       const view = await boot();
 
       click(rowButton(row(view, "coding"), "Install"));
-      await confirmInstall(view);
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
       );
@@ -1256,7 +1340,6 @@ describe("Plugins Discover", () => {
       previewCoding();
       const view = await boot();
       click(rowButton(row(view, "coding"), "Install"));
-      await confirmInstall(view);
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-bots-summary]")).toBeTruthy(),
       );
@@ -1316,7 +1399,6 @@ describe("Plugins Discover", () => {
       click(element(view, "[data-plugins-back]"));
       await waitFor(() => expect(row(view, "coding")).toBeTruthy());
       click(rowButton(row(view, "coding"), "Install"));
-      await confirmInstall(view);
       await waitFor(() =>
         expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
       );

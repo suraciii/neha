@@ -2381,6 +2381,9 @@ const app = {
     "Connected with your own account. Other members keep their own credentials.",
   "plugins.connection.signInAgain": "Sign in again",
   "plugins.connection.title": "Connections",
+  "plugins.connection.tokenGuide.github":
+    "Create a GitHub personal access token with repository and account read access.",
+  "plugins.connection.tokenGuide.githubLink": "Create token on GitHub",
   "plugins.connection.tokenPreferredHint":
     "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings.",
   "plugins.connection.tokenPreferredMemberHint":
@@ -2507,8 +2510,11 @@ const app = {
   "plugins.tools.title": "Tools",
   "plugins.tools.truncated": "The tool list is shortened.",
   "plugins.tools.unreachable": "This server cannot be reached. Check the address and try again.",
+  "plugins.returnToChat.action": "Return to chat with {bot}",
   "plugins.tryWithBot.action": "Try with {bot}",
   "plugins.tryWithBot.prompt": "Try using {name} and show me what you can do with it.",
+  "plugins.tryWithBot.prompt.github":
+    "Check my recent GitHub pull requests and issues that need attention.",
   "plugins.update": "Update",
   "plugins.update.changed":
     "The plugin changed while this update was being prepared. Refresh and try again.",
@@ -4550,8 +4556,12 @@ const app = {
     "Every Bot using it loses this plugin, and its saved credentials are cleared.",
   "plugins.remove.confirmAction": "Remove plugin",
   "plugins.install.confirmTitle": "Install “{name}” in this Space?",
+  "plugins.install.confirmTitleSolo": "Install “{name}”?",
   "plugins.install.confirmMessage":
-    "Installing does not run the plugin's code. If it needs an account, connect it, then choose which Bots can use it. When you own one Bot, it is enabled once automatically and you can undo that.",
+    "Space members can enable this plugin for their Bots and connect their own accounts when needed.",
+  "plugins.install.confirmMessageSolo":
+    "Once installed, you can enable it for your Bots and remove it anytime.",
+  "plugins.install.failed": "Could not install “{name}”. Please try again.",
   "plugins.features.title": "Features",
   "plugins.preview.safety": "Install details",
   "plugins.features.about": "About this plugin",

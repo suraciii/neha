@@ -2264,6 +2264,9 @@ const app: Record<AppKey, string> = {
   "plugins.connection.scope.userHint": "使用你的个人账号连接，其他成员各自独立连接。",
   "plugins.connection.signInAgain": "重新登录",
   "plugins.connection.title": "连接",
+  "plugins.connection.tokenGuide.github":
+    "在 GitHub 创建访问令牌（按需授予仓库与用户资料读取权限）。",
+  "plugins.connection.tokenGuide.githubLink": "前往 GitHub 创建令牌",
   "plugins.connection.tokenPreferredHint":
     "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
   "plugins.connection.tokenPreferredMemberHint":
@@ -2385,8 +2388,10 @@ const app: Record<AppKey, string> = {
   "plugins.tools.title": "工具",
   "plugins.tools.truncated": "工具列表已省略部分内容",
   "plugins.tools.unreachable": "无法访问此服务器。请检查地址后重试",
+  "plugins.returnToChat.action": "返回与 {bot} 的对话",
   "plugins.tryWithBot.action": "去和 {bot} 试试",
   "plugins.tryWithBot.prompt": "试试使用「{name}」，展示一下你能用它帮我做什么。",
+  "plugins.tryWithBot.prompt.github": "看看我最近需要关注的 GitHub 拉取请求和议题。",
   "plugins.update": "更新",
   "plugins.update.changed": "插件在准备更新期间发生变化，请刷新后重试。",
   "plugins.update.notNewer": "索引声明的版本不是更新；请先移除或等待新版本。",
@@ -4311,8 +4316,11 @@ const app: Record<AppKey, string> = {
   "plugins.remove.confirmMessageServers": "所有使用它的 Bot 都会失去这个插件，关联凭证也会被清除。",
   "plugins.remove.confirmAction": "移除插件",
   "plugins.install.confirmTitle": "将「{name}」安装到当前 Space？",
+  "plugins.install.confirmTitleSolo": "安装「{name}」？",
   "plugins.install.confirmMessage":
-    "安装时不会运行插件代码。需要账号时要先连接，再选择哪些 Bot 能使用它；你只有 1 个 Bot 时会自动启用一次，之后可以撤销。",
+    "安装后，Space 成员可在各自的 Bot 中启用它；需要账号时由各自连接。",
+  "plugins.install.confirmMessageSolo": "安装后可在你的 Bot 中启用，随时可以移除。",
+  "plugins.install.failed": "未能安装「{name}」，请重试。",
   "plugins.features.title": "功能",
   "plugins.preview.safety": "安装信息",
   "plugins.features.about": "插件说明",

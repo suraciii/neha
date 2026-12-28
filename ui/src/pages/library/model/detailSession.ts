@@ -70,10 +70,10 @@ export function createDetailSession(deps: DetailSessionDeps) {
     autoAttempted = false;
   }
 
-  async function attemptAutoEnable(bot: Bot, page: PluginView, token: number): Promise<void> {
+  async function attemptAutoEnable(botId: string, page: PluginView, token: number): Promise<void> {
     const { servers, skills } = packageComponents(page);
-    const saved = await deps.setBot(bot.id, servers, skills, true);
-    if (saved && token === generation) setAutomaticBot(bot.id);
+    const saved = await deps.setBot(botId, servers, skills, true);
+    if (saved && token === generation) setAutomaticBot(botId);
   }
 
   createEffect(
@@ -84,26 +84,27 @@ export function createDetailSession(deps: DetailSessionDeps) {
       const targetId = deps.targetBotId?.() ?? null;
       const servers = deps.servers();
       const busy = deps.libraryBusy();
-      return { plugin, page, ownedNow, targetId, servers, busy };
-    },
-    ({ plugin, page, ownedNow, targetId, servers, busy }) => {
-      if (plugin === null || page === null || page.plugin !== plugin) return;
-      if (busy || autoAttempted) return;
+      if (plugin === null || page === null || page.plugin !== plugin || busy) return null;
       const target =
         targetId !== null
           ? ownedNow.find((bot) => bot.id === targetId)
           : ownedNow.length === 1
             ? ownedNow[0]
             : undefined;
-      if (target === undefined) return;
-      if (!packageHasEnableable(page) || !packageReady(servers, page)) return;
+      if (target === undefined) return null;
+      if (!packageHasEnableable(page) || !packageReady(servers, page)) return null;
+      return { botId: target.id, page };
+    },
+    (pending) => {
+      if (pending === null || autoAttempted) return;
       autoAttempted = true;
       const token = generation;
+      const { botId, page } = pending;
       // The write starts outside the reactive read so its own signals do not
       // re-enter this effect.
       queueMicrotask(() => {
         if (token !== generation) return;
-        void attemptAutoEnable(target, page, token).catch(() => undefined);
+        void attemptAutoEnable(botId, page, token).catch(() => undefined);
       });
     },
   );

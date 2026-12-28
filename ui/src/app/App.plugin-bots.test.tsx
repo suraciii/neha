@@ -31,14 +31,6 @@ function type(input: HTMLInputElement, value: string) {
   flush(() => fireEvent.input(input, { target: { value } }));
 }
 
-function rowButton(within: HTMLElement, label: string): HTMLButtonElement {
-  const found = [...within.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent?.trim() === label,
-  );
-  if (!found) throw new Error(`no ${label} button in the row`);
-  return found;
-}
-
 function featureRows(view: View): string[] {
   return [
     ...element(view, '[data-group="features"]').querySelectorAll(".package-detail__feature"),
@@ -65,14 +57,6 @@ async function openInstalledFromAdded(view: View, plugin = "g1"): Promise<void> 
   await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy());
 }
 
-async function waitForDialog(view: View): Promise<HTMLElement> {
-  return waitFor(() => {
-    const found = view.baseElement.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(found).toBeTruthy();
-    return found as HTMLElement;
-  });
-}
-
 function readyReports(): void {
   space.servers = space.servers.map((server) =>
     server.server === "s2"
@@ -82,7 +66,7 @@ function readyReports(): void {
 }
 
 describe("Plugin install and Bot access", () => {
-  it("confirms Email from list and detail, cancels with zero writes, and keeps features identical", async () => {
+  it("previews Email with identical features and installs it in one click from detail", async () => {
     const entry = indexEntry({
       index: 0,
       name: "email",
@@ -105,18 +89,6 @@ describe("Plugin install and Bot access", () => {
     const view = await boot();
     const emailRow = element<HTMLElement>(view, '[data-browse-name="email"]');
 
-    // From the list: the confirmation appears first, and Cancel writes nothing.
-    click(rowButton(emailRow, "Install"));
-    let dialog = await waitForDialog(view);
-    expect(dialog.textContent).toContain("Install “Email” in this Space?");
-    expect(dialog.textContent).toContain(
-      "Installing does not run the plugin's code. If it needs an account, connect it, then choose which Bots can use it. When you own one Bot, it is enabled once automatically and you can undo that.",
-    );
-    click(button(view, "Cancel"));
-    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
-    expect(space.asked).not.toContain("plugin_preview_index");
-    expect(space.asked).not.toContain("plugin_install_index");
-
     // From the preview detail: the static features are already there, and no
     // Bot summary is shown before the plugin is installed.
     const emailOpen = emailRow.querySelector<HTMLButtonElement>("[data-browse-open]");
@@ -132,15 +104,9 @@ describe("Plugin install and Bot access", () => {
     expect(view.baseElement.querySelector("[data-bots-summary]")).toBeNull();
     expect(element(view, "[data-preview-safety]").textContent).toContain("builtin://official");
 
+    // Built-in Email installs in 1 click without a confirmation dialog.
     click(button(view, "Install"));
-    dialog = await waitForDialog(view);
-    click(button(view, "Cancel"));
-    await waitFor(() => expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull());
-    expect(space.asked).not.toContain("plugin_install_index");
-
-    click(button(view, "Install"));
-    await waitForDialog(view);
-    click(button(view, "Confirm install"));
+    expect(view.baseElement.querySelector('[role="alertdialog"]')).toBeNull();
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-installed]")).toBeTruthy(),
     );

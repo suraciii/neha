@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import { ApiError, ProtocolError } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { invalidArgumentReason, messageFor, providerWriteError } from "./errors";
+
+afterEach(() => {
+  flush(() => setLocale("en-US"));
+});
 
 describe("invalid argument reasons", () => {
   it("keeps the Space's own sentence for a refused value", () => {
@@ -138,6 +144,55 @@ describe("MCP domain allowlist refusals", () => {
     );
     expect(messageFor(new ProtocolError("forbidden", "only the Admin installs a package"))).toBe(
       "This Space does not allow that change.",
+    );
+  });
+});
+
+describe("actionable protocol and API error mapping", () => {
+  it.each([
+    ["unavailable", "The Space is temporarily unavailable. Please try again."],
+    ["conflict", "This item changed before your request finished. Refresh and try again."],
+    [
+      "idempotency_conflict",
+      "This item changed before your request finished. Refresh and try again.",
+    ],
+    ["rate_limited", "Too many requests right now. Please try again in a moment."],
+    ["unsupported_version", "This Space needs an update before completing that request."],
+  ])("maps ProtocolError %s to actionable English copy", (code, expected) => {
+    expect(messageFor(new ProtocolError(code, "raw detail"))).toBe(expected);
+  });
+
+  it("maps ApiError transient, conflict, and version codes while preserving auth rate-limit copy", () => {
+    expect(messageFor(new ApiError(503, "unavailable", "down"))).toBe(
+      "The Space is temporarily unavailable. Please try again.",
+    );
+    expect(messageFor(new ApiError(409, "conflict", "stale"))).toBe(
+      "This item changed before your request finished. Refresh and try again.",
+    );
+    expect(messageFor(new ApiError(409, "idempotency_conflict", "dup"))).toBe(
+      "This item changed before your request finished. Refresh and try again.",
+    );
+    expect(messageFor(new ApiError(426, "unsupported_version", "old"))).toBe(
+      "This Space needs an update before completing that request.",
+    );
+    expect(messageFor(new ApiError(429, "rate_limited", "slow down"))).toBe(
+      "Too many sign-in attempts. Wait a few minutes.",
+    );
+  });
+
+  it("localizes protocol errors into Simplified Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(messageFor(new ProtocolError("unavailable", "down"))).toBe(
+      "服务暂时不可用，请稍后重试。",
+    );
+    expect(messageFor(new ProtocolError("conflict", "stale"))).toBe(
+      "状态刚发生变化，请刷新后重试。",
+    );
+    expect(messageFor(new ProtocolError("rate_limited", "slow"))).toBe(
+      "请求过于频繁，请稍后再试。",
+    );
+    expect(messageFor(new ProtocolError("unsupported_version", "old"))).toBe(
+      "当前 Space 需要更新后才能完成此操作。",
     );
   });
 });

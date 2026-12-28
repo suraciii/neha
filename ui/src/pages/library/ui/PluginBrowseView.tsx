@@ -31,7 +31,9 @@ export interface PluginBrowseViewProps {
   data: PluginBrowseData | null;
   loading: boolean;
   busy: boolean;
+  installingEntry?: string | null;
   error: string | null;
+  onRetryError?: () => void;
   isAdmin: boolean;
   packagesLoaded: boolean;
   installed: InstalledPlugin[];
@@ -245,6 +247,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         </span>
       );
     }
+    const installingThis = () => props.installingEntry === `${entry.index}:${entry.name}`;
     return (
       <Show when={props.isAdmin && props.packagesLoaded}>
         <Button
@@ -253,10 +256,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           class="browse__action"
           data-browse-action="install"
           ariaLabel={`${t("plugin.install")} ${displayName(entry)}`}
-          disabled={props.busy}
+          loading={installingThis()}
+          disabled={props.busy || props.installingEntry != null}
           onClick={() => run(() => props.onInstall(entry))}
         >
-          {t("plugin.install")}
+          {installingThis() ? t("plugin.installing") : t("plugin.install")}
         </Button>
       </Show>
     );
@@ -303,7 +307,13 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   return (
     <div class="library browse" data-plugins-tab="discover">
       <Show when={props.error}>
-        <Banner tone="error" role="alert">
+        <Banner
+          tone="error"
+          role="alert"
+          retryLabel={props.onRetryError ? t("common.retry") : undefined}
+          retryDisabled={props.busy}
+          onRetry={props.onRetryError}
+        >
           {props.error}
         </Banner>
       </Show>
