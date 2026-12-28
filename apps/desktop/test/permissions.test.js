@@ -987,3 +987,212 @@ test("creating the window again replaces permission handlers without stacking", 
     true,
   );
 });
+
+test("companion-bar dual-check admits audio-only media and clipboard write strictly for companion-bar.html main frame", () => {
+  const allowedOrigins = new Set(["https://space.example"]);
+  const barUrl = "neha://ui/companion-bar.html?locale=en-US";
+  const orbUrl = "neha://ui/companion-orb.html";
+
+  assert.equal(
+    mediaRequestAllowed({
+      permission: "media",
+      pageKind: "companion-bar",
+      origin: null,
+      mediaTypes: ["audio"],
+      allowedOrigins,
+      requester: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      uiScheme: "neha",
+    }),
+    true,
+  );
+  assert.equal(
+    mediaCheckAllowed({
+      permission: "media",
+      pageKind: "companion-bar",
+      origin: null,
+      mediaType: "audio",
+      allowedOrigins,
+      requester: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      uiScheme: "neha",
+    }),
+    true,
+  );
+  assert.equal(
+    clipboardWriteAllowed({
+      permission: "clipboard-sanitized-write",
+      pageKind: "companion-bar",
+      requester: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      origin: null,
+      rootOrigin: null,
+      allowedOrigins,
+      uiScheme: "neha",
+    }),
+    true,
+  );
+
+  // Reject video/camera, opaque sandbox origin, subframes, orb/picker pages, and foreign URLs.
+  for (const [label, override] of [
+    ["video", { mediaTypes: ["video"] }],
+    ["audio+video", { mediaTypes: ["audio", "video"] }],
+    ["opaque requester", { requester: "null" }],
+    ["subframe", { isMainFrame: false }],
+    ["orb page", { requestingUrl: orbUrl }],
+    ["foreign url", { requestingUrl: "https://evil.example/companion-bar.html" }],
+  ]) {
+    assert.equal(
+      mediaRequestAllowed({
+        permission: "media",
+        pageKind: "companion-bar",
+        origin: null,
+        mediaTypes: ["audio"],
+        allowedOrigins,
+        requester: "neha://ui",
+        requestingUrl: barUrl,
+        isMainFrame: true,
+        uiScheme: "neha",
+        ...override,
+      }),
+      false,
+      label,
+    );
+  }
+
+  for (const [label, override] of [
+    ["video check", { mediaType: "video" }],
+    ["opaque check", { requester: "null" }],
+    ["subframe check", { isMainFrame: false }],
+    ["orb check", { requestingUrl: orbUrl }],
+  ]) {
+    assert.equal(
+      mediaCheckAllowed({
+        permission: "media",
+        pageKind: "companion-bar",
+        origin: null,
+        mediaType: "audio",
+        allowedOrigins,
+        requester: "neha://ui",
+        requestingUrl: barUrl,
+        isMainFrame: true,
+        uiScheme: "neha",
+        ...override,
+      }),
+      false,
+      label,
+    );
+  }
+
+  for (const [label, override] of [
+    ["opaque clipboard", { requester: "null" }],
+    ["subframe clipboard", { isMainFrame: false }],
+    ["orb clipboard", { requestingUrl: orbUrl }],
+  ]) {
+    assert.equal(
+      clipboardWriteAllowed({
+        permission: "clipboard-sanitized-write",
+        pageKind: "companion-bar",
+        requester: "neha://ui",
+        requestingUrl: barUrl,
+        isMainFrame: true,
+        origin: null,
+        rootOrigin: null,
+        allowedOrigins,
+        uiScheme: "neha",
+        ...override,
+      }),
+      false,
+      label,
+    );
+  }
+
+  // Exercise real installPermissionHandlersFor wiring via ctx.isCompanionBarPage + contents.getURL() fallback.
+  const harness = makeHarness();
+  const barContents = {
+    isDestroyed: () => false,
+    getURL: () => barUrl,
+  };
+  const orbContents = {
+    isDestroyed: () => false,
+    getURL: () => orbUrl,
+  };
+  harness.ctx.isCompanionBarPage = (sender) => sender === barContents;
+
+  assert.deepEqual(
+    requestOnce(harness, barContents, "media", {
+      securityOrigin: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      mediaTypes: ["audio"],
+    }),
+    [true],
+  );
+  assert.deepEqual(
+    requestOnce(harness, barContents, "media", {
+      securityOrigin: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      mediaTypes: ["video"],
+    }),
+    [false],
+  );
+  assert.deepEqual(
+    requestOnce(harness, barContents, "media", {
+      securityOrigin: "null",
+      requestingUrl: barUrl,
+      isMainFrame: true,
+      mediaTypes: ["audio"],
+    }),
+    [false],
+  );
+  assert.deepEqual(
+    requestOnce(harness, barContents, "media", {
+      securityOrigin: "neha://ui",
+      requestingUrl: barUrl,
+      isMainFrame: false,
+      mediaTypes: ["audio"],
+    }),
+    [false],
+  );
+  assert.deepEqual(
+    requestOnce(harness, orbContents, "media", {
+      securityOrigin: "neha://ui",
+      requestingUrl: orbUrl,
+      isMainFrame: true,
+      mediaTypes: ["audio"],
+    }),
+    [false],
+  );
+  // Permission check handler falls back to contents.getURL() when details.requestingUrl is omitted.
+  assert.equal(
+    harness.handlers.check(barContents, "media", "neha://ui", {
+      mediaType: "audio",
+      isMainFrame: true,
+    }),
+    true,
+  );
+  assert.equal(
+    harness.handlers.check(barContents, "media", "neha://ui", {
+      mediaType: "video",
+      isMainFrame: true,
+    }),
+    false,
+  );
+  assert.equal(
+    harness.handlers.check(barContents, "clipboard-sanitized-write", "neha://ui", {
+      isMainFrame: true,
+    }),
+    true,
+  );
+  assert.equal(
+    harness.handlers.check(orbContents, "media", "neha://ui", {
+      mediaType: "audio",
+      isMainFrame: true,
+    }),
+    false,
+  );
+});

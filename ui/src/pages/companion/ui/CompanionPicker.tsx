@@ -82,6 +82,13 @@ export default function CompanionPicker() {
 
   const picker = createMemo(() => state()?.picker ?? null);
   const target = createMemo(() => picker()?.target ?? null);
+  const chipCount = createMemo(() => state()?.contexts?.length ?? 0);
+  const hintCountLabel = createMemo(() => {
+    const count = chipCount();
+    if (count <= 0) return "";
+    if (count >= 4) return t("companion.picker.selectedFull");
+    return t("companion.picker.selectedCount", { count });
+  });
 
   function resetDrag() {
     pointerAnchor = null;
@@ -259,6 +266,10 @@ export default function CompanionPicker() {
 
       <div class="companion-picker__hint">
         <Icon name="pointer" size="sm" />
+        <Show when={hintCountLabel()}>
+          <span class="companion-picker__count">{hintCountLabel()}</span>
+          <span aria-hidden="true">·</span>
+        </Show>
         <span>{t("companion.picker.hint")}</span>
       </div>
 
@@ -296,17 +307,27 @@ export default function CompanionPicker() {
       </Show>
 
       <Show when={dragBox()}>
-        {(rect) => (
-          <div
-            class="companion-picker__drag"
-            style={{
-              left: `${rect().x}px`,
-              top: `${rect().y}px`,
-              width: `${rect().width}px`,
-              height: `${rect().height}px`,
-            }}
-          />
-        )}
+        {(rect) => {
+          const sizePlacement = () => {
+            if (rect().height >= 36) return "";
+            return rect().y < 28 ? " is-below" : " is-above";
+          };
+          return (
+            <div
+              class="companion-picker__drag"
+              style={{
+                left: `${rect().x}px`,
+                top: `${rect().y}px`,
+                width: `${rect().width}px`,
+                height: `${rect().height}px`,
+              }}
+            >
+              <span class={`companion-picker__size${sizePlacement()}`}>
+                {Math.round(rect().width)} × {Math.round(rect().height)}
+              </span>
+            </div>
+          );
+        }}
       </Show>
     </div>
   );

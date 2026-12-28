@@ -1009,11 +1009,12 @@ test("companion history sanitizes, filters by active Bot, and clears synchronous
     dispatched.length = 0;
     shell.closeCompanionBar();
     assert.deepEqual(shell.companionStateView().history, []);
-    // Closing clears history across ALL resident Spaces, not only the active one.
+    // Closing clears history across ALL resident Spaces and cancels active dictation.
     const clearedSpaces = dispatched
       .filter((entry) => entry.payload?.type === "clearHistory")
       .map((entry) => entry.spaceKey);
     assert.deepEqual(new Set(clearedSpaces), new Set([selection.LOCAL_KEY, hostedKey]));
+    assert.equal(dispatched.at(-1)?.payload?.type, "cancelDictation");
     ctx.activeKey = hostedKey;
     assert.deepEqual(shell.companionStateView().history, []);
     ctx.activeKey = selection.LOCAL_KEY;
@@ -1025,8 +1026,243 @@ test("companion history sanitizes, filters by active Bot, and clears synchronous
     });
     shell.handleCompanionAction({ type: "switchSpace", key: hostedKey });
     assert.deepEqual(shell.companionStateView().history, []);
-    assert.equal(dispatched.at(-1)?.spaceKey, selection.LOCAL_KEY);
-    assert.equal(dispatched.at(-1)?.payload?.type, "clearHistory");
+    assert.equal(dispatched.at(-2)?.spaceKey, selection.LOCAL_KEY);
+    assert.deepEqual(
+      dispatched.slice(-2).map((entry) => entry.payload?.type),
+      ["clearHistory", "cancelDictation"],
+    );
+  } finally {
+    shell.destroyCompanion();
+  }
+});
+
+test("Wave 2: barPosition persists across reopen, resetBarPosition clears it, barDictating blocks blur/shortcut close, stopReply clears submitting, and dictation/attachments validate MIME", () => {
+  let cursor = { x: 200, y: 200 };
+  const dispatched = [];
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+  const windows = [];
+
+  class FakeWin {
+    constructor(opts) {
+      this.bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.focused = false;
+      this.events = new Map();
+      this.webContents = {
+        isDestroyed: () => false,
+        setWindowOpenHandler() {},
+        on() {},
+        send() {},
+      };
+      windows.push(this);
+    }
+    isDestroyed() {
+      return false;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    isFocused() {
+      return this.focused;
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+      this.focused = false;
+      this.events.get("hide")?.();
+    }
+    focus() {
+      this.focused = true;
+    }
+    moveTop() {}
+    destroy() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    setOpacity() {}
+    setIgnoreMouseEvents() {}
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.bounds = { ...next };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    on(event, fn) {
+      this.events.set(event, fn);
+    }
+  }
+
+  let model = selection.withLocal(selection.emptyModel(), { localComputer: true });
+  model = selection.setCompanion(model, { enabled: true });
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([
+      [
+        selection.LOCAL_KEY,
+        {
+          view: {
+            webContents: {
+              isDestroyed: () => false,
+              send(channel, payload) {
+                if (channel === CHANNELS.companionCommand) dispatched.push(payload);
+              },
+            },
+          },
+        },
+      ],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    writeModel(next) {
+      this.model = next;
+    },
+    showSpace: async () => {},
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: FakeWin,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+        getCursorScreenPoint: () => cursor,
+        getDisplayNearestPoint: () => ({ id: 1, bounds: workArea, workArea }),
+      },
+      shell: { openExternal: async () => {} },
+    },
+    lib: { path: require("node:path"), process: { platform: "darwin", env: {} }, selection, URL },
+  });
+
+  try {
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+    });
+
+    shell.openCompanionBar();
+    const barWin = windows[0];
+    assert.equal(shell.companionStateView().barVisible, true);
+    assert.equal(shell.isCompanionBarPage(barWin.webContents), true);
+
+    // Click without drag must NOT write barPosition to disk.
+    shell.handleCompanionAction({ type: "startBarDrag" });
+    shell.handleCompanionAction({ type: "endBarDrag" });
+    assert.equal(selection.readCompanion(ctx.model.companion).barPosition, null);
+
+    // Dragging persists barPosition through selection.serialize/readCompanion and survives sign-out.
+    cursor = { x: barWin.bounds.x + 12, y: barWin.bounds.y + 8 };
+    shell.handleCompanionAction({ type: "startBarDrag" });
+    cursor = { x: 860, y: 300 };
+    shell.handleCompanionAction({ type: "moveBar" });
+    shell.handleCompanionAction({ type: "endBarDrag" });
+    const savedPos = selection.readCompanion(ctx.model.companion).barPosition;
+    assert.ok(savedPos && savedPos.x > 600);
+    const serialized = selection.serialize(ctx.model);
+    assert.deepEqual(serialized.companion?.barPosition, savedPos);
+
+    // Sign-out preserves device-level barPosition and reopening honors it.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, { signedIn: false, bots: [] });
+    assert.deepEqual(selection.readCompanion(ctx.model.companion).barPosition, savedPos);
+    shell.closeCompanionBar();
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+    });
+    shell.openCompanionBar();
+    assert.equal(barWin.bounds.x, savedPos.x);
+
+    // Double-click resetBarPosition clears persisted position and re-centers.
+    shell.handleCompanionAction({ type: "resetBarPosition" });
+    assert.equal(selection.readCompanion(ctx.model.companion).barPosition, null);
+
+    // barDictating blocks blur auto-dismiss and shortcut close on terminal reply.
+    shell.handleCompanionAction({ type: "setBarDictating", active: true });
+    barWin.events.get("blur")?.();
+    assert.equal(barWin.visible, true);
+
+    // External window hide clears barDictating and cancels active dictation.
+    barWin.hide();
+    assert.equal(dispatched.at(-1)?.type, "cancelDictation");
+    shell.openCompanionBar();
+    shell.handleCompanionAction({ type: "setBarDictating", active: true });
+
+    // transcribeDictation normalizes `;codecs=opus` MIME and rejects unsupported types.
+    const dictOk = shell.handleCompanionAction({
+      type: "transcribeDictation",
+      requestId: "d-1",
+      botId: "b1",
+      audioBase64: Buffer.from("opus-audio").toString("base64"),
+      mimeType: "audio/webm;codecs=opus",
+      durationMs: 1200,
+    });
+    assert.equal(dictOk.ok, true);
+    assert.equal(dispatched.at(-1)?.type, "transcribeDictation");
+    assert.equal(dispatched.at(-1)?.mimeType, "audio/webm");
+
+    const dictBad = shell.handleCompanionAction({
+      type: "transcribeDictation",
+      requestId: "d-2",
+      audioBase64: Buffer.from("nope").toString("base64"),
+      mimeType: "video/mp4",
+      durationMs: 500,
+    });
+    assert.equal(dictBad.ok, false);
+
+    // SVG attachment must be stripped by sanitizeAttachment (returns ok:false when no text/contexts).
+    const svgSend = shell.handleCompanionAction({
+      type: "sendMessage",
+      botId: "b1",
+      text: "",
+      attachment: {
+        name: "bad.svg",
+        mediaType: "image/svg+xml",
+        base64: Buffer.from("<svg/>").toString("base64"),
+      },
+    });
+    assert.equal(svgSend.ok, false);
+
+    // stopReply clears barSubmitting immediately and forwards stopRun.
+    shell.handleCompanionAction({ type: "setBarDictating", active: false });
+    shell.handleCompanionAction({
+      type: "sendMessage",
+      botId: "b1",
+      text: "Grade Q15",
+      requestId: "cmp-stop",
+    });
+    assert.equal(shell.companionStateView().barSubmitting, true);
+    shell.handleCompanionAction({ type: "stopReply", requestId: "cmp-stop" });
+    assert.equal(shell.companionStateView().barSubmitting, false);
+    assert.equal(dispatched.at(-1)?.type, "stopRun");
+
+    // Focused unpinned bar with terminal reply closes on global shortcut toggle.
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+      reply: { requestId: "cmp-done", botId: "b1", status: "done", text: "Score 9/12" },
+    });
+    barWin.focus();
+    shell.toggleCompanionBar();
+    assert.equal(barWin.visible, false);
+    assert.equal(shell.companionStateView().barVisible, false);
   } finally {
     shell.destroyCompanion();
   }

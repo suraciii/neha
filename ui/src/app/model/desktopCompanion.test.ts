@@ -578,4 +578,152 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("handles stopRun cleanly (including cancelled runs & early stop) and relays in-bar voice dictation with cancellation", async () => {
+    const { api } = await import("@/shared/api");
+    const voiceConfigSpy = vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: true,
+      auto: { provider_id: "p1", model_id: "whisper-1", label: "Whisper" },
+      models: [{ provider_id: "p1", model_id: "whisper-1", label: "Whisper" }],
+    } as never);
+    const transcribeSpy = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      text: "Deduct 2 points for missing unit",
+      raw_text: "deduct 2 points for missing unit",
+    } as never);
+
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    const [rev, setRev] = createSignal(0);
+    let voiceReady = false;
+    let resolveSend!: (value: unknown) => void;
+    const commandCalls: Array<[string, unknown]> = [];
+    const commands = {
+      connectionRevision: () => rev(),
+      supportsVoiceInput: () => voiceReady,
+      supportsVoiceSession: () => false,
+      command: vi.fn((name: string, args: unknown) => {
+        commandCalls.push([name, args]);
+        if (name === "message_send") {
+          return new Promise((resolve) => {
+            resolveSend = resolve;
+          });
+        }
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      expect(received.at(-1)?.voice?.canDictate).toBe(false);
+
+      // connectionRevision bump refreshes canDictate reactively once hello lands.
+      voiceReady = true;
+      setRev(1);
+      flush();
+      expect(received.at(-1)?.voice?.canDictate).toBe(true);
+
+      // Stop arriving while message_send is still awaiting runId triggers run_stop immediately on resolve.
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q15", requestId: "cmp-s1" });
+      await Promise.resolve();
+      relay.send?.({ type: "stopRun", requestId: "cmp-s1" });
+      resolveSend({ message: "m1", targets: [{ run: "run-early-stop" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(commandCalls).toContainEqual(["run_stop", { run: "run-early-stop" }]);
+      expect(received.at(-1)?.reply).toBeNull();
+
+      // Cancelled run after partial streaming settles cleanly as done (not error).
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q16", requestId: "cmp-s2" });
+      await Promise.resolve();
+      resolveSend({ message: "m2", targets: [{ run: "run-cancel-partial" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.onRecordEvent({
+        seq: 1,
+        kind: "neha.run.reply",
+        at: 1,
+        data: { run: "run-cancel-partial", content: "Partial grade" },
+      } as never);
+      controller.onRecordEvent({
+        seq: 2,
+        kind: "neha.run.finished",
+        at: 2,
+        data: { run: "run-cancel-partial", status: "cancelled" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("done");
+      expect(received.at(-1)?.reply?.text).toBe("Partial grade");
+
+      // In-bar dictation transcribes via api.transcribeAudio and pushes result on snapshot.
+      relay.send?.({
+        type: "transcribeDictation",
+        requestId: "dict-1",
+        botId: "b1",
+        audioBase64: btoa("fake-opus"),
+        mimeType: "audio/webm",
+        durationMs: 1400,
+      });
+      await vi.waitFor(() => expect(received.at(-1)?.dictation?.status).toBe("done"));
+      expect(received.at(-1)?.dictation?.text).toBe("Deduct 2 points for missing unit");
+      expect(transcribeSpy).toHaveBeenCalledTimes(1);
+
+      // cancelDictation clears snapshot dictation cleanly.
+      relay.send?.({ type: "cancelDictation", requestId: "dict-1" });
+      flush();
+      expect(received.at(-1)?.dictation).toBeNull();
+    } finally {
+      voiceConfigSpy.mockRestore();
+      transcribeSpy.mockRestore();
+      dispose();
+    }
+  });
 });

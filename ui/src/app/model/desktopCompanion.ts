@@ -6,7 +6,20 @@
 import { createEffect, createSignal, untrack } from "solid-js";
 
 import { type ChatState, liveActionSummary } from "@/pages/chat";
-import { api, type Chat, type Commands, type InFlightMode, type RecordEvent } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  type Chat,
+  type Commands,
+  type InFlightMode,
+  type RecordEvent,
+  type VoiceModelOption,
+} from "@/shared/api";
+import {
+  dictationPolishEnabled,
+  dictationVoiceChoice,
+  setDictationVoiceChoice,
+} from "@/shared/audio";
 import {
   COMPANION_START_DICTATION_EVENT,
   COMPANION_START_VOICE_EVENT,
@@ -15,6 +28,7 @@ import {
   type CompanionBotState,
   type CompanionCommand,
   type CompanionContextChip,
+  type CompanionDictationResult,
   type CompanionHistoryTurn,
   type CompanionPendingKind,
   type CompanionReply,
@@ -71,6 +85,18 @@ function sanitizeHeaderSegment(value: string): string {
   return sanitizeSingleLine(value).replace(/\]/g, ")");
 }
 
+function decodeBase64Blob(base64: string, mimeType: string): Blob | null {
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let idx = 0; idx < binary.length; idx += 1) {
+      bytes[idx] = binary.charCodeAt(idx);
+    }
+    return new Blob([bytes], { type: mimeType });
+  } catch {
+    return null;
+  }
+}
 /**
  * Formats Point-and-Chat dual-track accessibility context alongside the user's
  * message text so the Bot receives both cropped screenshots (uploaded as Files)
@@ -150,6 +176,7 @@ export interface DesktopCompanionController {
 export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopCompanionController {
   const [reply, setReply] = createSignal<CompanionReply | null>(null);
   const [history, setHistory] = createSignal<CompanionHistoryTurn[]>([]);
+  const [dictation, setDictation] = createSignal<CompanionDictationResult | null>(null);
   let trackedRunId: string | null = null;
   let trackedChatId: string | null = null;
   let trackedBotId: string | null = null;
@@ -157,6 +184,9 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let awaitingRunId = false;
   let pendingRunEvents: RecordEvent[] = [];
   let sendSeq = 0;
+  let stopRequestedSeq = 0;
+  let dictationSeq = 0;
+  let dictationAbortController: AbortController | null = null;
 
   function findChatForBot(botId: string): Chat | null {
     return deps.chatState.chats.find((chat) => chat.bot === botId) ?? null;
@@ -230,17 +260,28 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     if (event.kind === "neha.run.finished") {
       if (!trackedRunId || data.run !== trackedRunId) return;
       const status = typeof data.status === "string" ? data.status : "";
-      const failed = status === "failed" || status === "cancelled";
+      const cancelled = status === "cancelled";
+      const failed = status === "failed";
       updateTrackedReply((current) => {
         if (!current) return current;
+        if (cancelled) {
+          if (current.text.trim() === "") return null;
+          return {
+            ...current,
+            status: "done",
+            activity: null,
+            error: null,
+          };
+        }
         return {
           ...current,
           status: failed ? "error" : "done",
           activity: null,
-          error:
-            failed && typeof data.error === "string" && data.error.trim() !== ""
+          error: failed
+            ? typeof data.error === "string" && data.error.trim() !== ""
               ? data.error.trim()
-              : current.error,
+              : current.error || "Could not complete request."
+            : current.error,
         };
       });
       return;
@@ -324,7 +365,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     const chat = await ensureChatForBot(bot.id);
-    if (seq !== sendSeq) return;
+    if (seq !== sendSeq || stopRequestedSeq === seq) {
+      if (stopRequestedSeq === seq) {
+        setReply((current) => (current?.requestId === command.requestId ? null : current));
+      }
+      return;
+    }
     if (!chat) {
       setReply({
         requestId: command.requestId,
@@ -394,16 +440,30 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         const file = decodeBase64File(chip.image);
         if (!file) continue;
         const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-        if (seq !== sendSeq) return;
+        if (seq !== sendSeq || stopRequestedSeq === seq) {
+          if (stopRequestedSeq === seq) {
+            setReply((current) => (current?.requestId === command.requestId ? null : current));
+          }
+          return;
+        }
         uploadedIds.push(uploaded.id);
       }
       if (command.attachment) {
         const file = decodeBase64File(command.attachment);
         if (file) {
           const uploaded = await api.uploadFile(chat.id, file, file.name, file.type);
-          if (seq !== sendSeq) return;
+          if (seq !== sendSeq || stopRequestedSeq === seq) {
+            if (stopRequestedSeq === seq) {
+              setReply((current) => (current?.requestId === command.requestId ? null : current));
+            }
+            return;
+          }
           uploadedIds.push(uploaded.id);
         }
+      }
+      if (stopRequestedSeq === seq) {
+        setReply((current) => (current?.requestId === command.requestId ? null : current));
+        return;
       }
       const text = formatCompanionContextsPrompt(command.text, command.contexts);
       const result = await deps.commands.command("message_send", {
@@ -416,6 +476,16 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       if (seq !== sendSeq) return;
       const firstTarget = result.targets[0];
       if (firstTarget?.run) trackedRunId = firstTarget.run;
+      if (stopRequestedSeq === seq) {
+        if (trackedRunId) {
+          void deps.commands.command("run_stop", { run: trackedRunId }).catch(() => {});
+        }
+        setReply((current) => {
+          if (!current || current.requestId !== command.requestId) return current;
+          return current.text.trim() === "" ? null : { ...current, status: "done", activity: null };
+        });
+        return;
+      }
       setReply((current) => {
         if (!current || current.requestId !== command.requestId) return current;
         return {
@@ -431,7 +501,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         applyRecordEvent(queued);
       }
     } catch (reason) {
-      if (seq !== sendSeq) return;
+      if (seq !== sendSeq || stopRequestedSeq === seq) return;
       setReply({
         requestId: command.requestId,
         botId: bot.id,
@@ -451,9 +521,177 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     }
   }
 
+  function handleStopRun(command: Extract<CompanionCommand, { type: "stopRun" }>): void {
+    const current = reply();
+    if (command.requestId && current?.requestId && current.requestId !== command.requestId) {
+      return;
+    }
+    stopRequestedSeq = sendSeq;
+    const run = trackedRunId;
+    if (run) {
+      void deps.commands.command("run_stop", { run }).catch(() => {});
+      return;
+    }
+    if (current && current.status === "sending") {
+      setReply(null);
+    }
+  }
+
+  function abortActiveDictation(requestId?: string): void {
+    const current = untrack(() => dictation());
+    if (requestId && current?.requestId && current.requestId !== requestId) return;
+    dictationSeq += 1;
+    const controller = dictationAbortController;
+    dictationAbortController = null;
+    controller?.abort();
+    setDictation(null);
+  }
+
+  async function handleTranscribeDictation(
+    command: Extract<CompanionCommand, { type: "transcribeDictation" }>,
+  ): Promise<void> {
+    const priorController = dictationAbortController;
+    dictationAbortController = null;
+    priorController?.abort();
+    const seq = ++dictationSeq;
+    const controller = new AbortController();
+    dictationAbortController = controller;
+    setDictation({
+      requestId: command.requestId,
+      status: "transcribing",
+      text: "",
+      error: null,
+      errorKind: null,
+      retryable: false,
+    });
+
+    try {
+      const blob = decodeBase64Blob(command.audioBase64, command.mimeType);
+      if (!blob || blob.size === 0) {
+        if (seq === dictationSeq) {
+          setDictation({
+            requestId: command.requestId,
+            status: "error",
+            text: "",
+            error: "Could not read recorded audio.",
+            errorKind: "recording",
+            retryable: false,
+          });
+        }
+        return;
+      }
+
+      let config: Awaited<ReturnType<typeof api.voiceConfig>>;
+      try {
+        config = await api.voiceConfig();
+      } catch (reason) {
+        if (seq !== dictationSeq || controller.signal.aborted) return;
+        const retryable = !(
+          reason instanceof ApiError &&
+          (reason.status === 401 || reason.status === 403)
+        );
+        setDictation({
+          requestId: command.requestId,
+          status: "error",
+          text: "",
+          error: reason instanceof Error ? reason.message : "Could not transcribe voice input.",
+          errorKind: retryable ? "network" : "rejected",
+          retryable,
+        });
+        return;
+      }
+      if (seq !== dictationSeq || controller.signal.aborted) return;
+
+      let choice: VoiceModelOption | null = null;
+      if (config.available && config.models.length > 0) {
+        const saved = dictationVoiceChoice();
+        if (saved) {
+          choice =
+            config.models.find(
+              (model) => model.provider_id === saved.providerId && model.model_id === saved.modelId,
+            ) ?? null;
+          if (!choice) setDictationVoiceChoice(null);
+        }
+        if (!choice) choice = config.auto ?? config.models[0] ?? null;
+      }
+      if (!config.available || config.models.length === 0 || choice === null) {
+        setDictation({
+          requestId: command.requestId,
+          status: "error",
+          text: "",
+          error: null,
+          errorKind: "no-model",
+          retryable: false,
+        });
+        return;
+      }
+
+      const chat = command.botId ? findChatForBot(command.botId)?.id : undefined;
+      try {
+        const result = await api.transcribeAudio(blob, {
+          polish: dictationPolishEnabled(),
+          durationMs: command.durationMs,
+          provider: choice.provider_id,
+          model: choice.model_id,
+          ...(chat ? { chat } : {}),
+          signal: controller.signal,
+        });
+        if (seq !== dictationSeq || controller.signal.aborted) return;
+        const text = typeof result?.text === "string" ? result.text.trim() : "";
+        if (text === "") {
+          setDictation({
+            requestId: command.requestId,
+            status: "error",
+            text: "",
+            error: null,
+            errorKind: "empty",
+            retryable: true,
+          });
+          return;
+        }
+        setDictation({
+          requestId: command.requestId,
+          status: "done",
+          text,
+          error: null,
+          errorKind: null,
+          retryable: false,
+        });
+      } catch (reason) {
+        if (seq !== dictationSeq || controller.signal.aborted) return;
+        const isAuthFailure =
+          reason instanceof ApiError && (reason.status === 401 || reason.status === 403);
+        setDictation({
+          requestId: command.requestId,
+          status: "error",
+          text: "",
+          error: reason instanceof Error ? reason.message : "Could not transcribe voice input.",
+          errorKind: isAuthFailure ? "rejected" : "upstream",
+          retryable: !isAuthFailure,
+        });
+      }
+    } finally {
+      if (dictationAbortController === controller) {
+        dictationAbortController = null;
+      }
+    }
+  }
+
   function handleCommand(command: CompanionCommand): void {
     if (command.type === "send") {
       void handleSend(command);
+      return;
+    }
+    if (command.type === "stopRun") {
+      handleStopRun(command);
+      return;
+    }
+    if (command.type === "transcribeDictation") {
+      void handleTranscribeDictation(command);
+      return;
+    }
+    if (command.type === "cancelDictation") {
+      abortActiveDictation(command.requestId);
       return;
     }
     if (command.type === "clearHistory") {
@@ -499,12 +737,14 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     (signedOut) => {
       if (!signedOut) return;
       sendSeq += 1;
+      stopRequestedSeq = 0;
       trackedRunId = null;
       trackedChatId = null;
       trackedBotId = null;
       awaitingRunId = false;
       pendingRunEvents = [];
       lastPromptSummary = "";
+      abortActiveDictation();
       setReply(null);
       setHistory([]);
     },
@@ -542,6 +782,11 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         : [];
       const currentReply = signedIn ? reply() : null;
       const currentHistory = signedIn ? history() : [];
+      const currentDictation = signedIn ? dictation() : null;
+      // Track WS connection revision so voice capabilities refresh once hello lands.
+      if (typeof deps.commands.connectionRevision === "function") {
+        deps.commands.connectionRevision();
+      }
       const canDictate =
         typeof deps.commands.supportsVoiceInput === "function" &&
         deps.commands.supportsVoiceInput();
@@ -554,6 +799,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         bots,
         reply: currentReply,
         history: currentHistory,
+        dictation: currentDictation,
         voice: {
           active: false,
           botId: trackedBotId,

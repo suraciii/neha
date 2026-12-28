@@ -533,6 +533,7 @@ function createPointAndChatController({
     supported: isSupported(),
     accessibility: process.platform === "win32",
     screenRecording: process.platform === "win32",
+    checked: process.platform === "win32",
   };
   /** @type {ReturnType<typeof normalizeHitTarget>} */
   let target = null;
@@ -728,6 +729,7 @@ function createPointAndChatController({
           supported: r.supported === true,
           accessibility: r.accessibility === true,
           screenRecording: r.screen_recording === true,
+          checked: true,
         };
       }
     } catch {
