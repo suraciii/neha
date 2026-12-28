@@ -2058,6 +2058,14 @@ pub enum ModelError {
         /// The plain text generated before the limit; incomplete tool-call
         /// arguments are never part of it.
         partial_text: Option<String>,
+        /// The internal reasoning the reply produced before the limit, when
+        /// the Provider reported it in plain text.
+        ///
+        /// It is consumed once by the Run's in-memory truncation retry, which
+        /// shows the reasoning tail back to the Model so it need not start
+        /// over. It is never written to the record, logged, or copied into a
+        /// failure detail.
+        partial_reasoning: Option<String>,
         /// Whether the truncated reply included a partial tool call.
         truncated_tool_call: bool,
     },

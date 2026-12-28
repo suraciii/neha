@@ -586,6 +586,13 @@ pub struct ModelFailure {
     pub budget_exceeded: bool,
     /// Whether a truncated reply had already begun streaming a tool call.
     pub truncated_tool_call: bool,
+    /// The internal reasoning the reply had produced before the output limit
+    /// cut it off, when the Provider reported it in plain text.
+    ///
+    /// It is consumed once by the in-run truncation retry, which shows the
+    /// reasoning tail back to the Model so it need not start over. It is never
+    /// written to the record, logged, or copied into a failure detail.
+    pub partial_reasoning: Option<Box<str>>,
 }
 
 /// The Model seam the loop calls.

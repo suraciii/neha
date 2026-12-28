@@ -8,7 +8,7 @@ export type VoiceClientFrame = { "type": "start",
 /**
  * `hands_free` or `push_to_talk`; unknown values keep the current mode.
  */
-mode?: string | null, } | { "type": "stop" } | { "type": "cancel" } | { "type": "barge_in" } | { "type": "mode",
+mode?: string | null, } | { "type": "stop" } | { "type": "cancel" } | { "type": "barge_in" } | { "type": "stop_work" } | { "type": "mode",
 /**
  * `hands_free` or `push_to_talk`; unknown values keep the current mode.
  */

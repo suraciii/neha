@@ -1,5 +1,6 @@
 //! The private Model calls and projection helpers a compaction uses.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -89,8 +90,68 @@ continue the work.";
 /// The largest flush reply one compaction accepts.
 const FLUSH_MAX_OUTPUT: u32 = 4096;
 
-/// The largest summary one compaction accepts.
-const SUMMARY_MAX_OUTPUT: u32 = 8192;
+/// The smallest summary output cap a compaction asks for.
+const SUMMARY_MIN_OUTPUT: u32 = 8_192;
+
+/// The largest summary output cap a compaction scales to.
+const SUMMARY_MAX_DYNAMIC_OUTPUT: u32 = 32_768;
+
+/// The summary length bound when the Model's window has no input budget.
+const SUMMARY_DEFAULT_MAX_TOKENS: u32 = 8_192;
+
+/// The ceiling of the summary length bound.
+const SUMMARY_MAX_BOUND_TOKENS: u32 = 16_384;
+
+/// The share of a summary's length bound reserved for `Retrieval Hints`, in
+/// quarters.
+const SUMMARY_HINTS_QUARTERS: u32 = 4;
+
+/// The smallest token reservation a trailing `Retrieval Hints` section keeps,
+/// unless the whole summary bound is smaller.
+const SUMMARY_HINTS_MIN_TOKENS: u32 = 256;
+
+/// The share of a clipped summary kept from its head, in percent.
+const SUMMARY_HEAD_PERCENT: u32 = 65;
+
+/// The marker placed between the kept head and tail of a clipped summary.
+const SUMMARY_TRUNCATION_MARKER: &str = "\n[... summary middle truncated ...]\n";
+
+/// The longest tool-call arguments kept in the plain-turn summary channel.
+const SUMMARY_TOOL_ARGS_CLIP_CHARS: usize = 2_048;
+
+/// Returns the reply cap a summary request asks for on one Model window.
+///
+/// A larger window leaves room for a more complete handoff, scaled to an
+/// eighth of the window between [`SUMMARY_MIN_OUTPUT`] and
+/// [`SUMMARY_MAX_DYNAMIC_OUTPUT`]; the Model's declared output limit and the
+/// Provider's remaining room still clamp the result later.
+#[must_use]
+pub fn summary_output_cap(context_window: u32, model_max_output: u32) -> u32 {
+    let output = model_max_output.max(1);
+    if context_window == 0 {
+        return SUMMARY_MIN_OUTPUT.min(output);
+    }
+    (context_window / 8)
+        .clamp(SUMMARY_MIN_OUTPUT, SUMMARY_MAX_DYNAMIC_OUTPUT)
+        .min(output)
+}
+
+/// Returns the largest token count one committed summary may occupy.
+///
+/// The bound is a fifth of the input budget, capped at
+/// [`SUMMARY_MAX_BOUND_TOKENS`], and falls back to
+/// [`SUMMARY_DEFAULT_MAX_TOKENS`] when the window has no input budget.
+#[must_use]
+pub fn summary_max_tokens(context_window: u32, model_max_output: u32) -> u32 {
+    neha_loop::input_budget(context_window, model_max_output).map_or(
+        SUMMARY_DEFAULT_MAX_TOKENS,
+        |budget| {
+            u32::try_from(u64::from(budget) * 20 / 100)
+                .unwrap_or(SUMMARY_MAX_BOUND_TOKENS)
+                .clamp(1, SUMMARY_MAX_BOUND_TOKENS)
+        },
+    )
+}
 
 /// The transcript tokens a degraded summary reads when the Model's window is
 /// unknown.
@@ -351,6 +412,53 @@ impl<'a> Compactor<'a> {
         self.model_max_output.max(1)
     }
 
+    /// Bounds one summary to the largest handoff this Model's window should
+    /// spend before it is committed.
+    pub fn bound_summary(&self, summary: String) -> String {
+        bound_compaction_summary(
+            summary,
+            summary_max_tokens(self.context_window, self.model_max_output),
+        )
+    }
+
+    /// Runs the post-admission check for one summary candidate, emits its
+    /// rejection or tight-budget diagnostics, and returns whether the caller
+    /// may commit it.
+    ///
+    /// A summary that is not strictly smaller than the span it replaces is
+    /// rejected for both Pressure and Overflow compactions. A strict shrink
+    /// that still leaves the projected prompt at or over the input budget is
+    /// committed, with a diagnostic warning, instead of discarding paid work.
+    pub fn admit_compaction(
+        &self,
+        before_span_tokens: u32,
+        after_summary_tokens: u32,
+        after_total_tokens: u32,
+    ) -> bool {
+        if after_summary_tokens >= before_span_tokens {
+            tracing::warn!(
+                target: "neha::compaction",
+                event = "compaction.post_admission_rejected",
+                reason = "not_smaller",
+                before_span_tokens,
+                after_summary_tokens
+            );
+            return false;
+        }
+        if let Some(input_budget) =
+            neha_loop::input_budget(self.context_window, self.model_max_output)
+            && after_total_tokens >= input_budget
+        {
+            tracing::warn!(
+                target: "neha::compaction",
+                event = "compaction.post_admission_tight",
+                after_total_tokens,
+                input_budget
+            );
+        }
+        true
+    }
+
     /// Runs the silent turn and returns the notes it names.
     ///
     /// The turn reuses the Run's tools, cache key, and disabled tool choice:
@@ -427,66 +535,166 @@ impl<'a> Compactor<'a> {
 
     /// Summarizes a projected span for the Model that continues the work.
     ///
-    /// The request replays the Run's own system prompt, offered tools, and the
-    /// messages before the cut, then appends the instruction as its final User
-    /// message. Keeping the prefix byte-for-byte what the Run sends lets the
-    /// Provider reuse its warm KV cache. The tools stay in the request for that
-    /// prefix but are disabled so a summary call cannot run one.
+    /// The ladder keeps the normal path to one Model call: the hot channel
+    /// replays the Run's own system prompt, offered tools, and the messages
+    /// before the cut, then appends the instruction as its final User message.
+    /// Keeping the prefix byte-for-byte what the Run sends lets the Provider
+    /// reuse its warm KV cache, and the tools stay in the request for that
+    /// prefix while disabled so a summary call cannot run one.
     ///
     /// Pictures leave the span first: they cost the request tokens and a
-    /// summary keeps none of them. A tool result the Run's own projection
-    /// prunes is pruned here too, so an overflow recovery never replays a
-    /// result larger than the request the Provider just refused; a span that
-    /// already fits stays byte-identical. Two answers are no summary: a reply
-    /// that still calls a tool, and a request the Provider refuses as too
-    /// long. Both retry once without the Run's system prompt and tools, over
-    /// a transcript sized to the window.
+    /// summary keeps none of them, so a lightweight `[attached N image(s)]`
+    /// placeholder keeps the visual clue in the handoff. A tool result the
+    /// Run's own projection prunes is pruned here too, so an overflow recovery
+    /// never replays a result larger than the request the Provider just
+    /// refused; a span that already fits stays byte-identical.
+    ///
+    /// When the hot prefix is refused as too long (or skipped because a
+    /// thinking Anthropic Run would pay for a guaranteed cold prefix), the
+    /// ladder degrades without structured tool blocks: a plain-turn summary
+    /// channel (`Hall`), a binary-searched middle-turn trim that keeps the
+    /// first closure and every original User turn (`Hmid`), and finally the
+    /// flattened transcript.
     pub async fn summarize(
         &self,
         system: Option<&LoopMessage>,
         span: &[LoopMessage],
         tools: &[ToolSpec],
     ) -> Option<String> {
-        let cap = SUMMARY_MAX_OUTPUT.min(self.output_cap());
+        let cap = summary_output_cap(self.context_window, self.model_max_output);
+        let mut cleaned_span = span.to_vec();
+        for message in &mut cleaned_span {
+            strip_pictures_with_placeholder(message);
+        }
         let mut messages = Vec::with_capacity(span.len() + 2);
         if let Some(system) = system {
             messages.push(system.clone());
         }
-        messages.extend(span.iter().cloned());
-        for message in &mut messages {
-            message.pictures.clear();
-        }
+        messages.extend(cleaned_span.iter().cloned());
         let mut messages = neha_loop::prune_for_budget(&messages, tools, self.context_window, cap);
         // Anthropic invalidates the cached `messages` prefix whenever
         // `thinking` is disabled, and enabling `thinking` after stripping
         // signed continuations is rejected with HTTP 400. When a thinking
         // Anthropic Run is already past the diagnostic token threshold, skip
         // sending the guaranteed-cold full prefix + tool table and summarize
-        // directly over the compact transcript.
-        if self.protocol == ProviderProtocol::AnthropicMessages
+        // through the plain-turn channel instead.
+        let skip_hot_prefix = self.protocol == ProviderProtocol::AnthropicMessages
             && self.run_used_thinking()
             && u64::from(neha_loop::estimate_tokens(&messages, tools))
-                >= COMPACTION_CACHE_DIAGNOSTIC_MIN_TOKENS
-        {
-            return self.summarize_degraded(span, cap).await;
+                >= COMPACTION_CACHE_DIAGNOSTIC_MIN_TOKENS;
+        if !skip_hot_prefix {
+            messages.push(LoopMessage::user(SUMMARY_INSTRUCTION));
+            // Like the flush turn, the summary keeps the Run's tool table in
+            // the request for its cached prefix and disables tool calls with
+            // it.
+            let disable_tools = !tools.is_empty();
+            match self
+                .complete(messages, tools.to_vec(), cap, disable_tools, true)
+                .await
+            {
+                Ok(reply) if reply.tool_calls.is_empty() => {
+                    return summary_text(reply.content);
+                }
+                // A reply that still names a tool call is the preamble to that
+                // call, never a summary; the flattened transcript follows
+                // without a tool table.
+                Ok(_) => return self.summarize_degraded(&cleaned_span, cap).await,
+                // The replayed prefix is itself too long for the Provider: an
+                // overflow cut keeps almost the whole prompt, so the summary
+                // request would be refused the same way.
+                Err(failure) if failure.context_too_large => {}
+                Err(_) => return None,
+            }
         }
-        messages.push(LoopMessage::user(SUMMARY_INSTRUCTION));
-        // Like the flush turn, the summary keeps the Run's tool table in the
-        // request for its cached prefix and disables tool calls with it.
-        let disable_tools = !tools.is_empty();
-        match self
-            .complete(messages, tools.to_vec(), cap, disable_tools, true)
-            .await
-        {
+
+        // Level 1 (`Hall`): drop tool results, flatten tool rounds to plain
+        // User/Assistant text, and keep the shared prompt/summary vocabulary.
+        // With `tools = []`, every Provider rejects structured tool blocks, so
+        // the folded turns carry call and result markers as data instead.
+        let settled = settle_tool_rounds(&cleaned_span);
+        let folded = fold_tool_rounds_to_plain_turns(settled.clone());
+        let hall_messages = summary_channel_messages(folded);
+        let transcript_budget = self.transcript_budget(cap);
+        if neha_loop::estimate_tokens(&hall_messages, &[]) <= transcript_budget {
+            match self
+                .complete(hall_messages, Vec::new(), cap, false, false)
+                .await
+            {
+                Ok(reply) if reply.tool_calls.is_empty() => {
+                    return summary_text(reply.content);
+                }
+                // A reply that still names a tool call is not a summary; the
+                // middle-trimmed channel follows without a tool table.
+                Ok(_) => {}
+                // Only a request refused as too long says the plain turns are
+                // the problem; another failure would repeat on every narrower
+                // channel, so it ends the compaction instead of paying for two
+                // more calls.
+                Err(failure) if failure.context_too_large => {}
+                Err(_) => return None,
+            }
+        }
+        // Level 2 (`Hmid`): keep the first closure and every original User
+        // turn, and binary-search how many newer middle turns still fit.
+        if let Some(summary) = self.summarize_mid(&settled, cap, transcript_budget).await {
+            return Some(summary);
+        }
+        // Level 3 (`Flattened`): the deterministic transcript fallback.
+        self.summarize_degraded(&cleaned_span, cap).await
+    }
+
+    /// Runs the middle-trim summary channel: every original User turn and the
+    /// first turn closure stay, and a binary search keeps the newest middle
+    /// closures that still fit the transcript budget.
+    async fn summarize_mid(
+        &self,
+        settled: &[LoopMessage],
+        cap: u32,
+        transcript_budget: u32,
+    ) -> Option<String> {
+        let closures = turn_closures(settled);
+        if closures.is_empty() {
+            return None;
+        }
+        let mandatory: Vec<bool> = closures
+            .iter()
+            .enumerate()
+            .map(|(index, closure)| {
+                index == 0
+                    || closure
+                        .iter()
+                        .any(|message| message.role == neha_loop::model::Role::User)
+            })
+            .collect();
+        let optional: Vec<usize> = (0..closures.len())
+            .filter(|index| !mandatory[*index])
+            .collect();
+        if !mid_mandatory_fits(&closures, &mandatory, transcript_budget) {
+            return None;
+        }
+        let fits = |keep: usize| {
+            neha_loop::estimate_tokens(
+                &mid_channel_messages(&closures, &mandatory, &optional, keep),
+                &[],
+            ) <= transcript_budget
+        };
+        let mut low = 0usize;
+        let mut high = optional.len();
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        if !fits(low) {
+            return None;
+        }
+        let messages = mid_channel_messages(&closures, &mandatory, &optional, low);
+        match self.complete(messages, Vec::new(), cap, false, false).await {
             Ok(reply) if reply.tool_calls.is_empty() => summary_text(reply.content),
-            // A reply that still names a tool call is the preamble to that
-            // call, never a summary; no tool table reaches the retry.
-            Ok(_) => self.summarize_degraded(span, cap).await,
-            // The replayed prefix is itself too long for the Provider: an
-            // overflow cut keeps almost the whole prompt, so the summary
-            // request would be refused the same way.
-            Err(failure) if failure.context_too_large => self.summarize_degraded(span, cap).await,
-            Err(_) => None,
+            _ => None,
         }
     }
 
@@ -691,6 +899,408 @@ fn summary_text(content: Option<String>) -> Option<String> {
     }
 
     Some(summary)
+}
+
+/// Clears one Message's pictures and leaves a lightweight visual clue in its
+/// text when it carried any.
+///
+/// A Message without pictures is untouched byte for byte, so the hot prefix
+/// keeps its KV cache. A Message that already carries the non-vision note or an
+/// `[attached` placeholder keeps its text as is.
+fn strip_pictures_with_placeholder(message: &mut LoopMessage) {
+    if message.pictures.is_empty() {
+        return;
+    }
+    let count = message.pictures.len();
+    message.pictures.clear();
+    let content = message.content.as_deref().unwrap_or_default();
+    if content.contains(neha::model::NON_VISION_PICTURE_NOTE) || content.contains("[attached ") {
+        return;
+    }
+    let mut updated = content.to_owned();
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(&format!("[attached {count} image(s)]"));
+    message.content = Some(updated);
+}
+
+/// Removes orphaned tool calls and tool results from one span.
+///
+/// Only a tool call with a matching `Role::Tool` result (and a result with a
+/// matching call) stays; an Assistant whose calls all vanished and whose text is
+/// empty is dropped as well.
+pub fn settle_tool_rounds(span: &[LoopMessage]) -> Vec<LoopMessage> {
+    let call_ids: HashSet<&str> = span
+        .iter()
+        .flat_map(|message| message.tool_calls.iter().map(|call| call.id.as_str()))
+        .collect();
+    let result_ids: HashSet<&str> = span
+        .iter()
+        .filter_map(|message| message.tool_call_id.as_deref())
+        .collect();
+    let settled: HashSet<&str> = call_ids.intersection(&result_ids).copied().collect();
+    let mut out = Vec::with_capacity(span.len());
+    for message in span {
+        match message.role {
+            neha_loop::model::Role::Assistant => {
+                let had_calls = !message.tool_calls.is_empty();
+                let mut message = message.clone();
+                message
+                    .tool_calls
+                    .retain(|call| settled.contains(call.id.as_str()));
+                let emptied = had_calls
+                    && message.tool_calls.is_empty()
+                    && message
+                        .content
+                        .as_deref()
+                        .is_none_or(|content| content.trim().is_empty());
+                if !emptied {
+                    out.push(message);
+                }
+            }
+            neha_loop::model::Role::Tool => {
+                if message
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| settled.contains(id))
+                {
+                    out.push(message.clone());
+                }
+            }
+            _ => out.push(message.clone()),
+        }
+    }
+    out
+}
+
+/// Flattens tool rounds into strict User/Assistant plain text for a summary
+/// channel whose request carries `tools = []`.
+///
+/// User text is kept whole, an Assistant tool call becomes a `[called ...]`
+/// line, and a tool result becomes a User-role `[tool result omitted; ...]`
+/// marker. Adjacent same-role turns merge with a blank line so the result has
+/// no structured tool block and strictly alternates roles.
+pub fn fold_tool_rounds_to_plain_turns(messages: Vec<LoopMessage>) -> Vec<LoopMessage> {
+    let mut plain: Vec<LoopMessage> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let folded = match message.role {
+            neha_loop::model::Role::System => continue,
+            neha_loop::model::Role::User => LoopMessage::user(message.content.unwrap_or_default()),
+            neha_loop::model::Role::Assistant => {
+                let mut text = message.content.unwrap_or_default();
+                for call in &message.tool_calls {
+                    let arguments: String = call
+                        .arguments
+                        .chars()
+                        .take(SUMMARY_TOOL_ARGS_CLIP_CHARS)
+                        .collect();
+                    text.push_str(&format!("\n[called {}({arguments})]", call.name));
+                }
+                LoopMessage::assistant(text)
+            }
+            neha_loop::model::Role::Tool => LoopMessage::user(format!(
+                "[tool result omitted; call_id={}]",
+                message.tool_call_id.as_deref().unwrap_or_default()
+            )),
+        };
+        push_merged(&mut plain, folded);
+    }
+    plain
+}
+
+/// Appends one folded turn, merging it into the previous turn when both share
+/// a role.
+fn push_merged(plain: &mut Vec<LoopMessage>, message: LoopMessage) {
+    let Some(last) = plain.last_mut() else {
+        plain.push(message);
+        return;
+    };
+    if last.role != message.role {
+        plain.push(message);
+        return;
+    }
+    let previous = last.content.take().unwrap_or_default();
+    let next = message.content.unwrap_or_default();
+    last.content = Some(match (previous.is_empty(), next.is_empty()) {
+        (true, _) => next,
+        (_, true) => previous,
+        (false, false) => format!("{previous}\n\n{next}"),
+    });
+}
+
+/// Groups settled Messages into turn closures for the middle-trim channel.
+///
+/// A User Message is its own closure; an Assistant turn owns any Tool results
+/// that immediately follow it. The first closure is the conversation anchor
+/// and every closure with an original User Message is mandatory.
+fn turn_closures(messages: &[LoopMessage]) -> Vec<Vec<LoopMessage>> {
+    let mut closures: Vec<Vec<LoopMessage>> = Vec::new();
+    for message in messages {
+        match message.role {
+            neha_loop::model::Role::System => {}
+            neha_loop::model::Role::User | neha_loop::model::Role::Assistant => {
+                closures.push(vec![message.clone()]);
+            }
+            neha_loop::model::Role::Tool => {
+                let belongs_to_assistant = closures
+                    .last()
+                    .and_then(|closure| closure.first())
+                    .is_some_and(|turn| turn.role == neha_loop::model::Role::Assistant);
+                if belongs_to_assistant {
+                    if let Some(last) = closures.last_mut() {
+                        last.push(message.clone());
+                    }
+                } else {
+                    closures.push(vec![message.clone()]);
+                }
+            }
+        }
+    }
+    closures
+}
+
+/// Builds the channel request for the mandatory closures alone.
+fn mid_mandatory_messages(closures: &[Vec<LoopMessage>], mandatory: &[bool]) -> Vec<LoopMessage> {
+    let raw = closures
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| mandatory[*index])
+        .flat_map(|(_, closure)| closure.iter().cloned())
+        .collect();
+    summary_channel_messages(fold_tool_rounds_to_plain_turns(raw))
+}
+
+/// Returns whether the mandatory closures fit the transcript budget.
+fn mid_mandatory_fits(
+    closures: &[Vec<LoopMessage>],
+    mandatory: &[bool],
+    transcript_budget: u32,
+) -> bool {
+    neha_loop::estimate_tokens(&mid_mandatory_messages(closures, mandatory), &[])
+        <= transcript_budget
+}
+
+/// Builds the middle-trim channel keeping the newest `keep_optional` optional
+/// closures and replacing every omitted closure with one omission line.
+fn mid_channel_messages(
+    closures: &[Vec<LoopMessage>],
+    mandatory: &[bool],
+    optional: &[usize],
+    keep_optional: usize,
+) -> Vec<LoopMessage> {
+    let omitted_total = optional.len().saturating_sub(keep_optional);
+    let keep_from = optional.len().saturating_sub(keep_optional);
+    let mut keep = mandatory.to_vec();
+    for index in &optional[keep_from..] {
+        keep[*index] = true;
+    }
+    let mut raw = Vec::new();
+    let mut wrote_omission = false;
+    for (index, closure) in closures.iter().enumerate() {
+        if keep[index] {
+            raw.extend(closure.iter().cloned());
+        } else if !wrote_omission {
+            raw.push(LoopMessage::user(format!(
+                "[... {omitted_total} earlier turns omitted ...]"
+            )));
+            wrote_omission = true;
+        }
+    }
+    summary_channel_messages(fold_tool_rounds_to_plain_turns(raw))
+}
+
+/// Wraps plain turns in the standalone summary prompt and closing instruction.
+fn summary_channel_messages(mut plain: Vec<LoopMessage>) -> Vec<LoopMessage> {
+    if let Some(last) = plain.last_mut()
+        && last.role == neha_loop::model::Role::User
+    {
+        let content = last.content.take().unwrap_or_default();
+        last.content = Some(if content.is_empty() {
+            SUMMARY_INSTRUCTION.to_owned()
+        } else {
+            format!("{content}\n\n{SUMMARY_INSTRUCTION}")
+        });
+    } else {
+        plain.push(LoopMessage::user(SUMMARY_INSTRUCTION));
+    }
+    let mut messages = Vec::with_capacity(plain.len() + 1);
+    messages.push(LoopMessage::system(SUMMARY_PROMPT));
+    messages.extend(plain);
+    messages
+}
+
+/// Returns the token estimate of one text as the User Message a later request
+/// would read.
+fn summary_tokens(text: &str) -> u32 {
+    neha_loop::estimate_tokens(&[LoopMessage::user(text)], &[])
+}
+
+/// Bounds a committed compaction summary to `max_tokens`, protecting a
+/// trailing `Retrieval Hints` section and stripping echoed deterministic
+/// references first.
+///
+/// This bounds the Model's prose. The deterministic Record references
+/// (`append_compacted_references`) are appended after this step by design, so
+/// the final stored summary may exceed `max_tokens` by that bounded section.
+pub fn bound_compaction_summary(summary: String, max_tokens: u32) -> String {
+    let cleaned = strip_compacted_references_section(&summary);
+    if summary_tokens(&cleaned) <= max_tokens {
+        return cleaned;
+    }
+    let Some(heading) = last_retrieval_hints_heading(&cleaned) else {
+        return clip_text_to_tokens(&cleaned, max_tokens);
+    };
+    let (body, hints) = cleaned.split_at(heading);
+    let hints_budget = (max_tokens / SUMMARY_HINTS_QUARTERS)
+        .max(SUMMARY_HINTS_MIN_TOKENS)
+        .min(max_tokens);
+    let hints_tokens = summary_tokens(hints);
+    let actual_hints_tokens = hints_tokens.min(hints_budget);
+    let hints = if hints_tokens > actual_hints_tokens {
+        clip_text_to_tokens(hints, actual_hints_tokens)
+    } else {
+        hints.to_owned()
+    };
+    let mut body_budget = max_tokens.saturating_sub(actual_hints_tokens);
+    loop {
+        let clipped_body = clip_text_to_tokens(body, body_budget);
+        let result = join_summary_parts(&clipped_body, &hints);
+        if summary_tokens(&result) <= max_tokens || body_budget == 0 {
+            return result;
+        }
+        let excess = summary_tokens(&result).saturating_sub(max_tokens).max(1);
+        body_budget = body_budget.saturating_sub(excess);
+    }
+}
+
+/// Joins a clipped summary body and its hints section.
+fn join_summary_parts(body: &str, hints: &str) -> String {
+    let body = body.trim_end();
+    if body.is_empty() {
+        return hints.to_owned();
+    }
+    if hints.is_empty() {
+        return body.to_owned();
+    }
+    format!("{body}\n\n{hints}")
+}
+
+/// Returns the byte offset of the last `Retrieval Hints` heading line.
+///
+/// The match is case-insensitive and accepts optional Markdown heading or
+/// bullet decorations (`#`, `**`, `-`) at the start of the line.
+fn last_retrieval_hints_heading(text: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    let mut found = None;
+    for line in text.split_inclusive('\n') {
+        let line_without_newline = line.strip_suffix('\n').unwrap_or(line);
+        if is_retrieval_hints_heading(line_without_newline) {
+            found = Some(offset);
+        }
+        offset += line.len();
+    }
+    found
+}
+
+/// Returns whether one line is a `Retrieval Hints` heading.
+fn is_retrieval_hints_heading(line: &str) -> bool {
+    let mut rest = line.trim();
+    loop {
+        let stripped = rest.trim_start_matches(['#', '*', '-', ' ']);
+        if stripped == rest {
+            break;
+        }
+        rest = stripped;
+    }
+    let needle = "Retrieval Hints";
+    let Some(prefix) = rest.get(..needle.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(needle) {
+        return false;
+    }
+    rest[needle.len()..]
+        .chars()
+        .next()
+        .is_none_or(|character| matches!(character, ':' | '*' | '#'))
+}
+
+/// Clips one text to `budget_tokens`, keeping a 65% head and 35% tail around a
+/// middle-truncation marker.
+///
+/// Cuts prefer a newline boundary and fall back to Unicode character
+/// boundaries when a single long line has none. The result always measures at
+/// most `budget_tokens` as a User Message; a budget too small for the marker
+/// drops the marker rather than exceeding the bound.
+fn clip_text_to_tokens(text: &str, budget_tokens: u32) -> String {
+    if summary_tokens(text) <= budget_tokens {
+        return text.to_owned();
+    }
+    if budget_tokens == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let with_marker = summary_tokens(SUMMARY_TRUNCATION_MARKER) <= budget_tokens;
+    let build = |keep: usize| clip_middle_chars(&chars, keep, with_marker);
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        if summary_tokens(&build(middle)) <= budget_tokens {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let mut keep = low;
+    let mut result = build(keep);
+    // Newline snapping can leave the estimate non-monotone at a boundary;
+    // shave characters until the hard bound holds.
+    while summary_tokens(&result) > budget_tokens && keep > 0 {
+        keep -= 1;
+        result = build(keep);
+    }
+    if summary_tokens(&result) > budget_tokens {
+        result.clear();
+    }
+    result
+}
+
+/// Builds the head/marker/tail form keeping `keep` characters in total.
+fn clip_middle_chars(chars: &[char], keep: usize, with_marker: bool) -> String {
+    if keep == 0 {
+        return if with_marker {
+            SUMMARY_TRUNCATION_MARKER.to_owned()
+        } else {
+            String::new()
+        };
+    }
+    if keep >= chars.len() {
+        return chars.iter().collect();
+    }
+    let head_target = ((keep * SUMMARY_HEAD_PERCENT as usize + 50) / 100).clamp(1, keep);
+    let tail_target = keep - head_target;
+    let mut head_end = head_target;
+    if let Some(newline) = chars[..head_target].iter().rposition(|ch| *ch == '\n') {
+        head_end = newline;
+    }
+    let tail_base = chars.len() - tail_target;
+    let mut tail_start = tail_base;
+    if tail_target > 0
+        && let Some(offset) = chars[tail_base..].iter().position(|ch| *ch == '\n')
+    {
+        tail_start = tail_base + offset + 1;
+    }
+    let head: String = chars[..head_end].iter().collect();
+    let tail: String = chars[tail_start.max(head_end).min(chars.len())..]
+        .iter()
+        .collect();
+    if with_marker {
+        format!("{head}{SUMMARY_TRUNCATION_MARKER}{tail}")
+    } else {
+        format!("{head}{tail}")
+    }
 }
 
 /// Flattens a span into the text transcript a degraded summary reads.
@@ -911,8 +1521,6 @@ const MAX_COMPACTED_REFERENCE_TITLE_BYTES: usize = 120;
 pub(crate) fn extract_compacted_reference_ids(
     messages: &[MessageView],
 ) -> (Vec<(Id, u32)>, Vec<Id>) {
-    use std::collections::HashSet;
-
     let mut seen_pages = HashSet::new();
     let mut pages = Vec::new();
     let mut seen_files = HashSet::new();
@@ -1541,6 +2149,7 @@ mod tests {
                     context_too_large: false,
                     budget_exceeded: false,
                     truncated_tool_call: false,
+                    partial_reasoning: None,
                 }),
             };
             Box::pin(async move { reply })
@@ -1739,6 +2348,10 @@ mod tests {
         Text(&'static str),
         /// A reply that still names a tool call beside its preamble.
         Calls,
+        /// The Provider refuses the request as longer than its window.
+        TooLarge,
+        /// The Provider fails for a reason other than the request being too long.
+        Failed,
     }
 
     /// A Model port that refuses a request the way a Provider does when the
@@ -1825,6 +2438,7 @@ mod tests {
                     context_too_large: true,
                     budget_exceeded: false,
                     truncated_tool_call: false,
+                    partial_reasoning: None,
                 })
             } else {
                 match self.answers.lock().unwrap().pop_front() {
@@ -1850,6 +2464,28 @@ mod tests {
                         continuation: None,
 
                         web_activities: Vec::new(),
+                    }),
+                    Some(Answer::TooLarge) => Err(neha_loop::ModelFailure {
+                        code: neha::error::ErrorCode::InvalidArgument,
+                        detail: "the request is larger than the Model's context".to_owned(),
+                        partial_text: None,
+                        error_code: Some(neha::model::RunFailureCode::ContextTooLong),
+                        usage: neha::usage::Usage::default(),
+                        context_too_large: true,
+                        budget_exceeded: false,
+                        truncated_tool_call: false,
+                        partial_reasoning: None,
+                    }),
+                    Some(Answer::Failed) => Err(neha_loop::ModelFailure {
+                        code: neha::error::ErrorCode::Unavailable,
+                        detail: "the Provider is unavailable".to_owned(),
+                        partial_text: None,
+                        error_code: Some(neha::model::RunFailureCode::ProviderUnavailable),
+                        usage: neha::usage::Usage::default(),
+                        context_too_large: false,
+                        budget_exceeded: false,
+                        truncated_tool_call: false,
+                        partial_reasoning: None,
                     }),
                 }
             };
@@ -2519,7 +3155,7 @@ mod tests {
         let big_body = "x".repeat(70_000);
         let system = LoopMessage::system("system instructions");
         let span = vec![
-            LoopMessage::user(big_body),
+            LoopMessage::user(big_body.clone()),
             LoopMessage::assistant("acknowledged"),
         ];
         let tools = vec![ToolSpec {
@@ -2543,7 +3179,20 @@ mod tests {
         assert_eq!(
             calls[0].request.messages[0].content.as_deref(),
             Some(SUMMARY_PROMPT),
-            "isolated transcript summary uses the standalone SUMMARY_PROMPT"
+            "isolated plain-turn summary uses the standalone SUMMARY_PROMPT"
+        );
+        assert_eq!(
+            calls[0].request.messages.len(),
+            4,
+            "the thinking Run enters Hall with plain turns, not the flattened two-message transcript"
+        );
+        assert_eq!(
+            calls[0].request.messages[1].content.as_deref(),
+            Some(big_body.as_str())
+        );
+        assert_eq!(
+            calls[0].request.messages[2].content.as_deref(),
+            Some("acknowledged")
         );
     }
 
@@ -2912,5 +3561,539 @@ mod tests {
         assert!(short_prompt.contains("- Go"));
         assert!(short_prompt.contains("- 猫"));
         assert!(!short_prompt.contains("- 狗"));
+    }
+
+    #[test]
+    fn summary_output_cap_scales_with_the_window_and_model_limit() {
+        assert_eq!(summary_output_cap(0, 100_000), 8_192);
+        assert_eq!(summary_output_cap(0, 4_096), 4_096);
+        assert_eq!(summary_output_cap(0, 0), 1);
+        assert_eq!(summary_output_cap(0, 1), 1);
+        assert_eq!(summary_output_cap(32_768, 100_000), 8_192);
+        assert_eq!(summary_output_cap(131_072, 100_000), 16_384);
+        assert_eq!(summary_output_cap(262_144, 100_000), 32_768);
+        assert_eq!(summary_output_cap(1_048_576, 100_000), 32_768);
+        assert_eq!(summary_output_cap(1_048_576, 4_096), 4_096);
+    }
+
+    #[test]
+    fn summary_max_tokens_is_a_fifth_of_the_input_budget_capped_and_defaulted() {
+        assert_eq!(summary_max_tokens(0, 4_096), 8_192);
+        assert_eq!(summary_max_tokens(1, 4_096), 8_192);
+        assert_eq!(summary_max_tokens(10_000, 1_000), 1_800);
+        assert_eq!(summary_max_tokens(1_000_000, 100_000), 16_384);
+        assert_eq!(summary_max_tokens(4, 100), 1);
+    }
+
+    #[test]
+    fn settle_tool_rounds_keeps_only_paired_calls_and_results() {
+        let span = vec![
+            LoopMessage::user("ask"),
+            LoopMessage::assistant_with_calls(
+                Some("working".to_owned()),
+                vec![
+                    neha_loop::model::ToolCall {
+                        id: "call-1".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: "{}".to_owned(),
+                    },
+                    neha_loop::model::ToolCall {
+                        id: "call-orphan".to_owned(),
+                        name: "shell".to_owned(),
+                        arguments: "{}".to_owned(),
+                    },
+                ],
+            ),
+            LoopMessage::tool_result("call-1", "result"),
+            LoopMessage::tool_result("orphan-tool", "orphan"),
+            LoopMessage::assistant_with_calls(
+                None,
+                vec![neha_loop::model::ToolCall {
+                    id: "call-empty".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::assistant_with_calls(
+                Some("kept text".to_owned()),
+                vec![neha_loop::model::ToolCall {
+                    id: "call-missing".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::user("next"),
+        ];
+
+        let settled = settle_tool_rounds(&span);
+        assert_eq!(settled.len(), 5, "{settled:?}");
+        assert_eq!(settled[1].tool_calls.len(), 1);
+        assert_eq!(settled[1].tool_calls[0].id, "call-1");
+        assert_eq!(settled[1].content.as_deref(), Some("working"));
+        assert_eq!(
+            settled[3].content.as_deref(),
+            Some("kept text"),
+            "an Assistant with text keeps its text when its orphan call is removed"
+        );
+        assert!(settled[3].tool_calls.is_empty());
+        assert_eq!(
+            settled
+                .iter()
+                .filter(|message| message.role == LoopRole::Tool)
+                .count(),
+            1,
+            "the orphan tool result is dropped"
+        );
+        assert!(
+            settled
+                .iter()
+                .all(|message| message.tool_calls.iter().all(|call| call.id == "call-1"))
+        );
+        assert!(
+            settled
+                .iter()
+                .all(|message| message.tool_call_id.as_deref() != Some("orphan-tool"))
+        );
+        assert!(
+            settled
+                .iter()
+                .all(|message| !(message.role == LoopRole::Assistant
+                    && message.tool_calls.is_empty()
+                    && message
+                        .content
+                        .as_deref()
+                        .is_none_or(|content| content.trim().is_empty()))),
+            "an Assistant emptied by orphan removal is dropped"
+        );
+    }
+
+    #[test]
+    fn fold_tool_rounds_to_plain_turns_flattens_roles_clips_args_and_merges() {
+        let messages = vec![
+            LoopMessage::user("ask"),
+            LoopMessage::assistant_with_calls(
+                Some("working".to_owned()),
+                vec![neha_loop::model::ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "a".repeat(3_000),
+                }],
+            ),
+            LoopMessage::tool_result("call-1", "big result"),
+            LoopMessage::assistant_with_calls(
+                None,
+                vec![neha_loop::model::ToolCall {
+                    id: "call-2".to_owned(),
+                    name: "shell".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::tool_result("call-2", "done"),
+            LoopMessage::user("next"),
+            LoopMessage::user("same"),
+        ];
+
+        let plain = fold_tool_rounds_to_plain_turns(messages);
+        assert!(plain.iter().all(|message| message.tool_calls.is_empty()));
+        assert!(
+            plain
+                .iter()
+                .all(|message| message.role != LoopRole::Tool && message.role != LoopRole::System)
+        );
+        for pair in plain.windows(2) {
+            assert_ne!(pair[0].role, pair[1].role, "plain turns alternate roles");
+        }
+        assert_eq!(plain[0].content.as_deref(), Some("ask"));
+        let assistant = plain[1].content.as_deref().expect("assistant text");
+        assert!(assistant.starts_with("working\n[called read_file("));
+        assert!(assistant.ends_with(")]"));
+        assert!(assistant.contains(&"a".repeat(2_048)));
+        assert!(!assistant.contains(&"a".repeat(2_049)));
+        assert_eq!(
+            plain[2].content.as_deref(),
+            Some("[tool result omitted; call_id=call-1]")
+        );
+        assert_eq!(plain[3].content.as_deref(), Some("\n[called shell({})]"));
+        assert_eq!(
+            plain[4].content.as_deref(),
+            Some("[tool result omitted; call_id=call-2]\n\nnext\n\nsame")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_summary_keeps_an_attachment_placeholder_once_and_leaves_plain_turns_byte_identical()
+    {
+        let model = FakeModel::replying(Some("Summary"));
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        let span = vec![
+            LoopMessage::user("look").with_pictures(vec![picture(), picture()]),
+            LoopMessage::assistant("plain assistant"),
+            LoopMessage::user(format!(
+                "already noted\n{}",
+                neha::model::NON_VISION_PICTURE_NOTE
+            ))
+            .with_pictures(vec![picture()]),
+            LoopMessage::user("already attached [attached 1 image(s)]")
+                .with_pictures(vec![picture()]),
+            LoopMessage::tool_result_with_picture("call-1", "screen", Some(picture())),
+        ];
+
+        assert_eq!(
+            compactor.summarize(None, &span, &[]).await.as_deref(),
+            Some("Summary")
+        );
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let messages = &calls[0].request.messages;
+        assert!(messages.iter().all(|message| message.pictures.is_empty()));
+        assert_eq!(
+            messages[0].content.as_deref(),
+            Some("look\n[attached 2 image(s)]")
+        );
+        assert_eq!(messages[1].content.as_deref(), Some("plain assistant"));
+        assert_eq!(
+            messages[2].content.as_deref(),
+            Some(format!("already noted\n{}", neha::model::NON_VISION_PICTURE_NOTE).as_str())
+        );
+        assert_eq!(
+            messages[3].content.as_deref(),
+            Some("already attached [attached 1 image(s)]")
+        );
+        assert_eq!(
+            messages[4].content.as_deref(),
+            Some("screen\n[attached 1 image(s)]")
+        );
+    }
+
+    #[test]
+    fn bound_compaction_summary_protects_hints_and_always_meets_the_bound() {
+        let body = "Goal & Constraints: keep the deploy notes current.\n".repeat(80);
+        let summary = format!("{body}\n## Retrieval Hints\n- deploy notes\n- release checklist\n");
+        let bounded = bound_compaction_summary(summary, 400);
+        assert!(summary_tokens(&bounded) <= 400, "{bounded}");
+        assert!(bounded.starts_with("Goal & Constraints:"));
+        assert!(bounded.contains("[... summary middle truncated ...]"));
+        assert!(bounded.ends_with("## Retrieval Hints\n- deploy notes\n- release checklist\n"));
+
+        for heading in [
+            "**Retrieval Hints**",
+            "- retrieval hints:",
+            "### Retrieval Hints",
+        ] {
+            let summary = format!("{body}\n{heading}\n- find deploy\n");
+            let bounded = bound_compaction_summary(summary, 400);
+            assert!(summary_tokens(&bounded) <= 400, "{heading}: {bounded}");
+            assert!(
+                bounded.to_lowercase().contains("retrieval hints"),
+                "{heading}: {bounded}"
+            );
+            assert!(bounded.contains("- find deploy"), "{heading}: {bounded}");
+        }
+
+        for budget in [0u32, 1, 8, 32, 64, 256] {
+            for text in ["a".repeat(100_000), "字".repeat(8_000)] {
+                let bounded = bound_compaction_summary(text, budget);
+                assert!(
+                    summary_tokens(&bounded) <= budget,
+                    "budget {budget} produced {} tokens",
+                    summary_tokens(&bounded)
+                );
+            }
+        }
+
+        let single_line = "a".repeat(50_000);
+        let bounded = bound_compaction_summary(single_line, 100);
+        assert!(summary_tokens(&bounded) <= 100);
+        assert!(bounded.contains("[... summary middle truncated ...]"));
+        assert!(bounded.starts_with("aaaa"));
+        assert!(bounded.ends_with("aaaa"));
+
+        let stale = format!(
+            "Current handoff.\n\n{COMPACTED_REFERENCES_HEADER}\n\
+             - page:fake (v1) \"Old Title\"\n\
+             - file:fake \"old.csv\"\n\n\
+             Retrieval Hints:\n- deploy notes\n"
+        );
+        let bounded = bound_compaction_summary(stale, 400);
+        assert!(!bounded.contains(COMPACTED_REFERENCES_HEADER));
+        assert!(bounded.contains("Current handoff."));
+        assert!(bounded.contains("Retrieval Hints:"));
+    }
+
+    #[test]
+    fn post_admission_rejects_a_non_shrinking_summary_and_warns_when_still_tight() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct CompactionEvents {
+            rejected: AtomicUsize,
+            tight: AtomicUsize,
+        }
+
+        struct EventCounter(Arc<CompactionEvents>);
+
+        impl tracing::Subscriber for EventCounter {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                metadata.target() == "neha::compaction"
+            }
+
+            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
+            }
+
+            fn event(&self, event: &tracing::Event<'_>) {
+                if event.metadata().target() != "neha::compaction" {
+                    return;
+                }
+                struct EventVisitor {
+                    rejected: bool,
+                    tight: bool,
+                }
+                impl tracing::field::Visit for EventVisitor {
+                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                        if field.name() == "event" {
+                            if value == "compaction.post_admission_rejected" {
+                                self.rejected = true;
+                            }
+                            if value == "compaction.post_admission_tight" {
+                                self.tight = true;
+                            }
+                        }
+                    }
+
+                    fn record_debug(
+                        &mut self,
+                        _field: &tracing::field::Field,
+                        _value: &dyn std::fmt::Debug,
+                    ) {
+                    }
+                }
+                let mut visitor = EventVisitor {
+                    rejected: false,
+                    tight: false,
+                };
+                event.record(&mut visitor);
+                if visitor.rejected {
+                    self.0.rejected.fetch_add(1, Ordering::SeqCst);
+                }
+                if visitor.tight {
+                    self.0.tight.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+
+            fn enter(&self, _span: &tracing::span::Id) {}
+            fn exit(&self, _span: &tracing::span::Id) {}
+        }
+
+        let model = FakeModel::replying(Some("s"));
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 1_000;
+        compactor.model_max_output = 100;
+        let events = Arc::new(CompactionEvents::default());
+
+        let rejected = tracing::subscriber::with_default(EventCounter(Arc::clone(&events)), || {
+            compactor.admit_compaction(500, 500, 0)
+        });
+        assert!(!rejected, "a summary no smaller than its span is rejected");
+        assert_eq!(events.rejected.load(Ordering::SeqCst), 1);
+        assert_eq!(events.tight.load(Ordering::SeqCst), 0);
+
+        let accepted = tracing::subscriber::with_default(EventCounter(Arc::clone(&events)), || {
+            compactor.admit_compaction(1_000, 200, 950)
+        });
+        assert!(
+            accepted,
+            "a strict shrink is committed even when still tight"
+        );
+        assert_eq!(events.rejected.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            events.tight.load(Ordering::SeqCst),
+            1,
+            "the projected prompt still over the input budget warns"
+        );
+
+        let roomy = tracing::subscriber::with_default(EventCounter(Arc::clone(&events)), || {
+            compactor.admit_compaction(1_000, 200, 500)
+        });
+        assert!(roomy);
+        assert_eq!(events.tight.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_hot_prefix_degrades_to_the_plain_turn_summary_channel() {
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[Answer::TooLarge, Answer::Text("plain summary")],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 100_000;
+        compactor.model_max_output = 4_096;
+        let span = vec![
+            LoopMessage::user("first question"),
+            LoopMessage::assistant("first answer"),
+            LoopMessage::user("second question"),
+        ];
+        let summary = compactor
+            .summarize(Some(&LoopMessage::system("hot system")), &span, &[])
+            .await;
+        assert_eq!(summary.as_deref(), Some("plain summary"));
+        let calls = model.calls();
+        assert_eq!(
+            calls.len(),
+            2,
+            "one refused hot call and one plain-turn call"
+        );
+        assert_eq!(
+            calls[0].request.messages[0].content.as_deref(),
+            Some("hot system")
+        );
+        let hall = &calls[1].request;
+        assert!(hall.tools.is_empty() && !hall.disable_tools);
+        assert_eq!(
+            hall.messages.first().unwrap().content.as_deref(),
+            Some(SUMMARY_PROMPT)
+        );
+        let contents: Vec<&str> = hall
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .collect();
+        assert!(contents.contains(&"first question"));
+        assert!(contents.contains(&"first answer"));
+        let last = contents.last().unwrap();
+        assert!(last.starts_with("second question\n\n"), "{last}");
+        assert!(last.contains("Output only the summary; do not call any tool."));
+        assert!(
+            hall.messages
+                .iter()
+                .all(|message| message.tool_calls.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_turn_summary_failure_that_is_not_a_context_refusal_ends_the_compaction() {
+        let model = LimitModel::new(1_000_000, 4, &[Answer::TooLarge, Answer::Failed]);
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 100_000;
+        compactor.model_max_output = 4_096;
+        let span = vec![
+            LoopMessage::user("first question"),
+            LoopMessage::assistant("first answer"),
+        ];
+
+        let summary = compactor
+            .summarize(Some(&LoopMessage::system("hot system")), &span, &[])
+            .await;
+
+        assert_eq!(
+            summary, None,
+            "a failure that is not a context refusal ends the compaction"
+        );
+        assert_eq!(
+            model.calls().len(),
+            2,
+            "the hot prefix and one plain-turn call, without paying for narrower channels"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_summary_ladder_degrades_through_plain_turns_middle_trim_and_flattened() {
+        let mut span = vec![
+            LoopMessage::assistant_with_calls(
+                Some("opening obstacle notes".to_owned()),
+                vec![neha_loop::model::ToolCall {
+                    id: "call-open".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::tool_result("call-open", "opening tool result"),
+        ];
+        for index in 0..8 {
+            span.push(LoopMessage::user(format!(
+                "U{index}-MARKER {}",
+                "u".repeat(40)
+            )));
+            span.push(LoopMessage::assistant(format!(
+                "A{index}-MARKER {}",
+                "a".repeat(8_000)
+            )));
+        }
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[
+                Answer::TooLarge,
+                Answer::TooLarge,
+                Answer::Text("recovered summary"),
+            ],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 24_000;
+        compactor.model_max_output = 4_096;
+
+        let summary = compactor.summarize(None, &span, &[]).await;
+        assert_eq!(summary.as_deref(), Some("recovered summary"));
+        let calls = model.calls();
+        assert_eq!(
+            calls.len(),
+            3,
+            "H0 and Hmid are refused, Hall is skipped by estimate, and Flattened answers"
+        );
+        let hot = &calls[0].request;
+        assert_eq!(hot.messages.len(), span.len() + 1);
+        assert_eq!(hot.messages.last().unwrap().role, LoopRole::User);
+
+        let mid = &calls[1].request;
+        assert!(
+            mid.tools.is_empty() && !mid.disable_tools,
+            "Hmid carries no tool table"
+        );
+        assert_eq!(
+            mid.messages.first().unwrap().content.as_deref(),
+            Some(SUMMARY_PROMPT)
+        );
+        let mid_text = mid
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for index in 0..8 {
+            assert!(mid_text.contains(&format!("U{index}-MARKER")));
+        }
+        assert!(mid_text.contains("opening obstacle notes"));
+        assert!(mid_text.contains("[called read_file({})]"));
+        assert!(mid_text.contains("[tool result omitted; call_id=call-open]"));
+        assert!(mid_text.contains("[... 1 earlier turns omitted ...]"));
+        assert!(
+            !mid_text.contains("A0-MARKER"),
+            "the oldest middle turn is omitted"
+        );
+        for index in 1..8 {
+            assert!(mid_text.contains(&format!("A{index}-MARKER")));
+        }
+        assert!(
+            mid.messages
+                .iter()
+                .all(|message| message.tool_calls.is_empty() && message.role != LoopRole::Tool)
+        );
+        let roles: Vec<LoopRole> = mid.messages.iter().map(|message| message.role).collect();
+        assert_eq!(roles[0], LoopRole::System);
+        for pair in roles[1..].windows(2) {
+            assert_ne!(pair[0], pair[1], "plain turns alternate roles: {roles:?}");
+        }
+        assert_eq!(*roles.last().unwrap(), LoopRole::User);
+
+        let flat = &calls[2].request;
+        assert!(flat.tools.is_empty() && !flat.disable_tools);
+        assert_eq!(flat.messages.len(), 2);
+        assert_eq!(flat.messages[0].content.as_deref(), Some(SUMMARY_PROMPT));
     }
 }

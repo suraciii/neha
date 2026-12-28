@@ -14,6 +14,8 @@ pub(super) struct Conversation {
     pub(super) bot_name: String,
     pub(super) stt: Option<SttPlan>,
     pub(super) tts: Option<TtsPlan>,
+    /// The UI locale the Bot's own transition and card-brief prompts speak.
+    pub(super) locale: Locale,
     /// The mode the client asked for; it drives the client's own gate.
     pub(super) mode: &'static str,
     /// The session slot and sink registration, dropped with the conversation.
@@ -29,13 +31,13 @@ pub(super) struct Conversation {
     /// Audio chunks wait behind this bound, so a slow reader slows the
     /// Providers instead of growing the queue.
     pub(super) audio: mpsc::Sender<AudioEvent>,
-    /// Bumped by every barge-in; a task of an older epoch stops and its late
-    /// reports are dropped.
+    /// Bumped whenever playback stops (a barge-in or an explicit stop_work);
+    /// a task of an older epoch stops and its late reports are dropped.
     pub(super) epoch: watch::Sender<u64>,
     /// The sentences being synthesized.
     pub(super) synthesizing: usize,
-    /// The in-flight synthesis tasks by sequence number, aborted on a
-    /// barge-in, a Provider restart, or conversation close.
+    /// The in-flight synthesis tasks by sequence number, aborted when playback
+    /// stops, on a Provider restart, or on conversation close.
     pub(super) tts_tasks: HashMap<u32, AbortHandle>,
     /// Sentences whose synthesis task was aborted on a Provider restart;
     /// a Done that was already queued for one is ignored so it cannot free a
@@ -49,7 +51,8 @@ pub(super) struct Conversation {
     /// utterance is cancelled or the conversation closes.
     pub(super) stt_task: Option<AbortHandle>,
     /// The in-flight realtime transcription handshake, so a stop, barge-in,
-    /// or conversation close can cancel it instead of awaiting the socket.
+    /// stop_work, or conversation close can cancel it instead of awaiting the
+    /// socket.
     pub(super) stt_open_task: Option<AbortHandle>,
     /// Whether the current utterance's original quota reservation was
     /// replaced when the conversation switched to its HTTP fallback target;
@@ -83,10 +86,16 @@ pub(super) struct Conversation {
     pub(super) waiting: WaitSet,
     /// How the followed Runs ended, told once the speech drains.
     pub(super) run_outcome: Option<RunStatus>,
-    /// Runs a barge-in asked to stop, stopped in order at the next turn.
+    /// Runs an explicit `stop_work` asked to stop, stopped in order at the
+    /// next turn.
     pub(super) pending_stops: Vec<Id>,
     /// The tool whose action runs long enough to be announced.
     pub(super) working_tool: Option<String>,
+    /// Whether the working timer already announced the current tool, so the
+    /// timer disarms until a new working period starts.
+    pub(super) working_announced: bool,
+    /// Whether this turn already spoke its one long-tool transition.
+    pub(super) working_spoken: bool,
 }
 
 impl Drop for Conversation {
@@ -115,6 +124,11 @@ impl Conversation {
             return;
         }
         self.force_state(state, detail).await;
+    }
+
+    /// Whether the working timer should run for the current tool.
+    pub(super) fn working_wanted(&self) -> bool {
+        self.working_tool.is_some() && !self.working_announced
     }
 
     /// Returns to listening unless a screen wait still holds the
@@ -223,6 +237,7 @@ impl Conversation {
             None => None,
         };
         self.working_tool = None;
+        self.working_announced = false;
         self.waiting = WaitSet::default();
         for (waiting, summary) in waits {
             self.waiting.insert(waiting, summary);
@@ -518,6 +533,7 @@ impl Conversation {
     async fn on_delta(&mut self, run: Id, text: &str) {
         if self.speak_run == Some(run) {
             self.working_tool = None;
+            self.working_announced = false;
             let sentences = self.spoken.push(text);
             for sentence in sentences {
                 self.enqueue_sentence(sentence, run);
@@ -644,8 +660,9 @@ impl Conversation {
             }
             AudioEvent::Done { epoch, seq, result } => {
                 // A completion from an older generation must not free a slot
-                // of the current one: barge-in already reset the count, and
-                // late old tasks may finish after new sentences started.
+                // of the current one: stopping playback already reset the
+                // count, and late old tasks may finish after new sentences
+                // started.
                 if epoch != current {
                     return;
                 }
@@ -787,7 +804,18 @@ impl Conversation {
                 self.run_outcome = Some(outcome);
             }
         } else if self.state == Some("speaking") && self.waiting.is_empty() {
-            self.set_state("thinking", None).await;
+            if let Some(tool) = self.working_tool.clone() {
+                // A tool that started while this turn was still speaking has
+                // not spoken its transition yet: re-arm the timer for after
+                // the speech drains. A transition that already played keeps
+                // the timer disarmed so the working frame is not repeated.
+                self.working_announced = self.working_spoken;
+                // The speech ended while its tool still runs: the listener is
+                // back to working, not thinking.
+                self.set_state("working", Some(tool)).await;
+            } else {
+                self.set_state("thinking", None).await;
+            }
         }
     }
 
@@ -840,6 +868,7 @@ impl Conversation {
                 }
                 if self.speak_run == Some(run) {
                     self.working_tool = str_at(&event.data, "tool");
+                    self.working_announced = false;
                 }
             }
             EventKind::ActionFinished if tracked => {
@@ -849,6 +878,10 @@ impl Conversation {
                 });
                 if remaining == Some(0) && self.speak_run == Some(run) {
                     self.working_tool = None;
+                    self.working_announced = false;
+                    if self.state == Some("working") && self.waiting.is_empty() {
+                        self.set_state("thinking", None).await;
+                    }
                 }
             }
             EventKind::ApprovalRequested if tracked => {
@@ -963,9 +996,10 @@ impl Conversation {
                 self.promote_speaker();
                 if was_speaker {
                     self.working_tool = None;
+                    self.working_announced = false;
                     match status {
-                        // A stop from the Chat, or a barge-in that already
-                        // said it: nothing to tell, back to listening.
+                        // A stop from the Chat, or an explicit stop_work that
+                        // already said it: nothing to tell, back to listening.
                         Some(RunStatus::Cancelled) | None => {
                             if self.waiting.is_empty() {
                                 if self.runs_hold() || self.pending_replies() {
@@ -1017,26 +1051,104 @@ impl Conversation {
     /// answers it, except for a Question.
     async fn begin_wait(&mut self, waiting: Waiting, summary: String) {
         let kind = waiting.kind();
+        let owner = waiting_run(&waiting);
         self.working_tool = None;
+        self.working_announced = false;
         let frame = VoiceServerFrame::Waiting {
             kind: kind.to_owned(),
             summary: summary.clone(),
         };
-        self.waiting.insert(waiting, summary);
+        self.waiting.insert(waiting, summary.clone());
         self.send(text_frame(frame)).await;
         self.set_state("waiting", None).await;
         self.promote_speaker();
-    }
-
-    /// A tool has run long enough: the listener hears the Bot is working,
-    /// unless it is already speaking.
-    pub(super) async fn on_working_timer(&mut self) {
-        if let Some(tool) = self.working_tool.take()
-            && matches!(self.state, Some("thinking" | "working"))
-        {
-            self.set_state("working", Some(tool)).await;
+        // The screen owns the decision; the listener still hears what the
+        // card asks in one spoken sentence. A Question is answerable by
+        // voice, so its card is already the prompt.
+        if let Some(brief) = wait_brief(self.locale, kind, &summary) {
+            self.enqueue_sentence(brief, owner);
+            self.pump();
         }
     }
+
+    /// A tool has run long enough: the listener hears the Bot is working and,
+    /// once per turn, a short spoken transition.
+    pub(super) async fn on_working_timer(&mut self) {
+        let Some(tool) = self.working_tool.clone() else {
+            return;
+        };
+        if self.working_announced {
+            return;
+        }
+        // The timer fires once per working period, whether or not the state
+        // allows announcing it now.
+        self.working_announced = true;
+        if !matches!(self.state, Some("thinking" | "working" | "listening")) {
+            return;
+        }
+        self.set_state("working", Some(tool)).await;
+        if self.working_spoken {
+            return;
+        }
+        let Some(owner) = self.speak_run else {
+            return;
+        };
+        self.working_spoken = true;
+        self.enqueue_sentence(working_transition(self.locale).to_owned(), owner);
+        self.pump();
+    }
+}
+
+/// The one short sentence spoken while a long tool keeps running.
+fn working_transition(locale: Locale) -> &'static str {
+    match locale {
+        Locale::English => "Still on it — one moment.",
+        Locale::Chinese => "正在处理，稍等几秒。",
+    }
+}
+
+/// The spoken brief of a wait the screen owns, or `None` for a Question.
+fn wait_brief(locale: Locale, kind: &str, summary: &str) -> Option<String> {
+    let prefix = match (locale, kind) {
+        (Locale::English, "approval") => "I need your approval: ",
+        (Locale::English, "control_request") => "I need you to take control: ",
+        (Locale::Chinese, "approval") => "我需要你的批准：",
+        (Locale::Chinese, "control_request") => "需要你在卡片上接管操作：",
+        (_, "credential") => return Some(credential_brief(locale, summary)),
+        _ => return None,
+    };
+    Some(format!("{prefix}{summary}"))
+}
+
+/// The credential wait's spoken brief, without repeating the engine's own
+/// "The Bot needs a credential: {name}." wording.
+fn credential_brief(locale: Locale, summary: &str) -> String {
+    let summary = summary.trim();
+    if let Some(name) = credential_name(summary) {
+        return match locale {
+            Locale::English => format!("I need a credential on the card: {name}."),
+            Locale::Chinese => format!("请在卡片上提供凭据：{name}。"),
+        };
+    }
+    if summary == "The Bot needs a credential." {
+        return match locale {
+            Locale::English => "I need a credential on the card.".to_owned(),
+            Locale::Chinese => "请在卡片上提供凭据。".to_owned(),
+        };
+    }
+    // Any other summary is kept whole so no information is lost.
+    match locale {
+        Locale::English => format!("I need a credential on the card: {summary}"),
+        Locale::Chinese => format!("请在卡片上提供凭据：{summary}"),
+    }
+}
+
+/// The credential name from the engine's standard credential summary, when
+/// the summary has exactly that shape.
+fn credential_name(summary: &str) -> Option<&str> {
+    let name = summary.strip_prefix("The Bot needs a credential: ")?;
+    let name = name.strip_suffix('.').unwrap_or(name).trim();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Cleans one streamed sentence for voice TTS, filtering out silent sentinels
@@ -1058,7 +1170,7 @@ fn spoken_sentence(sentence: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::spoken_sentence;
+    use super::{Locale, spoken_sentence, wait_brief, working_transition};
 
     #[test]
     fn spoken_sentence_filters_no_reply_sentinel_and_keeps_prose() {
@@ -1081,6 +1193,62 @@ mod tests {
         assert_eq!(
             spoken_sentence("The sentinel NO_REPLY means silence."),
             Some("The sentinel NO_REPLY means silence.".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_conversations_own_prompts_follow_the_locale() {
+        assert_eq!(
+            working_transition(Locale::English),
+            "Still on it — one moment."
+        );
+        assert_eq!(working_transition(Locale::Chinese), "正在处理，稍等几秒。");
+
+        assert_eq!(
+            wait_brief(Locale::English, "approval", "Allow the shell command?"),
+            Some("I need your approval: Allow the shell command?".to_owned())
+        );
+        assert_eq!(
+            wait_brief(
+                Locale::English,
+                "credential",
+                "The Bot needs a credential: GitHub token."
+            ),
+            Some("I need a credential on the card: GitHub token.".to_owned())
+        );
+        assert_eq!(
+            wait_brief(
+                Locale::Chinese,
+                "credential",
+                "The Bot needs a credential: GitHub token."
+            ),
+            Some("请在卡片上提供凭据：GitHub token。".to_owned())
+        );
+        assert_eq!(
+            wait_brief(Locale::English, "credential", "The Bot needs a credential."),
+            Some("I need a credential on the card.".to_owned())
+        );
+        assert_eq!(
+            wait_brief(Locale::English, "credential", "the Vault entry for Git"),
+            Some("I need a credential on the card: the Vault entry for Git".to_owned()),
+            "an unrecognized summary is kept whole"
+        );
+        assert_eq!(
+            wait_brief(Locale::English, "control_request", "Share the screen?"),
+            Some("I need you to take control: Share the screen?".to_owned())
+        );
+        assert_eq!(
+            wait_brief(Locale::Chinese, "approval", "Allow the shell command?"),
+            Some("我需要你的批准：Allow the shell command?".to_owned())
+        );
+        assert_eq!(
+            wait_brief(Locale::Chinese, "control_request", "Share the screen?"),
+            Some("需要你在卡片上接管操作：Share the screen?".to_owned())
+        );
+        assert_eq!(
+            wait_brief(Locale::English, "question", "Which one?"),
+            None,
+            "a Question is answerable by voice and adds no spoken brief"
         );
     }
 }

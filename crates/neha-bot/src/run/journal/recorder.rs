@@ -3061,6 +3061,7 @@ impl Recorder for RunRecorder<'_, '_> {
         else {
             return Ok(None);
         };
+        let summary = self.compactor.bound_summary(summary);
         let summary = Box::pin(append_compacted_references(
             self.log.store(),
             self.log.state(),
@@ -3071,6 +3072,27 @@ impl Recorder for RunRecorder<'_, '_> {
             summary,
         ))
         .await;
+        // Post-admission: the committed summary must strictly replace more
+        // tokens than the span it removes. The whole projected prompt is read
+        // with the same system-plus-tools measurement the Run's trigger uses.
+        let before_span_tokens = neha_loop::estimate_tokens(&messages[1..cut], &[]);
+        let replacement = summary_message(&summary, up_to_seq, up_to_at);
+        let after_summary_tokens =
+            neha_loop::estimate_tokens(std::slice::from_ref(&replacement), &[]);
+        let projected: Vec<LoopMessage> = std::iter::once(replacement)
+            .chain(messages[cut..].iter().cloned())
+            .collect();
+        let system = messages
+            .first()
+            .filter(|message| message.role == LoopRole::System);
+        let after_total_tokens = neha_loop::estimate_tokens_with_system(system, &projected, tools);
+        if !self.compactor.admit_compaction(
+            before_span_tokens,
+            after_summary_tokens,
+            after_total_tokens,
+        ) {
+            return Ok(None);
+        }
         let compaction_seq = self
             .log
             .record_compaction(thread, up_to_seq, summary.clone())

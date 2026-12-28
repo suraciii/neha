@@ -586,6 +586,10 @@ async fn read_responses_stream(
 ) -> Result<ChatReply, ModelError> {
     let mut events = response.bytes_stream().eventsource();
     let mut text = String::new();
+    // The reasoning summary the stream showed so far. An output-limit cut
+    // can leave the final `output` without the unfinished summary part, so
+    // the streamed deltas are the fallback for the in-run retry.
+    let mut reasoning_summary_delta = String::new();
     let mut items = Vec::new();
     let mut arguments: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
@@ -668,6 +672,11 @@ async fn read_responses_stream(
                     request.emit_text_delta(&delta);
                 }
             }
+            "response.reasoning_summary_text.delta" => {
+                if let Some(delta) = event.delta {
+                    reasoning_summary_delta.push_str(&delta);
+                }
+            }
             "response.function_call_arguments.delta" => {
                 if let (Some(item_id), Some(delta)) = (event.item_id, event.delta) {
                     arguments.entry(item_id).or_default().push_str(&delta);
@@ -743,6 +752,12 @@ async fn read_responses_stream(
                 usage,
                 reported_cost_micro_usd,
                 partial_text: super::partial_text(text),
+                partial_reasoning: responses_reasoning(
+                    output.as_deref().unwrap_or(&items),
+                    usage.reasoning,
+                )
+                .and_then(|reasoning| reasoning.text)
+                .or_else(|| super::partial_text(reasoning_summary_delta)),
                 truncated_tool_call,
             },
             "content_filter" => ModelError::Filtered {

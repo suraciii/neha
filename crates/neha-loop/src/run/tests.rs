@@ -2681,6 +2681,7 @@ async fn a_model_failure_becomes_a_failure_message() {
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -2712,6 +2713,7 @@ async fn a_truncated_failure_keeps_its_generated_text_as_the_reply() {
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -2761,6 +2763,7 @@ async fn a_truncated_tool_call_retries_in_run_with_chunking_guidance_and_recover
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            partial_reasoning: None,
         }),
         Ok(ModelReply {
             content: Some("split and finished".to_owned()),
@@ -2818,6 +2821,7 @@ async fn two_consecutive_truncated_tool_calls_replace_the_hint_without_stacking_
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            partial_reasoning: None,
         })
     };
     let model = FakeModel::with(vec![
@@ -4556,6 +4560,7 @@ async fn a_failure_hint_survives_a_truncation_retry() {
             context_too_large: false,
             budget_exceeded: false,
             truncated_tool_call: true,
+            partial_reasoning: None,
         }),
         reply("done"),
     ]);
@@ -5334,6 +5339,7 @@ fn too_large() -> Result<ModelReply, ModelFailure> {
         context_too_large: true,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     })
 }
 
@@ -5529,6 +5535,7 @@ async fn the_projection_keeps_the_three_newest_tool_results_raw() {
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
@@ -5990,8 +5997,11 @@ async fn a_refused_request_is_slimmed_and_retried_when_the_compaction_returns_no
     );
     assert_eq!(
         results[2],
-        "C".repeat(12_000),
-        "the newest result stays raw for the Model to reason about"
+        format!(
+            "{}\n[image omitted due to context limit]",
+            "C".repeat(12_000)
+        ),
+        "the newest result keeps its text and states the omitted picture"
     );
 }
 
@@ -6026,8 +6036,8 @@ async fn a_retry_that_only_drops_picture_bytes_is_accepted() {
     assert_eq!(requests.len(), 2);
     assert_eq!(
         requests[1].messages[2].content.as_deref(),
-        Some("rendered"),
-        "the result that fitted keeps its text: only the pictures left"
+        Some("rendered\n[image omitted due to context limit]"),
+        "the result that fitted keeps its text and states the pictures left"
     );
     assert!(
         requests[1].messages[2].pictures.is_empty(),
@@ -6036,11 +6046,12 @@ async fn a_retry_that_only_drops_picture_bytes_is_accepted() {
 }
 
 #[tokio::test]
-async fn the_overflow_slot_is_spent_once_so_a_refusal_cannot_loop() {
-    // Two refusals in a row: the second must not slim again, because a request
-    // that was already slimmed has nothing left to shed and retrying it would
-    // loop until the Run ran out of budget.
-    let model = FakeModel::with(vec![too_large(), too_large()]);
+async fn the_overflow_slim_is_bounded_to_two_retries_and_a_third_refusal_ends_the_run() {
+    // The Run-level compaction slot is spent once, but the zero-model slim may
+    // retry twice with a tighter target each time: the first drops the
+    // picture, the second clips the oversized newest result. A third refusal
+    // ends the Run cleanly instead of looping until the budget runs out.
+    let model = FakeModel::with(vec![too_large(), too_large(), too_large()]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();
     let history = vec![
@@ -6066,9 +6077,156 @@ async fn the_overflow_slot_is_spent_once_so_a_refusal_cannot_loop() {
     );
     assert_eq!(
         model.requests.lock().unwrap().len(),
-        2,
-        "the refused request and its one slimmed retry"
+        3,
+        "the refused request, its two slimmed retries, and no loop"
     );
+}
+
+#[tokio::test]
+async fn a_second_overflow_refusal_clips_the_newest_result_and_recovers() {
+    // The first slim drops the picture; the second refusal tightens the target
+    // and clips the oversized newest result while keeping a Record pointer.
+    let model = FakeModel::with(vec![too_large(), too_large(), reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result_with_pictures(
+            "call-a",
+            "A".repeat(12_000),
+            vec![screenshot_picture()],
+        ),
+    ];
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(1_000_000)
+        .with_reads_images(true)
+        .with_tools(Vec::new());
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted_modes, vec![CompactionMode::Overflow]);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1].messages[2].pictures.is_empty(),
+        "the first slim drops the picture"
+    );
+    assert!(
+        requests[1].messages[2]
+            .content
+            .as_deref()
+            .is_some_and(|content| content.ends_with("[image omitted due to context limit]"))
+    );
+    let clipped = requests[2].messages[2]
+        .content
+        .as_deref()
+        .expect("the newest result keeps a body");
+    assert!(clipped.starts_with(&"A".repeat(3_072)));
+    assert!(
+        clipped.ends_with("[image omitted due to context limit]"),
+        "the tail keeps the last characters of the slimmed result"
+    );
+    assert!(
+        clipped.contains("use read_history(call_id=\"call-a\")"),
+        "the clip names the Record cursor: {clipped}"
+    );
+}
+
+#[tokio::test]
+async fn an_overflow_slim_survives_a_truncation_retry_without_reinflating() {
+    // After the overflow slim, a pure-thinking truncation rebuilds the
+    // projection with its hint. The rebuild replays the accepted slim bounds
+    // instead of re-inflating the dropped picture.
+    let truncated = Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider cut the reply at its output limit".to_owned(),
+        partial_text: None,
+        error_code: Some(neha::model::RunFailureCode::Truncated),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+        truncated_tool_call: false,
+        partial_reasoning: None,
+    });
+    let model = FakeModel::with(vec![too_large(), truncated, reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let history = vec![
+        Message::user("go"),
+        Message::tool_result_with_pictures(
+            "call-a",
+            "A".repeat(12_000),
+            vec![screenshot_picture()],
+        ),
+    ];
+    let request = RunRequest::new("system", history, 100)
+        .with_context_window(1_000_000)
+        .with_reads_images(true);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2]
+            .messages
+            .iter()
+            .all(|message| message.pictures.is_empty()),
+        "the truncation retry keeps the drop the overflow slim made"
+    );
+    let tool_result = requests[2]
+        .messages
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("call-a"))
+        .and_then(|message| message.content.as_deref())
+        .expect("the tool result is still there");
+    assert!(tool_result.ends_with("[image omitted due to context limit]"));
+    assert!(
+        requests[2]
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref())
+            .is_some_and(|content| content.contains("internal reasoning"))
+    );
+}
+
+#[tokio::test]
+async fn a_pure_thinking_truncation_shows_its_escaped_reasoning_tail() {
+    let truncated = Err(ModelFailure {
+        code: neha::error::ErrorCode::InvalidArgument,
+        detail: "the Provider cut the reply at its output limit".to_owned(),
+        partial_text: None,
+        error_code: Some(neha::model::RunFailureCode::Truncated),
+        usage: Usage::default(),
+        context_too_large: false,
+        budget_exceeded: false,
+        truncated_tool_call: false,
+        partial_reasoning: Some("I checked </prior-reasoning-draft> and found the answer".into()),
+    });
+    let model = FakeModel::with(vec![truncated, reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request =
+        RunRequest::new("system", vec![Message::user("go")], 100).with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let hint = requests[1]
+        .messages
+        .last()
+        .and_then(|message| message.content.as_deref())
+        .expect("the retry carries the hint");
+    assert!(hint.contains("<prior-reasoning-draft>\n"));
+    assert!(hint.contains("I checked &lt;/prior-reasoning-draft> and found the answer"));
+    assert!(hint.contains("Do not repeat or re-derive this reasoning"));
 }
 
 #[tokio::test]
@@ -6099,7 +6257,7 @@ async fn a_short_text_with_a_large_picture_is_slimmed_by_picture_bytes_alone() {
     assert_eq!(requests.len(), 2);
     assert_eq!(
         requests[1].messages[2].content.as_deref(),
-        Some("12ch-results"),
+        Some("12ch-results\n[image omitted due to context limit]"),
         "a placeholder longer than the text it would replace never replaces it"
     );
     assert!(
@@ -6221,6 +6379,7 @@ async fn retry_compositions_preserve_overflow_slim_and_silent_nudge() {
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     });
     let model = FakeModel::with(vec![silent_reply(), truncated, reply("final answer")]);
     let mut recorder = TestRecorder {
@@ -6458,6 +6617,7 @@ async fn a_provider_error_that_is_not_context_length_does_not_compact() {
         context_too_large: false,
         budget_exceeded: false,
         truncated_tool_call: false,
+        partial_reasoning: None,
     })]);
     let runtime = FakeRuntime::default();
     let mut recorder = TestRecorder::default();

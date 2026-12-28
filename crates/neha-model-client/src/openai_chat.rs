@@ -260,6 +260,7 @@ pub(super) async fn chat_completions(
                             usage,
                             reported_cost_micro_usd,
                             partial_text: None,
+                            partial_reasoning: None,
                             truncated_tool_call: false,
                         });
                     }
@@ -299,11 +300,13 @@ pub(super) async fn chat_completions(
                 usage: reported,
                 reported_cost_micro_usd: cost,
                 partial_text: kept,
+                partial_reasoning,
                 truncated_tool_call,
             } => {
                 *reported = usage;
                 *cost = reported_cost_micro_usd;
                 *kept = super::partial_text(text);
+                *partial_reasoning = super::partial_text(reasoning_text);
                 *truncated_tool_call = !calls.is_empty();
             }
             ModelError::Filtered {
