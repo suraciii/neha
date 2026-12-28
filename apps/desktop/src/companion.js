@@ -1134,6 +1134,7 @@ function createCompanionShell({ ctx, electron, lib }) {
 
   function syncCompanion() {
     if (!isSupported()) return;
+    // The shell is constructed before Electron is ready to expose screen.
     installDisplayListeners();
     syncGlobalShortcut();
     syncCompanionOrb();
@@ -1982,8 +1983,6 @@ function createCompanionShell({ ctx, electron, lib }) {
     destroyCompanion(options);
     await picker.waitForHelperExit();
   }
-
-  installDisplayListeners();
 
   return {
     broadcastCompanionPreferences,

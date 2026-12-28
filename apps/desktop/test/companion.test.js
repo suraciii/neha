@@ -1723,6 +1723,8 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
       bots: [{ id: "b1", name: "Grader", primary: true }],
     });
 
+    // Electron's screen API is unavailable until startup calls syncCompanion.
+    assert.equal(screen.listenerCount("display-removed"), 0);
     // openCompanionBar succeeds even if screen.getDisplayNearestPoint throws.
     shell.openCompanionBar();
     const barWin = windows[0];
