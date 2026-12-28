@@ -34,7 +34,9 @@ fn changed() -> ApiError {
 }
 
 /// Compare normalized identities but keep the precise endpoint for OAuth and
-/// the package digest. A repository with a URL source is not an inline plugin.
+/// the package digest. An installed package is an inline URL plugin only when
+/// both its source and its recorded identity are that URL; a repository or
+/// index package whose source happens to be a URL is not one.
 fn lookup(
     plane: &CommandPlane,
     acting: Id,
@@ -59,17 +61,24 @@ fn lookup(
     let target = state
         .owned_bot(bot, acting)
         .ok_or_else(|| ApiError::forbidden("choose a Bot you own"))?;
-    let mut matches = state
-        .plugins
-        .iter()
-        .filter(|p| url_source_identity(&p.source).as_ref() == Some(&identity));
+    let mut matches = state.plugins.iter().filter(|p| {
+        p.source_identity.as_ref() == Some(&identity)
+            && url_source_identity(&p.source).as_ref() == Some(&identity)
+    });
     let Some(plugin) = matches.next() else {
-        if let Some(name) = name
-            && state.plugins.iter().any(|p| p.name == name)
-        {
-            return Err(ApiError::conflict(
-                "another plugin uses this name; choose a different name",
-            ));
+        if let Some(name) = name {
+            if state.plugins.iter().any(|p| p.name == name) {
+                return Err(ApiError::conflict(
+                    "another plugin uses this name; choose a different name",
+                ));
+            }
+            // Refuse the name the installer would skip before asking for consent.
+            let server = format!("{}-mcp", name.replace('.', "-"));
+            if state.mcp_named(&server).is_some() {
+                return Err(ApiError::conflict(format!(
+                    "an MCP server is already named `{server}`; choose a different name"
+                )));
+            }
         }
         return Ok((target.name.clone(), None));
     };
@@ -84,7 +93,6 @@ fn lookup(
     let server = state.mcp(*id).ok_or_else(changed)?;
     if matches.next().is_some()
         || !plugin.skills.is_empty()
-        || plugin.source_identity.as_ref() != Some(&identity)
         || server.plugin != Some(plugin.plugin)
         || server.scope != McpScope::Space
         || server.url.as_deref().and_then(url_source_identity).as_ref() != Some(&identity)

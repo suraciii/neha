@@ -4282,6 +4282,52 @@ async fn custom_mcp_url_policy_stops_both_chat_paths_before_discovery() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn space_install_mcp_url_checks_domains_and_server_names_before_approval() {
+    let (url, log, server) = fake_mcp_server(|_| json!({"content": []})).await;
+    for (config, reason) in [
+        (
+            Some("[mcp]\nallowed_domains = [\"allowed.example.com\"]\n"),
+            "MCP server domain",
+        ),
+        (None, "choose a different name"),
+    ] {
+        let mut fixture = Fixture::with(
+            vec![
+                tool(SPACE_INSTALL_MCP_URL, json!({"url":url,"name":"alpha"})),
+                text("done"),
+            ],
+            config,
+            false,
+        )
+        .await;
+        if config.is_none() {
+            add_mcp_server(&mut fixture.socket, "alpha-mcp", &url, None).await;
+        }
+        let before = log.lock().unwrap().len();
+        let run = run_of(&submit(&mut fixture.socket, fixture.chat, "connect alpha", None).await);
+        assert_eq!(
+            wait_run(&mut fixture.socket, run).await["status"],
+            "succeeded"
+        );
+        let events = fixture.events().await;
+        let refusal = finished_call_text(&events, run, SPACE_INSTALL_MCP_URL);
+        assert!(refusal.contains(reason), "{refusal}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.kind == EventKind::ApprovalRequested)
+        );
+        assert_eq!(
+            log.lock().unwrap().len(),
+            before,
+            "no discovery for a refused install"
+        );
+        fixture.shutdown().await;
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn space_install_mcp_url_survives_restart_and_installs_a_sign_in_server() {
     let (mcp_url, _authorization_server, _tokens, _forms, calls, _registrations, mcp_task, as_task) =
         fake_sign_in_landscape().await;

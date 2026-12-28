@@ -73,6 +73,8 @@ fn catalog_default_keeps_the_route_and_wraps_the_query() {
         "https://api.deepseek.com/chat/completions"
     );
     let body = aux_body(&request, QUERY);
+    assert_eq!(body["max_tokens"], MAX_AUX_OUTPUT_TOKENS);
+    assert!(body.get("thinking").is_none());
     assert_eq!(
         body["messages"],
         json!([{"role": "user", "content": WRAPPED}])
@@ -169,6 +171,113 @@ async fn aux_search_reads_structured_sources_and_usage_for_json_and_sse() {
 }
 
 #[tokio::test]
+async fn responses_search_reads_direct_items_in_json_and_stream_events() {
+    let call =
+        |url: &str| json!({"type":"deepseek_web_search", "action":{"sources":[{"url":url}]}});
+    let usage = json!({"input_tokens":45, "output_tokens":9});
+    let one = "https://example.com/first";
+    let two = "https://example.com/second";
+    let mut combined = call(one);
+    combined["sources"] = json!([{"url":one}, {"url":two}]);
+    for reply in [
+        ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: json!({"output":[call(one), {"calls":[call(two)]}],"usage":usage}),
+        },
+        ScriptedReply::Raw {
+            status: StatusCode::OK,
+            content_type: Some("Text/Event-Stream; charset=utf-8".to_owned()),
+            body: sse_data_done(&[
+                json!({"type":"response.output_item.done", "item":call(one)}),
+                json!({"type":"response.output_item.delta", "delta":call(two)}),
+                json!({"type":"response.completed", "response":{"usage":usage}}),
+            ]),
+        },
+        ScriptedReply::Sse(sse_data_done(&[
+            json!({"type":"response.completed", "response":{
+                "output":[unrelated(), {"type":"deepseek_web_search", "status":"failed", "sources":[{"url":"https://failed.example"}]}, combined],
+                "usage":usage
+            }}),
+        ])),
+    ] {
+        let server = ScriptedModelServer::start(vec![reply]).await;
+        let _guard = crate::web::allow_loopback_native_for_test(server.base_url());
+        let request = aux_request(server.base_url(), ProviderProtocol::OpenAiResponses);
+        let result = deepseek_aux_search(&ModelClient::fast_retry().unwrap(), request)
+            .await
+            .unwrap();
+        assert_eq!(
+            result
+                .results
+                .iter()
+                .map(|item| item.url.as_str())
+                .collect::<Vec<_>>(),
+            [one, two]
+        );
+        assert_eq!(
+            result.auxiliary_usage.map(usage_tuple),
+            Some((45, 0, 0, 9, 0, 0))
+        );
+    }
+}
+
+#[test]
+fn failed_frames_keep_their_final_usage() {
+    for (protocol, frame) in [
+        (
+            ProviderProtocol::OpenAiResponses,
+            json!({"type":"response.failed", "response":{"usage":{"input_tokens":17,"output_tokens":2}}}),
+        ),
+        (
+            ProviderProtocol::ChatCompletions,
+            json!({"error":{"message":"failed"}, "usage":{"prompt_tokens":17,"completion_tokens":2}}),
+        ),
+    ] {
+        let error = SearchReply::default()
+            .observe(protocol, frame.to_string().as_bytes())
+            .unwrap_err();
+        assert!(
+            matches!(error, WebError::NoSearchResults(u) if (u.uncached_input, u.output) == (17,2))
+        );
+    }
+}
+
+#[test]
+fn citations_only_fill_missing_snippets_for_matching_anthropic_results() {
+    let frame = json!({"content":[
+        {"type":"text", "citations":[
+            {"url":"https://invented.example", "cited_text":"not a source"},
+            {"url":"https://example.com/1", "cited_text":"override"},
+            {"url":"https://example.com/2", "cited_text":"matched"},
+            {"url":"https://example.com/3", "cited_text":KEY}
+        ]},
+        {"type":"web_search_tool_result", "content":[
+            source("One", "https://example.com/1", "original"),
+            {"type":"web_search_result", "url":"https://example.com/2"},
+            {"type":"web_search_result", "url":"https://example.com/3"}
+        ]}
+    ]});
+    let mut reply = SearchReply {
+        secrets: neha::redact::SecretSet::single(KEY),
+        ..Default::default()
+    };
+    reply
+        .observe(
+            ProviderProtocol::AnthropicMessages,
+            frame.to_string().as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(
+        reply
+            .items
+            .iter()
+            .map(|item| item.snippet.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("original"), Some("matched"), None]
+    );
+}
+
+#[tokio::test]
 async fn responses_search_limits_results_and_preserves_the_proxy_path() {
     let sources = (0..12)
         .map(|index| {
@@ -254,23 +363,28 @@ async fn aux_search_scrubs_keys_and_remembers_custom_refusals() {
             StatusCode::BAD_REQUEST,
             "tools[0].type: unknown variant `deepseek_web_search`, expected `function`",
         ),
+        error_reply(StatusCode::BAD_REQUEST, "unknown field 'thinking'"),
         error_reply(StatusCode::UNAUTHORIZED, "invalid api key sk-aux-secret"),
     ])
     .await;
     let _guard = crate::web::allow_loopback_native_for_test(server.base_url());
     let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
 
-    let request = aux_request(server.base_url(), ProviderProtocol::ChatCompletions);
-    assert!(matches!(
-        deepseek_aux_search(&client, request).await.unwrap_err(),
-        WebError::Http { status: 400, .. }
-    ));
-    assert!(crate::web::native_search_is_blocked(
-        "aux-test",
-        server.base_url(),
-        "deepseek-flash"
-    ));
-    crate::web::clear_native_search_block("aux-test", server.base_url(), "deepseek-flash");
+    for (protocol, expected) in [
+        (ProviderProtocol::ChatCompletions, 400),
+        (ProviderProtocol::AnthropicMessages, 400),
+    ] {
+        let request = aux_request(server.base_url(), protocol);
+        assert!(
+            matches!(deepseek_aux_search(&client, request).await, Err(WebError::Http {status, ..}) if status == expected)
+        );
+        assert!(crate::web::native_search_is_blocked(
+            "aux-test",
+            server.base_url(),
+            "deepseek-flash"
+        ));
+        crate::web::clear_native_search_block("aux-test", server.base_url(), "deepseek-flash");
+    }
 
     let request = aux_request(server.base_url(), ProviderProtocol::AnthropicMessages);
     let error = deepseek_aux_search(&client, request).await.unwrap_err();

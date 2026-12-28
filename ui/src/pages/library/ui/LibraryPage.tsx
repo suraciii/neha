@@ -96,19 +96,22 @@ interface RemoveTarget {
 }
 
 const MCP_PREVIEW_NAME_MAX = 32;
+// Space Plugins reserve room for the server name's `-mcp` suffix.
+const ADMIN_PLUGIN_PREVIEW_NAME_MAX = MCP_PREVIEW_NAME_MAX - "-mcp".length;
 
-// `mcp_preview_url` names a server with 1 to 32 lowercase ASCII letters,
-// digits, or hyphens. An action Card's name is a display name under the
-// plugin rule, so a Member's preview converts it and drops a name with no
-// usable characters instead of failing the probe.
-function mcpPreviewName(name: string | undefined): string | undefined {
+// A Card carries a display name. Let discovery name the server when no
+// usable ASCII slug remains.
+function mcpPreviewName(
+  name: string | undefined,
+  maxBytes = MCP_PREVIEW_NAME_MAX,
+): string | undefined {
   if (name === undefined) return undefined;
   const slug = name
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  const capped = slug.slice(0, MCP_PREVIEW_NAME_MAX).replace(/-+$/g, "");
+  const capped = slug.slice(0, maxBytes).replace(/-+$/g, "");
   return capped === "" ? undefined : capped;
 }
 
@@ -937,20 +940,21 @@ export default function LibraryPage(props: LibraryPageProps) {
         ) {
           return;
         }
-        if (isAdmin()) {
-          void previewManualUrl(request);
+        const admin = isAdmin();
+        const name = mcpPreviewName(
+          request.name,
+          admin ? ADMIN_PLUGIN_PREVIEW_NAME_MAX : undefined,
+        );
+        const preview = { url: request.url, ...(name === undefined ? {} : { name }) };
+        if (admin) {
+          void previewManualUrl(preview);
           return;
         }
-        const name = mcpPreviewName(request.name);
         const token = ++navigationGeneration;
         saveScroll();
         void (async () => {
           const opened = await actions.openPersonalUrlPreview(
-            {
-              url: request.url,
-              ...(name === undefined ? {} : { name }),
-              from_public_directory: false,
-            },
+            { ...preview, from_public_directory: false },
             undefined,
             "library",
           );

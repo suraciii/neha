@@ -2041,6 +2041,62 @@ async fn plan_run_web_search_reuses_personal_deepseek_under_deployment_and_space
     );
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn local_search_survives_a_closed_identity_while_default_inheritance_fails_closed() {
+    let mut off = search_config(WebSearchProviderKind::Auto);
+    off.mode = WebSearchMode::Off;
+    let hosted: Arc<dyn DelegatedModels> = Arc::new(HostedSearch {
+        runtime: None,
+        view: hosted_view(&off, false),
+    });
+    let space = TestSpace::builder().delegated_models(hosted).open().await;
+    let provider = deepseek_provider(ProviderScope::Space, None);
+    let model = deepseek_model(&provider);
+    let acting = Id::new();
+
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .unwrap();
+    assert!(!plan.offer_web_search && !plan.offer_web_fetch);
+
+    crate::identity::test_support::pool(&space.plane.identity)
+        .close()
+        .await;
+    space.plane.state.write().unwrap().space_web_search = Some(Default::default());
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .unwrap();
+    assert!(plan.offer_web_search && plan.offer_web_fetch);
+    let mut searxng = search_config(WebSearchProviderKind::Searxng);
+    searxng.base_url = Some("https://searxng.example".to_owned());
+    space.plane.state.write().unwrap().space_web_search = Some(searxng);
+    let tools = space
+        .plane
+        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .expect("local search survives the closed Identity pool");
+    assert!(tools.plan.offer_web_search && tools.plan.offer_web_fetch);
+    assert_eq!(
+        tools.dedicated.expect("Space SearXNG search").provider,
+        WebSearchProviderKind::Searxng
+    );
+    space.plane.state.write().unwrap().space_web_search = None;
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .unwrap();
+    assert!(!plan.offer_web_search && !plan.offer_web_fetch);
+}
+
 #[tokio::test]
 async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_back_when_blocked() {
     let space = TestSpace::open().await;
