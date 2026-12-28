@@ -1187,6 +1187,8 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
         assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
         assert!(!config.hosted_compute_paused);
         assert_eq!(config.default_initial_credit_micro_usd, 5_000_000);
+        assert_eq!(config.catalog_credits_per_usd, 720);
+        assert!(config.catalog_credits_per_usd_configured);
         assert_eq!(config.registration_mode, Some(RegistrationMode::Open));
         assert_eq!(config.default_space_quota, Some(2));
     };
@@ -1198,6 +1200,8 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
         hosted_compute_rate_configured: false,
         hosted_compute_paused: false,
         default_initial_credit_micro_usd: 5_000_000,
+        catalog_credits_per_usd: 720,
+        catalog_credits_per_usd_configured: true,
         default_model_id: None,
         registration_mode: Some(RegistrationMode::Open),
         default_space_quota: Some(2),

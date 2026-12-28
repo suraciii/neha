@@ -764,6 +764,8 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
     hosted_compute_rate_micro_usd_per_hour: options.hostedComputeRate ?? 0,
     hosted_compute_paused: options.hostedComputePaused ?? false,
     default_initial_credit_micro_usd: 5_000_000,
+    catalog_credits_per_usd: 1_000,
+    catalog_credits_per_usd_configured: false,
     default_model_id: null as string | null,
     updated_at: 1_700_000_000_000_000,
   };
@@ -1136,6 +1138,8 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
         hosted_compute_rate_micro_usd_per_hour?: number;
         hosted_compute_paused?: boolean;
         default_initial_credit_micro_usd?: number;
+        catalog_credits_per_usd?: number;
+        resync_catalog_prices?: boolean;
       };
       billingConfig = {
         ...billingConfig,
@@ -1153,8 +1157,17 @@ export function hostAdminRoutes(options: HostAdminOptions = {}): HostRouteHandle
         ...(body.default_initial_credit_micro_usd !== undefined
           ? { default_initial_credit_micro_usd: body.default_initial_credit_micro_usd }
           : {}),
+        ...(body.catalog_credits_per_usd !== undefined
+          ? {
+              catalog_credits_per_usd: body.catalog_credits_per_usd,
+              catalog_credits_per_usd_configured: true,
+            }
+          : {}),
       };
-      return answer({ config: billingConfig });
+      return answer({
+        config: billingConfig,
+        ...(body.resync_catalog_prices ? { resynced_models: billingModels.length } : {}),
+      });
     }
     if (path === "/api/host/admin/credits" && method === "GET") {
       const totalGranted = billingCredits.reduce((acc, row) => acc + row.granted_micro_usd, 0);

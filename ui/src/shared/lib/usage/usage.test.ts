@@ -24,8 +24,10 @@ import {
   milliCreditsToInput,
   modelProviderId,
   modelSourceLabels,
+  parseCatalogCreditsPerUsd,
   parseCreditsInputToMilli,
   pricingIsFree,
+  scaleMicroUsdToMilliCredits,
   usageEntityNames,
   usageFrom,
 } from "./usage";
@@ -421,5 +423,22 @@ describe("currency-free Credits formatting and parsing", () => {
     expect(milliCreditsToInput(10_000_000)).toBe("10000");
     expect(milliCreditsToInput(65_000)).toBe("65");
     expect(milliCreditsToInput(125)).toBe("0.125");
+  });
+
+  it("parses and scales USD Catalog reference rates by catalog_credits_per_usd", () => {
+    expect(parseCatalogCreditsPerUsd("720")).toBe(720);
+    expect(parseCatalogCreditsPerUsd("7,200")).toBe(7_200);
+    expect(parseCatalogCreditsPerUsd("1")).toBe(1);
+    expect(parseCatalogCreditsPerUsd("100000")).toBe(100_000);
+    expect(parseCatalogCreditsPerUsd("0")).toBeNull();
+    expect(parseCatalogCreditsPerUsd("100001")).toBeNull();
+    expect(parseCatalogCreditsPerUsd("720.5")).toBeNull();
+
+    expect(scaleMicroUsdToMilliCredits(1_000_000, 1_000)).toBe(1_000_000);
+    expect(scaleMicroUsdToMilliCredits(1_000_000, 720)).toBe(720_000);
+    expect(scaleMicroUsdToMilliCredits(3_000_000, 720)).toBe(2_160_000);
+    expect(scaleMicroUsdToMilliCredits(15_000_000, 720)).toBe(10_800_000);
+    expect(scaleMicroUsdToMilliCredits(750_000, 720)).toBe(540_000);
+    expect(scaleMicroUsdToMilliCredits(0, 720)).toBe(0);
   });
 });

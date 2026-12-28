@@ -3163,3 +3163,266 @@ async fn never_funded_free_model_user_gets_deployment_paused_refusal_during_glob
         "never-funded Free-Model user must receive DeploymentPaused refusal during global pause, not 'no default Model'"
     );
 }
+
+#[tokio::test]
+async fn catalog_credit_scale_scales_imports_previews_and_opt_in_resync_without_touching_custom_models()
+ {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+
+    // 1. Default scale is 1,000 credits / $1 (unconfigured).
+    let initial = fixture
+        .get("/api/host/admin/billing/config", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(initial.status(), StatusCode::OK);
+    let initial_body: Value = initial.json().await.unwrap();
+    assert_eq!(initial_body["config"]["catalog_credits_per_usd"], 1_000);
+    assert_eq!(
+        initial_body["config"]["catalog_credits_per_usd_configured"],
+        false
+    );
+
+    // Pick a bundled catalog vendor that lists priced models (no network: discover=false).
+    let catalog_resp = fixture
+        .get("/api/host/admin/catalog", DOMAIN, Some(&root_cookie))
+        .await;
+    assert_eq!(catalog_resp.status(), StatusCode::OK);
+    let vendors = catalog_resp.json::<Value>().await.unwrap()["vendors"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let vendor_entry = vendors
+        .iter()
+        .find(|v| {
+            v["protocol"].is_string()
+                && v["base_url"].is_string()
+                && v["priced_model_count"].as_u64().unwrap_or(0) > 0
+        })
+        .expect("bundled catalog lists at least one connectable priced vendor");
+    let vendor_id = vendor_entry["id"].as_str().unwrap().to_owned();
+
+    // Capture baseline catalog prices at the default 1,000 scale (no network: discover=false).
+    let baseline_preview = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "vendor": vendor_id, "discover": false }),
+        )
+        .await;
+    let baseline_status = baseline_preview.status();
+    let baseline_body: Value = baseline_preview.json().await.unwrap();
+    assert_eq!(baseline_status, StatusCode::OK, "{baseline_body}");
+    let baseline_models = baseline_body["models"].as_array().unwrap().clone();
+    let sample = baseline_models
+        .iter()
+        .find(|m| m["pricing"]["input"].as_u64().unwrap_or(0) > 0)
+        .expect("catalog vendor lists at least one priced model");
+    let sample_name = sample["name"].as_str().unwrap().to_owned();
+    let raw_input = sample["pricing"]["input"].as_u64().unwrap();
+    let raw_output = sample["pricing"]["output"].as_u64().unwrap();
+
+    // 2. Reject invalid scales (0 and > 100_000).
+    for bad in [0_u64, 100_001_u64] {
+        let bad_resp = fixture
+            .patch(
+                "/api/host/admin/billing/config",
+                DOMAIN,
+                Some(&root_cookie),
+                json!({ "catalog_credits_per_usd": bad }),
+            )
+            .await;
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "scale {bad} must be rejected"
+        );
+    }
+
+    // 3. Configure ¥1 ≈ 100 credits (720 credits / $1).
+    let set_720 = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "catalog_credits_per_usd": 720 }),
+        )
+        .await;
+    assert_eq!(set_720.status(), StatusCode::OK);
+    let set_720_body: Value = set_720.json().await.unwrap();
+    assert_eq!(set_720_body["config"]["catalog_credits_per_usd"], 720);
+    assert_eq!(
+        set_720_body["config"]["catalog_credits_per_usd_configured"],
+        true
+    );
+    assert!(set_720_body.get("resynced_models").is_none());
+
+    // Preview reflects 720 scale immediately.
+    let preview_720 = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "vendor": vendor_id, "discover": false }),
+        )
+        .await;
+    assert_eq!(preview_720.status(), StatusCode::OK);
+    let preview_720_models = preview_720.json::<Value>().await.unwrap()["models"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let scaled_preview = preview_720_models
+        .iter()
+        .find(|m| m["name"].as_str() == Some(sample_name.as_str()))
+        .expect("sample model present in preview");
+    assert_eq!(
+        scaled_preview["pricing"]["input"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_input, 720)
+    );
+    assert_eq!(
+        scaled_preview["pricing"]["output"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_output, 720)
+    );
+
+    // Connect catalog vendor (discover=false) and verify persisted model prices use 720 scale.
+    let added = fixture
+        .post(
+            "/api/host/admin/providers",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "vendor": vendor_id,
+                "api_key": "sk-catalog-test",
+                "discover": false,
+                "selected_models": [sample_name],
+                "publish_all_priced": true
+            }),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::OK);
+    let added_body: Value = added.json().await.unwrap();
+    let provider_id = added_body["provider"]["id"].as_str().unwrap().to_owned();
+    let imported_model = &added_body["models"][0];
+    assert_eq!(
+        imported_model["pricing"]["input"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_input, 720)
+    );
+    assert_eq!(
+        imported_model["pricing"]["output"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_output, 720)
+    );
+
+    // Add a second catalog-matched model manually (without explicit pricing) and
+    // verify `admin_add_deployment_model` also scales its catalog reference price by 720.
+    let second_sample = baseline_models.iter().find(|m| {
+        m["name"].as_str() != Some(sample_name.as_str())
+            && m["pricing"]["input"].as_u64().unwrap_or(0) > 0
+    });
+    let mut expected_resynced = 1_u64;
+    if let Some(second) = second_sample {
+        let second_name = second["name"].as_str().unwrap();
+        let second_raw_in = second["pricing"]["input"].as_u64().unwrap();
+        let manual_catalog = fixture
+            .post(
+                &format!("/api/host/admin/providers/{provider_id}/models"),
+                DOMAIN,
+                Some(&root_cookie),
+                json!({
+                    "name": second_name,
+                    "published": true
+                }),
+            )
+            .await;
+        assert_eq!(manual_catalog.status(), StatusCode::OK);
+        let manual_body: Value = manual_catalog.json().await.unwrap();
+        assert_eq!(
+            manual_body["model"]["pricing"]["input"].as_u64().unwrap(),
+            neha::usage::scale_micro_usd_to_milli_credits(second_raw_in, 720)
+        );
+        expected_resynced += 1;
+    }
+
+    // Add an uncatalogued custom model with explicit custom Credits pricing.
+    let custom_added = fixture
+        .post(
+            &format!("/api/host/admin/providers/{provider_id}/models"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({
+                "name": "internal-custom-model",
+                "pricing": { "input": 555_000, "output": 999_000 },
+                "published": true
+            }),
+        )
+        .await;
+    assert_eq!(custom_added.status(), StatusCode::OK);
+
+    // 4. Switch scale to 800 WITHOUT resync: existing models stay at 720.
+    let set_800 = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "catalog_credits_per_usd": 800 }),
+        )
+        .await;
+    assert_eq!(set_800.status(), StatusCode::OK);
+    let models_before = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let sample_before = models_before["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"].as_str() == Some(sample_name.as_str()))
+        .unwrap();
+    assert_eq!(
+        sample_before["pricing"]["input"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_input, 720)
+    );
+
+    // 5. Explicit opt-in resync updates catalog-matched models to 800 and preserves custom model.
+    let resynced = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "catalog_credits_per_usd": 800, "resync_catalog_prices": true }),
+        )
+        .await;
+    assert_eq!(resynced.status(), StatusCode::OK);
+    let resynced_body: Value = resynced.json().await.unwrap();
+    assert_eq!(
+        resynced_body["resynced_models"].as_u64(),
+        Some(expected_resynced)
+    );
+
+    let models_after = fixture
+        .get("/api/host/admin/models", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let list = models_after["models"].as_array().unwrap();
+    let sample_after = list
+        .iter()
+        .find(|m| m["name"].as_str() == Some(sample_name.as_str()))
+        .unwrap();
+    assert_eq!(
+        sample_after["pricing"]["input"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_input, 800)
+    );
+    assert_eq!(
+        sample_after["pricing"]["output"].as_u64().unwrap(),
+        neha::usage::scale_micro_usd_to_milli_credits(raw_output, 800)
+    );
+    let custom_after = list
+        .iter()
+        .find(|m| m["name"].as_str() == Some("internal-custom-model"))
+        .unwrap();
+    assert_eq!(custom_after["pricing"]["input"].as_u64(), Some(555_000));
+    assert_eq!(custom_after["pricing"]["output"].as_u64(), Some(999_000));
+}

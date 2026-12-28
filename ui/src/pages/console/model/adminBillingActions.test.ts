@@ -166,6 +166,8 @@ describe("admin Deployment usage", () => {
       hosted_compute_rate_micro_usd_per_hour: 0,
       hosted_compute_paused: false,
       default_initial_credit_micro_usd: 0,
+      catalog_credits_per_usd: 1_000,
+      catalog_credits_per_usd_configured: false,
       default_model_id: null,
       updated_at: 0,
     };

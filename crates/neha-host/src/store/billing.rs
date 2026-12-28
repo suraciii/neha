@@ -61,6 +61,25 @@ fn push_deployment_usage_filter(
 
 impl HostStore {
     pub async fn deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
+        Ok(self
+            .deployment_config_stored()
+            .await?
+            .with_environment_rate_default())
+    }
+
+    /// Reads the Deployment billing configuration for a single-Space Hosted
+    /// Deployment, ignoring multi-Space Credits env vars so the USD/hr compute
+    /// fallback is never scaled by `NEHA_CATALOG_CREDITS_PER_USD`.
+    pub async fn deployment_config_for_single_space(
+        &self,
+    ) -> Result<HostDeploymentConfig, HostError> {
+        Ok(self
+            .deployment_config_stored()
+            .await?
+            .with_single_space_usd_rate_default())
+    }
+
+    async fn deployment_config_stored(&self) -> Result<HostDeploymentConfig, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
@@ -68,14 +87,14 @@ impl HostStore {
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
                      default_model_id, registration_mode, default_space_quota, updated_at, \
                      hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
-                     hosted_compute_paused, web_search_json \
+                     hosted_compute_paused, web_search_json, catalog_credits_per_usd \
              FROM host_deployment_config WHERE config_key = 'default'",
         );
         let row = exec.fetch_optional(q).await?;
         let Some(row) = row else {
-            return Ok(HostDeploymentConfig::default().with_environment_rate_default());
+            return Ok(HostDeploymentConfig::default());
         };
-        Ok(deployment_config_from_row(&row)?.with_environment_rate_default())
+        deployment_config_from_row(&row)
     }
 
     pub async fn set_deployment_config(
@@ -141,6 +160,12 @@ impl HostStore {
             )
             .col_flag("hosted_compute_paused", config.hosted_compute_paused)
             .col("web_search_json", web_search_json)
+            .col(
+                "catalog_credits_per_usd",
+                config
+                    .catalog_credits_per_usd_configured
+                    .then(|| i64::try_from(config.catalog_credits_per_usd).unwrap_or(i64::MAX)),
+            )
             .finish()
             .push(
                 " ON CONFLICT (config_key) DO UPDATE SET \
@@ -154,7 +179,8 @@ impl HostStore {
                         EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
                      hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
                       hosted_compute_paused = EXCLUDED.hosted_compute_paused, \
-                      web_search_json = EXCLUDED.web_search_json",
+                      web_search_json = EXCLUDED.web_search_json, \
+                      catalog_credits_per_usd = EXCLUDED.catalog_credits_per_usd",
             );
         if clear_web_search_key {
             q.push(", sealed_web_search_api_key = NULL");

@@ -8,8 +8,13 @@ use ts_rs::TS;
 
 use crate::RegistrationMode;
 
+/// Default Catalog Credit scale (`1,000 credits` per `$1` of Catalog reference pricing).
+const fn default_catalog_credits_per_usd() -> u64 {
+    neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD
+}
+
 /// Global Deployment web-search, hosted-Model billing, and admission configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct HostDeploymentConfig {
     /// Global emergency pause for all Deployment hosted Models.
@@ -19,8 +24,9 @@ pub struct HostDeploymentConfig {
     pub hosted_compute_rate_micro_usd_per_hour: u64,
     /// Whether an Operator has explicitly configured the hourly rate.
     ///
-    /// While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
-    /// default rate; an explicit `0` is Free and never overridden.
+    /// While false, `NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR` (or
+    /// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR`) supplies the default rate; an
+    /// explicit `0` is Free and never overridden.
     #[serde(default)]
     pub hosted_compute_rate_configured: bool,
     /// Global emergency pause for new Hosted Compute sessions.
@@ -28,6 +34,20 @@ pub struct HostDeploymentConfig {
     pub hosted_compute_paused: bool,
     /// Automatic one-time initial credit per Account's first Space, in micro-USD.
     pub default_initial_credit_micro_usd: u64,
+    /// Effective Credits per `$1` of built-in USD Catalog reference price.
+    ///
+    /// Used when importing, previewing, or refreshing Catalog Models and for
+    /// USD fallback rates. Defaults to `1,000` (`$1 = 1,000 credits`); for
+    /// RMB-oriented deployments (`¥1 ≈ 100` Credits), Operators commonly set
+    /// `720`.
+    #[serde(default = "default_catalog_credits_per_usd")]
+    pub catalog_credits_per_usd: u64,
+    /// Whether an Operator has explicitly persisted `catalog_credits_per_usd`.
+    ///
+    /// While false, `NEHA_CATALOG_CREDITS_PER_USD` supplies the default, falling
+    /// back to `1,000`.
+    #[serde(default)]
+    pub catalog_credits_per_usd_configured: bool,
     /// Operator's recommended default Deployment Model, if set.
     pub default_model_id: Option<Id>,
     /// Operator override for who may self-register (`None` follows environment default).
@@ -43,18 +63,40 @@ pub struct HostDeploymentConfig {
     pub updated_at: i64,
 }
 
+impl Default for HostDeploymentConfig {
+    fn default() -> Self {
+        Self {
+            managed_models_paused: false,
+            hosted_compute_rate_micro_usd_per_hour: 0,
+            hosted_compute_rate_configured: false,
+            hosted_compute_paused: false,
+            default_initial_credit_micro_usd: 0,
+            catalog_credits_per_usd: neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD,
+            catalog_credits_per_usd_configured: false,
+            default_model_id: None,
+            registration_mode: None,
+            default_space_quota: None,
+            web_search: None,
+            updated_at: 0,
+        }
+    }
+}
+
 impl HostDeploymentConfig {
     /// Returns the configuration the authoritative write path persists.
     ///
-    /// An unconfigured rate only ever enters memory from
-    /// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` (or a stale row); persisting it
-    /// would freeze the current environment value as if the Operator chose it.
-    /// Both the SQLite and PostgreSQL `set_deployment_config` implementations
-    /// normalize here so admission-setting and billing writes share one rule.
+    /// Unconfigured environment-derived rates only ever enter memory on read;
+    /// persisting them would freeze the current environment value as if the
+    /// Operator chose it. Both the SQLite and PostgreSQL `set_deployment_config`
+    /// implementations normalize here so admission-setting and billing writes
+    /// share one rule.
     #[must_use]
     pub fn normalized_for_persistence(mut self) -> Self {
         if !self.hosted_compute_rate_configured {
             self.hosted_compute_rate_micro_usd_per_hour = 0;
+        }
+        if !self.catalog_credits_per_usd_configured {
+            self.catalog_credits_per_usd = neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD;
         }
         self
     }

@@ -143,6 +143,7 @@ const SQLITE_HOST_SCHEMA: [&str; 52] = [
          default_space_quota INTEGER, \
          web_search_json TEXT, \
          sealed_web_search_api_key BLOB, \
+         catalog_credits_per_usd INTEGER, \
          updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (\
         id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, \
@@ -341,11 +342,12 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
         )));
     }
     // Existing databases keep their tables under `CREATE TABLE IF NOT EXISTS`,
-    // so additive columns from Host schemas 17, 18, 19, and 20 must be installed first.
+    // so additive columns from Host schemas 17, 18, 19, 20, and 22 must be installed first.
     ensure_space_invitation_columns(&mut tx).await?;
     ensure_web_search_columns(&mut tx).await?;
     ensure_space_custom_host_column(&mut tx).await?;
     ensure_account_credit_usage_columns(&mut tx).await?;
+    ensure_catalog_credits_per_usd_column(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
@@ -499,6 +501,32 @@ async fn ensure_account_credit_usage_columns(
         .execute(&mut *tx)
         .await?;
     }
+    Ok(())
+}
+
+/// Adds the nullable `catalog_credits_per_usd` column introduced by Host
+/// schema 22 on `host_deployment_config`.
+async fn ensure_catalog_credits_per_usd_column(
+    tx: &mut sqlx::SqliteConnection,
+) -> Result<(), HostError> {
+    let exists: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'host_deployment_config'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        return Ok(());
+    }
+    let present: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+            .fetch_all(&mut *tx)
+            .await?;
+    if present.iter().any(|name| name == "catalog_credits_per_usd") {
+        return Ok(());
+    }
+    sqlx::query("ALTER TABLE host_deployment_config ADD COLUMN catalog_credits_per_usd INTEGER")
+        .execute(&mut *tx)
+        .await?;
     Ok(())
 }
 
@@ -1659,5 +1687,48 @@ mod tests {
                 "revoking the creating Host Session deletes its channels"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_v21_upgrades_in_place_to_add_catalog_credits_per_usd() {
+        use super::*;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let seeded = HostStore::open(directory.path()).await.expect("seed store");
+        drop(seeded);
+
+        let db_path = directory.path().join("host").join(DATABASE_FILE);
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .expect("raw sqlite");
+        sqlx::query("ALTER TABLE host_deployment_config DROP COLUMN catalog_credits_per_usd")
+            .execute(&mut conn)
+            .await
+            .expect("drop catalog_credits_per_usd");
+        sqlx::query("PRAGMA user_version = 21")
+            .execute(&mut conn)
+            .await
+            .expect("set v21");
+        conn.close().await.expect("close raw sqlite");
+
+        let upgraded = HostStore::open(directory.path())
+            .await
+            .expect("upgrade v21 -> v22");
+        assert_eq!(upgraded.schema_version(), SCHEMA_VERSION);
+        let mut config = upgraded.deployment_config().await.expect("read config");
+        assert_eq!(config.catalog_credits_per_usd, 1_000);
+        assert!(!config.catalog_credits_per_usd_configured);
+
+        config.catalog_credits_per_usd = 720;
+        config.catalog_credits_per_usd_configured = true;
+        config.updated_at = 123;
+        upgraded
+            .set_deployment_config(&config)
+            .await
+            .expect("save config");
+        let reloaded = upgraded.deployment_config().await.expect("reload config");
+        assert_eq!(reloaded.catalog_credits_per_usd, 720);
+        assert!(reloaded.catalog_credits_per_usd_configured);
     }
 }

@@ -171,7 +171,7 @@ const console = {
   "console.admin.models.paused": "Deployment Models are paused globally",
   "console.admin.models.priceHint": "Set pricing before publishing",
   "console.admin.models.pricingUsd":
-    "Prices are in Credits per 1M tokens. Catalog defaults use 1,000 credits (~$1) as a reference.",
+    "Prices are in Credits per 1M tokens. Catalog imports use the active scale ({scale} credits / $1).",
   "console.admin.models.providerConnect": "Connect Provider",
   "console.admin.models.providerDisabled": "Disabled",
   "console.admin.models.providerKey": "API key",
@@ -188,7 +188,7 @@ const console = {
   "console.admin.models.publish": "Publish",
   "console.admin.models.publishOnConnect": "Publish priced Models immediately",
   "console.admin.models.publishOnConnectHint":
-    "Selected Models with catalog or declared pricing go live right away, and the first tool-capable Model becomes the default.",
+    "Selected Models with catalog or declared pricing go live right away (catalog prices import at {scale} credits / $1), and the first tool-capable Model becomes the default.",
   "console.admin.models.published": "Published",
   "console.admin.models.refreshProvider": "Refresh models",
   "console.admin.models.refreshedAdded": "Added {count} new Model(s) as draft.",
@@ -203,6 +203,25 @@ const console = {
   "console.admin.models.resume_armed": "Confirm resume",
   "console.admin.models.resume_hint": "Resume Deployment Models for Accounts with Credits?",
   "console.admin.models.rotateKeyHint": "Leave blank to keep the saved API key.",
+  "console.admin.models.scale.current": "Active scale: {scale} credits / $1",
+  "console.admin.models.scale.example":
+    "Example: $1 catalog → {oneUsd} credits · $3 / $15 model → {sampleIn} / {sampleOut} credits per 1M tokens",
+  "console.admin.models.scale.hint":
+    "Built-in Model Catalog reference prices are in USD. Choose how many Credits equal $1 when importing or refreshing Catalog Models without affecting past usage.",
+  "console.admin.models.scale.invalid":
+    "Enter a whole number between 1 and 100,000 credits per $1.",
+  "console.admin.models.scale.label": "Credits per $1",
+  "console.admin.models.scale.presetRmb100": "720 (~¥1 = 100 credits)",
+  "console.admin.models.scale.presetRmb1000": "7,200 (~¥1 = 1,000 credits)",
+  "console.admin.models.scale.presetUsd100": "100 ($1 = 100 credits)",
+  "console.admin.models.scale.presetUsd1000": "1,000 ($1 = 1,000 credits)",
+  "console.admin.models.scale.presetsLabel": "Catalog Credit scale presets",
+  "console.admin.models.scale.resyncExisting":
+    "Also reset existing catalog-matched Model prices to this scale (overwrites manual edits on catalog Models; leaves custom Models and past usage unchanged)",
+  "console.admin.models.scale.saved": "Catalog Credit scale updated.",
+  "console.admin.models.scale.savedResynced":
+    "Catalog Credit scale updated ({count} catalog-matched Model(s) re-priced).",
+  "console.admin.models.scale.title": "Catalog pricing scale",
   "console.admin.models.setDefault": "Set default",
   "console.admin.models.testProvider": "Test connection",
   "console.admin.models.testingProvider": "Testing...",

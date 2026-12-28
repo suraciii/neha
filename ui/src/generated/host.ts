@@ -175,7 +175,17 @@ publish_all_priced?: boolean | null, };
 /**
  * Request payload for updating global Deployment billing policy.
  */
-export type AdminBillingConfigPatch = { managed_models_paused?: boolean | null, hosted_compute_rate_micro_usd_per_hour?: number | null, hosted_compute_paused?: boolean | null, default_initial_credit_micro_usd?: number | null, default_model_id?: string | null, };
+export type AdminBillingConfigPatch = { managed_models_paused?: boolean | null, hosted_compute_rate_micro_usd_per_hour?: number | null, hosted_compute_paused?: boolean | null, default_initial_credit_micro_usd?: number | null, default_model_id?: string | null,
+/**
+ * Credits per `$1` of built-in USD Catalog reference price (`1..=100_000`).
+ */
+catalog_credits_per_usd?: number,
+/**
+ * When `true`, re-prices existing catalog-matched Deployment Models using
+ * the active `catalog_credits_per_usd` scale without touching custom
+ * uncatalogued Models or historical usage ledgers.
+ */
+resync_catalog_prices?: boolean, };
 
 /**
  * The catalog vendors a Deployment Provider can connect.
@@ -686,7 +696,12 @@ export type AuthenticatorSetup = { uri: string, secret: string, algorithm: strin
 /**
  * The Deployment billing configuration.
  */
-export type BillingConfigResponse = { config: HostDeploymentConfig, };
+export type BillingConfigResponse = { config: HostDeploymentConfig,
+/**
+ * Number of existing catalog-matched Deployment Models whose pricing was
+ * updated when `resync_catalog_prices` was requested.
+ */
+resynced_models?: number, };
 
 /**
  * What one phone poll answers.
@@ -1320,8 +1335,9 @@ hosted_compute_rate_micro_usd_per_hour: number,
 /**
  * Whether an Operator has explicitly configured the hourly rate.
  *
- * While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
- * default rate; an explicit `0` is Free and never overridden.
+ * While false, `NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR` (or
+ * `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR`) supplies the default rate; an
+ * explicit `0` is Free and never overridden.
  */
 hosted_compute_rate_configured: boolean,
 /**
@@ -1332,6 +1348,22 @@ hosted_compute_paused: boolean,
  * Automatic one-time initial credit per Account's first Space, in micro-USD.
  */
 default_initial_credit_micro_usd: number,
+/**
+ * Effective Credits per `$1` of built-in USD Catalog reference price.
+ *
+ * Used when importing, previewing, or refreshing Catalog Models and for
+ * USD fallback rates. Defaults to `1,000` (`$1 = 1,000 credits`); for
+ * RMB-oriented deployments (`¥1 ≈ 100` Credits), Operators commonly set
+ * `720`.
+ */
+catalog_credits_per_usd: number,
+/**
+ * Whether an Operator has explicitly persisted `catalog_credits_per_usd`.
+ *
+ * While false, `NEHA_CATALOG_CREDITS_PER_USD` supplies the default, falling
+ * back to `1,000`.
+ */
+catalog_credits_per_usd_configured: boolean,
 /**
  * Operator's recommended default Deployment Model, if set.
  */

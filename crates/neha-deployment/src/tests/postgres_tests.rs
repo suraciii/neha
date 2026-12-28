@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::postgres::{
     HOST_SCHEMA, HOST_V16_SCHEMA, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
-    host_v20_schema_present, host_v21_schema_present, initialize, test_admin_pool, test_pool,
-    test_pool_shared_host, verify_schema_versions,
+    host_v20_schema_present, host_v21_schema_present, host_v22_schema_present, initialize,
+    test_admin_pool, test_pool, test_pool_shared_host, verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -83,6 +83,13 @@ async fn drop_v21_host_objects(admin: &sqlx::PgPool) {
     ] {
         sqlx::query(statement).execute(admin).await.unwrap();
     }
+}
+
+async fn drop_v22_host_objects(admin: &sqlx::PgPool) {
+    sqlx::query("ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd")
+        .execute(admin)
+        .await
+        .unwrap();
 }
 
 /// Grants the test runtime role the new Host schema 16, 20, and 21 tables, as the
@@ -765,6 +772,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     drop_v19_host_columns(&admin).await;
     drop_v20_host_objects(&admin).await;
     drop_v21_host_objects(&admin).await;
+    drop_v22_host_objects(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 1)
         .execute(&admin)
@@ -777,6 +785,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     assert!(!host_v20_schema_present(&mut connection).await.unwrap());
     assert!(!host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v22_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -797,6 +806,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(host_v19_schema_present(&mut connection).await.unwrap());
     assert!(host_v20_schema_present(&mut connection).await.unwrap());
     assert!(host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(host_v22_schema_present(&mut connection).await.unwrap());
     let expanded: (i64, i64) =
         sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
             .fetch_one(&mut *connection)
@@ -821,6 +831,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     drop_v19_host_columns(&admin).await;
     drop_v20_host_objects(&admin).await;
     drop_v21_host_objects(&admin).await;
+    drop_v22_host_objects(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -834,6 +845,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     assert!(!host_v20_schema_present(&mut connection).await.unwrap());
     assert!(!host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v22_schema_present(&mut connection).await.unwrap());
     drop(connection);
     assert!(initialize(&admin).await.is_err());
     assert!(verify_schema_versions(&pool).await.is_err());
@@ -848,6 +860,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(host_v19_schema_present(&mut connection).await.unwrap());
     assert!(host_v20_schema_present(&mut connection).await.unwrap());
     assert!(host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(host_v22_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();
@@ -871,6 +884,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     drop_v19_host_columns(&admin).await;
     drop_v20_host_objects(&admin).await;
     drop_v21_host_objects(&admin).await;
+    drop_v22_host_objects(&admin).await;
     sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
         .bind(HOST_SCHEMA_VERSION - 2)
         .execute(&admin)
@@ -885,6 +899,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(!host_v19_schema_present(&mut connection).await.unwrap());
     assert!(!host_v20_schema_present(&mut connection).await.unwrap());
     assert!(!host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v22_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -914,6 +929,7 @@ async fn postgres_host_supported_baselines_expand_without_advancing_and_preserve
     assert!(host_v19_schema_present(&mut connection).await.unwrap());
     assert!(host_v20_schema_present(&mut connection).await.unwrap());
     assert!(host_v21_schema_present(&mut connection).await.unwrap());
+    assert!(host_v22_schema_present(&mut connection).await.unwrap());
     drop(connection);
     grant_v16_host_tables_to_runtime(&admin, &schema).await;
     verify_schema_versions(&pool).await.unwrap();

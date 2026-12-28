@@ -13,7 +13,8 @@ use neha::time::Timestamp;
 use neha::usage::{
     ModelPricing, format_credits, format_credits_rate, format_credits_remaining,
     format_credits_remaining_with_unit, format_credits_with_unit, format_signed_credits,
-    parse_credits_to_milli, parse_usd_to_micro_usd,
+    parse_catalog_credits_per_usd, parse_credits_to_milli, parse_usd_to_micro_usd,
+    scale_micro_usd_to_milli_credits,
 };
 use neha_host::{AdminCreditsOverview, AdminUsageSummary};
 use serde_json::{Value, json};
@@ -556,6 +557,18 @@ pub(super) enum OperatorCreditCommand {
         /// Credits amount (e.g. 2000, or 0 to disable).
         #[arg(long, value_name = "CREDITS")]
         amount: String,
+    },
+    /// Show or set the Deployment Catalog Credit scale (Credits per $1 USD of Catalog reference price).
+    Scale {
+        /// Credits per $1 USD of Catalog reference price (1..=100000; e.g. 720 for ~¥1 = 100 credits, 1000 for $1 = 1000 credits).
+        #[arg(long, value_name = "CREDITS")]
+        per_usd: Option<String>,
+        /// Also re-price existing catalog-matched Deployment Models using the active scale.
+        #[arg(long)]
+        resync_catalog: bool,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Pause Deployment hosted Models globally across every Account.
     Pause,
@@ -2190,13 +2203,17 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
             }
             let cfg = &overview.config;
             println!(
-                "Account Credits  (hosted models: {}, default initial credits: {})",
+                "Account Credits  (hosted models: {}, default initial credits: {}, catalog scale: {} credits / $1)",
                 if cfg.managed_models_paused {
                     "PAUSED"
                 } else {
                     "active"
                 },
-                format_credits_with_unit(cfg.default_initial_credit_micro_usd)
+                format_credits_with_unit(cfg.default_initial_credit_micro_usd),
+                format_credits_rate(
+                    cfg.catalog_credits_per_usd
+                        .saturating_mul(neha::usage::MILLI_CREDITS_PER_CREDIT)
+                )
             );
             println!(
                 "  Total spent: {}  |  Active remaining exposure: {}",
@@ -2323,6 +2340,55 @@ async fn operator_credit(credential: HostCredential, command: OperatorCreditComm
                 "Default one-time Account initial credits set to {}.",
                 format_credits_with_unit(milli)
             );
+        }
+        OperatorCreditCommand::Scale {
+            per_usd,
+            resync_catalog,
+            json: as_json,
+        } => {
+            let response = if per_usd.is_some() || resync_catalog {
+                let mut patch = serde_json::Map::new();
+                if let Some(raw) = per_usd {
+                    let scale = parse_catalog_credits_per_usd(&raw)
+                        .map_err(|e| anyhow::anyhow!("invalid --per-usd: {e}"))?;
+                    patch.insert("catalog_credits_per_usd".to_owned(), json!(scale));
+                }
+                if resync_catalog {
+                    patch.insert("resync_catalog_prices".to_owned(), json!(true));
+                }
+                host::admin_update_billing_config(&credential, &Value::Object(patch)).await?
+            } else {
+                host::admin_billing_config(&credential).await?
+            };
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::to_value(&response)?)?
+                );
+                return Ok(());
+            }
+            let scale = response.config.catalog_credits_per_usd;
+            let source = if response.config.catalog_credits_per_usd_configured {
+                "configured"
+            } else {
+                "default"
+            };
+            let one_usd = scale_micro_usd_to_milli_credits(1_000_000, scale);
+            let sample_in = scale_micro_usd_to_milli_credits(3_000_000, scale);
+            let sample_out = scale_micro_usd_to_milli_credits(15_000_000, scale);
+            println!(
+                "Catalog Credit scale: {} credits / $1 USD ({source})",
+                format_credits_rate(one_usd)
+            );
+            println!(
+                "  Example: $1 -> {}  |  $3 / $15 per 1M tokens -> {} / {} credits",
+                format_credits_with_unit(one_usd),
+                format_credits_rate(sample_in),
+                format_credits_rate(sample_out),
+            );
+            if let Some(updated) = response.resynced_models {
+                println!("  Updated {updated} catalog-matched Deployment Model(s).");
+            }
         }
         OperatorCreditCommand::Pause => {
             host::admin_update_billing_config(&credential, &json!({"managed_models_paused": true}))
@@ -4028,6 +4094,52 @@ mod tests {
                     ..
                 }
             }
+        ));
+    }
+
+    #[test]
+    fn credit_scale_command_parses() {
+        use super::OperatorCreditCommand;
+
+        let show = Cli::try_parse_from(["neha", "operator", "credit", "scale"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            show,
+            Top::Operator {
+                command: OperatorCommand::Credit {
+                    command: OperatorCreditCommand::Scale {
+                        per_usd: None,
+                        resync_catalog: false,
+                        json: false,
+                    }
+                }
+            }
+        ));
+
+        let set = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "credit",
+            "scale",
+            "--per-usd",
+            "720",
+            "--resync-catalog",
+            "--json",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            set,
+            Top::Operator {
+                command: OperatorCommand::Credit {
+                    command: OperatorCreditCommand::Scale {
+                        per_usd: Some(ref value),
+                        resync_catalog: true,
+                        json: true,
+                    }
+                }
+            } if value == "720"
         ));
     }
 

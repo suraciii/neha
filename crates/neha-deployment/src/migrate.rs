@@ -655,7 +655,7 @@ impl SourceHost {
 /// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
 /// default and backfills lazily on demand; when present, migration copies them
 /// faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 17] = [
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 18] = [
     ("host_spaces", "directory_synced_seq"),
     ("host_spaces", "compute_pool"),
     ("host_spaces", "custom_host"),
@@ -668,6 +668,7 @@ const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 17] = [
     ("host_deployment_config", "hosted_compute_rate_configured"),
     ("host_deployment_config", "web_search_json"),
     ("host_deployment_config", "sealed_web_search_api_key"),
+    ("host_deployment_config", "catalog_credits_per_usd"),
     ("host_deployment_usage", "web_search_requests"),
     ("host_deployment_usage", "account_id"),
     ("host_deployment_compute_usage", "account_id"),
@@ -732,7 +733,8 @@ async fn verify_target_versions(
         && crate::postgres::host_v18_schema_present(connection).await?
         && crate::postgres::host_v19_schema_present(connection).await?
         && crate::postgres::host_v20_schema_present(connection).await?
-        && crate::postgres::host_v21_schema_present(connection).await?;
+        && crate::postgres::host_v21_schema_present(connection).await?
+        && crate::postgres::host_v22_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -2475,6 +2477,7 @@ mod tests {
                 "hosted_compute_rate_configured",
                 "web_search_json",
                 "sealed_web_search_api_key",
+                "catalog_credits_per_usd",
             ] {
                 if config_columns.iter().any(|present| present == column) {
                     sqlx::query(sqlx::AssertSqlSafe(format!(

@@ -14,10 +14,20 @@ pub const MICRO_USD_PER_USD: u64 = 1_000_000;
 
 /// Sub-units (milli-credits) in one currency-free Credit (`1 Credit = 1_000`).
 ///
-/// Under Neha's built-in Catalog reference convention (`1,000 Credits ≈ $1`),
-/// one milli-credit equals one stored micro-unit (`1_000_000 = 1,000 Credits`),
-/// preserving lossless 1:1 numeric continuity across existing ledgers.
+/// Stored usage and balance integers are milli-credits (`1_000 = 1 Credit`).
+/// Built-in USD Catalog prices map into Credits using the Deployment's
+/// `catalog_credits_per_usd` scale (default `1_000`, so `1_000_000 = 1,000 Credits`).
 pub const MILLI_CREDITS_PER_CREDIT: u64 = 1_000;
+
+/// Default Credits per `$1` of built-in USD Catalog reference price when a
+/// Deployment has not configured a custom Catalog Credit scale.
+pub const DEFAULT_CATALOG_CREDITS_PER_USD: u64 = 1_000;
+
+/// Minimum allowed Credits per `$1` of built-in USD Catalog reference price.
+pub const MIN_CATALOG_CREDITS_PER_USD: u64 = 1;
+
+/// Maximum allowed Credits per `$1` of built-in USD Catalog reference price.
+pub const MAX_CATALOG_CREDITS_PER_USD: u64 = 100_000;
 
 /// DeepSeek's standalone web search price in micro-USD per 1,000 successful
 /// calls. A Deployment that reuses an official DeepSeek Provider key for
@@ -692,6 +702,85 @@ pub fn parse_credits_to_milli(raw: &str) -> Result<u64, String> {
         .ok_or_else(|| "Credits amount is too large".to_owned())
 }
 
+/// Parses a Deployment Catalog Credit scale (`credits per $1 USD` of Catalog
+/// reference price) as a positive whole integer in
+/// `MIN_CATALOG_CREDITS_PER_USD..=MAX_CATALOG_CREDITS_PER_USD`.
+///
+/// # Errors
+///
+/// Returns a message when `raw` is empty, non-integer, zero, or out of range.
+pub fn parse_catalog_credits_per_usd(raw: &str) -> Result<u64, String> {
+    let cleaned = raw.trim().replace(',', "");
+    if cleaned.is_empty() {
+        return Err("Catalog Credit scale is required".to_owned());
+    }
+    if !cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Catalog Credit scale must be a whole number".to_owned());
+    }
+    let value: u64 = cleaned
+        .parse()
+        .map_err(|_| "Catalog Credit scale is too large".to_owned())?;
+    if !(MIN_CATALOG_CREDITS_PER_USD..=MAX_CATALOG_CREDITS_PER_USD).contains(&value) {
+        return Err(format!(
+            "Catalog Credit scale must be between {MIN_CATALOG_CREDITS_PER_USD} and {}",
+            format_grouped_u64(MAX_CATALOG_CREDITS_PER_USD)
+        ));
+    }
+    Ok(value)
+}
+
+/// Scales a USD Catalog micro-USD rate into integer milli-credits using the
+/// Deployment's `credits_per_usd` scale (`round half up`).
+///
+/// At the default scale (`1_000 credits / $1`), one micro-USD maps 1:1 to one
+/// milli-credit. At `720 credits / $1` (`¥1 ≈ 100 credits`), `$1` (`1_000_000`)
+/// maps to `720_000` milli-credits (`720 credits`).
+#[must_use]
+pub fn scale_micro_usd_to_milli_credits(micro_usd: u64, credits_per_usd: u64) -> u64 {
+    if micro_usd == 0 || credits_per_usd == 0 {
+        return 0;
+    }
+    if credits_per_usd == DEFAULT_CATALOG_CREDITS_PER_USD {
+        return micro_usd;
+    }
+    let scaled = u128::from(micro_usd)
+        .saturating_mul(u128::from(credits_per_usd))
+        .saturating_add(500)
+        / 1_000;
+    u64::try_from(scaled).unwrap_or(u64::MAX)
+}
+
+/// Scales every rate field in a USD Catalog [`ModelPricing`] table into
+/// Deployment milli-credits using `credits_per_usd`.
+#[must_use]
+pub fn scale_catalog_pricing_to_credits(
+    pricing: &ModelPricing,
+    credits_per_usd: u64,
+) -> ModelPricing {
+    if credits_per_usd == DEFAULT_CATALOG_CREDITS_PER_USD {
+        return pricing.clone();
+    }
+    let scale = |value: u64| scale_micro_usd_to_milli_credits(value, credits_per_usd);
+    ModelPricing {
+        input: scale(pricing.input),
+        output: scale(pricing.output),
+        cache_read: pricing.cache_read.map(scale),
+        cache_write: pricing.cache_write.map(scale),
+        reasoning: pricing.reasoning.map(scale),
+        context_over_200k: pricing.context_over_200k.as_ref().map(|tier| {
+            Box::new(TierPricing {
+                input: scale(tier.input),
+                output: scale(tier.output),
+                cache_read: tier.cache_read.map(scale),
+                cache_write: tier.cache_write.map(scale),
+            })
+        }),
+        audio_input_per_minute: pricing.audio_input_per_minute.map(scale),
+        tts_per_million_chars: pricing.tts_per_million_chars.map(scale),
+        web_search_per_1k: pricing.web_search_per_1k.map(scale),
+    }
+}
+
 /// Formats integer milli-credits as a clean form/CLI input string (e.g.
 /// `2_000_000` -> `"2000"`, `12_500` -> `"12.5"`).
 #[must_use]
@@ -1230,6 +1319,67 @@ mod tests {
         .expect("a later release's TierPricing field is ignored");
         assert_eq!(tier.input, 6_000_000);
         assert_eq!(tier.output, 22_500_000);
+    }
+
+    #[test]
+    fn catalog_credit_scale_parser_and_scaling_math() {
+        assert_eq!(parse_catalog_credits_per_usd("720"), Ok(720));
+        assert_eq!(parse_catalog_credits_per_usd(" 7,200 "), Ok(7_200));
+        assert_eq!(parse_catalog_credits_per_usd("1"), Ok(1));
+        assert_eq!(parse_catalog_credits_per_usd("100000"), Ok(100_000));
+        assert!(parse_catalog_credits_per_usd("").is_err());
+        assert!(parse_catalog_credits_per_usd("0").is_err());
+        assert!(parse_catalog_credits_per_usd("100001").is_err());
+        assert!(parse_catalog_credits_per_usd("720.5").is_err());
+        assert!(parse_catalog_credits_per_usd("-720").is_err());
+
+        // Identity at default 1,000 credits / $1.
+        assert_eq!(
+            scale_micro_usd_to_milli_credits(3_000_000, 1_000),
+            3_000_000
+        );
+        // RMB ¥1 ≈ 100 credits -> $1 ≈ 720 credits.
+        assert_eq!(scale_micro_usd_to_milli_credits(1_000_000, 720), 720_000);
+        assert_eq!(scale_micro_usd_to_milli_credits(3_000_000, 720), 2_160_000);
+        assert_eq!(
+            scale_micro_usd_to_milli_credits(15_000_000, 720),
+            10_800_000
+        );
+        assert_eq!(scale_micro_usd_to_milli_credits(750_000, 720), 540_000);
+        assert_eq!(scale_micro_usd_to_milli_credits(0, 720), 0);
+
+        let raw = ModelPricing {
+            input: 3_000_000,
+            output: 15_000_000,
+            cache_read: Some(300_000),
+            cache_write: Some(3_750_000),
+            reasoning: Some(15_000_000),
+            context_over_200k: Some(Box::new(TierPricing {
+                input: 6_000_000,
+                output: 22_500_000,
+                cache_read: Some(600_000),
+                cache_write: Some(7_500_000),
+            })),
+            audio_input_per_minute: Some(6_000),
+            tts_per_million_chars: Some(15_000_000),
+            web_search_per_1k: Some(750_000),
+        };
+        let scaled = scale_catalog_pricing_to_credits(&raw, 720);
+        assert_eq!(scaled.input, 2_160_000);
+        assert_eq!(scaled.output, 10_800_000);
+        assert_eq!(scaled.cache_read, Some(216_000));
+        assert_eq!(scaled.cache_write, Some(2_700_000));
+        assert_eq!(scaled.reasoning, Some(10_800_000));
+        let tier = scaled.context_over_200k.as_ref().expect("tier");
+        assert_eq!(tier.input, 4_320_000);
+        assert_eq!(tier.output, 16_200_000);
+        assert_eq!(tier.cache_read, Some(432_000));
+        assert_eq!(tier.cache_write, Some(5_400_000));
+        assert_eq!(scaled.audio_input_per_minute, Some(4_320));
+        assert_eq!(scaled.tts_per_million_chars, Some(10_800_000));
+        assert_eq!(scaled.web_search_per_1k, Some(540_000));
+        assert_eq!(scale_catalog_pricing_to_credits(&raw, 1_000), raw);
+        assert!(scale_catalog_pricing_to_credits(&ModelPricing::free(), 720).is_free());
     }
 }
 

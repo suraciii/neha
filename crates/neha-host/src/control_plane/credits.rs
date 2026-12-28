@@ -5,16 +5,20 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::surface::{AccountCreditSummary, UsagePeriod, WebSearchMode};
+use neha::surface::{AccountCreditSummary, ProviderProtocol, UsagePeriod, WebSearchMode};
 use neha::time::Timestamp;
-use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
+use neha::usage::{
+    ComputePolicy, MAX_CATALOG_CREDITS_PER_USD, MIN_CATALOG_CREDITS_PER_USD, Usage,
+    UsageKindFilter, scale_catalog_pricing_to_credits,
+};
 
 use super::seam::{ComputeUsageDebit, UsageDebit};
 use neha_record::billing::{build_credit_summary_with_compute, period_start_micros};
 
+use super::routes::BillingConfigResponse;
 use super::store::{
-    HostAccountCreditRecord, HostComputeUsageAggregate, HostDeploymentConfig, HostError,
-    HostModelUsageAggregate,
+    HostAccountCreditRecord, HostComputeUsageAggregate, HostDefaultModelUpdate,
+    HostDeploymentConfig, HostError, HostModelUsageAggregate, HostProviderRecord,
 };
 use super::{ControlPlane, HostAccount, HostingError};
 
@@ -46,6 +50,14 @@ impl From<&HostAccountCreditRecord> for AdminCreditBalanceView {
 }
 
 impl ControlPlane {
+    async fn effective_deployment_config(&self) -> Result<HostDeploymentConfig, HostError> {
+        if self.single_origin() {
+            self.store.deployment_config_for_single_space().await
+        } else {
+            self.store.deployment_config().await
+        }
+    }
+
     /// Reads the Deployment billing configuration (including Hosted Compute
     /// rate and pause state) for an Operator.
     pub async fn admin_billing_config(
@@ -54,7 +66,7 @@ impl ControlPlane {
     ) -> Result<HostDeploymentConfig, HostingError> {
         self.require_fresh_operator(operator, "only an Operator views Deployment billing")
             .await?;
-        Ok(self.store.deployment_config().await?)
+        Ok(self.effective_deployment_config().await?)
     }
 
     /// Updates global Deployment billing configuration (pause kill switch, initial credit, default model).
@@ -66,16 +78,18 @@ impl ControlPlane {
         &self,
         operator: &HostAccount,
         patch: AdminBillingConfigPatch,
-    ) -> Result<HostDeploymentConfig, HostingError> {
+    ) -> Result<BillingConfigResponse, HostingError> {
         self.require_fresh_operator(operator, "only an Operator manages Deployment billing")
             .await?;
         let compute_only = patch.managed_models_paused.is_none()
             && patch.default_initial_credit_micro_usd.is_none()
-            && patch.default_model_id.is_none();
+            && patch.default_model_id.is_none()
+            && patch.catalog_credits_per_usd.is_none()
+            && patch.resync_catalog_prices.is_none();
         if !compute_only {
             self.reject_single_origin_mutation()?;
         }
-        let mut config = self.store.deployment_config().await?;
+        let mut config = self.effective_deployment_config().await?;
         let effective_rate = config.hosted_compute_rate_micro_usd_per_hour;
         let mut compute_policy_changed = false;
         if let Some(paused) = patch.managed_models_paused {
@@ -98,6 +112,15 @@ impl ControlPlane {
         if let Some(initial) = patch.default_initial_credit_micro_usd {
             config.default_initial_credit_micro_usd = initial;
         }
+        if let Some(scale) = patch.catalog_credits_per_usd {
+            if !(MIN_CATALOG_CREDITS_PER_USD..=MAX_CATALOG_CREDITS_PER_USD).contains(&scale) {
+                return Err(HostingError::Message(format!(
+                    "catalog_credits_per_usd must be between {MIN_CATALOG_CREDITS_PER_USD} and {MAX_CATALOG_CREDITS_PER_USD}"
+                )));
+            }
+            config.catalog_credits_per_usd = scale;
+            config.catalog_credits_per_usd_configured = true;
+        }
         if let Some(default_model_id) = patch.default_model_id {
             if let Some(id) = default_model_id {
                 let model = self
@@ -114,8 +137,65 @@ impl ControlPlane {
             }
             config.default_model_id = default_model_id;
         }
-        config.updated_at = Timestamp::now().as_microseconds();
+        // Load the catalog before persisting config so an unavailable catalog
+        // never leaves a half-applied scale update when resync was requested.
+        let resync_catalog = if patch.resync_catalog_prices == Some(true) {
+            Some(
+                self.catalog
+                    .catalog()
+                    .await
+                    .map_err(|error| HostingError::Message(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let now = Timestamp::now().as_microseconds();
+        config.updated_at = now;
         self.store.set_deployment_config(&config).await?;
+        let refreshed = self.effective_deployment_config().await?;
+        compute_policy_changed |=
+            refreshed.hosted_compute_rate_micro_usd_per_hour != effective_rate;
+        let resynced_models = if let Some(catalog) = resync_catalog {
+            let providers: HashMap<Id, HostProviderRecord> = self
+                .store
+                .list_host_providers()
+                .await?
+                .into_iter()
+                .map(|provider| (provider.id, provider))
+                .collect();
+            let models = self.store.list_host_models(None).await?;
+            let mut updated = 0u64;
+            for mut model in models {
+                let Some(provider) = providers.get(&model.provider_id) else {
+                    continue;
+                };
+                let Ok(protocol) = serde_json::from_value::<ProviderProtocol>(
+                    serde_json::Value::String(provider.protocol.clone()),
+                ) else {
+                    continue;
+                };
+                let matched =
+                    catalog.lookup_model(provider.vendor.as_deref(), &model.name, protocol);
+                let Some(raw_pricing) = matched.and_then(|item| item.pricing) else {
+                    continue;
+                };
+                let scaled = scale_catalog_pricing_to_credits(
+                    &raw_pricing,
+                    refreshed.catalog_credits_per_usd,
+                );
+                if model.pricing.as_ref() != Some(&scaled) {
+                    model.pricing = Some(scaled);
+                    model.updated_at = now;
+                    self.store
+                        .update_host_model(&model, HostDefaultModelUpdate::Keep)
+                        .await?;
+                    updated = updated.saturating_add(1);
+                }
+            }
+            Some(updated)
+        } else {
+            None
+        };
         if compute_policy_changed && let Ok(control) = self.space_control() {
             let space_ids: Vec<Id> = self
                 .store
@@ -127,7 +207,10 @@ impl ControlPlane {
                 .collect();
             control.notify_compute_policy_changed(&space_ids).await;
         }
-        Ok(self.store.deployment_config().await?)
+        Ok(BillingConfigResponse {
+            config: refreshed,
+            resynced_models,
+        })
     }
 
     /// Lists all Accounts and their Deployment credit balances with committed exposure totals.
@@ -137,7 +220,7 @@ impl ControlPlane {
     ) -> Result<AdminCreditsOverview, HostingError> {
         self.require_fresh_operator(operator, "only an Operator views Account credits")
             .await?;
-        let config = self.store.deployment_config().await?;
+        let config = self.effective_deployment_config().await?;
         let accounts = self.store.all_accounts().await?;
         let credits: HashMap<Id, HostAccountCreditRecord> = self
             .store
@@ -1000,8 +1083,7 @@ impl ControlPlane {
 
     /// Reads this Space's effective Hosted Compute rate and global pause state.
     pub async fn delegated_compute_policy(&self, _space_id: Id) -> Result<ComputePolicy, String> {
-        self.store
-            .deployment_config()
+        self.effective_deployment_config()
             .await
             .map(|config| ComputePolicy {
                 rate_micro_usd_per_hour: config.hosted_compute_rate_micro_usd_per_hour,

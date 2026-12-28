@@ -10,7 +10,10 @@ use neha::surface::{
     WebSearchProviderKind,
 };
 use neha::time::Timestamp;
-use neha::usage::{DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD, ModelPricing};
+use neha::usage::{
+    DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD, ModelPricing, scale_catalog_pricing_to_credits,
+    scale_micro_usd_to_milli_credits,
+};
 
 use neha_model_client::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
@@ -494,6 +497,11 @@ impl ControlPlane {
         let now = Timestamp::now().as_microseconds();
         let provider_id = Id::new();
         let publish_set: HashSet<&str> = publish_models.iter().map(String::as_str).collect();
+        let catalog_scale = self
+            .store
+            .deployment_config()
+            .await?
+            .catalog_credits_per_usd;
 
         let (name, protocol, base_url, vendor, models) = if let Some(vendor_id) =
             request.vendor.as_deref().filter(|v| !v.trim().is_empty())
@@ -571,7 +579,10 @@ impl ControlPlane {
                 }
                 for item in discovered {
                     let matched = catalog.lookup_model(Some(vendor_id), &item.name, protocol);
-                    let pricing = matched.as_ref().and_then(|m| m.pricing.clone());
+                    let pricing = matched
+                        .as_ref()
+                        .and_then(|m| m.pricing.as_ref())
+                        .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale));
                     let explicit_publish = publish_set.contains(item.name.as_str());
                     if explicit_publish && pricing.is_none() {
                         return Err(HostingError::Message(format!(
@@ -654,7 +665,10 @@ impl ControlPlane {
                         reads_images: item.reads_images,
                         tools: item.tool_call,
                         thinking: item.thinking_for(protocol),
-                        pricing: item.pricing.clone(),
+                        pricing: item
+                            .pricing
+                            .as_ref()
+                            .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale)),
                         published,
                         created_at: now,
                         updated_at: now,
@@ -745,7 +759,10 @@ impl ControlPlane {
                     let matched = catalog.as_deref().and_then(|cat| {
                         cat.lookup_model(metadata_vendor.as_deref(), &item.name, protocol)
                     });
-                    let pricing = matched.as_ref().and_then(|m| m.pricing.clone());
+                    let pricing = matched
+                        .as_ref()
+                        .and_then(|m| m.pricing.as_ref())
+                        .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale));
                     let explicit_publish = publish_set.contains(item.name.as_str());
                     if explicit_publish && pricing.is_none() {
                         return Err(HostingError::Message(format!(
@@ -813,9 +830,12 @@ impl ControlPlane {
                     let matched = catalog.as_deref().and_then(|cat| {
                         cat.lookup_model(metadata_vendor.as_deref(), &model_name, protocol)
                     });
-                    let pricing = decl
-                        .pricing
-                        .or_else(|| matched.as_ref().and_then(|m| m.pricing.clone()));
+                    let pricing = decl.pricing.or_else(|| {
+                        matched
+                            .as_ref()
+                            .and_then(|m| m.pricing.as_ref())
+                            .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale))
+                    });
                     let explicit_publish = decl
                         .published
                         .unwrap_or_else(|| publish_set.contains(model_name.as_str()));
@@ -934,6 +954,11 @@ impl ControlPlane {
             .map(str::trim)
             .filter(|vendor| !vendor.is_empty());
         let catalog = self.catalog.catalog().await.ok();
+        let catalog_scale = self
+            .store
+            .deployment_config()
+            .await?
+            .catalog_credits_per_usd;
         let (protocol, base_url, effective_vendor, catalog_default) = if let Some(vendor_id) =
             vendor
         {
@@ -975,7 +1000,10 @@ impl ControlPlane {
                         reads_images: item.reads_images,
                         tools: item.tool_call,
                         thinking: item.thinking_for(protocol),
-                        pricing: item.pricing.clone(),
+                        pricing: item
+                            .pricing
+                            .as_ref()
+                            .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale)),
                     })
                     .collect();
                 return Ok(super::routes::AdminPreviewModelsResponse {
@@ -1082,7 +1110,10 @@ impl ControlPlane {
                             reads_images: item.reads_images,
                             tools: item.tool_call,
                             thinking: item.thinking_for(protocol),
-                            pricing: item.pricing.clone(),
+                            pricing: item
+                                .pricing
+                                .as_ref()
+                                .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale)),
                         })
                         .collect();
                     return Ok(super::routes::AdminPreviewModelsResponse {
@@ -1121,7 +1152,9 @@ impl ControlPlane {
                     reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
                     tools: matched.as_ref().is_none_or(|m| m.tools),
                     thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
-                    pricing: matched.and_then(|m| m.pricing),
+                    pricing: matched
+                        .and_then(|m| m.pricing)
+                        .map(|p| scale_catalog_pricing_to_credits(&p, catalog_scale)),
                 }
             })
             .collect();
@@ -1569,6 +1602,11 @@ impl ControlPlane {
         let existing = self.store.list_host_models(Some(provider.id)).await?;
         let existing_names: HashSet<String> = existing.iter().map(|m| m.name.clone()).collect();
         let catalog = self.catalog.catalog().await.ok();
+        let catalog_scale = self
+            .store
+            .deployment_config()
+            .await?
+            .catalog_credits_per_usd;
         let now = Timestamp::now().as_microseconds();
 
         let live = discover_models_with_timeout(
@@ -1608,7 +1646,9 @@ impl ControlPlane {
                             reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
                             tools: matched.as_ref().is_none_or(|m| m.tools),
                             thinking: matched.as_ref().and_then(|m| m.thinking.clone()),
-                            pricing: matched.and_then(|m| m.pricing),
+                            pricing: matched
+                                .and_then(|m| m.pricing)
+                                .map(|p| scale_catalog_pricing_to_credits(&p, catalog_scale)),
                             published: false,
                             created_at: now,
                             updated_at: now,
@@ -1646,7 +1686,10 @@ impl ControlPlane {
                             reads_images: item.reads_images,
                             tools: item.tool_call,
                             thinking: item.thinking_for(protocol),
-                            pricing: item.pricing.clone(),
+                            pricing: item
+                                .pricing
+                                .as_ref()
+                                .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale)),
                             published: false,
                             created_at: now,
                             updated_at: now,
@@ -1725,12 +1768,20 @@ impl ControlPlane {
             )));
         }
         let catalog = self.catalog.catalog().await.ok();
+        let catalog_scale = self
+            .store
+            .deployment_config()
+            .await?
+            .catalog_credits_per_usd;
         let matched = catalog
             .as_deref()
             .and_then(|cat| cat.lookup_model(provider.vendor.as_deref(), &model_name, protocol));
-        let pricing = decl
-            .pricing
-            .or_else(|| matched.as_ref().and_then(|m| m.pricing.clone()));
+        let pricing = decl.pricing.or_else(|| {
+            matched
+                .as_ref()
+                .and_then(|m| m.pricing.as_ref())
+                .map(|p| scale_catalog_pricing_to_credits(p, catalog_scale))
+        });
         let published = decl.published.unwrap_or(false);
         if published && pricing.is_none() {
             return Err(HostingError::Message(format!(
@@ -2084,7 +2135,7 @@ impl ControlPlane {
             });
         }
         let runtime = match self
-            .resolve_web_search_config(Some(stored.clone()), sealed)
+            .resolve_web_search_config(Some(stored.clone()), sealed, config.catalog_credits_per_usd)
             .await
         {
             Ok(runtime) => runtime,
@@ -2166,6 +2217,7 @@ impl ControlPlane {
         &self,
         configured: Option<StoredWebSearchConfig>,
         sealed: Option<Vec<u8>>,
+        catalog_credits_per_usd: u64,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
         let config = configured.unwrap_or_default();
         if config.mode == WebSearchMode::Off {
@@ -2232,7 +2284,12 @@ impl ControlPlane {
                 base_url: DEEPSEEK_SEARCH_BASE_URL.to_owned(),
                 api_key,
                 provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
-                price_per_1k_micro_usd: config.price_per_1k_micro_usd,
+                price_per_1k_micro_usd: Some(config.price_per_1k_micro_usd.unwrap_or_else(|| {
+                    scale_micro_usd_to_milli_credits(
+                        DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
+                        catalog_credits_per_usd,
+                    )
+                })),
             }));
         }
         let providers = self
@@ -2254,7 +2311,12 @@ impl ControlPlane {
             base_url: provider.base_url,
             api_key,
             provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
-            price_per_1k_micro_usd: config.price_per_1k_micro_usd,
+            price_per_1k_micro_usd: Some(config.price_per_1k_micro_usd.unwrap_or_else(|| {
+                scale_micro_usd_to_milli_credits(
+                    DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
+                    catalog_credits_per_usd,
+                )
+            })),
         }))
     }
 
@@ -2351,7 +2413,10 @@ impl ControlPlane {
                     .iter()
                     .any(|provider| provider.enabled && deployment_provider_is_deepseek(provider));
                 if reusable {
-                    DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD
+                    scale_micro_usd_to_milli_credits(
+                        DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
+                        config.catalog_credits_per_usd,
+                    )
                 } else {
                     0
                 }
@@ -2378,7 +2443,8 @@ impl ControlPlane {
             .sealed_web_search_api_key()
             .await
             .map_err(|error| error.to_string())?;
-        self.resolve_web_search_config(configured, sealed).await
+        self.resolve_web_search_config(configured, sealed, config.catalog_credits_per_usd)
+            .await
     }
 
     /// Resolves one published Deployment Model and transiently unseals its API

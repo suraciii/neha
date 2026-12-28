@@ -619,7 +619,10 @@ pub(super) async fn admin_get_billing_config(
     authed: HostAuthed,
 ) -> Result<Json<BillingConfigResponse>, HostApiError> {
     let config = hosting.admin_billing_config(&authed.account).await?;
-    Ok(Json(BillingConfigResponse { config }))
+    Ok(Json(BillingConfigResponse {
+        config,
+        resynced_models: None,
+    }))
 }
 
 pub(super) async fn admin_update_billing_config(
@@ -629,10 +632,10 @@ pub(super) async fn admin_update_billing_config(
     Json(patch): Json<super::AdminBillingConfigPatch>,
 ) -> Result<Json<BillingConfigResponse>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
-    let config = hosting
+    let response = hosting
         .admin_update_billing_config(&authed.account, patch)
         .await?;
-    Ok(Json(BillingConfigResponse { config }))
+    Ok(Json(response))
 }
 
 pub(super) async fn admin_get_plugin_settings(

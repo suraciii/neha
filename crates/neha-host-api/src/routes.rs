@@ -551,6 +551,11 @@ pub struct AdminModelUpdatedResponse {
 #[ts(export_to = "host.ts")]
 pub struct BillingConfigResponse {
     pub config: HostDeploymentConfig,
+    /// Number of existing catalog-matched Deployment Models whose pricing was
+    /// updated when `resync_catalog_prices` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resynced_models: Option<u64>,
 }
 
 /// Read-only operational snapshot of the Deployment's effective configuration.
