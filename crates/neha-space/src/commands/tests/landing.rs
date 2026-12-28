@@ -985,4 +985,54 @@ async fn bot_invitation_landing_validates_and_grants_additively() {
         neha::record::BotAccess::OwnerOnly,
         "replaying an already-applied invitation must not restore revoked Bot access"
     );
+
+    // Regression: Bot starts `Everyone` -> invitee accepts 1-use link (no-op) ->
+    // Owner narrows Bot to `OwnerOnly` -> replaying the same consumed invitation
+    // MUST NOT restore access.
+    let everyone_invite = Id::new();
+    apply_invitation_landing(
+        &space.plane,
+        everyone_invite,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        everyone_bot,
+    )
+    .await
+    .unwrap();
+    space
+        .record(
+            Id::new(),
+            "narrow-everyone-bot-to-owner-only",
+            vec![EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(inviter),
+                json!({"bot": everyone_bot, "access": {"kind": "owner_only"}}),
+            )],
+            json!({}),
+        )
+        .await;
+    apply_invitation_landing(
+        &space.plane,
+        everyone_invite,
+        "subject-inviter",
+        "subject-invitee",
+        "bot",
+        everyone_bot,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&everyone_bot)
+            .unwrap()
+            .access,
+        neha::record::BotAccess::OwnerOnly,
+        "replaying a consumed invitation accepted while Bot was Everyone must not restore revoked access"
+    );
 }

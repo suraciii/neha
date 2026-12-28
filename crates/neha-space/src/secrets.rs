@@ -755,6 +755,18 @@ impl Secrets {
         &self,
         name: &str,
     ) -> Result<Option<String>, SecretsError> {
+        Ok(self
+            .get_named_secret_slot(name)
+            .await?
+            .map(|(text, _)| text))
+    }
+
+    /// Returns one named auxiliary secret together with its stored ciphertext
+    /// for conditional CAS replacement.
+    pub(crate) async fn get_named_secret_slot(
+        &self,
+        name: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, SecretsError> {
         let Some(sealed) = self.store.secret(name).await? else {
             return Ok(None);
         };
@@ -762,7 +774,22 @@ impl Secrets {
         let text = std::str::from_utf8(plain.as_slice())
             .map_err(|_| SecretsError::Corrupt)?
             .to_owned();
-        Ok(Some(text))
+        Ok(Some((text, sealed)))
+    }
+
+    /// Replaces one named auxiliary secret only while its row still holds
+    /// `expected`. Returns `false` when another writer updated or removed it.
+    pub(crate) async fn replace_named_secret(
+        &self,
+        name: &str,
+        expected: &[u8],
+        value: &[u8],
+    ) -> Result<bool, SecretsError> {
+        let ciphertext = self.seal_named_secret(name, value)?;
+        Ok(self
+            .store
+            .replace_secret(name, expected, ciphertext)
+            .await?)
     }
 
     /// Removes one named auxiliary secret. An absent row is already clean.

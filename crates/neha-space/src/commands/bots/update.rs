@@ -198,58 +198,68 @@ pub(crate) async fn bot_grant_landing(
             .owned_bot(bot_id, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
         if bot.owner == invitee {
-            return Ok(Outcome {
-                committed: None,
-                result: json!({"bot": bot_id, "user": account.id}),
-                queued: Vec::new(),
-                events: Vec::new(),
-            });
-        }
-        if state.primary_bot(account.id) == Some(bot_id) || state.manages_space(bot_id, account.id)
-        {
-            return Err(ApiError::forbidden("Primary Bot cannot be shared"));
-        }
-        if crate::model::personal::uses(&state, bot) {
-            return Err(ApiError::invalid_argument(
-                "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
-            ));
-        }
-        let next_access = match &bot.access {
-            BotAccess::Everyone => {
-                return Ok(Outcome {
-                    committed: None,
-                    result: json!({"bot": bot_id, "user": account.id}),
-                    queued: Vec::new(),
-                    events: Vec::new(),
-                });
+            (None, json!({"bot": bot_id, "user": account.id}))
+        } else {
+            if state.primary_bot(account.id) == Some(bot_id)
+                || state.manages_space(bot_id, account.id)
+            {
+                return Err(ApiError::forbidden("Primary Bot cannot be shared"));
             }
-            BotAccess::Named { users } if users.contains(&invitee) => {
-                return Ok(Outcome {
-                    committed: None,
-                    result: json!({"bot": bot_id, "user": account.id}),
-                    queued: Vec::new(),
-                    events: Vec::new(),
-                });
+            if crate::model::personal::uses(&state, bot) {
+                return Err(ApiError::invalid_argument(
+                    "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
+                ));
             }
-            BotAccess::Named { users } => {
-                let mut next = users.clone();
-                next.push(invitee);
-                checked_bot_access(&state, bot.owner, BotAccess::Named { users: next })?
+            match &bot.access {
+                BotAccess::Everyone => (None, json!({"bot": bot_id, "user": account.id})),
+                BotAccess::Named { users } if users.contains(&invitee) => {
+                    (None, json!({"bot": bot_id, "user": account.id}))
+                }
+                BotAccess::Named { users } => {
+                    let mut next = users.clone();
+                    next.push(invitee);
+                    let next_access =
+                        checked_bot_access(&state, bot.owner, BotAccess::Named { users: next })?;
+                    let result = json!({
+                        "bot": bot_id,
+                        "access": next_access,
+                        "user": account.id,
+                    });
+                    (Some(next_access), result)
+                }
+                BotAccess::OwnerOnly => {
+                    let next_access = checked_bot_access(
+                        &state,
+                        bot.owner,
+                        BotAccess::Named {
+                            users: vec![invitee],
+                        },
+                    )?;
+                    let result = json!({
+                        "bot": bot_id,
+                        "access": next_access,
+                        "user": account.id,
+                    });
+                    (Some(next_access), result)
+                }
             }
-            BotAccess::OwnerOnly => checked_bot_access(
-                &state,
-                bot.owner,
-                BotAccess::Named {
-                    users: vec![invitee],
-                },
-            )?,
-        };
-        let result = json!({
-            "bot": bot_id,
-            "access": next_access,
-            "user": account.id,
+        }
+    };
+    let Some(next_access) = next_access else {
+        // Record the deterministic command id on no-op landings too so a
+        // later replay of the same invitation after the Owner narrows access
+        // cannot re-grant revoked Bot access.
+        context
+            .store
+            .record_command_result(command_id, fingerprint, result.clone())
+            .await
+            .map_err(store_error)?;
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
         });
-        (next_access, result)
     };
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);

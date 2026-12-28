@@ -976,6 +976,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (server === null && tool === "process_start") {
       host.activity.rememberProcessStart?.(run, action, summary);
     }
+    // Match `neha_record::state::taint::reads_library_page`: `space_read_context`
+    // with a non-empty `page` argument taints the Run externally if it succeeds.
+    if (
+      server === null &&
+      tool === "space_read_context" &&
+      event.data.arguments != null &&
+      typeof event.data.arguments === "object" &&
+      typeof (event.data.arguments as Record<string, unknown>).page === "string" &&
+      (event.data.arguments as Record<string, unknown>).page !== ""
+    ) {
+      host.registry?.noteExternalPageRead?.(run, action);
+    }
     // A reopened Chat can replay this start before its Run is followed, so
     // remember the safe intent before the keepsRun gate. A later ActionFinished
     // or RunFinished forgets it; an Unknown action with this evidence is the
@@ -1004,13 +1016,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.activity.forgetActionIntent(run, action);
     const tool = toolOf(event.data);
     const server = serverOf(event.data);
+    const finishedLibraryPageRead = host.registry?.takeExternalPageRead?.(run, action) === true;
     if (
       server !== null ||
       tool === "web_search" ||
       tool === "web_fetch" ||
-      tool === "library_read"
+      (finishedLibraryPageRead && event.data.status === "succeeded")
     ) {
-      host.registry.markExternalTaint?.(run);
+      host.registry?.markExternalTaint?.(run);
     }
     const output = typeof event.data.output === "string" ? event.data.output : null;
     const error = typeof event.data.error === "string" ? event.data.error : null;

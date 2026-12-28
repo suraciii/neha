@@ -1716,4 +1716,89 @@ describe("Group Thread live message routing", () => {
     expect(notedRequests).toHaveLength(1);
     expect((notedRequests[0] as { thread?: string }).thread).toBe("m-task-root");
   });
+
+  it("marks external taint on succeeded space_read_context Page reads and ignores Thread reads or failed reads", () => {
+    const registry = createRunRegistry();
+    const world = actionHost();
+    world.host.registry = registry;
+    registry.noteRunContext?.("r1", "process_event", false);
+
+    // Reading a Task Thread via space_read_context (no `page` arg) does not taint.
+    handleRecordEvent(
+      world.host,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-thread",
+        tool: "space_read_context",
+        arguments: { board: "b1", thread: "t1" },
+      }),
+    );
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a-thread",
+        tool: "space_read_context",
+        status: "succeeded",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.reviewContextOf?.("r1")).toBe("process_wake");
+
+    // Failed Page read does not taint.
+    handleRecordEvent(
+      world.host,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-page-fail",
+        tool: "space_read_context",
+        arguments: { page: "p1" },
+      }),
+    );
+    handleRecordEvent(world.host, {
+      seq: "8",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:02.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a-page-fail",
+        tool: "space_read_context",
+        status: "failed",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.reviewContextOf?.("r1")).toBe("process_wake");
+
+    // Succeeded Page read taints the Run externally.
+    handleRecordEvent(
+      world.host,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-page-ok",
+        tool: "space_read_context",
+        arguments: { page: "p1" },
+      }),
+    );
+    handleRecordEvent(world.host, {
+      seq: "9",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:03.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a-page-ok",
+        tool: "space_read_context",
+        status: "succeeded",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.reviewContextOf?.("r1")).toBe("process_wake_external");
+  });
 });

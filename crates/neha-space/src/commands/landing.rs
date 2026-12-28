@@ -7,7 +7,7 @@
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::{BotAccess, GroupMemberRef, GroupRole};
+use neha::record::{GroupMemberRef, GroupRole};
 
 use crate::commands::CommandEnvelope;
 use crate::commands::plane::CommandPlane;
@@ -93,7 +93,6 @@ pub(crate) fn validate_landing_target(
 enum LandingGrant {
     Board,
     Group,
-    Bot,
 }
 
 /// Decides whether an accepted invitation owes a minimal Post Grant on `id`.
@@ -147,21 +146,6 @@ fn decide_landing_grant(
                 return None;
             }
             Some(LandingGrant::Group)
-        }
-        LANDING_KIND_BOT => {
-            let bot = state.owned_bot(id, inviter)?;
-            if inviter == invitee
-                || state.primary_bot(inviter) == Some(id)
-                || state.manages_space(id, inviter)
-                || crate::model::personal::uses(state, bot)
-            {
-                return None;
-            }
-            match &bot.access {
-                BotAccess::Everyone => None,
-                BotAccess::Named { users } if users.contains(&invitee) => None,
-                BotAccess::Named { .. } | BotAccess::OwnerOnly => Some(LandingGrant::Bot),
-            }
         }
         _ => None,
     }
@@ -220,18 +204,11 @@ pub(crate) async fn apply_invitation_landing(
     );
     // Bot access mutations acquire `roles` first in the global lock order
     // (`roles` -> `management` -> `approvals`), so dispatch directly into
-    // `bot_grant_landing` without holding `management`.
+    // `bot_grant_landing` without holding `management`. Always invoke
+    // `bot_grant_landing` (even on no-op landings) so the deterministic
+    // command id is recorded and replaying a consumed link can never restore
+    // access revoked later.
     if kind == LANDING_KIND_BOT {
-        let should_grant = {
-            let state = plane
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            decide_landing_grant(&state, inviter.id, invitee.id, kind, id).is_some()
-        };
-        if !should_grant {
-            return Ok(());
-        }
         let account: Account = match plane.acting_account(inviter.id) {
             Ok(account) => account,
             Err(error) if error.code() == ErrorCode::NotFound => return Ok(()),
@@ -297,7 +274,6 @@ pub(crate) async fn apply_invitation_landing(
         )
         .await
         .map(|_| ()),
-        LandingGrant::Bot => unreachable!("bot landing is handled above"),
     };
     match result {
         Ok(()) => Ok(()),

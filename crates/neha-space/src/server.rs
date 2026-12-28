@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
@@ -239,6 +239,9 @@ pub struct SpaceServer {
     closed: Arc<AtomicBool>,
     /// Connected browser WebSockets, for the metrics gauge.
     pub(crate) ws_clients: AtomicU64,
+    /// In-flight temporary Bot chat SSE streams, held across each
+    /// `POST /c/.../messages` response so Cluster passivation waits for them.
+    pub(crate) active_temp_chats: Arc<AtomicUsize>,
     /// When this Space first had no clients, Runs, or Computers.
     idle_since: Mutex<Option<Instant>>,
     /// Accepted sockets whose upgrade task has not finished, for the stop wait.

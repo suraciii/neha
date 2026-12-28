@@ -347,10 +347,16 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
     const computer = targetName();
     const sharedOnce = Boolean(props.group);
+    // A solo owner's Local first-use card still retires Bot-level consent even
+    // when whole-machine `lasting_scope` is omitted (e.g. solo wakes, quiet
+    // watchers, owner schedules); reserve "This applies once." for shared
+    // conversations and non-owner Local cards.
+    const firstUsePersists =
+      lastingOffered() || (!sharedOnce && props.machineOwnerFirstUse === true);
     return firstUse()
       ? readOnlyFirstUse()
         ? computer !== null
-          ? lastingOffered()
+          ? firstUsePersists
             ? t("chat.approval.reason.firstUseReadOnlyNamed", {
                 name: props.botName,
                 computer,
@@ -364,13 +370,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   name: props.botName,
                   computer,
                 })
-          : lastingOffered()
+          : firstUsePersists
             ? t("chat.approval.reason.firstUseReadOnly", { name: props.botName })
             : sharedOnce
               ? t("chat.approval.reason.firstUseReadOnlySharedOnce", { name: props.botName })
               : t("chat.approval.reason.firstUseReadOnlyOnce", { name: props.botName })
         : computer !== null
-          ? lastingOffered()
+          ? firstUsePersists
             ? t("chat.approval.reason.firstUseNamed", { name: props.botName, computer })
             : sharedOnce
               ? t("chat.approval.reason.firstUseSharedOnceNamed", {
@@ -378,7 +384,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   computer,
                 })
               : t("chat.approval.reason.firstUseOnceNamed", { name: props.botName, computer })
-          : lastingOffered()
+          : firstUsePersists
             ? t("chat.approval.reason.firstUse", { name: props.botName })
             : sharedOnce
               ? t("chat.approval.reason.firstUseSharedOnce", { name: props.botName })

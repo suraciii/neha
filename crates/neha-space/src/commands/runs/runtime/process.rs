@@ -1217,6 +1217,14 @@ impl RedactingRuntime<'_> {
             })
             .map(|session_id| scrubber.text(&session_id))
             .filter(|session_id| neha::coding_conversation::is_safe_session_id(session_id));
+        // Gate `origin_run_id` behind the schema-75 reader floor so mixed
+        // v74/v75 rolling deploys fail closed to full-anchor wake taint checks
+        // until `migrate-schema --contract` advances `min_reader_version`.
+        let origin_run_writable = self
+            .store
+            .local_grant_consent_writable()
+            .await
+            .unwrap_or(false);
         let row = neha_record_sql::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: reply.session.clone(),
@@ -1224,7 +1232,7 @@ impl RedactingRuntime<'_> {
             chat_id: start.chat,
             thread_id: start.thread,
             origin_message_id: start.origin_message,
-            origin_run_id: Some(start.origin_run),
+            origin_run_id: origin_run_writable.then_some(start.origin_run),
             externally_tainted: false,
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),

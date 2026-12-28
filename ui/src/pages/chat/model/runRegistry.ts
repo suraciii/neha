@@ -9,6 +9,8 @@ import type { ApprovalReviewContext } from "@/shared/api";
 export interface RunRegistry {
   noteRun(run: string, chat: string, bot?: string | null, title?: unknown): void;
   noteRunContext?(run: string, origin?: unknown, externalTaint?: unknown): void;
+  noteExternalPageRead?(run: string, action: string): void;
+  takeExternalPageRead?(run: string, action: string): boolean;
   markExternalTaint?(run: string): void;
   reviewContextOf?(run: string): ApprovalReviewContext | undefined;
   noteTaskBoundRun(run: string): void;
@@ -60,6 +62,7 @@ export function createRunRegistry(): RunRegistry {
   const runBots = new Map<string, string>();
   const runTitles = new Map<string, string>();
   const runReviewContexts = new Map<string, ApprovalReviewContext>();
+  const pendingExternalPageReads = new Map<string, Set<string>>();
   const subagentRuns = new Set<string>();
   const taskBoundRuns = new Set<string>();
   const seeded = new Set<string>();
@@ -85,6 +88,21 @@ export function createRunRegistry(): RunRegistry {
         context = "external_content";
       }
       if (context !== undefined) runReviewContexts.set(run, context);
+    },
+    noteExternalPageRead: (run, action) => {
+      let actions = pendingExternalPageReads.get(run);
+      if (!actions) {
+        actions = new Set<string>();
+        pendingExternalPageReads.set(run, actions);
+      }
+      actions.add(action);
+    },
+    takeExternalPageRead: (run, action) => {
+      const actions = pendingExternalPageReads.get(run);
+      if (!actions) return false;
+      const existed = actions.delete(action);
+      if (actions.size === 0) pendingExternalPageReads.delete(run);
+      return existed;
     },
     markExternalTaint: (run) => {
       const current = runReviewContexts.get(run);
@@ -176,6 +194,7 @@ export function createRunRegistry(): RunRegistry {
       runChats.delete(run);
       runTitles.delete(run);
       runReviewContexts.delete(run);
+      pendingExternalPageReads.delete(run);
       runThreadChats.delete(run);
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
@@ -214,6 +233,7 @@ export function createRunRegistry(): RunRegistry {
           taskBoundRuns.delete(run);
           runTitles.delete(run);
           runReviewContexts.delete(run);
+          pendingExternalPageReads.delete(run);
           runThreadChats.delete(run);
           const hadThread = runThreads.delete(run);
           const hadRoot = rootRuns.delete(run);
@@ -248,6 +268,7 @@ export function createRunRegistry(): RunRegistry {
       runBots.clear();
       runTitles.clear();
       runReviewContexts.clear();
+      pendingExternalPageReads.clear();
       subagentRuns.clear();
       taskBoundRuns.clear();
       seeded.clear();

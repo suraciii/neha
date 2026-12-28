@@ -1540,6 +1540,15 @@ impl neha_loop::Model for PortedModel<'_> {
             port.complete(call, request).await
         }
     }
+
+    fn reset_text_stream(&self) {
+        if let Some(flag) = &self.call.visible_text_seen {
+            flag.store(false, Ordering::Release);
+        }
+        if let Some(chat) = self.call.chat {
+            self.port.restart_voice_stream(chat, self.call.run);
+        }
+    }
 }
 
 /// Whether this execution needs the full history snapshot to attach its turn.

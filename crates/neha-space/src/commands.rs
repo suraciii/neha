@@ -1135,7 +1135,16 @@ async fn execute_inner(
             computer_revoke(context, account, computer).await
         }
         CommandCall::ComputerGrantAdd { computer, bot } => {
-            computer_grant_add(context, account, command_id, fingerprint, computer, bot).await
+            computer_grant_add(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                computer,
+                bot,
+                true,
+            )
+            .await
         }
         CommandCall::ComputerGrantRemove { computer, bot } => {
             computer_grant_remove(context, account, command_id, fingerprint, computer, bot).await

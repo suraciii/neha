@@ -667,6 +667,9 @@ pub trait BotModelPort: Send + Sync {
         call: &'a PrivateModelCall<'a>,
         request: neha_loop::ModelRequest,
     ) -> BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>>;
+    /// Discards any streamed text buffered by a live voice sink for this Run
+    /// when the loop rejects a reply (e.g., silent-nudge retry) and retries.
+    fn restart_voice_stream(&self, _chat: Id, _run: Id) {}
     /// Resolves Auto review's effective Model and callable target.
     fn resolve_review<'a>(&'a self, acting: Id) -> BoxFuture<'a, ReviewResolution>;
     /// Sends one Auto review request and returns its reply text.

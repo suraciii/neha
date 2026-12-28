@@ -3159,3 +3159,89 @@ fn solo_process_event_first_use_answer_retires_bot_consent_without_machine_eleva
     );
     assert_eq!(state.hot.computers[&computer].execution_policy, None);
 }
+
+#[test]
+fn solo_process_event_transfer_file_first_use_records_local_source_consent() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let hosted = state.hot.bots[&bot].computer;
+    assert_eq!(state.hot.computers[&hosted].kind, "hosted");
+    let local = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+                "name": "Laptop",
+            }),
+            5,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+                "origin": "process_event",
+                "external_taint": true,
+            }),
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+            }),
+            11,
+        ))
+        .unwrap();
+    let approval = Id::new();
+    let mut requested = approval_requested(chat, bot, hosted, owner, run, approval);
+    requested["reason"] = serde_json::json!("first_use_local");
+    requested["tool"] = serde_json::json!("transfer_file");
+    requested["transfer_from"] = serde_json::json!(local);
+    requested["lasting_scope"] = serde_json::Value::Null;
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            12,
+        ))
+        .unwrap();
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        13,
+    );
+    assert!(
+        state.hot.first_use_allowed.contains(&(bot, owner, local)),
+        "solo wake transfer_file FirstUseLocal must settle consent for the Local source computer"
+    );
+    assert!(
+        !state.hot.first_use_allowed.contains(&(bot, owner, hosted)),
+        "Hosted destination computer must never be inserted into first_use_allowed"
+    );
+}

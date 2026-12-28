@@ -76,6 +76,9 @@ pub(crate) struct SealedTempChatLink {
     pub(crate) token_hash: String,
     pub(crate) created_at: Timestamp,
     pub(crate) expires_at: Timestamp,
+    /// Persisted lifetime visitor message count across restarts and passivations.
+    #[serde(default)]
+    pub(crate) used_messages: u32,
 }
 
 /// Why one temporary chat turn was refused by [`TempChatGuard`].
@@ -83,12 +86,27 @@ pub(crate) struct SealedTempChatLink {
 pub(crate) enum TempChatLimitError {
     /// Per-IP rate limit exceeded (`10/min`).
     RateLimited,
-    /// Per-link lifetime message fuse reached (`100` messages).
-    MessageLimitReached,
 }
 
-/// Process-local message cap and per-IP sliding-window rate limiter for
-/// temporary chat links, owned by [`crate::commands::plane::CommandPlane`].
+/// Why incrementing the persisted per-link message counter failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TempChatConsumeError {
+    /// The link was revoked, rotated, or expired.
+    NotFound,
+    /// Per-link lifetime message fuse reached (`100` messages).
+    MessageLimitReached,
+    /// Transient storage failure or persistent CAS contention.
+    Unavailable,
+}
+
+/// Maximum CAS attempts when incrementing a temporary chat link's message count.
+const MAX_TEMP_CHAT_CAS_RETRIES: usize = 16;
+
+/// Process-local per-IP sliding-window rate limiter (`10/min`) for temporary
+/// chat links, owned by [`crate::commands::plane::CommandPlane`].
+///
+/// The lifetime 100-message fuse is persisted in [`SealedTempChatLink`] via
+/// `replace_secret` CAS so restarts and Cluster passivations never reset it.
 #[derive(Default)]
 pub(crate) struct TempChatGuard {
     state: Mutex<TempChatGuardState>,
@@ -96,40 +114,22 @@ pub(crate) struct TempChatGuard {
 
 #[derive(Default)]
 struct TempChatGuardState {
-    counts: HashMap<String, (u32, Timestamp)>,
     rates: HashMap<(String, String), VecDeque<Instant>>,
 }
 
 impl TempChatGuard {
-    /// Returns how many visitor messages have been accepted for `token_hash`.
-    #[must_use]
-    pub(crate) fn used_messages(&self, token_hash: &str) -> u32 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .counts
-            .get(token_hash)
-            .map_or(0, |(used, _)| *used)
-    }
-
-    /// Checks the lifetime message cap and per-IP rate limit, recording the
-    /// accepted turn atomically without mutating rate buckets on rejected calls.
-    pub(crate) fn check_and_record_turn(
+    /// Checks the per-IP sliding-window rate limit (`10/min`), recording the
+    /// accepted timestamp without mutating buckets on rejected calls.
+    pub(crate) fn check_and_record_rate(
         &self,
         token_hash: &str,
         client_key: &str,
         now: Instant,
-        now_ts: Timestamp,
-        expires_at: Timestamp,
-    ) -> Result<u32, TempChatLimitError> {
+    ) -> Result<(), TempChatLimitError> {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let used = guard.counts.get(token_hash).map_or(0, |(count, _)| *count);
-        if used >= TEMP_CHAT_MAX_MESSAGES {
-            return Err(TempChatLimitError::MessageLimitReached);
-        }
         let cutoff = now.checked_sub(TEMP_CHAT_RATE_WINDOW);
         let rate_key = (token_hash.to_owned(), client_key.to_owned());
         if let Some(window) = guard.rates.get_mut(&rate_key) {
@@ -142,10 +142,6 @@ impl TempChatGuard {
                 return Err(TempChatLimitError::RateLimited);
             }
         }
-        let next = used.saturating_add(1);
-        guard
-            .counts
-            .insert(token_hash.to_owned(), (next, expires_at));
         guard.rates.entry(rate_key).or_default().push_back(now);
         if guard.rates.len() > MAX_GUARD_ENTRIES
             && let Some(cutoff) = cutoff
@@ -157,23 +153,68 @@ impl TempChatGuard {
                 !instants.is_empty()
             });
         }
-        if guard.counts.len() > MAX_GUARD_ENTRIES {
-            guard
-                .counts
-                .retain(|hash, (_, exp)| *exp > now_ts || hash == token_hash);
-        }
-        Ok(next)
+        Ok(())
     }
 
-    /// Clears counters and rate-limit buckets associated with one `token_hash`.
+    /// Clears rate-limit buckets associated with one `token_hash`.
     pub(crate) fn clear(&self, token_hash: &str) {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.counts.remove(token_hash);
         guard.rates.retain(|(hash, _), _| hash != token_hash);
     }
+}
+
+/// Parses and validates one decoded `SealedTempChatLink` JSON payload.
+fn parse_sealed_link(raw: &str) -> Option<SealedTempChatLink> {
+    let parsed = serde_json::from_str::<SealedTempChatLink>(raw).ok()?;
+    let decoded = URL_SAFE_NO_PAD.decode(parsed.token.as_bytes()).ok()?;
+    if decoded.len() != 32 || super::page::public_link_token_hash(&decoded) != parsed.token_hash {
+        return None;
+    }
+    Some(parsed)
+}
+
+/// Atomically increments a temporary chat link's persisted `used_messages`
+/// counter via `replace_secret` CAS, enforcing `<= TEMP_CHAT_MAX_MESSAGES`.
+pub(crate) async fn consume_temp_chat_message(
+    secrets: &Secrets,
+    bot: Id,
+    expected_token_hash: &str,
+    now: Timestamp,
+) -> Result<u32, TempChatConsumeError> {
+    let secret_name = temp_chat_link_secret_name(bot);
+    for _ in 0..MAX_TEMP_CHAT_CAS_RETRIES {
+        let Some((raw, expected_ciphertext)) = secrets
+            .get_named_secret_slot(&secret_name)
+            .await
+            .map_err(|_| TempChatConsumeError::Unavailable)?
+        else {
+            return Err(TempChatConsumeError::NotFound);
+        };
+        let Some(mut parsed) = parse_sealed_link(&raw) else {
+            return Err(TempChatConsumeError::NotFound);
+        };
+        if parsed.token_hash != expected_token_hash || now >= parsed.expires_at {
+            return Err(TempChatConsumeError::NotFound);
+        }
+        if parsed.used_messages >= TEMP_CHAT_MAX_MESSAGES {
+            return Err(TempChatConsumeError::MessageLimitReached);
+        }
+        parsed.used_messages = parsed.used_messages.saturating_add(1);
+        let next_used = parsed.used_messages;
+        let next_bytes =
+            serde_json::to_vec(&parsed).map_err(|_| TempChatConsumeError::Unavailable)?;
+        let replaced = secrets
+            .replace_named_secret(&secret_name, &expected_ciphertext, &next_bytes)
+            .await
+            .map_err(|_| TempChatConsumeError::Unavailable)?;
+        if replaced {
+            return Ok(next_used);
+        }
+    }
+    Err(TempChatConsumeError::Unavailable)
 }
 
 /// Whether this Space can generate and serve public temporary chat links now.
@@ -195,16 +236,7 @@ pub(crate) async fn read_sealed_link(
     else {
         return Ok(None);
     };
-    let Ok(parsed) = serde_json::from_str::<SealedTempChatLink>(&raw) else {
-        return Ok(None);
-    };
-    let Ok(decoded) = URL_SAFE_NO_PAD.decode(parsed.token.as_bytes()) else {
-        return Ok(None);
-    };
-    if decoded.len() != 32 || super::page::public_link_token_hash(&decoded) != parsed.token_hash {
-        return Ok(None);
-    }
-    Ok(Some(parsed))
+    Ok(parse_sealed_link(&raw))
 }
 
 /// Removes one Bot's temporary chat link sealed secret, blob pointer, and
@@ -351,7 +383,7 @@ pub(super) async fn bot_temp_chat_create(
                 url,
                 created_at: Some(existing.created_at),
                 expires_at: Some(existing.expires_at),
-                used_messages: context.plane.temp_chat.used_messages(&existing.token_hash),
+                used_messages: existing.used_messages,
                 max_messages: TEMP_CHAT_MAX_MESSAGES,
             });
         }
@@ -413,6 +445,7 @@ pub(super) async fn bot_temp_chat_create(
         token_hash: token_hash.clone(),
         created_at,
         expires_at,
+        used_messages: 0,
     };
     let sealed_bytes = serde_json::to_vec(&sealed).map_err(json_error)?;
     let secret_name = temp_chat_link_secret_name(bot);
@@ -500,7 +533,7 @@ pub(super) async fn bot_temp_chat_status(
         url,
         created_at: Some(existing.created_at),
         expires_at: Some(existing.expires_at),
-        used_messages: context.plane.temp_chat.used_messages(&existing.token_hash),
+        used_messages: existing.used_messages,
         max_messages: TEMP_CHAT_MAX_MESSAGES,
     })
 }
