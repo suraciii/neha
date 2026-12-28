@@ -13,7 +13,7 @@ import type {
   Provider,
 } from "@/shared/api";
 import { api } from "@/shared/http";
-import { t } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type {
   VoiceSessionCallbacks,
   VoiceSessionOptions,
@@ -386,7 +386,18 @@ describe("the composer's voice conversation entry", () => {
     expect(options.ttsProviderId).toBe("p-tts");
     expect(options.ttsModelId).toBe("m-tts");
     expect(options.voice).toBe("nova");
+    expect(options.locale).toBe("en-US");
     chosen.view.unmount();
+
+    try {
+      setLocale("zh-CN");
+      const chinese = mount();
+      const chineseSession = await openDock(chinese.container);
+      expect(chineseSession.options.locale).toBe("zh-CN");
+      chinese.view.unmount();
+    } finally {
+      setLocale("en-US");
+    }
 
     localStorage.clear();
     const automatic = mount();
@@ -396,6 +407,7 @@ describe("the composer's voice conversation entry", () => {
     expect(automaticSession.options.ttsProviderId).toBeUndefined();
     expect(automaticSession.options.ttsModelId).toBeUndefined();
     expect(automaticSession.options.voice).toBeUndefined();
+    expect(automaticSession.options.locale).toBe("en-US");
     automatic.view.unmount();
   });
 

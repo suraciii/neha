@@ -230,7 +230,7 @@ impl Utterance {
 pub(super) struct RunTrack {
     /// Its actions in flight.
     pub(super) actions: u32,
-    /// A quiet Watcher check: no speech, no working state, and a barge-in
+    /// A quiet Watcher check: no speech, no working state, and a stop_work
     /// must not stop it.
     pub(super) quiet: bool,
     /// Whether this Run may be the conversation's one spoken lane.
@@ -758,7 +758,7 @@ mod tests {
         );
         assert!(
             !waits.is_empty(),
-            "a barge-in must not stop Runs while an Approval remains"
+            "a stop_work must not stop Runs while an Approval remains"
         );
         assert!(waits.resolve(first).is_some());
         assert!(waits.resolve(first).is_none(), "one resolve per Run");

@@ -110,7 +110,8 @@ const chatActions = {
   "chatActions.voiceDock.aecUnavailable":
     "No echo cancellation in this browser. Use headphones, or switch to Hold to talk.",
   "chatActions.voiceDock.holdHint": "Hold to talk, release to send",
-  "chatActions.voiceDock.interruptHint": "Interrupting stops this task",
+  "chatActions.voiceDock.interruptHint":
+    "Speak to add to or redirect this task; use Stop to end it.",
   "chatActions.voiceDock.mutedHint": "You can still hear replies",
   "chatActions.voiceDock.answerAloudHint": "Answer aloud, or choose on the card",
   "chatActions.voiceDock.mutedAnswerHint": "Unmute to answer aloud, or choose on the card",

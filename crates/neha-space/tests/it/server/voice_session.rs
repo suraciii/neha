@@ -96,8 +96,8 @@ struct Upstream {
     realtime_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Holds the next speech request for one sentence until released.
     tts_hold: Arc<Mutex<Option<TtsHold>>>,
-    /// Sends a speech request's first chunk, then holds the rest.
-    tts_hold_after_first_chunk: Arc<Mutex<bool>>,
+    /// Sends one speech request's first chunk, then holds the rest.
+    tts_hold_after_first_chunk: Arc<Mutex<Option<TtsHold>>>,
     /// Sends a speech request's first chunk, then fails the stream.
     tts_fail_after_first_chunk: Arc<Mutex<bool>>,
     chat_requests: Arc<Mutex<Vec<Value>>>,
@@ -169,12 +169,13 @@ impl FakeUpstream {
     }
 
     /// Holds the chat reply after the chunk at `index` until released.
-    fn hold_reply_after(&self, index: usize) {
+    fn hold_reply_after(&self, index: usize) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let mut script = self.state.chat.lock().unwrap();
         script.hold_at = Some(index);
-        script.hold = Some((arrived, release));
+        script.hold = Some((Arc::clone(&arrived), Arc::clone(&release)));
+        (arrived, release)
     }
 
     /// Holds the speech request for `input` until released.
@@ -211,8 +212,16 @@ impl FakeUpstream {
         (arrived, release)
     }
 
-    fn hold_speech_after_first_chunk(&self, held: bool) {
-        *self.state.tts_hold_after_first_chunk.lock().unwrap() = held;
+    /// Sends the next speech request's first chunk, then holds the rest.
+    fn hold_speech_after_first_chunk(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.state.tts_hold_after_first_chunk.lock().unwrap() = Some(TtsHold {
+            input: String::new(),
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+        (arrived, release)
     }
 
     fn fail_speech_after_first_chunk(&self) {
@@ -339,7 +348,12 @@ async fn tts_handler(
         hold.arrived.notify_one();
         hold.release.notified().await;
     }
-    let hold_after_first = std::mem::take(&mut *state.tts_hold_after_first_chunk.lock().unwrap());
+    let hold_after_first = state
+        .tts_hold_after_first_chunk
+        .lock()
+        .unwrap()
+        .take()
+        .map(|hold| (hold.arrived, hold.release));
     let fail_after_first = std::mem::take(&mut *state.tts_fail_after_first_chunk.lock().unwrap());
     let stream = futures_util::stream::unfold(
         (
@@ -350,9 +364,11 @@ async fn tts_handler(
         ),
         |(mut chunks, index, hold_after_first, fail_after_first)| async move {
             let chunk = chunks.next()?.to_vec();
-            if index == 1 && hold_after_first {
-                SPEECH_SECOND_CHUNK_ARRIVED.notify_one();
-                SPEECH_RELEASE.notified().await;
+            if index == 1
+                && let Some((arrived, release)) = &hold_after_first
+            {
+                arrived.notify_one();
+                release.notified().await;
             }
             let item = if index == 1 && fail_after_first {
                 Err(std::io::Error::other("scripted speech stream failure"))
@@ -370,10 +386,6 @@ async fn tts_handler(
         .body(Body::from_stream(stream))
         .unwrap()
 }
-
-/// The signals of a speech request held after its first chunk.
-static SPEECH_SECOND_CHUNK_ARRIVED: Notify = Notify::const_new();
-static SPEECH_RELEASE: Notify = Notify::const_new();
 
 async fn chat_handler(
     AxumState(state): AxumState<Arc<Upstream>>,
@@ -902,6 +914,15 @@ fn has_state(frames: &[Frame], state: &str) -> bool {
         .any(|frame| frame.kind() == "state" && frame.text()["state"] == state)
 }
 
+/// Reads one spoken sentence and its audio end, asserting its text.
+async fn wait_spoken(voice: &mut Voice, text: &str) {
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(text), "{speaking}");
+    let seq = speaking["seq"].clone();
+    let (end, _) = voice.until("audio_end").await;
+    assert_eq!(end["seq"], seq, "{end}");
+}
+
 /// Waits for a condition a background task settles, bounded by the test
 /// deadline.
 async fn wait_until(mut condition: impl FnMut() -> bool) {
@@ -997,6 +1018,50 @@ async fn local_fixture(running: &Running, script: Vec<ScriptedReply>) -> (LocalB
     add_speech_models(&mut local.socket, &upstream.base_url, &["whisper-1"]).await;
     add_speech_models(&mut local.socket, &upstream.base_url, &["tts-1"]).await;
     (local, upstream)
+}
+
+/// One local Bot whose chat Model answers from a wire script, so a single
+/// model reply can carry both text and a tool call.
+async fn local_fixture_wire(
+    running: &Running,
+    replies: Vec<neha_model_client::test_support::ScriptedReply>,
+) -> (LocalBot, FakeUpstream) {
+    use neha_model_client::test_support::ScriptedModelServer;
+
+    let server = ScriptedModelServer::builder()
+        .replies(replies)
+        .repeat_last(false)
+        .start()
+        .await;
+    let base = server.base_url().to_owned();
+    let provider_task = server.into_task();
+    let (mut socket, token) = admin(running, "").await;
+    set_voice_realtime(&mut socket, Some(true)).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let machine = machine_token_n(44);
+    let (computer, machine) = paired_computer_with_token(&mut socket, running, &machine).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let device = connect_computer(running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let upstream = FakeUpstream::start().await;
+    upstream.set_transcript("hello from the recording");
+    add_speech_models(&mut socket, &upstream.base_url, &["whisper-1"]).await;
+    add_speech_models(&mut socket, &upstream.base_url, &["tts-1"]).await;
+    (
+        LocalBot {
+            socket,
+            token,
+            device,
+            computer,
+            machine,
+            bot,
+            chat,
+            provider_task,
+        },
+        upstream,
+    )
 }
 
 async fn shutdown_local(running: Running, local: LocalBot) {
@@ -1343,19 +1408,18 @@ async fn sentences_are_synthesized_together_but_spoken_in_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_barge_in_stops_the_speech_and_the_run_without_a_new_message() {
+async fn a_barge_in_stops_the_speech_without_cancelling_the_run_and_a_new_utterance_steers_it() {
     let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
-    fixture.upstream.set_reply(&[
-        "This is the first sentence, and it is long enough.",
-        " The rest of the reply never plays.",
-    ]);
-    fixture.upstream.hold_reply_after(1);
-    fixture.upstream.hold_speech_after_first_chunk(true);
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (second_chunk_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
     let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
 
     voice.say(600).await;
     voice.until("final_transcript").await;
-    // The first sentence starts playing while the Model still streams.
+    // The first clause starts playing while the Model still streams.
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["seq"], json!(1));
     let frame = voice.next().await;
@@ -1366,13 +1430,10 @@ async fn a_barge_in_stops_the_speech_and_the_run_without_a_new_message() {
     assert_eq!(state["state"], json!("listening"), "{seen:?}");
     // The rest of the held sentence must not reach the listener once the
     // Provider sends it; a ping answered after it proves the queue is empty.
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        SPEECH_SECOND_CHUNK_ARRIVED.notified(),
-    )
-    .await
-    .expect("the Provider holds the sentence's second chunk");
-    SPEECH_RELEASE.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(5), second_chunk_arrived.notified())
+        .await
+        .expect("the Provider holds the sentence's second chunk");
+    release_speech.notify_one();
     voice.send(json!({ "type": "ping" })).await;
     let (_, after) = voice.until("pong").await;
     assert!(
@@ -1381,31 +1442,71 @@ async fn a_barge_in_stops_the_speech_and_the_run_without_a_new_message() {
             .all(|frame| !matches!(frame, Frame::Audio(_, _))),
         "no audio follows a barge-in: {after:?}"
     );
-    fixture.upstream.hold_speech_after_first_chunk(false);
 
-    // The Run that was streaming is stopped, and no second Message was sent.
+    // The Run is still active and the Chat still has its one Message.
     let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
     assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
     assert_eq!(texts_of(&messages)[0], "hello from the recording");
     let run: Id = serde_json::from_value(messages[0]["run"].clone()).unwrap();
-    let shown = wait_status(&mut fixture.socket, run, "cancelled").await;
-    assert_eq!(shown["status"], json!("cancelled"), "{shown}");
+    assert_eq!(
+        show_run(&mut fixture.socket, run).await["status"],
+        json!("running"),
+        "a barge-in stops only the speech"
+    );
 
-    // The conversation stays usable: the next utterance runs a new turn.
+    // The next words steer the same Run rather than starting a new one.
     fixture
         .upstream
-        .set_reply(&["A fresh reply after the interruption."]);
+        .set_transcript("please also check the logs");
     voice.say(600).await;
-    voice.until("final_transcript").await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("please also check the logs"));
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("thinking"), "{seen:?}");
+    use neha::record::EventKind;
+    let events = live_record(&fixture.running).await;
+    let steers: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunSteered)
+        .collect();
+    assert_eq!(steers.len(), 1, "{steers:?}");
+    assert_eq!(steers[0].data["run"], json!(run));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunQueued
+                && event.data["chat"] == json!(fixture.chat))
+            .count(),
+        1,
+        "the steer queued no second Run"
+    );
+
+    // The continuation reads the steer and its reply is spoken.
+    fixture
+        .upstream
+        .set_reply(&["A fresh reply after the steer is spoken."]);
+    release_reply.notify_one();
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(
-        speaking["seq"],
-        json!(1),
-        "sequence numbers restart with the reply"
+        speaking["text"],
+        json!("A fresh reply after the steer is spoken.")
     );
     voice.until("done").await;
+    let requests = fixture.upstream.chat_requests();
+    assert!(requests.len() >= 2, "{requests:?}");
+    assert!(
+        requests[1]
+            .to_string()
+            .contains("please also check the logs"),
+        "the continuation request reads the steer: {}",
+        requests[1]
+    );
     let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
     assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        json!("succeeded")
+    );
 
     voice.close().await;
     shutdown(fixture).await;
@@ -1414,7 +1515,7 @@ async fn a_barge_in_stops_the_speech_and_the_run_without_a_new_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_briefed_but_never_answered_by_voice() {
     let (directory, running, _invite) = running().await;
-    let (mut local, _upstream) = local_fixture(
+    let (mut local, upstream) = local_fixture(
         &running,
         vec![
             tool("shell", json!({"command": "pwd"})),
@@ -1430,8 +1531,18 @@ async fn an_approval_is_briefed_but_never_answered_by_voice() {
     voice.until("final_transcript").await;
     let (waiting, _) = voice.until("waiting").await;
     assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
     let (state, _) = voice.until("state").await;
     assert_eq!(state["state"], json!("waiting"));
+    // The screen owns the decision; the listener hears the card's summary
+    // before silence. The wait stays on screen.
+    let brief = format!("I need your approval: {summary}");
+    wait_spoken(&mut voice, &brief).await;
+    assert!(
+        upstream.speech_inputs().iter().any(|input| input == &brief),
+        "the approval brief is spoken: {:?}",
+        upstream.speech_inputs()
+    );
     let run = run_of_message(&mut local.socket, local.chat).await;
     let shown = show_run(&mut local.socket, run).await;
     assert_eq!(shown["status"], json!("waiting"), "{shown}");
@@ -1711,6 +1822,10 @@ async fn a_main_reply_spoken_while_another_run_waits_is_not_dropped() {
     voice.until("final_transcript").await;
     let (waiting, _) = voice.until("waiting").await;
     assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
 
     // Another main-lane Run B starts from a different client while A waits.
     // Waiting does not hold the Chat's lane, and B's reply must be spoken,
@@ -1832,6 +1947,17 @@ async fn a_question_is_answered_by_voice() {
         "the answer and the reply are ordinary Messages: {texts:?}"
     );
     assert_eq!(user_messages(&messages).len(), 2, "{texts:?}");
+    let spoken = upstream.speech_inputs();
+    assert!(
+        spoken.iter().any(|input| input == "Beta it is done."),
+        "{spoken:?}"
+    );
+    assert!(
+        spoken
+            .iter()
+            .all(|input| !input.contains("Which one?") && !input.starts_with("I need")),
+        "a Question adds no spoken brief: {spoken:?}"
+    );
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -1895,6 +2021,17 @@ async fn a_multi_select_question_is_answered_by_voice_text_alone() {
     assert_eq!(decided["decision"]["option"], Value::Null, "{decided}");
     assert_eq!(decided["decision"]["options"], Value::Null, "{decided}");
     assert_eq!(decided["decision"]["answers"], Value::Null, "{decided}");
+    let spoken = upstream.speech_inputs();
+    assert!(
+        spoken.iter().any(|input| input == "Beta noted."),
+        "{spoken:?}"
+    );
+    assert!(
+        spoken
+            .iter()
+            .all(|input| !input.contains("Which checks?") && !input.starts_with("I need")),
+        "a Question adds no spoken brief: {spoken:?}"
+    );
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -1904,7 +2041,7 @@ async fn a_multi_select_question_is_answered_by_voice_text_alone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_runs_long_is_announced_as_working() {
     let (directory, running, _invite) = running().await;
-    let (mut local, _upstream) = local_fixture(
+    let (mut local, upstream) = local_fixture(
         &running,
         vec![
             tool("shell", json!({"command": "pwd"})),
@@ -1922,8 +2059,10 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     voice.until("final_transcript").await;
     let (waiting, _) = voice.until("waiting").await;
     assert_eq!(waiting["kind"], json!("approval"));
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
     let (waiting_state, _) = voice.until("state").await;
     assert_eq!(waiting_state["state"], json!("waiting"));
+    wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
     // The action is held before it reaches the Computer, so it runs longer
     // than the announce delay.
     let (reached, release) =
@@ -1936,6 +2075,25 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
         }
     };
     assert_eq!(state.0["detail"], json!("shell"), "{:?}", state.1);
+    // The long tool gets one spoken transition, then the working state
+    // returns with its detail instead of falling to thinking.
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Still on it — one moment."));
+    let seq = speaking["seq"].as_u64().expect("a sequence number") as u32;
+    let (end, audio) = voice.until("audio_end").await;
+    assert_eq!(end["seq"], json!(seq));
+    assert_eq!(audio_log(&audio), vec![(seq, 2), (seq, 2)]);
+    let (working, _) = voice.until("state").await;
+    assert_eq!(working["state"], json!("working"));
+    assert_eq!(working["detail"], json!("shell"));
+    assert!(
+        upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == "Still on it — one moment."),
+        "{:?}",
+        upstream.speech_inputs()
+    );
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the writer holds the action");
@@ -1955,6 +2113,514 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     voice.close().await;
     shutdown_local(running, local).await;
     drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("Finished the shell work."),
+        ],
+    )
+    .await;
+    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
+        &running,
+        Duration::from_millis(50),
+    );
+    let query = format!("chat={}&locale=zh-CN", local.chat);
+    let (mut voice, _) = open_voice_query(&running, &local.token, &query).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"));
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    let (waiting_state, _) = voice.until("state").await;
+    assert_eq!(waiting_state["state"], json!("waiting"));
+    let brief = format!("我需要你的批准：{summary}");
+    wait_spoken(&mut voice, &brief).await;
+    assert!(
+        upstream.speech_inputs().iter().any(|input| input == &brief),
+        "{:?}",
+        upstream.speech_inputs()
+    );
+
+    let (reached, release) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    allow_first_use(&mut local.socket, local.chat).await;
+    let state = loop {
+        let (state, seen) = voice.until("state").await;
+        if state["state"] == json!("working") {
+            break (state, seen);
+        }
+    };
+    assert_eq!(state.0["detail"], json!("shell"), "{:?}", state.1);
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("正在处理，稍等几秒。"));
+    let seq = speaking["seq"].as_u64().expect("a sequence number") as u32;
+    let (end, audio) = voice.until("audio_end").await;
+    assert_eq!(end["seq"], json!(seq));
+    assert_eq!(audio_log(&audio), vec![(seq, 2), (seq, 2)]);
+    let (working, _) = voice.until("state").await;
+    assert_eq!(working["state"], json!("working"));
+    assert_eq!(working["detail"], json!("shell"));
+    assert!(
+        upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == "正在处理，稍等几秒。"),
+        "{:?}",
+        upstream.speech_inputs()
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer holds the action");
+    release.notify_one();
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Finished the shell work."));
+    voice.until("done").await;
+    drop(_working_delay);
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("Finished the shell work."),
+        ],
+    )
+    .await;
+    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
+        &running,
+        Duration::from_millis(50),
+    );
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"));
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    let (waiting_state, _) = voice.until("state").await;
+    assert_eq!(waiting_state["state"], json!("waiting"));
+    wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
+
+    let (reached, release) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    allow_first_use(&mut local.socket, local.chat).await;
+    let state = loop {
+        let (state, seen) = voice.until("state").await;
+        if state["state"] == json!("working") {
+            break (state, seen);
+        }
+    };
+    assert_eq!(state.0["detail"], json!("shell"), "{:?}", state.1);
+    wait_spoken(&mut voice, "Still on it — one moment.").await;
+    let (working, _) = voice.until("state").await;
+    assert_eq!(working["state"], json!("working"));
+    assert_eq!(working["detail"], json!("shell"));
+
+    // Interrupt the working Bot: only the speech stops; the Run keeps running.
+    voice.send(json!({ "type": "barge_in" })).await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"));
+    let run = run_of_message(&mut local.socket, local.chat).await;
+    assert_eq!(
+        show_run(&mut local.socket, run).await["status"],
+        json!("running"),
+        "a barge-in during a tool does not cancel the Run"
+    );
+
+    // The working state returns while the tool is still running, and this
+    // turn's transition is not spoken a second time.
+    let (working, _) = voice.until("state").await;
+    assert_eq!(working["state"], json!("working"));
+    assert_eq!(working["detail"], json!("shell"));
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value) if value["type"] == "speaking"
+        )),
+        "the transition is spoken once per turn: {after:?}"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer holds the action");
+    release.notify_one();
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("Finished the shell work."));
+    voice.until("done").await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        json!("succeeded")
+    );
+    drop(_working_delay);
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
+    use neha::record::EventKind;
+    use neha_model_client::test_support::ScriptedReply as WireReply;
+
+    let (directory, running, _invite) = running().await;
+    let pre_tool_line = "Let me read that file for you.";
+    // The trailing blank lets the sentence splitter complete the pre-tool
+    // sentence while the reply is still streaming toward its tool call.
+    let pre_tool = format!("{pre_tool_line} ");
+    let transition = "Still on it — one moment.";
+    let reply = "The file says hello.";
+    let (mut local, upstream) = local_fixture_wire(
+        &running,
+        vec![
+            // Answer the machine's one first-use card up front so the read
+            // tool in the timed turn runs under Standard without a card.
+            WireReply::tool("read_file", json!({"path": "warmup.txt"})),
+            WireReply::text("Warmup done."),
+            // One model reply streams text and then calls an unapproved read
+            // tool in the same turn.
+            WireReply::text_and_tool("read_file", json!({"path": "notes.txt"}), pre_tool),
+            WireReply::text(reply),
+        ],
+    )
+    .await;
+    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
+        &running,
+        Duration::from_millis(50),
+    );
+
+    let warm = run_of(&submit(&mut local.socket, local.chat, "warm up", None).await);
+    allow_first_use(&mut local.socket, local.chat).await;
+    let warm_action = answer_next_action(&mut local.device, "warmup").await;
+    assert_eq!(
+        warm_action,
+        WireAction::ReadFile {
+            path: "warmup.txt".to_owned(),
+            offset: None,
+            limit: None,
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, warm).await["status"],
+        json!("succeeded")
+    );
+
+    let (reached, release_action) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let (_second_chunk_arrived, release_speech) = upstream.hold_speech_after_first_chunk();
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(pre_tool_line));
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the read action reaches the computer writer");
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    let run: Id = serde_json::from_value(
+        messages
+            .iter()
+            .rev()
+            .find(|message| {
+                message["author"]["kind"] == json!("user")
+                    && message["text"] == json!("hello from the recording")
+            })
+            .expect("the voice transcript message")["run"]
+            .clone(),
+    )
+    .unwrap();
+    {
+        let events = live_record(&running).await;
+        assert!(
+            events.iter().any(|event| {
+                event.kind == EventKind::ActionStarted
+                    && event.data["run"] == json!(run)
+                    && event.data["tool"] == json!("read_file")
+            }),
+            "the read_file action started: {events:?}"
+        );
+    }
+    // The working timer fires while the pre-tool text is still speaking: its
+    // transition must wait for the speech to drain. A bounded wait lets the
+    // 50 ms test timer fire.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        !upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == transition),
+        "no transition is spoken over the running sentence: {:?}",
+        upstream.speech_inputs()
+    );
+
+    // Releasing the speech re-arms the timer: the transition is spoken once
+    // and the listener returns to working with the tool's detail.
+    release_speech.notify_one();
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(transition));
+    let seq = speaking["seq"].as_u64().expect("a sequence number") as u32;
+    let (end, audio) = voice.until("audio_end").await;
+    assert_eq!(end["seq"], json!(seq));
+    assert_eq!(audio_log(&audio), vec![(seq, 2), (seq, 2)]);
+    let (working, _) = voice.until("state").await;
+    assert_eq!(working["state"], json!("working"));
+    assert_eq!(working["detail"], json!("read_file"));
+    assert_eq!(
+        upstream.speech_inputs(),
+        vec![pre_tool_line.to_owned(), transition.to_owned()],
+        "the transition is spoken once per user utterance"
+    );
+
+    // Releasing the tool lets the Run answer with its second scripted reply.
+    release_action.notify_one();
+    let action = answer_next_action(&mut local.device, "hello from the file").await;
+    assert_eq!(
+        action,
+        WireAction::ReadFile {
+            path: "notes.txt".to_owned(),
+            offset: None,
+            limit: None,
+        }
+    );
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    voice.until("done").await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        json!("succeeded")
+    );
+    assert_eq!(
+        upstream.speech_inputs(),
+        vec![
+            pre_tool_line.to_owned(),
+            transition.to_owned(),
+            reply.to_owned(),
+        ],
+        "the reply follows the one transition"
+    );
+    drop(_working_delay);
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_work_cancels_the_active_run() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, _release) = fixture.upstream.hold_reply_after(1);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    voice.until("audio_end").await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("thinking"), "{state}");
+    voice.send(json!({ "type": "stop_work" })).await;
+    let (state, seen) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"), "{seen:?}");
+    voice.send(json!({ "type": "ping" })).await;
+    let (_, after) = voice.until("pong").await;
+    assert!(
+        after
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio follows stop_work: {after:?}"
+    );
+
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    let run: Id = serde_json::from_value(messages[0]["run"].clone()).unwrap();
+    let shown = wait_status(&mut fixture.socket, run, "cancelled").await;
+    assert_eq!(shown["status"], json!("cancelled"), "{shown}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_work_cancels_a_run_that_waits_on_the_screen() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("All done now."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"));
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
+    let run = run_of_message(&mut local.socket, local.chat).await;
+
+    voice.send(json!({ "type": "stop_work" })).await;
+    loop {
+        let (state, _) = voice.until("state").await;
+        if state["state"] == json!("listening") {
+            break;
+        }
+    }
+    let shown = wait_status(&mut local.socket, run, "cancelled").await;
+    assert_eq!(shown["status"], json!("cancelled"), "{shown}");
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn credential_and_control_waits_speak_their_summary() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    let event = |offset: i64, kind: EventKind, data: Value| Event {
+        seq: Seq::from_i64(3_000_000 + offset).unwrap(),
+        kind,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: None,
+        command: None,
+        data,
+    };
+    let credential = Id::new();
+    neha_space::test_support::server::broadcast(
+        &fixture.running,
+        &[
+            event(
+                1,
+                EventKind::RunQueued,
+                json!({"run": credential, "chat": fixture.chat}),
+            ),
+            event(
+                2,
+                EventKind::VaultRequested,
+                json!({
+                    "run": credential,
+                    "chat": fixture.chat,
+                    "name": "GitHub token",
+                }),
+            ),
+        ],
+    );
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("credential"), "{waiting}");
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    assert_eq!(summary, "The Bot needs a credential: GitHub token.");
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    let brief = "I need a credential on the card: GitHub token.".to_owned();
+    wait_spoken(&mut voice, &brief).await;
+    assert!(
+        fixture
+            .upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == &brief),
+        "{:?}",
+        fixture.upstream.speech_inputs()
+    );
+    assert!(
+        fixture
+            .upstream
+            .speech_inputs()
+            .iter()
+            .all(|input| !input.contains("The Bot needs a credential")),
+        "the engine's own credential sentence is not read back: {:?}",
+        fixture.upstream.speech_inputs()
+    );
+
+    let control = Id::new();
+    neha_space::test_support::server::broadcast(
+        &fixture.running,
+        &[
+            event(
+                3,
+                EventKind::RunQueued,
+                json!({"run": control, "chat": fixture.chat}),
+            ),
+            event(
+                4,
+                EventKind::RunWaiting,
+                json!({
+                    "run": control,
+                    "chat": fixture.chat,
+                    "text": "Allow the screen control?",
+                }),
+            ),
+        ],
+    );
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("control_request"), "{waiting}");
+    let summary = waiting["summary"].as_str().unwrap().to_owned();
+    let brief = format!("I need you to take control: {summary}");
+    wait_spoken(&mut voice, &brief).await;
+    assert!(
+        fixture
+            .upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == &brief),
+        "{:?}",
+        fixture.upstream.speech_inputs()
+    );
+
+    // A wait the screen owns stays a wait; the voice socket never decides it.
+    voice.send(json!({ "type": "barge_in" })).await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("waiting"));
+    voice.close().await;
+    shutdown(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

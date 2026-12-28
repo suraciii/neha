@@ -95,7 +95,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.listeningHint": "说完就会发送",
   "chatActions.voiceDock.aecUnavailable": "此浏览器无法消除回声，建议使用耳机或切换为按住说话。",
   "chatActions.voiceDock.holdHint": "按住说话，松开发送",
-  "chatActions.voiceDock.interruptHint": "打断会停止任务",
+  "chatActions.voiceDock.interruptHint": "说话即可插话或补充；需要中止请点停止。",
   "chatActions.voiceDock.mutedHint": "仍能听到回复",
   "chatActions.voiceDock.answerAloudHint": "可以直接回答，也可以点选卡片",
   "chatActions.voiceDock.mutedAnswerHint": "取消静音后可以口答，也可以点选卡片",
