@@ -580,12 +580,6 @@ impl ReadBackend for Store {
     ) -> BoxFuture<'a, Result<Routing, StoreError>> {
         self.backend.routing_for(ids)
     }
-    fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        self.backend.automation_prompt_source(work)
-    }
     fn task_created_origin(
         &self,
         task: Id,

@@ -45,6 +45,26 @@ pub struct FlushedNote {
     pub replaces: Vec<Id>,
 }
 
+/// A summary that replaced a Chat-history span and is ready to commit.
+///
+/// A background pre-compaction produces it outside any active Run, so it
+/// carries the whole scope the commit needs instead of borrowing a Run log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedCompaction {
+    /// The Chat (or threaded container) whose history the summary replaces.
+    pub chat: Id,
+    /// The Thread the span belongs to; absent for a one-to-one Chat.
+    pub thread: Option<Id>,
+    /// The Bot the summary belongs to.
+    pub bot: Id,
+    /// The Acting User the Bot performed the compaction for.
+    pub acting: Id,
+    /// The cursor of the last Chat Message the summary covers.
+    pub up_to_seq: Seq,
+    /// The bounded summary text, with deterministic Record references.
+    pub summary: String,
+}
+
 /// The instruction the summary request appends after the replayed prefix.
 ///
 /// It is the request's final User message rather than a separate system prompt,

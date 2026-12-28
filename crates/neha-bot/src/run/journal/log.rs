@@ -36,6 +36,59 @@ use super::PromptParts;
 use super::compaction::{Compactor, FlushedNote};
 use super::guards::{draining_refusal, exceeded_budget};
 
+/// Plans one silent-flush note, returning the approvals lock guard that must
+/// stay held while the caller appends the draft, or `Ok(None)` when the plan
+/// superseded or refused it.
+///
+/// `Err(())` means a read or serialization failed; the caller stops writing
+/// the rest of the flush, as a failed note write does. Activity is not part of
+/// the plan, so a live Run's compaction and a completed Run's background
+/// pre-compaction share it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_flushed_note<'a>(
+    locks: &'a neha_record::locks::Locks,
+    store: &neha_record::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    note: &FlushedNote,
+) -> Result<Option<(LockGuard<'a>, EventDraft)>, ()> {
+    let write = locks.approvals().await;
+    let reader = store.reader();
+    let entries = memory_entries_for_call(&reader, bot, &note.replaces)
+        .await
+        .map_err(|_| ())?;
+    let planned = {
+        let state = state.read().map_err(|_| ())?;
+        let Some(owner) = state.bots.get(&bot).map(|bot| bot.owner) else {
+            return Err(());
+        };
+        plan_remember_with_entries(
+            &state,
+            &entries,
+            bot,
+            owner,
+            acting,
+            chat,
+            run,
+            MemoryKind::Note,
+            None,
+            &note.text,
+            &note.replaces,
+        )
+    };
+    let MemoryWrite::Add { entry, .. } = planned else {
+        return Ok(None);
+    };
+    let data = serde_json::to_value(&entry).map_err(|_| ())?;
+    Ok(Some((
+        write,
+        EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(acting),
+    )))
+}
+
 /// Where one run records what it does.
 ///
 /// The log borrows the same command authority the server and the Run's pump
@@ -794,43 +847,26 @@ impl<'a> RunLog<'a> {
             {
                 continue;
             }
-            let _write = self.locks().approvals().await;
-            let reader = self.store().reader();
-            let Ok(entries) = memory_entries_for_call(&reader, self.bot, &note.replaces).await
-            else {
-                return;
-            };
-            let write = {
-                let Ok(state) = self.state().read() else {
-                    return;
-                };
-                let Some(owner) = state.bots.get(&self.bot).map(|bot| bot.owner) else {
-                    return;
-                };
-                plan_remember_with_entries(
-                    &state,
-                    &entries,
-                    self.bot,
-                    owner,
-                    self.acting,
-                    self.chat,
-                    self.run,
-                    MemoryKind::Note,
-                    None,
-                    &note.text,
-                    &note.replaces,
-                )
-            };
-            let MemoryWrite::Add { entry, .. } = write else {
-                continue;
-            };
-            let Ok(data) = serde_json::to_value(&entry) else {
-                return;
-            };
-            if let Err(error) = self
-                .append(vec![self.bot_draft(EventKind::MemoryAdded, data)])
-                .await
+            let planned = match plan_flushed_note(
+                self.locks(),
+                self.store(),
+                self.state(),
+                self.bot,
+                self.acting,
+                self.chat,
+                self.run,
+                &note,
+            )
+            .await
             {
+                Err(()) => return,
+                Ok(None) => continue,
+                Ok(Some(planned)) => planned,
+            };
+            let (_write, draft) = planned;
+            // The approvals lock stays held across the Bot gate, the same order
+            // a foreground memory write takes.
+            if let Err(error) = self.append(vec![draft]).await {
                 tracing::warn!(
                     target: "neha::store",
                     event = "store.fail",

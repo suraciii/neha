@@ -154,6 +154,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
     state.runs.insert(
         run,
         RunView {
+            queued_at: None,
             cwd_configured: false,
             thread_id: None,
             result: None,

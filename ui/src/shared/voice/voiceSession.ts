@@ -4,11 +4,12 @@
 //
 // The module owns the whole session: the WebSocket, the microphone capture
 // worklet, the playback worklet, local energy gating (hands-free) or
-// hold-to-talk, and the loopback echo cancellation reference. Echo filtering
-// lives in the Space: the client reports its real AEC state and forwards every
-// transcript it receives. It imports no page code and takes every browser
-// primitive through injection seams so the state machine runs in tests without
-// a browser or a server.
+// hold-to-talk, continuous streaming when the Space drives turns from upstream
+// voice activity detection, and the loopback echo cancellation reference. Echo
+// filtering lives in the Space: the client reports its real AEC state and
+// forwards every transcript it receives. It imports no page code and takes
+// every browser primitive through injection seams so the state machine runs
+// in tests without a browser or a server.
 
 import type { VoiceClientFrame } from "@/generated/voice";
 import type { VoiceSessionMode } from "@/shared/dictation";
@@ -33,6 +34,9 @@ export interface VoiceSessionReady {
   streamingStt: boolean;
   ttsWire: string;
   mode: VoiceSessionMode;
+  // Whether the Space drives hands-free utterances from upstream voice
+  // activity detection, so the client may stream PCM without start/stop.
+  serverVad: boolean;
 }
 
 export interface VoiceSessionLevel {
@@ -199,6 +203,17 @@ export const VOICE_SESSION_VAD: VoiceVadOptions = {
   silenceFrames: 40,
   prebufferFrames: 12,
 };
+
+// A light adaptive noise gate for continuous server-VAD streaming. The Space
+// keeps one upstream recognizer open, so quiet-room frames should not roll
+// into it, while a short hangover keeps the tail of speech. The floor starts
+// at the minimum threshold and only quiet frames teach it, so an ongoing
+// sentence can never raise its own threshold.
+const NOISE_GATE_MIN_RMS = 0.004;
+const NOISE_GATE_MULTIPLIER = 2.5;
+const NOISE_GATE_EMA = 0.05;
+const NOISE_GATE_HANGOVER_FRAMES = 8;
+const NOISE_GATE_INITIAL_FLOOR = NOISE_GATE_MIN_RMS / NOISE_GATE_MULTIPLIER;
 
 function appendPreference(parts: string[], key: string, value: string | undefined): void {
   if (value === undefined) return;
@@ -404,6 +419,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let ready: VoiceSessionReady | null = null;
   let level: VoiceSessionLevel = { rms: 0, peak: 0 };
   let aecActive = false;
+  // Server-driven turn detection: hands-free PCM streams continuously while
+  // this is true; a TurnDetection frame or an utterance error can drop it back
+  // to the local energy gate for the rest of this session.
+  let serverVad = false;
+  // Whether the Space already ended the current reply with `done`; a listening
+  // state without it is a server-VAD barge-in and drops the local playback.
+  let replyDone = false;
 
   let transport: VoiceTransport | null = null;
   let wsOpen = false;
@@ -438,6 +460,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let speechFrames = 0;
   let silenceFrames = 0;
   let prebuffer: ArrayBuffer[] = [];
+  let noiseFloor = NOISE_GATE_INITIAL_FLOOR;
+  let gateHangover = 0;
 
   // Playback queue state.
   let speakingSeq: number | null = null;
@@ -597,6 +621,60 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     return false;
   }
 
+  function resetNoiseGate(): void {
+    noiseFloor = NOISE_GATE_INITIAL_FLOOR;
+    gateHangover = 0;
+  }
+
+  // Whether this captured frame clears the adaptive gate. A quiet frame lowers
+  // (or slowly raises) the room's floor; frames inside the hangover keep
+  // streaming after speech so the last word is not clipped.
+  function noiseGateAllows(rms: number): boolean {
+    const threshold = Math.max(noiseFloor * NOISE_GATE_MULTIPLIER, NOISE_GATE_MIN_RMS);
+    if (rms >= threshold) {
+      gateHangover = NOISE_GATE_HANGOVER_FRAMES;
+      return true;
+    }
+    noiseFloor += (rms - noiseFloor) * (rms < noiseFloor ? 0.2 : NOISE_GATE_EMA);
+    if (gateHangover > 0) {
+      gateHangover -= 1;
+      return true;
+    }
+    return false;
+  }
+
+  // Whether hands-free audio is in server-VAD continuous streaming mode.
+  function serverVadStreaming(): boolean {
+    return mode === "hands_free" && serverVad && ready !== null && wsOpen && transport !== null;
+  }
+
+  // While the Bot's reply is rendering through the speakers and no echo
+  // reference is active, keep continuous PCM quiet so the microphone does not
+  // feed the Bot's own voice back into the upstream VAD. It resumes as soon as
+  // the reply state or playback ends, or the echo reference becomes active.
+  function continuousPcmPaused(): boolean {
+    if (aecActive) return false;
+    return serverState === "speaking" || localPlaybackActive() || deferredListening;
+  }
+
+  // Applies the Space's current turn-detection capability. Leaving server VAD
+  // hands the conversation back to the local energy gate cleanly; push-to-talk
+  // keeps its own manual press state either way.
+  function applyServerVad(next: boolean): void {
+    if (serverVad === next) return;
+    serverVad = next;
+    if (ready !== null) ready = { ...ready, serverVad: next };
+    resetNoiseGate();
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    if (mode === "hands_free") {
+      utteranceActive = false;
+      utteranceHadSpeech = false;
+      clearAwaitingFinal();
+    }
+  }
+
   function armPlaybackDrainTimer(): void {
     clearPlaybackDrainTimer();
     const delay =
@@ -752,6 +830,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
+    resetNoiseGate();
+    replyDone = false;
     resetPlaybackState();
     deferredListening = false;
   }
@@ -874,8 +954,16 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
-  function handleCapturePcm(buffer: ArrayBuffer): void {
+  function handleCapturePcm(buffer: ArrayBuffer, rms: number): void {
     if (closed || muted || !captureReady) return;
+    if (serverVadStreaming()) {
+      // The Space's upstream VAD drives the utterance; stream the microphone
+      // continuously instead of opening a local start/stop segment.
+      if (continuousPcmPaused()) return;
+      if (!noiseGateAllows(rms)) return;
+      sendPcm(buffer);
+      return;
+    }
     if (utteranceActive) {
       sendPcm(buffer);
       return;
@@ -891,6 +979,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     level = current;
     callbacks.onLevel?.(current);
     if (muted || !captureReady) {
+      speechFrames = 0;
+      silenceFrames = 0;
+      return;
+    }
+    if (mode === "hands_free" && serverVad) {
+      // Continuous server-VAD streaming: the level meter still moves, but the
+      // Space owns utterance start and end, so the local VAD stays idle.
       speechFrames = 0;
       silenceFrames = 0;
       return;
@@ -957,7 +1052,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         message.buffer !== null &&
         typeof (message.buffer as ArrayBuffer).byteLength === "number"
       ) {
-        handleCapturePcm(message.buffer as ArrayBuffer);
+        handleCapturePcm(message.buffer as ArrayBuffer, rms);
       }
     }
   }
@@ -995,7 +1090,19 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       silenceFrames = 0;
     }
     if (closed) return;
-    if (state === "listening" && localPlaybackActive()) {
+    // Server-VAD barge-in: the Space stops its own reply and returns to
+    // listening without a client barge_in or a preceding `done`. Drop the
+    // buffered reply audio at once instead of playing the old answer over the
+    // new speech. Intermediate states such as thinking or working (a tool may
+    // start while the last sentence drains) and a wait (the Space announces a
+    // card without stopping playback, then speaks its brief) keep the tail,
+    // and a normal turn ends with `done` first, so its tail still renders.
+    const serverInterrupted = serverVad && !replyDone && state === "listening";
+    if (serverInterrupted && (localPlaybackActive() || speakingSeq !== null)) {
+      clearPlayback();
+    }
+    if (state !== "listening" && state !== "waiting") replyDone = false;
+    if (state === "listening" && localPlaybackActive() && !serverInterrupted) {
       // The Space has no more frames to send, but the listener's queue is
       // still rendering. Hold the listening transition until the player ends.
       deferredListening = true;
@@ -1014,6 +1121,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (bargePending) return;
     const seq = numberValue(frame.seq);
     if (seq === null) return;
+    replyDone = false;
     if (deferredListening) {
       // A new sentence means the deferred listening state was already stale.
       deferredListening = false;
@@ -1046,6 +1154,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function handleDone(): void {
+    replyDone = true;
     if (waiting !== null) {
       waiting = null;
       callbacks.onWaiting?.(null);
@@ -1071,6 +1180,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function handleErrorFrame(frame: Record<string, unknown>): void {
     const code = typeof frame.code === "string" ? frame.code : "internal";
+    // A streaming transcription failure ends server-driven turn detection for
+    // this session; the Space usually sends TurnDetection first, but a lost
+    // frame must not leave hands-free audio streaming with no one listening.
+    if (code === "stt_failed" && serverVad) applyServerVad(false);
     // Only an error that ended the utterance's own transcription releases the
     // next-utterance gate; a TTS/run error from other work must not let a new
     // start overtake the still-running transcription.
@@ -1166,6 +1279,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       case "ready":
         handleReady(frame);
         break;
+      case "turn_detection":
+        applyServerVad(frame.server_vad === true);
+        break;
       case "state":
         handleStateFrame(frame);
         break;
@@ -1235,7 +1351,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       streamingStt: frame.streaming_stt === true,
       ttsWire: typeof frame.tts_wire === "string" ? frame.tts_wire : "http",
       mode: readyMode ?? "hands_free",
+      serverVad: frame.server_vad === true,
     };
+    serverVad = info.serverVad;
     ready = info;
     if (options.mode === undefined && readyMode !== null) {
       mode = readyMode;
@@ -1434,6 +1552,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     speechFrames = 0;
     silenceFrames = 0;
     prebuffer = [];
+    resetNoiseGate();
     callbacks.onMode?.(mode);
     if (ready !== null) sendFrame({ type: "mode", mode });
   }
@@ -1446,6 +1565,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     silenceFrames = 0;
     if (muted) {
       prebuffer = [];
+      gateHangover = 0;
       level = { rms: 0, peak: 0 };
       callbacks.onLevel?.(level);
     }

@@ -512,6 +512,11 @@ pub async fn read_projection_snapshot_with_batch(
                 .transpose()?;
             Ok(ReadResponse::RunIdentity(Box::new(identity)))
         }
+        ReadRequest::RunOriginAutomation { run, queued_seq } => {
+            Ok(ReadResponse::RunOriginAutomation(
+                read_run_origin_automation(exec, run, queued_seq).await?,
+            ))
+        }
         ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),
         ReadRequest::RunInputMessages {
             runs,
@@ -987,49 +992,6 @@ pub async fn read_projection_snapshot_with_batch(
                 pages,
                 files,
             }))
-        }
-        ReadRequest::PluginEvents {
-            kinds,
-            after,
-            limit,
-        } => {
-            if kinds.is_empty() {
-                return Ok(ReadResponse::PluginEvents(Vec::new()));
-            }
-            let sql_limit = read_limit(limit)?;
-            if sql_limit == Some(0) {
-                return Ok(ReadResponse::PluginEvents(Vec::new()));
-            }
-            let mut unique_kinds: Vec<&str> = kinds
-                .iter()
-                .flat_map(|kind| kind.wire_names().iter().copied())
-                .collect();
-            unique_kinds.sort_unstable();
-            unique_kinds.dedup();
-            // Query each kind individually in ascending `seq` order so both
-            // SQLite and PostgreSQL seek `events_kind_seq(space_id, kind, seq)`
-            // directly and bound work to O(kinds.len() * limit).
-            let mut events = Vec::new();
-            for kind in unique_kinds {
-                let mut q = exec.sql();
-                q.push(EVENTS)
-                    .push(" WHERE ")
-                    .where_space()
-                    .push("kind = ")
-                    .bind(kind)
-                    .push(" AND seq > ")
-                    .bind(after.as_i64())
-                    .push(" ORDER BY seq ASC");
-                if let Some(limit) = sql_limit {
-                    q.push(" LIMIT ").bind(limit);
-                }
-                for row in exec.fetch_all(q).await? {
-                    if let Some(event) = event_from_row(&row)? {
-                        events.push(event);
-                    }
-                }
-            }
-            Ok(ReadResponse::PluginEvents(ordered_events(events, limit)))
         }
         ReadRequest::SearchMessages(search) => Ok(ReadResponse::SearchMessages(
             search_messages(exec, search).await?,

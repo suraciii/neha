@@ -76,15 +76,11 @@ pub trait ReadBackend: Send + Sync {
     fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
     -> BoxFuture<'a, Result<Routing, StoreError>>;
 
-    /// Returns the current prompt and its author for one Automation.
-    fn automation_prompt_source(
-        &self,
-        _work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    /// Returns the origin facts one `TaskCreated` event recorded for a Task.
+    /// Returns the origin facts recorded for a Task.
+    ///
+    /// SQLite reads the Task row directly. A pre-schema-77 PostgreSQL writer
+    /// keeps the creating event authoritative while a mixed-version rollout
+    /// still admits it.
     fn task_created_origin(
         &self,
         _task: Id,
@@ -92,8 +88,8 @@ pub trait ReadBackend: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// Returns the UI locale recorded on the most recent `RunQueued` event for
-    /// `(chat, acting)`, if any.
+    /// Returns the UI locale recorded on the most recent Run for `(chat, acting)`
+    /// that named one, if any.
     fn last_run_locale(
         &self,
         _chat: Id,

@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 76 rollout objects upgrade an existing
+//! list. The additive schema 70 through 77 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -21,9 +21,9 @@ pub use neha::schema::{
     BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
     CODING_CONVERSATION_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
     COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, build_schema_version,
-    parse_schema_build_label, schema_build_label,
+    EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -300,6 +300,14 @@ pub const V74_TABLES: [&str; 1] = ["read_watermarks"];
 /// recreate it identically. PostgreSQL prefixes the table with `space_id`;
 /// SQLite keys the rows without it.
 pub const V76_TABLES: [&str; 1] = ["memory_tombstones"];
+/// The projection table added by the additive schema 77 expansion.
+///
+/// `run_steers` holds one row per `RunSteered` fact a User recorded: the Run,
+/// the steering Message, and the steering event's sequence. It is projected
+/// from the record so replay and a projection rebuild recreate it identically.
+/// PostgreSQL prefixes the table with `space_id`; SQLite keys the rows without
+/// it.
+pub const V77_TABLES: [&str; 1] = ["run_steers"];
 /// Tables the current schema's additive expansions create and the former
 /// current-schema repair path used to recreate.
 ///
@@ -359,6 +367,9 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "tainted",
             "finished_at",
             "usage_web_search_requests",
+            "origin_automation_id",
+            "queued_at",
+            "locale",
         ],
     ),
     ("space_settings", &["web_search_json"]),
@@ -433,7 +444,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "conversation_snapshot",
         ],
     ),
-    ("tasks", &["title"]),
+    ("tasks", &["title", "external_taint", "origin_message_id"]),
     ("groups", &["archived"]),
     (
         "read_watermarks",
@@ -540,6 +551,7 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("questions_run", "questions"),
     ("run_actions_run_action", "run_actions"),
     ("run_actions_run_step_seq", "run_actions"),
+    ("run_steers_seq", "run_steers"),
     ("runs_active_bot", "runs"),
     ("runs_active_bot_chat", "runs"),
     ("runs_active_subagent", "runs"),
@@ -548,6 +560,7 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("runs_chat_thread_seq", "runs"),
     ("runs_history", "runs"),
     ("runs_pending_delivery", "runs"),
+    ("runs_queued_at", "runs"),
     ("runs_seq_desc", "runs"),
     ("runs_standing_active", "runs"),
     ("runs_standing_baseline", "runs"),
@@ -1086,6 +1099,31 @@ pub const VERSION_SEVENTY_SIX_STATEMENTS: &[&str] = &[
         bot_id, scope, scope_id, acting_user_id, removed_seq DESC)",
 ];
 
+/// Version 77 materializes event-only facts into nullable columns, the
+/// `run_steers` projection table, and the `runs_queued_at` lookup index.
+///
+/// `tasks.external_taint` is nullable `0`/`1`/`NULL` (never a `BOOLEAN`, so
+/// transfer import accepts it), `tasks.origin_message_id` names the Message
+/// that created a Task, and `runs` gains `origin_automation_id`, `queued_at`,
+/// and `locale`. `run_steers` records each `RunSteered` fact and is indexed by
+/// `seq`; `runs_queued_at` bounds automation admission-window reads. All of
+/// these are additive, so a schema 76 reader keeps its explicit column lists
+/// during a mixed-version rollout.
+pub const VERSION_SEVENTY_SEVEN_STATEMENTS: &[&str] = &[
+    "ALTER TABLE tasks ADD COLUMN external_taint INTEGER",
+    "ALTER TABLE tasks ADD COLUMN origin_message_id TEXT",
+    "ALTER TABLE runs ADD COLUMN origin_automation_id TEXT",
+    "ALTER TABLE runs ADD COLUMN queued_at BIGINT",
+    "ALTER TABLE runs ADD COLUMN locale TEXT",
+    "CREATE TABLE IF NOT EXISTS run_steers (\
+        run_id TEXT NOT NULL, \
+        message_id TEXT NOT NULL, \
+        seq BIGINT NOT NULL, \
+        PRIMARY KEY (run_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS run_steers_seq ON run_steers(seq)",
+    "CREATE INDEX IF NOT EXISTS runs_queued_at ON runs(queued_at)",
+];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1515,6 +1553,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_FOUR_STATEMENTS,
     VERSION_SEVENTY_FIVE_STATEMENTS,
     VERSION_SEVENTY_SIX_STATEMENTS,
+    VERSION_SEVENTY_SEVEN_STATEMENTS,
 ];
 
 async fn read_version_and_gate(
@@ -1760,6 +1799,22 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         // Seed tombstones from the retained record so removals of already
         // pruned Memory entries keep blocking compaction at schema 76.
         crate::projection::backfill_memory_tombstones(&mut DbExec::Sqlite(&mut transaction))
+            .await
+            .map_err(|error| match error {
+                crate::store::SqlError::Database(error) => schema_database(error),
+                other => SchemaError::Database(other.to_string()),
+            })?;
+    }
+    if version < EVENT_FACTS_SCHEMA_VERSION {
+        // Seed the schema 77 event-fact columns and run_steers table from the
+        // retained record. A pre-77 writer never populated them.
+        crate::projection::backfill_event_facts(&mut DbExec::Sqlite(&mut transaction))
+            .await
+            .map_err(|error| match error {
+                crate::store::SqlError::Database(error) => schema_database(error),
+                other => SchemaError::Database(other.to_string()),
+            })?;
+        crate::projection::backfill_run_steers(&mut DbExec::Sqlite(&mut transaction))
             .await
             .map_err(|error| match error {
                 crate::store::SqlError::Database(error) => schema_database(error),

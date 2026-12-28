@@ -5,6 +5,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
     SCHEMA_VERSION, SchemaError, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES,
+    V77_TABLES,
 };
 
 use super::catalog::{
@@ -16,7 +17,7 @@ use super::ddl::{
     BASELINE_SPACE_DDL_SQL, BASELINE_SPACE_INDEXES_SQL, FRESH_BASELINE_INDEX_NAMES,
     FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
     V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
-    V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA,
+    V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA,
 };
 use super::indexes::{
     CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX, all_concurrent_space_indexes_valid,
@@ -135,12 +136,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
+        || !v77_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -168,6 +170,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
+    ensure_v77_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -212,6 +215,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
+    ensure_v77_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -241,6 +245,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
+    ensure_v77_schema(connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_INDEXES_SQL.as_str()))
         .execute(&mut *connection)
         .await
@@ -388,7 +393,7 @@ pub async fn current_space_schema_converged_in_tx(
         return Ok(false);
     }
 
-    // 2. Additive rollout probes v63..v76.
+    // 2. Additive rollout probes v63..v77.
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
@@ -403,6 +408,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
+        || !v77_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -1093,4 +1099,71 @@ pub async fn v76_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(valid_index == 1)
+}
+
+/// Creates the additive schema 77 event-fact columns, `run_steers` projection
+/// table, and bounded-run indexes without changing the physical baseline
+/// version.
+pub(crate) async fn ensure_v77_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "tasks").await? || !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    for statement in V77_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 77 event-fact columns, `run_steers` projection
+/// table, and its indexes are present and accessible to the active role.
+pub async fn v77_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V77_TABLES).await? != V77_TABLES.len() {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "run_steers",
+        &["space_id", "run_id", "message_id", "seq"],
+    )
+    .await?
+        != 4
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "tasks",
+        &["external_taint", "origin_message_id"],
+    )
+    .await?
+        != 2
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "runs",
+        &["origin_automation_id", "queued_at", "locale"],
+    )
+    .await?
+        != 3
+    {
+        return Ok(false);
+    }
+    let valid_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname IN ('run_steers_seq', 'runs_queued_at') \
+           AND i.indisvalid",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_indexes == 2)
 }

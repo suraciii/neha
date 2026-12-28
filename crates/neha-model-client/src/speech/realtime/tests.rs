@@ -17,8 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::{
-    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEvent, TtsEvent,
-    default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
+    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEagerness, SttEvent,
+    SttTurnDetection, TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -190,6 +190,7 @@ fn stt_request<'a>(base_url: &'a str, dialect: SttDialect) -> RealtimeSttRequest
         protocol: ProviderProtocol::ChatCompletions,
         dialect,
         language: Some("en"),
+        turn_detection: None,
     }
 }
 
@@ -449,6 +450,277 @@ async fn a_session_without_a_language_leaves_the_field_off_the_wire() {
         }
         assert!(seen.closed);
     }
+}
+
+#[tokio::test]
+async fn a_vad_session_configures_the_providers_turn_detection() {
+    let cases = [
+        (SttDialect::OpenAi, None, json!(null)),
+        (
+            SttDialect::OpenAi,
+            Some(SttTurnDetection::SemanticVad {
+                eagerness: SttEagerness::Auto,
+            }),
+            json!({"type": "semantic_vad", "eagerness": "auto"}),
+        ),
+        (
+            SttDialect::OpenAi,
+            Some(SttTurnDetection::ServerVad),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.5,
+                "prefix_padding_ms": 300,
+                "silence_duration_ms": 500,
+            }),
+        ),
+        (SttDialect::DashScopeQwen, None, json!(null)),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::ServerVad),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.2,
+                "silence_duration_ms": 400,
+            }),
+        ),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::SemanticVad {
+                eagerness: SttEagerness::High,
+            }),
+            json!({
+                "type": "server_vad",
+                "threshold": 0.2,
+                "silence_duration_ms": 400,
+            }),
+        ),
+    ];
+    for (dialect, detection, expected) in cases {
+        let (base, task) = fake_socket(|mut socket, seen| async move {
+            next_json(&mut socket, &seen).await;
+            read_until_close(&mut socket, &seen).await;
+        })
+        .await;
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        let mut request = stt_request(&base, dialect);
+        request.turn_detection = detection;
+        let session = client.connect_realtime_stt(request).await.unwrap();
+        drop(session);
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.frames[0]["session"]["turn_detection"], expected,
+            "{dialect:?} {detection:?}"
+        );
+        assert!(seen.closed);
+    }
+}
+
+#[tokio::test]
+async fn a_vad_session_ends_turns_without_commits_and_reports_duration() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            config["session"]["turn_detection"],
+            json!({"type": "semantic_vad", "eagerness": "auto"})
+        );
+        let frame = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            frame["type"], "input_audio_buffer.append",
+            "only audio precedes speech_started"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        let frame = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            frame["type"], "input_audio_buffer.append",
+            "only audio precedes speech_stopped"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_stopped"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "delta": "hel",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "hello",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = stt_request(&base, SttDialect::OpenAi);
+    request.turn_detection = Some(SttTurnDetection::SemanticVad {
+        eagerness: SttEagerness::Auto,
+    });
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    session.send_pcm16(&ramp());
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStopped
+    ));
+    assert_eq!(partial(next_stt(session.events()).await), "hel");
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("hello".to_owned(), Some(200)),
+        "the duration is the audio between speech_started and the final"
+    );
+    session.finish();
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.frames
+            .iter()
+            .all(|frame| frame["type"] != "input_audio_buffer.commit"),
+        "VAD mode never commits: {:?}",
+        seen.frames
+    );
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn an_item_failure_is_nonfatal_in_vad_mode_and_fatal_manually() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            config["session"]["turn_detection"],
+            json!({"type": "semantic_vad", "eagerness": "auto"})
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "this item did not transcribe"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "recovered",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = stt_request(&base, SttDialect::OpenAi);
+    request.turn_detection = Some(SttTurnDetection::SemanticVad {
+        eagerness: SttEagerness::Auto,
+    });
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::ItemFailed
+    ));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("recovered".to_owned(), Some(0))
+    );
+    assert!(
+        !session.is_closed(),
+        "a failed item leaves the VAD session open"
+    );
+    session.finish();
+    drop(session);
+    {
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.frames
+                .iter()
+                .all(|frame| frame["type"] != "input_audio_buffer.commit"),
+            "VAD mode never commits: {:?}",
+            seen.frames
+        );
+        assert!(seen.closed);
+    }
+
+    // Without turn detection an item failure keeps the old fatal fallback.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(config["session"]["turn_detection"], json!(null));
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "this item did not transcribe"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    match next_stt(session.events()).await {
+        SttEvent::Error(error) => {
+            assert_eq!(provider_stream(error), "this item did not transcribe");
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.closed);
 }
 
 #[tokio::test]
@@ -927,6 +1199,7 @@ fn endpoints_derive_from_the_base_address_of_each_dialect() {
             protocol: ProviderProtocol::ChatCompletions,
             dialect,
             language: None,
+            turn_detection: None,
         }
     }
     let openai = stt_endpoint(&request("https://api.openai.com/v1", SttDialect::OpenAi)).unwrap();
@@ -1039,6 +1312,23 @@ fn transcription_frames_accept_the_documented_event_aliases() {
         Some(SttFrame::SpeechStarted)
     ));
     assert!(matches!(
+        stt_frame(
+            &json!({"type": "input_audio_buffer.speech_stopped"}),
+            &secrets
+        ),
+        Some(SttFrame::SpeechStopped)
+    ));
+    assert!(matches!(
+        stt_frame(
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "could not transcribe"},
+            }),
+            &secrets
+        ),
+        Some(SttFrame::ItemFailed(_))
+    ));
+    assert!(matches!(
         stt_frame(&json!({"type": "session.finished"}), &secrets),
         Some(SttFrame::Finished)
     ));
@@ -1048,7 +1338,6 @@ fn transcription_frames_accept_the_documented_event_aliases() {
         json!({"type": "session.updated"}),
         json!({"type": "conversation.item.created", "item": {"id": "item_1"}}),
         json!({"type": "conversation.item.input_audio_transcription.text", "text": "", "stash": ""}),
-        json!({"type": "input_audio_buffer.speech_stopped"}),
     ] {
         assert!(stt_frame(&ignored, &secrets).is_none(), "{ignored}");
     }

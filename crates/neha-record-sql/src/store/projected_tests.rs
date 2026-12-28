@@ -1880,6 +1880,303 @@ async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_cold_
 }
 
 #[tokio::test]
+async fn event_fact_reads_survive_event_pruning_on_sqlite() {
+    let (directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let task = Id::new();
+    let work = Id::new();
+    let run = Id::new();
+    let check_run = Id::new();
+    let other_run = Id::new();
+    let old = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let scheduled_at = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+    let later_at =
+        Timestamp::from_microseconds(old.as_microseconds() + 30 * 86_400 * 1_000_000).unwrap();
+
+    let appended = projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "event-facts:seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "name": "Ops", "owner": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root_msg, "chat": group, "text": "group root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root_msg,
+                            "owner": owner,
+                            "state": "ready",
+                            "origin_message": root_msg,
+                            "external_taint": true,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::AutomationAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": owner,
+                            "name": "Daily",
+                            "trigger": {"kind": "schedule", "every_seconds": 300},
+                            "prompt": "check",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "automation",
+                            "automation": work,
+                            "quiet": false,
+                            "locale": "zh-CN",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "automation",
+                            "automation": work,
+                            "quiet": true,
+                            "automation_scheduled_at": scheduled_at,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": other_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(old),
+        )
+        .await
+        .unwrap();
+    let run_queued_seq = appended
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunQueued && event.data.get("run") == Some(&json!(run))
+        })
+        .expect("the automation Run's queuing event")
+        .seq;
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "event-facts:tail",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": group, "text": "later"}),
+                )],
+            )
+            .with_at(later_at),
+        )
+        .await
+        .unwrap();
+
+    let pruned = projected.prune_events(7, 1, later_at).await.unwrap();
+    assert!(
+        pruned.deleted_events > 0,
+        "retention pruning must delete the older fact events"
+    );
+
+    let reader = projected.reader();
+    assert_eq!(
+        reader.task_created_origin(task).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: Some(root_msg),
+            external_taint: true,
+        }),
+        "Task origin facts survive pruning"
+    );
+    assert_eq!(
+        reader.last_run_locale(group, owner).await.unwrap(),
+        Some("zh-CN".to_owned()),
+        "the Run locale survives pruning"
+    );
+    assert_eq!(
+        reader
+            .run_origin_automation(run, run_queued_seq)
+            .await
+            .unwrap(),
+        Some(work),
+        "the Schedule Automation lineage survives pruning"
+    );
+    assert_eq!(
+        reader
+            .run_origin_automation(other_run, Seq::ZERO)
+            .await
+            .unwrap(),
+        None,
+        "an ordinary User Run inherits no Schedule Automation"
+    );
+    let since = Timestamp::from_microseconds(old.as_microseconds() - 1_000_000).unwrap();
+    let until = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+    assert_eq!(
+        reader
+            .automation_admissions_in_window(since, until, None)
+            .await
+            .unwrap(),
+        1,
+        "the quiet check's queued_at window survives pruning"
+    );
+    assert_eq!(
+        reader
+            .automation_admissions_in_window(since, until, Some(check_run))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        record
+            .reader()
+            .run_snapshot(check_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .finished_at,
+        Some(old),
+        "the terminal Run's finished_at survives pruning"
+    );
+
+    // A missing fact reads as failed closed / absent: the finish fallback is
+    // gone, and a Task row whose taint fact was never materialized is tainted.
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        sqlite_db_path(directory.path()).display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("UPDATE runs SET finished_at = NULL WHERE run_id = ?")
+        .bind(check_run.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE tasks SET external_taint = NULL, origin_message_id = NULL WHERE task_id = ?",
+    )
+    .bind(task.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    assert_eq!(
+        record
+            .reader()
+            .run_snapshot(check_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .finished_at,
+        None,
+        "a NULL finished_at does not fall back to the RunFinished event"
+    );
+    assert_eq!(
+        reader.task_created_origin(task).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: None,
+            external_taint: true,
+        }),
+        "a NULL external_taint fails closed as tainted"
+    );
+}
+
+#[tokio::test]
 async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     let (_directory, record, projected) = sqlite_store().await;
     let owner = Id::new();
@@ -3906,6 +4203,437 @@ async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallbac
 
     pool.close().await;
     admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+/// PostgreSQL serves the schema 77 event-fact columns and `run_steers` table
+/// only once `min_reader_version` reaches 77. Until `migrate-schema --contract`
+/// flips it, the legacy event reads stay authoritative in the same read
+/// transaction; at or above 77 a NULL fact fails closed or reads absent.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let steer_msg = Id::new();
+    let task = Id::new();
+    let work = Id::new();
+    let other_work = Id::new();
+    let run = Id::new();
+    let check_run = Id::new();
+    let lineage_run = Id::new();
+    let old = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let scheduled_at = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+
+    let appended = projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "pg-event-facts:seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "name": "Ops", "owner": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root_msg, "chat": group, "text": "group root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": steer_msg, "chat": group, "text": "steer"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root_msg,
+                            "owner": owner,
+                            "state": "ready",
+                            "origin_message": root_msg,
+                            "external_taint": true,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::AutomationAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": owner,
+                            "name": "Daily",
+                            "trigger": {"kind": "schedule", "every_seconds": 300},
+                            "prompt": "check",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "user",
+                            "locale": "zh-CN",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": run, "message": steer_msg}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "automation",
+                            "automation": work,
+                            "quiet": true,
+                            "automation_scheduled_at": scheduled_at,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": check_run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": lineage_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root_msg,
+                            "origin": "subagent_delivery",
+                            "origin_automation": work,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(old),
+        )
+        .await
+        .unwrap();
+    let lineage_seq = appended
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunQueued && event.data.get("run") == Some(&json!(lineage_run))
+        })
+        .expect("the lineage Run's queuing event")
+        .seq;
+    let steer_seq = appended
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunSteered)
+        .expect("the steer event")
+        .seq;
+    let last_seq = appended.last_seq;
+
+    let reader = projected.reader();
+    let since = Timestamp::from_microseconds(old.as_microseconds() - 1_000_000).unwrap();
+    let until = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 77")
+        .execute(&admin)
+        .await
+        .unwrap();
+    // Seed the projection table directly so the read path is tested apart
+    // from the projection writer's own coverage.
+    sqlx::query(
+        "INSERT INTO run_steers (space_id, run_id, message_id, seq) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (space_id, run_id, message_id) DO UPDATE SET seq = EXCLUDED.seq",
+    )
+    .bind(*space.as_uuid())
+    .bind(run.to_string())
+    .bind(steer_msg.to_string())
+    .bind(steer_seq.as_i64())
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        reader.task_created_origin(task).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: Some(root_msg),
+            external_taint: true,
+        }),
+        "schema 77 reads the Task origin columns"
+    );
+    assert_eq!(
+        reader.last_run_locale(group, owner).await.unwrap(),
+        Some("zh-CN".to_owned())
+    );
+    assert_eq!(
+        reader
+            .automation_admissions_in_window(since, until, None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        reader
+            .run_input_messages(vec![run], Seq::ZERO, last_seq)
+            .await
+            .unwrap()
+            .get(&run)
+            .cloned()
+            .unwrap_or_default(),
+        vec![steer_msg],
+        "schema 77 reads steering facts from run_steers"
+    );
+    assert_eq!(
+        reader
+            .run_origin_automation(lineage_run, lineage_seq)
+            .await
+            .unwrap(),
+        Some(work)
+    );
+    assert_eq!(
+        record
+            .reader()
+            .run_snapshot(check_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .finished_at,
+        Some(old)
+    );
+
+    // Erase the materialized facts: at 77 the columns and table are
+    // authoritative, so missing taint fails closed and absent facts read none.
+    for statement in [
+        "UPDATE tasks SET external_taint = NULL, origin_message_id = NULL WHERE space_id = $1",
+        "UPDATE runs SET locale = NULL, queued_at = NULL, origin_automation_id = NULL,          finished_at = NULL WHERE space_id = $1",
+        "DELETE FROM run_steers WHERE space_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(*space.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reader.task_created_origin(task).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: None,
+            external_taint: true,
+        }),
+        "a NULL Task taint fact fails closed at 77"
+    );
+    assert_eq!(reader.last_run_locale(group, owner).await.unwrap(), None);
+    assert_eq!(
+        reader
+            .automation_admissions_in_window(since, until, None)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        reader
+            .run_input_messages(vec![run], Seq::ZERO, last_seq)
+            .await
+            .unwrap()
+            .is_empty(),
+        "an empty run_steers table proves no steer at 77"
+    );
+    assert_eq!(
+        reader
+            .run_origin_automation(lineage_run, lineage_seq)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        record
+            .reader()
+            .run_snapshot(check_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .finished_at,
+        None,
+        "a NULL finished_at reads as None at 77"
+    );
+
+    // Rolling back the reader gate to 76 restores the event fallbacks.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 76")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.task_created_origin(task).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: Some(root_msg),
+            external_taint: true,
+        }),
+        "pre-77 readers fall back to the TaskCreated event"
+    );
+    assert_eq!(
+        reader.last_run_locale(group, owner).await.unwrap(),
+        Some("zh-CN".to_owned()),
+        "pre-77 readers fall back to the RunQueued event"
+    );
+    assert_eq!(
+        reader
+            .automation_admissions_in_window(since, until, None)
+            .await
+            .unwrap(),
+        1,
+        "pre-77 readers fall back to the events window"
+    );
+    assert_eq!(
+        reader
+            .run_input_messages(vec![run], Seq::ZERO, last_seq)
+            .await
+            .unwrap()
+            .get(&run)
+            .cloned()
+            .unwrap_or_default(),
+        vec![steer_msg],
+        "pre-77 readers fall back to RunSteered events"
+    );
+    assert_eq!(
+        reader
+            .run_origin_automation(lineage_run, lineage_seq)
+            .await
+            .unwrap(),
+        Some(work),
+        "pre-77 readers fall back to the RunQueued event"
+    );
+    assert_eq!(
+        record
+            .reader()
+            .run_snapshot(check_run)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .finished_at,
+        None,
+        "the removed finished_at event fallback does not return at 76"
+    );
+
+    // A legacy writer may still fill the new column before the gate flips;
+    // a non-NULL column value wins over the event fallback.
+    sqlx::query(
+        "UPDATE runs SET origin_automation_id = $2 \
+         WHERE space_id = $1 AND run_id = $3",
+    )
+    .bind(*space.as_uuid())
+    .bind(other_work.to_string())
+    .bind(lineage_run.to_string())
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        reader
+            .run_origin_automation(lineage_run, lineage_seq)
+            .await
+            .unwrap(),
+        Some(other_work),
+        "a present column value is preferred before the 77 gate"
+    );
+
+    drop(projected);
+    let record = Arc::try_unwrap(record).ok().expect("single record handle");
+    record.close().await.unwrap();
+    admin.close().await;
+    pool.close().await;
     crate::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();

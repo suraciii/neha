@@ -843,6 +843,7 @@ pub(crate) fn bot_view() -> BotView {
 
 pub(crate) fn run_view(access: Option<AccessView>) -> neha_record::state::RunView {
     neha_record::state::RunView {
+        queued_at: None,
         cwd_configured: false,
         result: None,
         delivered: false,

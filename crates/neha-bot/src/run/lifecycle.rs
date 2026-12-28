@@ -196,6 +196,16 @@ pub async fn start_run<'a>(
     {
         return Ok(StartRunOutcome::AtLimit);
     }
+    // Commit a background summary staged while the lane was busy before this
+    // Run writes RunStarted, so this Run's history snapshot already sees the
+    // compaction boundary (`compaction.seq < run.started`).
+    runs.flush_pending_background_compaction(
+        store,
+        pending.bot.id,
+        pending.chat.id(),
+        pending.thread_id,
+    )
+    .await;
     // The Run becomes this Conversation lane's executing Run under the same
     // gate that sees it start, so a send either queues behind the still-queued
     // Run or steers this one, never both.

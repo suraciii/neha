@@ -284,6 +284,7 @@ const READY_FRAME = {
   streaming_stt: true,
   tts_wire: "http",
   mode: "hands_free",
+  server_vad: false,
 };
 
 async function flush(): Promise<void> {
@@ -477,6 +478,7 @@ describe("voice session transport", () => {
       streamingStt: true,
       ttsWire: "http",
       mode: "hands_free",
+      serverVad: false,
     });
     expect(env.callbacks.onPhase.mock.calls.map((call) => call[0])).toEqual([
       "connecting",
@@ -1180,6 +1182,348 @@ describe("voice session capture and playback", () => {
     env.transport.message({ type: "speaking", seq: 1, text: "Late." });
     env.transport.binary(serverAudio(1, [0x4000]));
     expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+    env.session.hangUp();
+  });
+});
+
+describe("server-VAD continuous streaming", () => {
+  it("streams hands-free PCM continuously without start, stop, or a final gate", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    expect(env.callbacks.onReady).toHaveBeenCalledWith({
+      stt: "gpt-4o-transcribe",
+      tts: "tts-1",
+      streamingStt: true,
+      ttsWire: "http",
+      mode: "hands_free",
+      serverVad: true,
+    });
+    expect(env.session.ready()?.serverVad).toBe(true);
+
+    for (let index = 1; index <= 4; index += 1) emitCapture(0.05, pcmFrame(index));
+    expect(env.transport.binaryFrames()).toHaveLength(4);
+    const types = env.transport.jsonFrames().map((frame) => frame.type);
+    expect(types).not.toContain("start");
+    expect(types).not.toContain("stop");
+    expect(types).not.toContain("cancel");
+
+    // No local final gate: audio keeps streaming and a hold starts at once.
+    emitCapture(0.05, pcmFrame(5));
+    expect(env.transport.binaryFrames()).toHaveLength(5);
+    env.session.setMode("push_to_talk");
+    env.session.pressStart();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "push_to_talk" });
+    emitCapture(0.05, pcmFrame(6));
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    env.session.hangUp();
+  });
+
+  it("runs the adaptive noise gate so quiet frames stay off the wire and speech keeps its tail", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+
+    for (let index = 0; index < 10; index += 1) emitCapture(0, pcmFrame(100 + index));
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    // The first quiet frame after speech is inside the hangover and still sent.
+    emitCapture(0, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    for (let index = 0; index < 20; index += 1) emitCapture(0, pcmFrame(200 + index));
+    const afterTail = env.transport.binaryFrames().length;
+    expect(afterTail).toBeGreaterThan(2);
+    expect(afterTail).toBeLessThan(22);
+
+    // Once the hangover ends, silence is quiet again.
+    emitCapture(0, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toHaveLength(afterTail);
+    // New speech reopens the gate.
+    emitCapture(0.05, pcmFrame(4));
+    expect(env.transport.binaryFrames()).toHaveLength(afterTail + 1);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    env.session.hangUp();
+  });
+
+  it("stops continuous streaming while muted and resumes after unmuting", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.session.setMuted(true);
+    emitCapture(0.05, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.session.setMuted(false);
+    emitCapture(0.05, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("pauses continuous PCM while the Bot speaks without AEC and resumes when it leaves speaking", async () => {
+    const env = setup({ RTCPeerConnection: undefined });
+    await open(env, { server_vad: true });
+    expect(env.session.aecActive()).toBe(false);
+
+    env.transport.message({ type: "state", state: "speaking" });
+    emitCapture(0.05, pcmFrame(1));
+    emitCapture(0.05, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    env.transport.message({ type: "state", state: "thinking" });
+    emitCapture(0.05, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.transport.message({ type: "state", state: "speaking" });
+    emitCapture(0.05, pcmFrame(4));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.transport.message({ type: "state", state: "listening" });
+    emitCapture(0.05, pcmFrame(5));
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("resumes continuous PCM after the echoed reply drains", async () => {
+    const env = setup({ RTCPeerConnection: undefined });
+    await open(env, { server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    // Local audio is still draining: keep the microphone quiet for the echo.
+    emitCapture(0.05, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    emitCapture(0.05, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    env.session.hangUp();
+  });
+
+  it("keeps streaming over the Bot's speech when the echo reference is active", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    expect(env.session.aecActive()).toBe(true);
+    env.transport.message({ type: "state", state: "speaking" });
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    env.session.hangUp();
+  });
+
+  it("falls back to local energy VAD when the Space turns server VAD off", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.transport.message({ type: "turn_detection", server_vad: false });
+    expect(env.session.ready()?.serverVad).toBe(false);
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+
+    const before = env.transport.binaryFrames().length;
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    emitCapture(0.2, pcmFrame(3));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    expect(env.transport.binaryFrames().length).toBeGreaterThan(before);
+    for (let frame = 0; frame < 40; frame += 1) emitCapture(0);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    env.session.hangUp();
+  });
+
+  it("starts continuous streaming when a mid-session frame enables server VAD", async () => {
+    const env = setup();
+    await open(env);
+    expect(env.session.ready()?.serverVad).toBe(false);
+    env.transport.message({ type: "turn_detection", server_vad: true });
+    expect(env.session.ready()?.serverVad).toBe(true);
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    env.session.hangUp();
+  });
+
+  it("falls back to local VAD when stt_failed arrives while server VAD is on", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    env.transport.message({
+      type: "error",
+      code: "stt_failed",
+      message: "The stream failed.",
+    });
+    expect(env.session.ready()?.serverVad).toBe(false);
+    expect(env.callbacks.onError).toHaveBeenCalledWith({
+      kind: "stt-failed",
+      message: "The stream failed.",
+      recoverable: true,
+    });
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    env.session.hangUp();
+  });
+
+  it("keeps push-to-talk start and stop manual while server VAD is available", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { server_vad: true, mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+
+    emitCapture(0.05, pcmFrame(99));
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    env.session.pressStart();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "push_to_talk" });
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toEqual([pcmFrame(1)]);
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    env.transport.message({ type: "final_transcript", text: "held" });
+
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "cancel" });
+    env.session.hangUp();
+  });
+
+  it("switches between continuous hands-free streaming and manual push-to-talk", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.session.setMode("push_to_talk");
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "mode", mode: "push_to_talk" });
+    emitCapture(0.05, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+    env.session.pressStart();
+    emitCapture(0.05, pcmFrame(3));
+    env.session.pressEnd();
+    env.transport.message({ type: "final_transcript", text: "hello" });
+
+    env.session.setMode("hands_free");
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "mode", mode: "hands_free" });
+    emitCapture(0.05, pcmFrame(4));
+    expect(env.transport.binaryFrames()).toHaveLength(3);
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "start")).toHaveLength(1);
+    env.session.hangUp();
+  });
+
+  it("clears buffered playback when server VAD returns the turn to listening", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A long reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // Server speech_started: no client barge_in, the Space just sends listening.
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "barge_in")).toBe(false);
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+
+    // Leftover audio for the interrupted reply is dropped.
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+    // A new reply after the interruption plays again.
+    env.transport.message({ type: "speaking", seq: 1, text: "New reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("keeps rendering a normal reply tail after done before listening", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "The end." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    env.transport.message({ type: "audio_end", seq: 1 });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    expect(env.session.phase()).toBe("speaking");
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("keeps the reply tail when the Space moves from speaking to thinking or working", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A long reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // A tool starting mid-turn moves the state without ending the reply; the
+    // buffered tail keeps rendering while the player drains.
+    env.transport.message({ type: "state", state: "thinking" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    expect(env.session.state()).toBe("thinking");
+    expect(env.session.phase()).toBe("speaking");
+    env.transport.message({ type: "state", state: "working" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    expect(env.session.state()).toBe("working");
+    expect(env.session.phase()).toBe("speaking");
+
+    // The following done/listening still waits for the player before listening.
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "state", state: "listening" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.session.phase()).toBe("listening");
+    env.session.hangUp();
+  });
+
+  it("keeps the reply tail and card brief through a wait, clearing only on a later listening", async () => {
+    const env = setup();
+    await open(env, { server_vad: true });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A long reply." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // A wait announces a card without stopping playback; the reply tail keeps
+    // rendering and the Space then speaks the card brief.
+    env.transport.message({ type: "waiting", kind: "approval", summary: "Approve the write" });
+    env.transport.message({ type: "state", state: "waiting" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+    expect(env.session.phase()).toBe("waiting");
+    expect(env.session.state()).toBe("waiting");
+
+    env.transport.message({ type: "speaking", seq: 2, text: "Approve the write." });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(2);
+    expect(playbackCalls(playback, "stop")).toHaveLength(0);
+
+    // A server-VAD interruption to listening with no `done` drops the buffered
+    // tail and brief at once.
+    env.transport.message({ type: "state", state: "listening" });
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+    env.transport.binary(serverAudio(2, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(2);
     env.session.hangUp();
   });
 });

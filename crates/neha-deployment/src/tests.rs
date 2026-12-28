@@ -1294,6 +1294,7 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
 
 fn running_run(bot: Id, run_id: Id) -> neha_record::state::RunView {
     neha_record::state::RunView {
+        queued_at: None,
         cwd_configured: false,
         result: None,
         delivered: false,

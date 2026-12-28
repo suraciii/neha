@@ -17,8 +17,8 @@ use crate::projection::{
     ActionRow, ApprovalRow, AutomationFiringRow, BotTemplateLinkProjectionRow, CompactionRow,
     FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow, MemoryTombstoneRow, MessageRow,
     PagePublicLinkProjectionRow, PageRow, PageVersionRow, ProjectionBase,
-    ProjectionMaterializeError, ProjectionMutation, QuestionRow, RunRow, RunScope, TaskRow,
-    ThreadRow, VaultRequestRow, VaultUseRow, encode_sorted_json, folded,
+    ProjectionMaterializeError, ProjectionMutation, QuestionRow, RunRow, RunScope, RunSteerRow,
+    TaskRow, ThreadRow, VaultRequestRow, VaultUseRow, encode_sorted_json, folded,
 };
 use crate::state::{
     ActionView, ApprovalView, Change, ColdDelta, ColdSnapshot, CompactionView, FileView,
@@ -138,6 +138,7 @@ pub(super) fn collect(
     collect_group_bot_activity(base, delta, cold_delta, event_rows, output)?;
     collect_memories(cold_delta, output)?;
     collect_memory_tombstones(cold_delta, output)?;
+    collect_run_steers(cold_delta, output)?;
     collect_vault_requests(cold_delta, output)?;
     collect_vault_uses(cold_delta, output)?;
     Ok(())
@@ -544,6 +545,9 @@ fn run_row(run: &RunView) -> Result<RunRow, ProjectionMaterializeError> {
         // change needs no schema migration; see the codec in `state::taint`.
         taint_code: crate::state::taint::encode_projection(run.tainted, run.external_taint),
         finished_at: run.finished_at.map(|at| at.as_microseconds()),
+        origin_automation_id: id(run.origin_automation),
+        queued_at: run.queued_at.map(|at| at.as_microseconds()),
+        locale: run.locale.clone(),
     })
 }
 
@@ -1141,6 +1145,8 @@ fn task_row(task: &TaskView) -> Result<TaskRow, ProjectionMaterializeError> {
         tags_json: text(&task.tags)?,
         needs_json: text(&task.needs)?,
         title: task.title.clone(),
+        external_taint: task.external_taint.map(i64::from),
+        origin_message_id: id(task.origin_message),
     })
 }
 
@@ -1383,6 +1389,28 @@ fn collect_memory_tombstones(
                 });
             }
         }
+    }
+    Ok(())
+}
+
+/// Writes the batch's durable `RunSteered` facts, keyed by `(run, message)`.
+///
+/// The reducer already dropped writes for Runs a later permanent deletion in
+/// the same batch removes, and that deletion's SQL cascade removes stored rows,
+/// so each key here is the batch's final word for its steer row.
+fn collect_run_steers(
+    delta: &ColdDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for ((run, message), seq) in &delta.run_steers {
+        output.upsert(
+            &RunSteerRow {
+                run_id: run.to_string(),
+                message_id: message.to_string(),
+                seq: seq.as_i64(),
+            },
+            false,
+        )?;
     }
     Ok(())
 }

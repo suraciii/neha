@@ -32,6 +32,9 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    environment, process, async I/O, or direct wall-clock tokens
    (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process}`,
    `SystemTime::now`, `Instant::now`) outside a shrinking allowlist.
+8. Production code reads the `events` table (`FROM events`, `JOIN events`, or
+   `events_from`) only in the event-stream, fanout, pruning, metadata, migration,
+   and compatibility-fallback modules listed in `EVENT_READ_ALLOWLIST`.
 """
 
 from __future__ import annotations
@@ -298,6 +301,41 @@ INFORMATION_SCHEMA_SCAN_CRATES = (
     "neha-host",
 )
 INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
+
+# Production modules that own the ordered event stream, fanout, pruning,
+# projection metadata/recovery, offline migration, or the rolling-upgrade
+# fallbacks still needed while a pre-77 Pod may serve. A new event read stays
+# out of every other module: materialize the fact in its canonical table.
+EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
+    "crates/neha-record-sql/src/postgres/schema/security.rs",
+    "crates/neha-record-sql/src/projection/event_facts.rs",
+    "crates/neha-record-sql/src/projection/memory_tombstones.rs",
+    "crates/neha-record-sql/src/projection/run_steers.rs",
+    "crates/neha-record-sql/src/store/auxiliary.rs",
+    "crates/neha-record-sql/src/store/handle.rs",
+    "crates/neha-record-sql/src/store/postgres.rs",
+    "crates/neha-record-sql/src/store/projection_metadata.rs",
+    "crates/neha-record-sql/src/store/reads.rs",
+    "crates/neha-record-sql/src/store/reads/automation.rs",
+    "crates/neha-record-sql/src/store/reads/route.rs",
+    "crates/neha-record-sql/src/store/reads/runs.rs",
+    "crates/neha-record-sql/src/store/reads/snapshot.rs",
+    "crates/neha-record-sql/src/store/sqlite.rs",
+    "crates/neha-record/src/store/arc_backend.rs",
+    "crates/neha-record/src/store/mod.rs",
+    "crates/neha-record/src/store/projected.rs",
+    "crates/neha-record/src/store/reader/mod.rs",
+    "crates/neha-space/src/migration.rs",
+    "crates/neha-space/src/push.rs",
+    "crates/neha-space/src/server/channel_outbound/outbound.rs",
+    "crates/neha-space/src/server/socket/subscription.rs",
+})
+
+EVENT_READ_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("read events", re.compile(r"\bFROM\s+events\b", re.IGNORECASE)),
+    ("join events", re.compile(r"\bJOIN\s+events\b", re.IGNORECASE)),
+    ("call events_from", re.compile(r"\bevents_from\b")),
+)
 
 CFG_START_RE = re.compile(r"#\[\s*cfg\s*\(")
 _STRIP_TOKEN_RE = re.compile(r'//|/\*|#\[\s*cfg\s*\(|\bcfg\s*!\s*\(|b?r#*"|"|\'')
@@ -2158,6 +2196,53 @@ def check_no_information_schema(
     return problems
 
 
+def check_event_table_reads(
+    root: Path,
+    allowlist: frozenset[str] = EVENT_READ_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    """Reject production reads of the `events` table outside their owning modules."""
+    problems: list[str] = []
+    cache = _cache or _ScanCache()
+    seen: set[str] = set()
+    for src_dir in sorted((root / "crates").glob("*/src")):
+        if not src_dir.is_dir():
+            continue
+        test_only = cache.test_only_files(src_dir)
+        for path in cache.rs_files(src_dir):
+            if is_test_path(path, src_dir, test_only):
+                continue
+            rel = path.relative_to(root).as_posix()
+            raw = cache.raw_text(path)
+            # SQL lives in string literals, so keep their contents and blank
+            # only comments plus test-only cfg items and files.
+            cleaned = strip_comments_and_strings(raw, preserve_strings=True)
+            cleaned, _ = strip_cfg_test_items(cleaned)
+            starts = _line_starts(cleaned)
+            matched = False
+            for label, pattern in EVENT_READ_PATTERNS:
+                for match in pattern.finditer(cleaned):
+                    matched = True
+                    if rel in allowlist:
+                        break
+                    problems.append(
+                        f"{rel}:{_line_of(starts, match.start())}: production code must not "
+                        f"{label} (`{match.group(0)}`); materialize the fact in its canonical "
+                        "projection table or add the owning module to EVENT_READ_ALLOWLIST"
+                    )
+                    break
+            if matched:
+                seen.add(rel)
+    for rel in sorted(allowlist):
+        if (root / rel).is_file() and rel not in seen:
+            problems.append(
+                f"{rel}: EVENT_READ_ALLOWLIST entry is stale: the module no longer reads "
+                "`events`; remove it from the allowlist"
+            )
+    return problems
+
+
 def run_checks(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
@@ -2166,6 +2251,7 @@ def run_checks(
     with_metadata: bool = False,
     information_schema_allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
     domain_io_allowlist: frozenset[tuple[str, str, str]] = DOMAIN_IO_ALLOWLIST,
+    event_read_allowlist: frozenset[str] = EVENT_READ_ALLOWLIST,
 ) -> list[str]:
     problems: list[str] = []
     cache = _ScanCache()
@@ -2185,6 +2271,7 @@ def run_checks(
     problems.extend(
         check_no_information_schema(root, information_schema_allowlist, _cache=cache)
     )
+    problems.extend(check_event_table_reads(root, event_read_allowlist, _cache=cache))
     return problems
 
 

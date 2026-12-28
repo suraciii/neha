@@ -214,6 +214,8 @@ pub struct ActiveRunDto {
     #[serde(default)]
     pub locale: Option<String>,
     #[serde(default)]
+    pub queued_at: Option<Timestamp>,
+    #[serde(default)]
     pub budget_deadline: Option<Timestamp>,
     #[serde(default)]
     pub message: Id,
@@ -337,6 +339,7 @@ impl From<&RunView> for ActiveRunDto {
             automation_instruction: source.automation_instruction.clone(),
             session_time_zone: source.session_time_zone.clone(),
             locale: source.locale.clone(),
+            queued_at: source.queued_at,
             budget_deadline: source.budget_deadline,
             message: source.message,
             thread_id: source.thread_id,

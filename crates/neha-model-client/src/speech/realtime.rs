@@ -69,6 +69,47 @@ impl From<neha::model::StreamingTranscribeKind> for SttDialect {
     }
 }
 
+/// How eagerly a Provider's semantic voice activity detection ends a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttEagerness {
+    /// Wait longer before ending a turn.
+    Low,
+    /// End a turn with a balanced pause.
+    Medium,
+    /// End a turn promptly.
+    High,
+    /// Let the Provider choose its own threshold.
+    Auto,
+}
+
+impl SttEagerness {
+    /// The value the Provider's wire protocol names.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Which upstream voice activity detection tells the session an utterance
+/// began and ended.
+///
+/// `None` on [`RealtimeSttRequest::turn_detection`] leaves turn detection off
+/// and keeps the client's explicit `commit` protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttTurnDetection {
+    /// The Provider's semantic end-of-turn model (OpenAI Realtime).
+    SemanticVad {
+        /// How eagerly a turn ends.
+        eagerness: SttEagerness,
+    },
+    /// A silence-threshold server VAD.
+    ServerVad,
+}
+
 /// One realtime transcription session request to a Provider.
 pub struct RealtimeSttRequest<'a> {
     /// The Provider's base address, such as `https://api.openai.com/v1`.
@@ -89,6 +130,9 @@ pub struct RealtimeSttRequest<'a> {
     /// The language the speech is expected to be in; `None` lets the Provider
     /// detect it.
     pub language: Option<&'a str>,
+    /// Which upstream voice activity detection drives utterances; `None`
+    /// leaves turn detection off for the client's own `commit` protocol.
+    pub turn_detection: Option<SttTurnDetection>,
 }
 
 /// One event of a realtime transcription session, in the order the Provider
@@ -99,6 +143,9 @@ pub enum SttEvent {
     Ready,
     /// The Provider heard speech begin.
     SpeechStarted,
+    /// The Provider heard speech end; a final transcript follows when one
+    /// was produced.
+    SpeechStopped,
     /// The Provider's current text of the utterance in progress.
     Partial(String),
     /// The Provider finished an utterance. `duration_ms` is the length of the
@@ -107,6 +154,9 @@ pub enum SttEvent {
         text: String,
         duration_ms: Option<u64>,
     },
+    /// The transcription of one item failed; with turn detection the session
+    /// stays open for the next utterance.
+    ItemFailed,
     /// The Provider reported a failure, or the connection failed; the session
     /// ends right after.
     Error(ModelError),
@@ -307,6 +357,7 @@ impl ModelClient {
         let endpoint = stt_endpoint(&request)?;
         let secrets = scrub_set(request.api_key);
         let mut socket = self.open_socket(&endpoint, request.provider_scope).await?;
+        let turn_detection = turn_detection_settings(request.dialect, request.turn_detection);
         let session = match request.dialect {
             SttDialect::OpenAi => json!({
                 "type": "transcription_session.update",
@@ -316,7 +367,7 @@ impl ModelClient {
                         Some(request.model),
                         request.language,
                     ),
-                    "turn_detection": null,
+                    "turn_detection": turn_detection,
                 },
             }),
             SttDialect::DashScopeQwen => json!({
@@ -325,7 +376,7 @@ impl ModelClient {
                     "input_audio_format": "pcm",
                     "sample_rate": 16000,
                     "input_audio_transcription": transcription_settings(None, request.language),
-                    "turn_detection": null,
+                    "turn_detection": turn_detection,
                 },
             }),
         };
@@ -344,6 +395,7 @@ impl ModelClient {
         tokio::spawn(stt_task(
             socket,
             request.dialect,
+            request.turn_detection.is_some(),
             queued,
             events,
             Arc::clone(&closed),
@@ -636,6 +688,35 @@ fn transcription_settings(model: Option<&str>, language: Option<&str>) -> Value 
     Value::Object(settings)
 }
 
+/// The `turn_detection` object of a realtime session update.
+///
+/// `None` leaves turn detection off for the client's explicit commit
+/// protocol. DashScope's Qwen session has no semantic VAD mode, so a semantic
+/// request resolves to its server VAD settings.
+fn turn_detection_settings(dialect: SttDialect, detection: Option<SttTurnDetection>) -> Value {
+    match (dialect, detection) {
+        (_, None) => Value::Null,
+        (SttDialect::OpenAi, Some(SttTurnDetection::SemanticVad { eagerness })) => json!({
+            "type": "semantic_vad",
+            "eagerness": eagerness.as_str(),
+        }),
+        (SttDialect::OpenAi, Some(SttTurnDetection::ServerVad)) => json!({
+            "type": "server_vad",
+            "threshold": 0.5,
+            "prefix_padding_ms": 300,
+            "silence_duration_ms": 500,
+        }),
+        (
+            SttDialect::DashScopeQwen,
+            Some(SttTurnDetection::SemanticVad { .. } | SttTurnDetection::ServerVad),
+        ) => json!({
+            "type": "server_vad",
+            "threshold": 0.2,
+            "silence_duration_ms": 400,
+        }),
+    }
+}
+
 /// Adds the fresh `event_id` every DashScope Qwen client event carries.
 ///
 /// DashScope echoes the id on the events that answer a client event; OpenAI
@@ -652,6 +733,7 @@ fn with_event_id(dialect: SttDialect, mut frame: Value) -> Value {
 async fn stt_task(
     socket: Socket,
     dialect: SttDialect,
+    vad: bool,
     mut commands: mpsc::UnboundedReceiver<SttCommand>,
     events: mpsc::UnboundedSender<SttEvent>,
     closed: Arc<AtomicBool>,
@@ -664,6 +746,10 @@ async fn stt_task(
     let mut committed: VecDeque<u64> = VecDeque::new();
     let mut uncommitted_ms = 0_u64;
     let mut since_final_ms = 0_u64;
+    // In VAD mode, audio length is cumulative and speech starts queue their
+    // offsets, so overlapping utterances keep their own duration.
+    let mut vad_audio_ms = 0_u64;
+    let mut speech_starts: VecDeque<u64> = VecDeque::new();
     let mut close_after_final = false;
     let mut deadline: Option<tokio::time::Instant> = None;
     // The command that ended a run of queued audio while it was coalesced.
@@ -696,6 +782,9 @@ async fn stt_task(
                     let milliseconds = audio.len() as u64 / 32;
                     uncommitted_ms += milliseconds;
                     since_final_ms += milliseconds;
+                    if vad {
+                        vad_audio_ms += milliseconds;
+                    }
                     let payload = match dialect {
                         SttDialect::OpenAi => STANDARD.encode(resampler.push(&audio)),
                         SttDialect::DashScopeQwen => STANDARD.encode(&audio),
@@ -728,12 +817,15 @@ async fn stt_task(
                             )
                             .await
                         }
+                        // With turn detection the Provider ends utterances
+                        // itself: Finish must not commit audio it never asked
+                        // for, and no transcript is pending. Without it,
                         // OpenAI transcribes the buffer committed here, and the
                         // socket closes after that transcript. A session whose
                         // audio was already committed (including one whose final
                         // transcript arrived first) is not committed a second
                         // time: only audio after the last commit is sent again.
-                        SttDialect::OpenAi if sent == 0 => Ok(()),
+                        SttDialect::OpenAi if vad || sent == 0 => Ok(()),
                         SttDialect::OpenAi => {
                             committed.push_back(sent);
                             commit(&mut writer, dialect).await
@@ -754,17 +846,42 @@ async fn stt_task(
                     };
                     match stt_frame(&value, &secrets) {
                         Some(SttFrame::SpeechStarted) => {
+                            if vad {
+                                speech_starts.push_back(vad_audio_ms);
+                            }
                             let _ = events.send(SttEvent::SpeechStarted);
+                        }
+                        Some(SttFrame::SpeechStopped) => {
+                            let _ = events.send(SttEvent::SpeechStopped);
                         }
                         Some(SttFrame::Partial(text)) => {
                             let _ = events.send(SttEvent::Partial(text));
                         }
                         Some(SttFrame::Final(text)) => {
-                            let duration_ms = committed.pop_front().or(Some(since_final_ms));
-                            since_final_ms = 0;
+                            let duration_ms = if vad {
+                                let duration = speech_starts
+                                    .pop_front()
+                                    .map(|start| vad_audio_ms.saturating_sub(start))
+                                    .unwrap_or(0);
+                                Some(duration)
+                            } else {
+                                let duration = committed.pop_front().or(Some(since_final_ms));
+                                since_final_ms = 0;
+                                duration
+                            };
                             let _ = events.send(SttEvent::Final { text, duration_ms });
                             if close_after_final {
                                 break Ok(());
+                            }
+                        }
+                        Some(SttFrame::ItemFailed(error)) => {
+                            if vad {
+                                // One item failed; the session and its next
+                                // utterance continue, so no Error/Closed.
+                                speech_starts.pop_front();
+                                let _ = events.send(SttEvent::ItemFailed);
+                            } else {
+                                break Err(error);
                             }
                         }
                         Some(SttFrame::Finished) => break Ok(()),
@@ -905,8 +1022,10 @@ async fn tts_task(
 #[derive(Debug)]
 enum SttFrame {
     SpeechStarted,
+    SpeechStopped,
     Partial(String),
     Final(String),
+    ItemFailed(ModelError),
     Finished,
     Failed(ModelError),
 }
@@ -918,11 +1037,18 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     if kind == "error" {
         return Some(SttFrame::Failed(stream_error(value, secrets)));
     }
+    if kind.ends_with(".failed") && (kind.contains("transcription") || kind.contains("transcript"))
+    {
+        return Some(SttFrame::ItemFailed(stream_error(value, secrets)));
+    }
     if kind == "session.finished" {
         return Some(SttFrame::Finished);
     }
     if kind.ends_with("speech_started") {
         return Some(SttFrame::SpeechStarted);
+    }
+    if kind.ends_with("speech_stopped") {
+        return Some(SttFrame::SpeechStopped);
     }
     if !kind.contains("transcription") && !kind.contains("transcript") {
         return None;

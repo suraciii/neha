@@ -1031,6 +1031,20 @@ pub(crate) async fn finish_run(
         &interrupted_context,
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
+    // A compacted Conversation can still answer the latest Message from its
+    // record; attach a few bounded pointers to the last User turn so the Model
+    // knows to read the exact earlier wording. The block is data, never a new
+    // turn, and a Run without a summary or a trusted match changes nothing.
+    if let Some(hints) = neha_bot::run::recall::recall_history_hints(
+        store,
+        &pending,
+        &history_snapshot,
+        memory_window,
+    )
+    .await
+    {
+        neha_bot::run::attach_recalled_history_hints(&mut history, &hints);
+    }
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
     Box::pin(finish_run_with(
@@ -1461,6 +1475,7 @@ pub(crate) async fn finish_run_with(
         recovery,
         offered,
         runs,
+        deps: deps.clone(),
         log,
         reasoning_redactor: &reasoning_redactor,
         runtime,

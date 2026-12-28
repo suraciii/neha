@@ -2144,6 +2144,7 @@ mod tests {
 
     fn run() -> RunView {
         RunView {
+            queued_at: None,
             cwd_configured: false,
             id: Id::new(),
             chat: Id::new(),

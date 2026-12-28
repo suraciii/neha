@@ -279,6 +279,19 @@ Opening or reconnecting the conversation while a card is already waiting shows
 that wait immediately and still sends no new spoken Message until the screen
 answers it.
 
+**Hands-free and upstream voice activity.** When the speech-to-text Model supports
+provider-side turn detection (OpenAI Realtime transcription, DashScope Qwen3-ASR
+Realtime), Hands-free streams continuously and the Provider decides when an
+utterance starts and ends, so a short pause does not cut a sentence off. The
+Space keeps one realtime transcription session open and starts a new utterance
+when the Provider hears speech. Speech it hears while the Bot is answering stops
+the Bot's speech; the task keeps running and what you say next steers it. On a
+browser without echo cancellation, Hands-free pauses sending audio while the Bot
+speaks, so use **Hold to talk** there. Push-to-talk, HTTP-only speech-to-text
+Models, and a failed realtime session keep the local gate and the existing
+start/finish frames; a failed realtime session falls back without ending the
+conversation.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own
@@ -315,8 +328,10 @@ through the API) before a conversation can use it; v1, v2, and v3
 system-voice Models work with their default voice. The conversation uses the
 speech-to-text and synthesis choices saved on this device and the Bot's
 **Voice**; the `/api/voice/session` query also accepts `stt_provider`,
-`stt_model`, `tts_provider`, `tts_model`, `voice`, `language`, and `locale`
-(the short spoken working and card notes use the `locale` language).
+`stt_model`, `tts_provider`, `tts_model`, `voice`, `language`, `locale`
+(the short spoken working and card notes use the `locale` language), and `vad`
+(`semantic_vad`, `server_vad`, or `off`; the API can pin server VAD when a
+realtime Model rejects the default semantic VAD).
 Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed

@@ -23,12 +23,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued};
+use neha::record::{Author, Compacted, EventDraft, EventKind, RunOrigin, RunQueued};
+use neha::seq::Seq;
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
+use super::journal::PreparedCompaction;
 use super::lifecycle::{
     StartRunOutcome, fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run,
 };
@@ -118,6 +121,107 @@ impl Drop for FirstUseClaim<'_> {
 /// Key for one Main-lane pump: `(bot, chat, thread_id)`.
 type MainLaneKey = (Id, Id, Option<Id>);
 
+/// The most background pre-compactions one Space runs at once.
+const MAX_CONCURRENT_BG_COMPACTIONS: usize = 2;
+
+/// Backoff steps after a failed background pre-compaction: 60s, 300s, 900s.
+const BG_COMPACTION_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(300),
+    Duration::from_secs(900),
+];
+
+/// How one background pre-compaction task settled its lane.
+enum BackgroundLaneOutcome {
+    /// The lane produced and committed (or staged) a summary.
+    Success,
+    /// The lane's summary failed or was rejected; `Some(seq)` names the cut
+    /// that failed so the same cut is not retried until new history exists.
+    Failure(Option<Seq>),
+    /// Nothing was attempted (below the soft line, no cut, stop, or drain).
+    Skipped,
+}
+
+/// One lane's background pre-compaction bookkeeping.
+#[derive(Default)]
+struct BackgroundLaneState {
+    /// Whether a background task for this lane is running right now.
+    in_flight: bool,
+    /// Consecutive summary failures, indexing the backoff schedule.
+    ///
+    /// A skipped attempt (below the soft line, no cut, stop, or drain) neither
+    /// increments nor clears this: the lane has not succeeded since the last
+    /// failure, so the next real summary failure keeps escalating the backoff.
+    consecutive_failures: u32,
+    /// The last cut a background summary failed on.
+    last_failed_up_to_seq: Option<Seq>,
+    /// When this lane may attempt another background summary.
+    next_attempt_at: Option<Instant>,
+    /// A finished summary waiting for the foreground Run on this lane to end.
+    pending_commit: Option<PreparedCompaction>,
+}
+
+/// Space-level background pre-compaction state, held on the [`RunQueue`]
+/// instance (no process-global statics).
+struct BackgroundCompactions {
+    lanes: Mutex<HashMap<MainLaneKey, BackgroundLaneState>>,
+    permit: Arc<tokio::sync::Semaphore>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl BackgroundCompactions {
+    fn new() -> Self {
+        Self {
+            lanes: Mutex::new(HashMap::new()),
+            permit: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BG_COMPACTIONS)),
+            tasks: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+/// A held background pre-compaction slot for one lane.
+///
+/// Dropping it without a settlement (a panic inside the task) still releases
+/// the lane and the Space permit, so one failed task never blocks the lane.
+pub(crate) struct BackgroundCompactionGuard {
+    runs: Arc<RunQueue>,
+    lane: MainLaneKey,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    settled: bool,
+}
+
+impl BackgroundCompactionGuard {
+    /// Records a summary that was committed or staged for later commit.
+    pub(crate) fn succeed(mut self) {
+        self.settled = true;
+        self.runs
+            .settle_background_lane(self.lane, BackgroundLaneOutcome::Success);
+    }
+
+    /// Records a failed or rejected summary at `up_to_seq` and backs off.
+    pub(crate) fn fail(mut self, up_to_seq: Option<Seq>) {
+        self.settled = true;
+        self.runs
+            .settle_background_lane(self.lane, BackgroundLaneOutcome::Failure(up_to_seq));
+    }
+
+    /// Records a clean exit that attempted no summary.
+    pub(crate) fn skip(mut self) {
+        self.settled = true;
+        self.runs
+            .settle_background_lane(self.lane, BackgroundLaneOutcome::Skipped);
+    }
+}
+
+impl Drop for BackgroundCompactionGuard {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.runs
+                .settle_background_lane(self.lane, BackgroundLaneOutcome::Failure(None));
+        }
+    }
+}
+
 /// The pumps that work the runs of each Bot.
 ///
 /// Main-lane pumps are keyed by `(bot, chat, thread)` so a Bot can work
@@ -144,6 +248,9 @@ pub struct RunQueue {
     /// Short-lived projection lookups that spawn/wake active Subagent lanes.
     /// Tracked so `stop()`/`shutdown()` cancel and join them cleanly.
     wake_tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// Space-level background pre-compaction state: per-lane single-flight,
+    /// failure backoff, pending commits, and the concurrent permit.
+    bg_compactions: BackgroundCompactions,
     /// The Local Computer first-use claims in flight, by Bot, Acting User, and
     /// Computer. The owner is the Run that holds the card; a second Lane waits
     /// instead of showing a duplicate card.
@@ -570,6 +677,7 @@ impl RunQueue {
             admits: neha_record::locks::KeyedLocks::new(),
             gates: neha_record::locks::KeyedLocks::new(),
             wake_tasks: Mutex::new(Vec::new()),
+            bg_compactions: BackgroundCompactions::new(),
             first_use: Mutex::new(HashMap::new()),
             first_use_token: std::sync::atomic::AtomicU64::new(0),
             cancels: Mutex::new(HashMap::new()),
@@ -735,6 +843,258 @@ impl RunQueue {
     /// Subscribes to the Pod drain signal.
     pub fn drain_changes(&self) -> watch::Receiver<bool> {
         self.drain.subscribe()
+    }
+
+    /// Takes one background pre-compaction slot for a lane, if the lane is
+    /// single-flight, outside failure backoff, has no staged commit, and the
+    /// Space-level permit is free. Never waits.
+    pub(crate) fn begin_background_compaction(
+        self: &Arc<Self>,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> Option<BackgroundCompactionGuard> {
+        let lane = (bot, chat, thread);
+        let mut lanes = self
+            .bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock");
+        if let Some(state) = lanes.get(&lane)
+            && (state.in_flight
+                || state.pending_commit.is_some()
+                || state.next_attempt_at.is_some_and(|at| Instant::now() < at))
+        {
+            return None;
+        }
+        let permit = Arc::clone(&self.bg_compactions.permit)
+            .try_acquire_owned()
+            .ok()?;
+        lanes.entry(lane).or_default().in_flight = true;
+
+        Some(BackgroundCompactionGuard {
+            runs: Arc::clone(self),
+            lane,
+            _permit: permit,
+            settled: false,
+        })
+    }
+
+    /// Records how one background task settled its lane.
+    fn settle_background_lane(&self, lane: MainLaneKey, outcome: BackgroundLaneOutcome) {
+        let mut lanes = self
+            .bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock");
+        let state = lanes.entry(lane).or_default();
+        state.in_flight = false;
+        match outcome {
+            BackgroundLaneOutcome::Success => {
+                state.consecutive_failures = 0;
+                state.last_failed_up_to_seq = None;
+                state.next_attempt_at = None;
+            }
+            BackgroundLaneOutcome::Failure(up_to_seq) => {
+                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                if let Some(seq) = up_to_seq {
+                    state.last_failed_up_to_seq = Some(seq);
+                }
+                let index = usize::try_from(state.consecutive_failures.saturating_sub(1))
+                    .unwrap_or(usize::MAX)
+                    .min(BG_COMPACTION_BACKOFF.len() - 1);
+                state.next_attempt_at = Some(Instant::now() + BG_COMPACTION_BACKOFF[index]);
+            }
+            BackgroundLaneOutcome::Skipped => {}
+        }
+        let idle = !state.in_flight
+            && state.pending_commit.is_none()
+            && state.consecutive_failures == 0
+            && state.last_failed_up_to_seq.is_none()
+            && state.next_attempt_at.is_none();
+        if idle {
+            lanes.remove(&lane);
+        }
+    }
+
+    /// Tracks one spawned background task so shutdown can abort and join it.
+    pub(crate) fn track_background_task(&self, handle: JoinHandle<()>) {
+        let mut tasks = self
+            .bg_compactions
+            .tasks
+            .lock()
+            .expect("background compactions lock");
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(handle);
+    }
+
+    /// Returns the cut a lane last failed a background summary on.
+    pub(crate) fn last_failed_background_up_to(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> Option<Seq> {
+        self.bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock")
+            .get(&(bot, chat, thread))
+            .and_then(|state| state.last_failed_up_to_seq)
+    }
+
+    /// Stages one finished summary until the lane's foreground Run ends.
+    ///
+    /// A newer cut replaces an older staged one; an older cut never does.
+    pub(crate) fn store_pending_background_compaction(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        prepared: PreparedCompaction,
+    ) {
+        let mut lanes = self
+            .bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock");
+        let state = lanes.entry((bot, chat, thread)).or_default();
+        if state
+            .pending_commit
+            .as_ref()
+            .is_some_and(|pending| pending.up_to_seq >= prepared.up_to_seq)
+        {
+            return;
+        }
+        state.pending_commit = Some(prepared);
+    }
+
+    /// Puts a staged summary back after a transient read failure, unless a
+    /// newer cut was staged meanwhile.
+    fn restore_pending_background_compaction(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        prepared: PreparedCompaction,
+    ) {
+        let mut lanes = self
+            .bg_compactions
+            .lanes
+            .lock()
+            .expect("background compactions lock");
+        let state = lanes.entry((bot, chat, thread)).or_default();
+        if state
+            .pending_commit
+            .as_ref()
+            .is_none_or(|pending| pending.up_to_seq < prepared.up_to_seq)
+        {
+            state.pending_commit = Some(prepared);
+        }
+    }
+
+    /// Test seam: stages one summary the way a finished background task would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stage_background_compaction_for_test(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        prepared: PreparedCompaction,
+    ) {
+        self.store_pending_background_compaction(bot, chat, thread, prepared);
+    }
+
+    /// Commits a staged background summary now that the lane is idle.
+    ///
+    /// The caller holds the Bot's gate. A staged summary whose cut was already
+    /// passed by a newer compaction is dropped, and a Store refusal (such as a
+    /// Bot deleted while the task ran) is ignored silently: the reducer's
+    /// `ChatCompacted` rules are the final authority on monotonicity and
+    /// liveness.
+    pub(crate) async fn flush_pending_background_compaction(
+        &self,
+        store: &neha_record::store::ProjectedStore,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) {
+        if self.draining() {
+            return;
+        }
+        let prepared = {
+            let mut lanes = self
+                .bg_compactions
+                .lanes
+                .lock()
+                .expect("background compactions lock");
+            lanes
+                .get_mut(&(bot, chat, thread))
+                .and_then(|state| state.pending_commit.take())
+        };
+        let Some(prepared) = prepared else {
+            return;
+        };
+        match store
+            .reader()
+            .compaction(prepared.chat, prepared.thread, prepared.bot)
+            .await
+        {
+            Ok(Some(latest)) if latest.up_to_seq >= prepared.up_to_seq => return,
+            Ok(_) => {}
+            Err(_) => {
+                // Keep the staged summary for the next idle check.
+                self.restore_pending_background_compaction(
+                    prepared.bot,
+                    prepared.chat,
+                    prepared.thread,
+                    prepared,
+                );
+                return;
+            }
+        }
+        let Ok(data) = serde_json::to_value(Compacted {
+            chat: prepared.chat,
+            thread: prepared.thread,
+            bot: prepared.bot,
+            up_to_seq: prepared.up_to_seq,
+            summary: neha::computer::sanitize_nul(prepared.summary),
+        }) else {
+            return;
+        };
+        let command = Id::new();
+        let draft = EventDraft::new(EventKind::ChatCompacted, Author::Bot(prepared.bot), data)
+            .acting(prepared.acting);
+        if let Err(error) = store
+            .append(AppendRequest::new(
+                command,
+                format!("run.record:{command}"),
+                vec![draft],
+            ))
+            .await
+        {
+            tracing::warn!(
+                target: "neha::store",
+                event = "store.fail",
+                operation = "record_background_compaction",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot record a staged background compaction"
+            );
+        }
+    }
+
+    /// Test seam: commits a staged background summary now that the lane is
+    /// idle, without a real background task.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn flush_background_compaction_for_test(
+        &self,
+        store: &neha_record::store::ProjectedStore,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) {
+        self.flush_pending_background_compaction(store, bot, chat, thread)
+            .await;
     }
 
     /// Ends one Run execution and wakes a drain waiter when it was the last.
@@ -2071,6 +2431,12 @@ impl RunQueue {
             workers.extend(deliveries.drain().filter_map(|(_, coord)| coord.worker));
             let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
             workers.extend(wake_tasks.drain(..));
+            let mut bg_tasks = self
+                .bg_compactions
+                .tasks
+                .lock()
+                .expect("background compactions lock");
+            workers.extend(bg_tasks.drain(..));
             workers
         };
         for worker in workers {
@@ -2107,6 +2473,14 @@ impl RunQueue {
         for task in wake_tasks.iter() {
             task.abort();
         }
+        let bg_tasks = self
+            .bg_compactions
+            .tasks
+            .lock()
+            .expect("background compactions lock");
+        for task in bg_tasks.iter() {
+            task.abort();
+        }
     }
 
     /// Joins existing pumps without sending another stop, for fatal-path tests.
@@ -2136,6 +2510,17 @@ impl RunQueue {
         };
         for worker in workers {
             let _ = worker.await;
+        }
+        let bg_tasks: Vec<JoinHandle<()>> = self
+            .bg_compactions
+            .tasks
+            .lock()
+            .expect("background compactions lock")
+            .drain(..)
+            .collect();
+        for task in bg_tasks {
+            task.abort();
+            let _ = task.await;
         }
     }
 }
@@ -4726,28 +5111,12 @@ async fn read_queued_origin_automation(
     run_id: Id,
     queued_seq: neha::seq::Seq,
 ) -> Result<Option<Id>, BotError> {
-    let Some(cursor) = queued_seq
-        .as_i64()
-        .checked_sub(1)
-        .and_then(neha::seq::Seq::from_i64)
-    else {
-        return Ok(None);
-    };
-    let page = match deps.plane.store.events_from(cursor, 1).await {
-        Ok(page) => page,
-        Err(neha_record::store::StoreError::CursorExpired { .. }) => return Ok(None),
-        Err(error) => return Err(BotError::from_store_error(error)),
-    };
-    let Some(event) = page.events.into_iter().next() else {
-        return Ok(None);
-    };
-    if event.seq != queued_seq || event.kind != EventKind::RunQueued {
-        return Ok(None);
-    }
-    Ok(serde_json::from_value::<RunQueued>(event.data)
-        .ok()
-        .filter(|queued| queued.run == run_id)
-        .and_then(|queued| queued.origin_automation))
+    deps.plane
+        .store
+        .reader()
+        .run_origin_automation(run_id, queued_seq)
+        .await
+        .map_err(BotError::from_store_error)
 }
 
 async fn resolve_delivery_origin_automation(
@@ -6968,5 +7337,171 @@ mod delivery_guard_tests {
         );
 
         queue.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod background_compaction_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn background_compaction_is_single_flight_per_lane_and_capped_across_lanes() {
+        let queue = Arc::new(RunQueue::new());
+        let (bot, chat) = (Id::new(), Id::new());
+        let first = queue
+            .begin_background_compaction(bot, chat, None)
+            .expect("a free Space slot");
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "one background task per lane"
+        );
+        let second_lane = (Id::new(), Id::new());
+        let second = queue
+            .begin_background_compaction(second_lane.0, second_lane.1, None)
+            .expect("a second Space slot");
+        assert!(
+            queue
+                .begin_background_compaction(Id::new(), Id::new(), None)
+                .is_none(),
+            "two background compactions per Space at most"
+        );
+        first.succeed();
+        let third_lane = (Id::new(), Id::new());
+        let third = queue
+            .begin_background_compaction(third_lane.0, third_lane.1, None)
+            .expect("a settled task frees its permit");
+        second.skip();
+        third.skip();
+        queue.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_staged_commit_blocks_the_lane_until_flushed() {
+        let queue = Arc::new(RunQueue::new());
+        let (bot, chat, acting) = (Id::new(), Id::new(), Id::new());
+        queue.store_pending_background_compaction(
+            bot,
+            chat,
+            None,
+            PreparedCompaction {
+                chat,
+                thread: None,
+                bot,
+                acting,
+                up_to_seq: Seq::from_i64(9).expect("a cursor"),
+                summary: "staged".to_owned(),
+            },
+        );
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "a staged summary is one lane's single flight"
+        );
+        queue.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_compaction_failure_backs_off_only_its_own_lane() {
+        let queue = Arc::new(RunQueue::new());
+        let (bot, chat) = (Id::new(), Id::new());
+        let cut = Seq::from_i64(11).expect("a cursor");
+        let guard = queue
+            .begin_background_compaction(bot, chat, None)
+            .expect("a free Space slot");
+        guard.fail(Some(cut));
+        assert_eq!(
+            queue.last_failed_background_up_to(bot, chat, None),
+            Some(cut)
+        );
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "the lane waits out its backoff"
+        );
+        assert!(
+            queue
+                .begin_background_compaction(bot, Id::new(), None)
+                .is_some(),
+            "another lane stays eligible"
+        );
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "the first backoff is 60 seconds"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_some(),
+            "the lane is eligible again once its backoff expires"
+        );
+        queue.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_an_unsettled_slot_fails_the_lane_instead_of_wedging_it() {
+        let queue = Arc::new(RunQueue::new());
+        let (bot, chat) = (Id::new(), Id::new());
+        let guard = queue
+            .begin_background_compaction(bot, chat, None)
+            .expect("a free Space slot");
+        drop(guard);
+        assert_eq!(queue.last_failed_background_up_to(bot, chat, None), None);
+        assert!(
+            queue.begin_background_compaction(bot, chat, None).is_none(),
+            "a dropped slot still releases its permit and backs the lane off"
+        );
+        queue.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stop_and_shutdown_abort_and_join_background_tasks() {
+        let ended = Arc::new(AtomicBool::new(false));
+        struct EndGuard(Arc<AtomicBool>);
+        impl Drop for EndGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let queue = Arc::new(RunQueue::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let guard = EndGuard(Arc::clone(&ended));
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        queue.track_background_task(handle);
+        started_rx.await.expect("the background task started");
+        queue.stop();
+        queue.shutdown().await;
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "shutdown aborts and joins the background task"
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn join_pumps_for_test_aborts_background_tasks() {
+        let ended = Arc::new(AtomicBool::new(false));
+        struct EndGuard(Arc<AtomicBool>);
+        impl Drop for EndGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let queue = Arc::new(RunQueue::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let guard = EndGuard(Arc::clone(&ended));
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        queue.track_background_task(handle);
+        started_rx.await.expect("the background task started");
+        queue.join_pumps_for_test().await;
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the fatal-path join aborts and joins background tasks too"
+        );
     }
 }

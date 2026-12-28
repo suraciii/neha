@@ -80,6 +80,7 @@ pub const EXPORT_TABLES: &[&str] = &[
     "digest_watermarks",
     "read_watermarks",
     "memory_tombstones",
+    "run_steers",
 ];
 
 /// The tables and state deliberately stripped from every archive.
@@ -1634,6 +1635,12 @@ mod tests {
         assert!(!super::EXPORT_TABLES.contains(&"events"));
         assert!(super::STRIPPED_TABLES.contains(&"events"));
         assert!(!super::STRIPPED_TABLES.contains(&"memory_tombstones"));
+    }
+
+    #[test]
+    fn run_steers_travel_while_events_stay_stripped() {
+        assert!(super::EXPORT_TABLES.contains(&"run_steers"));
+        assert!(!super::STRIPPED_TABLES.contains(&"run_steers"));
     }
 
     #[test]

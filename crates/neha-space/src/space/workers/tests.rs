@@ -32,6 +32,7 @@ use super::{
 /// A projected Run with the fields the manager's demand check reads.
 fn run_view(id: Id, status: neha_record::state::RunStatus) -> neha_record::state::RunView {
     neha_record::state::RunView {
+        queued_at: None,
         cwd_configured: false,
         id,
         chat: Id::new(),

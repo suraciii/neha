@@ -52,6 +52,7 @@ impl GroupWrites {
 pub(super) struct ColdWrites {
     pub(super) memories: HashMap<Id, Change<MemoryView>>,
     pub(super) memory_tombstones: BTreeMap<MemoryTombstoneKey, MemoryTombstoneChange>,
+    pub(super) run_steers: BTreeMap<(Id, Id), Seq>,
     pub(super) vault_requests: HashMap<Id, Change<VaultRequestView>>,
     pub(super) vault_uses: HashMap<(Id, Id), (bool, Seq)>,
     pub(super) approvals: HashMap<Id, Change<ApprovalView>>,
@@ -75,6 +76,7 @@ impl ColdWrites {
     fn is_empty(&self) -> bool {
         self.memories.is_empty()
             && self.memory_tombstones.is_empty()
+            && self.run_steers.is_empty()
             && self.vault_requests.is_empty()
             && self.vault_uses.is_empty()
             && self.approvals.is_empty()
@@ -97,6 +99,7 @@ impl ColdWrites {
         ColdDelta {
             memories: map_delta(&self.memories),
             memory_tombstones: self.memory_tombstones,
+            run_steers: self.run_steers,
             vault_requests: map_delta(&self.vault_requests),
             approvals: map_delta(&self.approvals),
             compactions: map_delta(&self.compactions),

@@ -53,6 +53,12 @@ pub trait ColdAccess: Sized {
     fn clear_memory_tombstone(&mut self, entry: &MemoryView);
     /// Removes the tombstones one permanent entity deletion covers.
     fn retire_memory_tombstones(&mut self, retire: MemoryTombstoneRetire);
+    /// Records the durable `RunSteered` fact of one Run and Message at the
+    /// steering event's sequence. Recording the same pair again is idempotent.
+    fn record_run_steer(&mut self, run: Id, message: Id, seq: Seq);
+    /// Drops pending Run steer writes for Runs a permanent deletion removes;
+    /// the deletion's SQL cascade removes their stored rows.
+    fn retire_run_steers(&mut self, runs: &BTreeSet<Id>);
 
     /// Reads one Vault request after applying the batch read set.
     fn vault_request(&self, id: &Id) -> Lookup<&VaultRequestView, VaultRequests>;
@@ -401,6 +407,16 @@ impl ColdAccess for ColdStore {
         self.writes
             .memory_tombstones
             .retain(|key, _| !retire.matches(key));
+    }
+
+    fn record_run_steer(&mut self, run: Id, message: Id, seq: Seq) {
+        self.writes.run_steers.insert((run, message), seq);
+    }
+
+    fn retire_run_steers(&mut self, runs: &BTreeSet<Id>) {
+        self.writes
+            .run_steers
+            .retain(|(run, _), _| !runs.contains(run));
     }
 
     fn vault_request(&self, id: &Id) -> Lookup<&VaultRequestView, VaultRequests> {

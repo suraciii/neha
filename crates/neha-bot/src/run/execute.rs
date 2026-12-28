@@ -14,13 +14,16 @@ use neha::computer::{Action, ComputerRuntime, Picture};
 use neha::id::Id;
 use neha::model::RunFailureCode;
 use neha::record::{
-    ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind, RunOrigin,
+    ActionStatus as RecordedActionStatus, Author, Compacted, Event, EventDraft, EventKind,
+    RunOrigin,
 };
-use neha::surface::ProviderProtocol;
+use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel};
+use neha::usage::ProviderScope;
 use neha::vault::SecretString;
 use neha_loop::model::Message as LoopMessage;
 use neha_loop::{
     Continuation, LongRunCheckpoint, LoopError, Resume, RunOutcome, RunRequest, Yield,
+    estimate_tokens, estimate_tokens_with_system, retain_tokens, soft_line_threshold,
 };
 use serde_json::{Value, json};
 
@@ -33,20 +36,25 @@ use crate::runtime::SharedRuntime;
 use neha::diagnostics::scrub_error;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::conversation::route::resolve_message_mentions;
-use neha_record::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus};
+use neha_record::state::{
+    ActionView, ComputerView, ModelView, ProviderView, RunStatus, StateAccess,
+};
+use neha_record::store::read::{BotReplyQuery, HistoryRequest};
 use neha_record::store::{AppendRequest, ProjectedStore};
 
-use super::RunQueue;
 use super::journal::{
-    CallIndex, Compactor, InstructionState, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
-    ToolCatalog, TrustedMcp, append_compacted_references, summary_message, summary_up_to_at,
+    CallIndex, Compactor, InstructionState, McpCatalog, PreparedCompaction, PromptParts,
+    ReasoningRedactor, RunLog, RunRecorder, ToolCatalog, TrustedMcp, append_compacted_references,
+    plan_flushed_note, summary_message, summary_up_to_at,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
-    attach_current_turn_pictures, compaction_span_from_snapshot, current_turn_user_indices,
-    history_has_file_pointer, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews_and_memories_and_locale_and_capabilities,
+    PromptCapabilities, attach_current_turn_pictures, compaction_span_from_snapshot,
+    current_turn_user_indices, history_has_file_pointer, history_messages_from_snapshot,
+    load_history_snapshot, prompt_for_with_previews_and_memories_and_locale_and_capabilities,
 };
+use super::queue::BackgroundCompactionGuard;
+use super::{RunDeps, RunQueue};
 
 /// The action capabilities the execution loop needs from its Computer adapter.
 pub trait RunActionRuntime: ComputerRuntime + neha_loop::run::Runtime + Send + Sync {
@@ -75,6 +83,8 @@ pub struct RunExecution<'a, R> {
     pub recovery: Option<(u32, Option<ActionView>)>,
     pub offered: OfferedTools,
     pub runs: &'a RunQueue,
+    /// The Space handles a background compaction after this Run needs to own.
+    pub deps: RunDeps,
     pub log: RunLog<'a>,
     pub reasoning_redactor: &'a dyn ReasoningRedactor,
     pub runtime: R,
@@ -328,15 +338,16 @@ pub async fn compact_history(
         plan.thread,
         plan.up_to_seq,
     );
-    let before_span_tokens = neha_loop::estimate_tokens(&plan.span, &[]);
-    let after_summary_tokens =
-        neha_loop::estimate_tokens(&[summary_message(&summary, plan.up_to_seq, up_to_at)], &[]);
-    let before_total_tokens =
-        neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools);
-    let after_total_tokens = before_total_tokens
-        .saturating_sub(before_span_tokens)
-        .saturating_add(after_summary_tokens);
-    if !compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens) {
+    if !summary_admits(
+        compactor,
+        &system,
+        &history,
+        &tools,
+        &plan.span,
+        &summary,
+        plan.up_to_seq,
+        up_to_at,
+    ) {
         return (history, history_cursors, initial_memory_window);
     }
     if let Err(error) = log
@@ -688,6 +699,15 @@ pub async fn finish_completion(
         pending.run,
         pending.subagent,
     );
+    // The lane is idle under the same gate: a background summary staged while
+    // this Run was active can commit before the next Run reads its history.
+    runs.flush_pending_background_compaction(
+        store,
+        pending.bot.id,
+        pending.chat.id(),
+        pending.thread_id,
+    )
+    .await;
 
     Ok(Finished::Completed(completion.events))
 }
@@ -1648,6 +1668,553 @@ async fn attach_turn_pictures(
         .await;
 }
 
+/// Runs the Post-Admission gate over one summary candidate.
+///
+/// Both Pressure and Overflow refuse a summary that is not strictly smaller
+/// than the span it replaces. The total prompt estimate mirrors the trigger's
+/// measurement (system + history + tools), with the replaced span's tokens
+/// swapped for the summary's.
+#[allow(clippy::too_many_arguments)]
+fn summary_admits(
+    compactor: &Compactor<'_>,
+    system: &LoopMessage,
+    history: &[LoopMessage],
+    tools: &[neha_loop::ToolSpec],
+    span: &[LoopMessage],
+    summary: &str,
+    up_to_seq: neha::seq::Seq,
+    up_to_at: Option<neha::time::Timestamp>,
+) -> bool {
+    let before_span_tokens = estimate_tokens(span, &[]);
+    let after_summary_tokens =
+        estimate_tokens(&[summary_message(summary, up_to_seq, up_to_at)], &[]);
+    let before_total_tokens = estimate_tokens_with_system(Some(system), history, tools);
+    let after_total_tokens = before_total_tokens
+        .saturating_sub(before_span_tokens)
+        .saturating_add(after_summary_tokens);
+
+    compactor.admit_compaction(before_span_tokens, after_summary_tokens, after_total_tokens)
+}
+
+/// Everything one background pre-compaction needs after its Run returned.
+///
+/// The spawned task owns all of this, so it never borrows the Run's recorder,
+/// log, or pending inputs.
+struct BackgroundCompactionJob {
+    run: Id,
+    message: Id,
+    bot: Id,
+    bot_name: String,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+    completion_seq: neha::seq::Seq,
+    provider_id: String,
+    base_url: String,
+    api_key: String,
+    model_name: String,
+    vendor: Option<String>,
+    provider_scope: ProviderScope,
+    protocol: ProviderProtocol,
+    thinking: Option<Thinking>,
+    run_thinking: Option<ThinkingLevel>,
+    reads_images: bool,
+    context_window: u32,
+    model_max_output: u32,
+    tainted: bool,
+    cache_key: Option<String>,
+    skills: String,
+    mcp_catalog: String,
+    unavailable_mcps: Vec<UnavailableMcp>,
+    web_tools: Vec<neha_loop::ToolSpec>,
+    locale: Option<String>,
+    capabilities: PromptCapabilities,
+    access: neha_record::state::AccessView,
+    cwd: Option<String>,
+    meter: Option<Arc<dyn neha_record::billing::UsageMeter>>,
+}
+
+/// How one background pre-compaction ended before its lane is settled.
+enum BackgroundCompactionResult {
+    /// A summary was committed directly or staged for the lane's next idle
+    /// moment.
+    Done,
+    /// Nothing was attempted, or a race made the summary unnecessary.
+    Skipped,
+    /// The summary failed or was rejected at the given cut.
+    Failed(Option<neha::seq::Seq>),
+}
+
+/// Starts one background pre-compaction after a successful Main-lane Run when
+/// the lane is idle, the Space is open, and a Space-level permit is free.
+fn maybe_spawn_background_compaction(
+    deps: &RunDeps,
+    state: neha_record::state::StateRef<'_>,
+    pending: &PendingRun,
+    offered: &OfferedTools,
+    recorder: &RunRecorder<'_, '_>,
+    protocol: ProviderProtocol,
+    events: &[Event],
+) {
+    if pending.subagent.is_some() || pending.model.context_limit == 0 {
+        return;
+    }
+    let Some(completion_seq) = events.iter().map(|event| event.seq).max() else {
+        return;
+    };
+    let runs = Arc::clone(&deps.plane.runs);
+    if runs.draining() || deps.is_closed() {
+        return;
+    }
+    // The lane must have no queued Run waiting behind this one, so the
+    // background summary does not race the next Run's own prompt.
+    let lane_idle = state.read().is_ok_and(|state| {
+        !state.runs.values().any(|run| {
+            run.bot == pending.bot.id
+                && run.chat == pending.chat.id()
+                && run.subagent.is_none()
+                && run.status == RunStatus::Queued
+                && state.run_thread_id(run) == pending.thread_id
+        })
+    });
+    if !lane_idle {
+        return;
+    }
+    let Some(guard) =
+        runs.begin_background_compaction(pending.bot.id, pending.chat.id(), pending.thread_id)
+    else {
+        return;
+    };
+    let meter: Option<Arc<dyn neha_record::billing::UsageMeter>> =
+        recorder.meter.as_ref().map(|meter| {
+            meter.for_background_compaction() as Arc<dyn neha_record::billing::UsageMeter>
+        });
+    let job = BackgroundCompactionJob {
+        run: pending.run,
+        message: pending.message,
+        bot: pending.bot.id,
+        bot_name: pending.bot.name.clone(),
+        chat: pending.chat.id(),
+        thread: pending.thread_id,
+        acting: pending.acting,
+        completion_seq,
+        provider_id: pending.provider.id.to_string(),
+        base_url: pending.provider.base_url.clone(),
+        api_key: pending.api_key.clone(),
+        model_name: pending.model.name.clone(),
+        vendor: pending
+            .provider
+            .vendor
+            .clone()
+            .or_else(|| pending.provider.metadata_vendor.clone()),
+        provider_scope: pending.provider.scope,
+        protocol,
+        thinking: pending.model.thinking.clone(),
+        run_thinking: pending.thinking,
+        reads_images: pending.model.reads_images,
+        context_window: pending.model.context_limit,
+        model_max_output: pending.model.max_output,
+        tainted: recorder.tainted,
+        cache_key: recorder.compactor.cache_key.clone(),
+        skills: offered.skills.clone(),
+        mcp_catalog: offered.mcp.prompt_catalog(),
+        unavailable_mcps: offered.unavailable_mcps.clone(),
+        web_tools: web_offered_tools(pending, &offered.tools),
+        locale: pending.locale.clone(),
+        capabilities: recorder.log.parts.capabilities,
+        access: pending.access.clone(),
+        cwd: pending.cwd.clone(),
+        meter,
+    };
+    let handle = tokio::spawn(run_background_compaction(deps.clone(), job, guard));
+    runs.track_background_task(handle);
+}
+
+/// Runs one background step, returning `None` when the Space stops or begins
+/// draining before the step completes.
+async fn background_step<F: std::future::Future>(runs: &RunQueue, future: F) -> Option<F::Output> {
+    let mut stop = runs.stop_changes();
+    let mut drain = runs.drain_changes();
+    if *stop.borrow() || *drain.borrow() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => None,
+        _ = drain.wait_for(|draining| *draining) => None,
+        output = future => Some(output),
+    }
+}
+
+/// Runs one background pre-compaction and settles its lane slot.
+async fn run_background_compaction(
+    deps: RunDeps,
+    job: BackgroundCompactionJob,
+    guard: BackgroundCompactionGuard,
+) {
+    let runs = Arc::clone(&deps.plane.runs);
+    let result = background_step(&runs, background_compaction_inner(&deps, &job)).await;
+    match result {
+        None | Some(BackgroundCompactionResult::Skipped) => guard.skip(),
+        Some(BackgroundCompactionResult::Done) => guard.succeed(),
+        Some(BackgroundCompactionResult::Failed(up_to_seq)) => {
+            tracing::warn!(
+                target: "neha::compaction",
+                event = "compaction.background_failed",
+                bot = %job.bot,
+                chat = %job.chat,
+                up_to_seq = up_to_seq.map(|seq| seq.as_i64()),
+                "the background pre-compaction failed or was rejected"
+            );
+            guard.fail(up_to_seq);
+        }
+    }
+}
+
+/// The background pre-compaction body: post-run snapshot, soft-line check,
+/// silent notes, summary, post-admission, and a race-free commit.
+async fn background_compaction_inner(
+    deps: &RunDeps,
+    job: &BackgroundCompactionJob,
+) -> BackgroundCompactionResult {
+    use BackgroundCompactionResult::{Done, Failed, Skipped};
+
+    let store = &deps.plane.store;
+    let state = &deps.plane.state;
+    let runs = &deps.plane.runs;
+    if runs.draining() || deps.is_closed() {
+        return Skipped;
+    }
+    // The lane may have failed this same cut before; do not pay for it again.
+    let failed_cut = runs.last_failed_background_up_to(job.bot, job.chat, job.thread);
+    let group = state
+        .read()
+        .is_ok_and(|state| StateAccess::is_threaded_container(&*state, job.chat));
+    let request = HistoryRequest::for_post_run_compaction(
+        job.run,
+        job.chat,
+        job.thread,
+        group,
+        job.bot,
+        job.acting,
+        job.completion_seq,
+    );
+    let Ok(snapshot) = store.reader().history_snapshot(request).await else {
+        return Failed(None);
+    };
+    let Ok(memories) = store.reader().bot_memories(job.bot, true).await else {
+        return Failed(None);
+    };
+    let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities(
+        state,
+        &job.bot_name,
+        job.bot,
+        job.chat,
+        job.run,
+        job.acting,
+        &job.skills,
+        &job.mcp_catalog,
+        &job.unavailable_mcps,
+        Some(deps.plane.links.as_ref()),
+        &memories,
+        job.locale.as_deref(),
+        job.capabilities,
+    );
+    let post_run_history = {
+        let Ok(state_guard) = state.read() else {
+            return Failed(None);
+        };
+        history_messages_from_snapshot(&snapshot, &state_guard, Some(job.message), &HashMap::new())
+    };
+    let Some(soft_line) = soft_line_threshold(job.context_window, job.model_max_output) else {
+        return Skipped;
+    };
+    if estimate_tokens_with_system(
+        Some(&LoopMessage::system(system.clone())),
+        &post_run_history,
+        &job.web_tools,
+    ) < soft_line
+    {
+        return Skipped;
+    }
+    let prior_seq = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == job.bot && view.thread == job.thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map(|view| view.seq);
+    let bot_replied = match prior_seq {
+        None => true,
+        Some(seq) => store
+            .reader()
+            .bot_replied_since(BotReplyQuery {
+                chat: job.chat,
+                thread: job.thread,
+                after: seq,
+                upto: snapshot.cutoff,
+            })
+            .await
+            .unwrap_or(false),
+    };
+    let retain = retain_tokens(job.context_window, job.model_max_output).unwrap_or(0);
+    let plan = {
+        let Ok(state_guard) = state.read() else {
+            return Failed(None);
+        };
+        compaction_span_from_snapshot(
+            &snapshot,
+            &state_guard,
+            Some(job.message),
+            bot_replied,
+            retain,
+        )
+    };
+    let Some(plan) = plan else {
+        return Skipped;
+    };
+    if failed_cut == Some(plan.up_to_seq) {
+        return Skipped;
+    }
+    // A Bot or Conversation deleted while the Run finished has nothing to
+    // compact or remember.
+    let alive = state.read().is_ok_and(|state| {
+        state.bots.contains_key(&job.bot)
+            && StateAccess::container_kind(&*state, job.chat).is_some()
+    });
+    if !alive {
+        return Skipped;
+    }
+
+    let compactor = Compactor {
+        model_port: deps.model.as_ref(),
+        run: job.run,
+        base_url: job.base_url.clone(),
+        api_key: job.api_key.clone(),
+        model: job.model_name.clone(),
+        provider: job.provider_id.clone(),
+        vendor: job.vendor.clone(),
+        provider_scope: job.provider_scope,
+        protocol: job.protocol,
+        thinking: job.thinking.clone(),
+        run_thinking: job.run_thinking,
+        reads_images: job.reads_images,
+        context_window: job.context_window,
+        model_max_output: job.model_max_output,
+        budget: None,
+        meter: job.meter.clone(),
+        cache_key: job.cache_key.clone(),
+        overflow_attempted: false,
+    };
+    // A scope-only Run log lets the silent note turn reuse the exact prompt,
+    // tombstone, and membership helpers a foreground compaction uses. The
+    // note events themselves go through `plan_flushed_note` and a direct
+    // append, because a completed Run is no longer active and `RunLog::append`
+    // would refuse them.
+    let log = RunLog {
+        plane: deps.plane.as_ref(),
+        deps,
+        bot: job.bot,
+        acting: job.acting,
+        run: job.run,
+        chat: job.chat,
+        cwd: job.cwd.clone(),
+        access: job.access.clone(),
+        cards: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        card_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        attempted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: job.bot_name.clone(),
+            bot: job.bot,
+            chat: job.chat,
+            run: job.run,
+            acting: job.acting,
+            skills: job.skills.clone(),
+            unavailable_mcps: job.unavailable_mcps.clone(),
+            prerequisite_evidence: HashMap::new(),
+            capabilities: job.capabilities,
+            runtime: Arc::clone(&deps.plane.runtime),
+        },
+        history_cursors: Vec::new(),
+    };
+    if !job.tainted {
+        let conversation = log
+            .flushed_conversation(&post_run_history, &job.mcp_catalog)
+            .await;
+        let tombstones = log.removed_memory_tombstones().await;
+        let notes = compactor
+            .flush_with_tombstones(&conversation, &job.web_tools, &tombstones)
+            .await;
+        // An inactive member gets no silent notes; the compaction may still
+        // finish and summarize.
+        if deps.plane.host.admit_write(job.acting, true).await.is_ok() {
+            let blocked: std::collections::HashSet<String> = tombstones
+                .iter()
+                .map(|text| neha::memory::normalize_memory_match_key(text))
+                .filter(|text| !text.is_empty())
+                .collect();
+            for note in notes {
+                if !blocked.is_empty()
+                    && blocked.contains(&neha::memory::normalize_memory_match_key(&note.text))
+                {
+                    continue;
+                }
+                let planned = match plan_flushed_note(
+                    &deps.plane.locks,
+                    store,
+                    state,
+                    job.bot,
+                    job.acting,
+                    job.chat,
+                    job.run,
+                    &note,
+                )
+                .await
+                {
+                    Err(()) => break,
+                    Ok(None) => continue,
+                    Ok(Some(planned)) => planned,
+                };
+                let (_write, draft) = planned;
+                // The approvals lock is held across the Bot gate, the same
+                // order a foreground memory write takes. Unlike a live Run's
+                // append, this path checks draining and liveness instead of
+                // Run activity.
+                let _gate = runs.gate(job.bot).await;
+                if runs.draining() || deps.is_closed() {
+                    return Skipped;
+                }
+                let alive = state.read().is_ok_and(|state| {
+                    state.bots.contains_key(&job.bot)
+                        && StateAccess::container_kind(&*state, job.chat).is_some()
+                });
+                if !alive {
+                    return Skipped;
+                }
+                let command = Id::new();
+                if let Err(error) = store
+                    .append(AppendRequest::new(
+                        command,
+                        format!("run.record:{command}"),
+                        vec![draft],
+                    ))
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "record_compaction_note",
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot record a compaction note"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    let system_message = LoopMessage::system(system);
+    let Some(summary) = compactor
+        .summarize(Some(&system_message), &plan.span, &job.web_tools)
+        .await
+    else {
+        return Failed(Some(plan.up_to_seq));
+    };
+    let summary = compactor.bound_summary(summary);
+    let summary = append_compacted_references(
+        store,
+        state,
+        job.chat,
+        plan.thread,
+        job.acting,
+        plan.up_to_seq,
+        summary,
+    )
+    .await;
+    let up_to_at = summary_up_to_at(
+        snapshot.messages.iter(),
+        job.chat,
+        plan.thread,
+        plan.up_to_seq,
+    );
+    if !summary_admits(
+        &compactor,
+        &system_message,
+        &post_run_history,
+        &job.web_tools,
+        &plan.span,
+        &summary,
+        plan.up_to_seq,
+        up_to_at,
+    ) {
+        return Failed(Some(plan.up_to_seq));
+    }
+    let up_to_seq = plan.up_to_seq;
+    let prepared = PreparedCompaction {
+        chat: job.chat,
+        thread: plan.thread,
+        bot: job.bot,
+        acting: job.acting,
+        up_to_seq,
+        summary,
+    };
+    // The foreground lane may have received a new message while the summary
+    // ran. Commit under the Bot's gate so a started Run is either seen (the
+    // summary is staged until it ends) or cannot start before the commit.
+    let _gate = runs.gate(job.bot).await;
+    if runs.draining() || deps.is_closed() {
+        return Skipped;
+    }
+    if runs.active_run(job.bot, job.chat, job.thread).is_some() {
+        runs.store_pending_background_compaction(job.bot, job.chat, job.thread, prepared);
+        return Done;
+    }
+    match store
+        .reader()
+        .compaction(job.chat, prepared.thread, job.bot)
+        .await
+    {
+        Ok(Some(latest)) if latest.up_to_seq >= prepared.up_to_seq => return Done,
+        Ok(_) => {}
+        // A transient read failure must not throw away a summary the Model
+        // already produced: stage it for the next idle flush to check again.
+        Err(_) => {
+            runs.store_pending_background_compaction(job.bot, job.chat, job.thread, prepared);
+            return Done;
+        }
+    }
+    let Ok(data) = serde_json::to_value(Compacted {
+        chat: prepared.chat,
+        thread: prepared.thread,
+        bot: prepared.bot,
+        up_to_seq: prepared.up_to_seq,
+        summary: neha::computer::sanitize_nul(prepared.summary),
+    }) else {
+        return Skipped;
+    };
+    let command = Id::new();
+    let draft = EventDraft::new(EventKind::ChatCompacted, Author::Bot(prepared.bot), data)
+        .acting(prepared.acting);
+    if let Err(error) = store
+        .append(AppendRequest::new(
+            command,
+            format!("run.record:{command}"),
+            vec![draft],
+        ))
+        .await
+    {
+        tracing::warn!(
+            target: "neha::store",
+            event = "store.fail",
+            operation = "record_background_compaction",
+            error_message = scrub_error(&error.to_string()).as_str(),
+            "cannot record a background compaction"
+        );
+        return Failed(Some(up_to_seq));
+    }
+
+    Done
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_run<R: RunActionRuntime>(
     execution: RunExecution<'_, R>,
@@ -1667,6 +2234,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         recovery,
         offered,
         runs,
+        deps,
         mut log,
         reasoning_redactor,
         runtime,
@@ -2166,6 +2734,13 @@ pub async fn execute_run<R: RunActionRuntime>(
                 error: None,
             },
         };
+        let run_succeeded = matches!(
+            &outcome,
+            RunOutcome::Reply {
+                succeeded: true,
+                ..
+            }
+        );
         match Box::pin(finish_completion(
             store,
             state,
@@ -2207,6 +2782,14 @@ pub async fn execute_run<R: RunActionRuntime>(
                 resume = next.resume;
                 start_step = Some(next.start_step);
                 base_usage = next.base_usage;
+            }
+            Finished::Completed(events) => {
+                if run_succeeded {
+                    maybe_spawn_background_compaction(
+                        &deps, state, &pending, &offered, &recorder, protocol, &events,
+                    );
+                }
+                return Ok(Finished::Completed(events));
             }
             finished => return Ok(finished),
         }
@@ -2921,6 +3504,40 @@ mod tests {
                 }
             ),
             "a shared Board keeps Local takeover read-only"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_step_ends_when_the_space_drains_or_stops() {
+        let runs = std::sync::Arc::new(crate::run::RunQueue::new());
+        // A step parked on a pending future is cancelled by the drain signal.
+        let (never_tx, never_rx) = tokio::sync::oneshot::channel::<()>();
+        let draining = {
+            let runs = std::sync::Arc::clone(&runs);
+            tokio::spawn(async move {
+                super::background_step(&runs, async {
+                    let _ = never_rx.await;
+                    7u8
+                })
+                .await
+            })
+        };
+        tokio::task::yield_now().await;
+        runs.begin_drain();
+        assert_eq!(
+            draining.await.unwrap(),
+            None,
+            "a drain stops the background step"
+        );
+        drop(never_tx);
+
+        // A stop that already landed is observed before any step work starts.
+        let stopped = std::sync::Arc::new(crate::run::RunQueue::new());
+        stopped.stop();
+        assert_eq!(
+            super::background_step(&stopped, std::future::pending::<()>()).await,
+            None,
+            "a stopped Space runs no background step"
         );
     }
 }
