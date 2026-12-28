@@ -1537,7 +1537,12 @@ fn is_mcp_call(
 ) -> bool {
     recorded_server.is_some()
         || dispatched.is_some_and(|dispatched| dispatched.mcp.is_some())
-        || matches!(parsed, Ok(tools::Call::Space(tools::SpaceCall::Mcp { .. })))
+        || matches!(
+            parsed,
+            Ok(tools::Call::Space(
+                tools::SpaceCall::Mcp { .. } | tools::SpaceCall::InvokeMcp(_)
+            ))
+        )
 }
 
 /// Returns the sentence a Model reads when a batched call targets a call whose
@@ -2280,7 +2285,7 @@ where
                     // no longer offers cannot run under it, and recording a
                     // refused call credits no first run.
                     if recorded_tool_offered(&call.recorded.tool, &tools) {
-                        match recorder.authorized_action(action, &call.recorded).await? {
+                        match Box::pin(recorder.authorized_action(action, &call.recorded)).await? {
                             Authorization::Allow(answered) => dispatched = answered,
                             Authorization::Refuse(reason) => refused = Some(reason),
                             // An answered call cannot ask again: a record that
@@ -2298,9 +2303,14 @@ where
                         ));
                     }
                 } else if call.parsed.is_ok() {
-                    match recorder
-                        .approve(step, &call.recorded, action, &skipped, handoff)
-                        .await?
+                    match Box::pin(recorder.approve(
+                        step,
+                        &call.recorded,
+                        action,
+                        &skipped,
+                        handoff,
+                    ))
+                    .await?
                     {
                         Authorization::Wait(_) => {
                             let recorded = call.recorded;
@@ -2336,20 +2346,42 @@ where
                     .as_ref()
                     .unwrap_or(&call.recorded.arguments)
                     .clone();
-                let mut effective_parsed = if dispatched.effective_arguments.is_some() {
-                    tools::parse(&call.recorded.tool, &effective_arguments.to_string())
+                let mut effective_parsed = if let Some(edited) =
+                    dispatched.effective_arguments.as_ref()
+                {
+                    match &call.parsed {
+                        Ok(tools::Call::Space(tools::SpaceCall::InvokeMcp(inv))) => {
+                            Ok(tools::Call::Space(tools::SpaceCall::InvokeMcp(
+                                tools::CallMcpToolCall {
+                                    tool: inv.tool.clone(),
+                                    arguments: edited.clone(),
+                                },
+                            )))
+                        }
+                        _ => tools::parse(&call.recorded.tool, &effective_arguments.to_string()),
+                    }
                 } else {
                     call.parsed.clone()
                 };
                 if let Ok(parsed) = effective_parsed.as_mut() {
                     parsed.bind_call_id(&call.recorded.call);
                 }
+                // An approved `call_mcp_tool` call records the unwrapped target
+                // MCP tool's arguments on `ActionStarted`, matching direct MCP
+                // calls and approval cards. A refused gateway call has no
+                // dispatched MCP identity and records its raw wrapper arguments.
+                let started_arguments = match (&dispatched.mcp, &effective_parsed) {
+                    (Some(_), Ok(tools::Call::Space(tools::SpaceCall::InvokeMcp(inv)))) => {
+                        inv.arguments.clone()
+                    }
+                    _ => effective_arguments.clone(),
+                };
                 recorder
                     .action_started(
                         step,
                         action,
                         call.recorded.tool.clone(),
-                        effective_arguments.clone(),
+                        started_arguments,
                         &dispatched,
                         &skipped,
                     )
@@ -2364,7 +2396,9 @@ where
                     ),
                     (_, true) => !matches!(
                         effective_parsed,
-                        Ok(tools::Call::Space(tools::SpaceCall::Mcp { .. }))
+                        Ok(tools::Call::Space(
+                            tools::SpaceCall::Mcp { .. } | tools::SpaceCall::InvokeMcp(_)
+                        ))
                     ),
                     (false, false) => false,
                 };
@@ -2412,11 +2446,13 @@ where
                         // same way. The Model reads it beside the result.
                         let takes_picture = matches!(
                             &space_call,
-                            tools::SpaceCall::ScreenAct(_) | tools::SpaceCall::Mcp { .. }
+                            tools::SpaceCall::ScreenAct(_)
+                                | tools::SpaceCall::Mcp { .. }
+                                | tools::SpaceCall::InvokeMcp(_)
                         );
-                        let result = runtime
-                            .serve_on(dispatched.computer, action, space_call)
-                            .await?;
+                        let result =
+                            Box::pin(runtime.serve_on(dispatched.computer, action, space_call))
+                                .await?;
                         aside = runtime.standing_aside();
                         if takes_picture {
                             pictures = runtime.take_pictures();

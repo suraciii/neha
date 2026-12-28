@@ -1514,16 +1514,22 @@ pub(crate) async fn discover_tools(
     if run_may_use_document(state, bot) {
         catalog = catalog.with_document_group();
     }
-    // A large MCP catalog is loaded on demand: the Run gets the loader and a
-    // compact prompt catalog instead of every schema up front. A direct MCP
-    // catalog stays in the offer; a built-in group always loads on demand, so
-    // the Run gets the loader beside the direct schemas.
+    // A large MCP catalog is loaded on demand: the Run gets the loader, the
+    // `call_mcp_tool` single gateway, and a compact prompt catalog instead of
+    // every schema up front. A direct MCP catalog stays in the offer; a
+    // built-in group always loads on demand, so the Run gets the loader beside
+    // the direct schemas, and pending Computer MCP servers also expose
+    // `call_mcp_tool` so cold-started tools never mutate top-level `tools[]`.
     if catalog.is_on_demand() {
         tools.push(neha_loop::tools::load_tools_spec());
+        tools.push(neha_loop::tools::call_mcp_tool_spec());
     } else {
         tools.extend(catalog.specs());
         if catalog.needs_loader() {
             tools.push(neha_loop::tools::load_tools_spec());
+        }
+        if catalog.uses_mcp_gateway() {
+            tools.push(neha_loop::tools::call_mcp_tool_spec());
         }
     }
     append_recorded_space_management(state, run, manages_space, &mut tools);

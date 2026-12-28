@@ -947,6 +947,22 @@ pub fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) 
     call.tool.clone()
 }
 
+/// Unwraps target MCP arguments when `call` was routed through `call_mcp_tool`
+/// and is being matched against a server-bound `ActionView` or `ApprovalView`.
+fn effective_call_arguments_for_mcp<'a>(
+    call: &'a neha::record::RecordedCall,
+    has_server: bool,
+) -> std::borrow::Cow<'a, serde_json::Value> {
+    if has_server
+        && (call.model_name.as_deref() == Some(neha_loop::tools::CALL_MCP_TOOL)
+            || (call.server.is_none() && neha_loop::tools::is_call_mcp_tool(&call.tool)))
+        && let Ok(gateway) = neha_loop::tools::unwrap_call_mcp_tool(&call.arguments)
+    {
+        return std::borrow::Cow::Owned(gateway.arguments);
+    }
+    std::borrow::Cow::Borrowed(&call.arguments)
+}
+
 /// Whether one recorded action is the result of one recorded call.
 ///
 /// A call that ran names the server and the tool's original name; a call that
@@ -957,10 +973,11 @@ fn call_matches_action(
     call: &neha::record::RecordedCall,
     mcp: &McpCatalog,
 ) -> bool {
+    let effective_call_args = effective_call_arguments_for_mcp(call, action.server.is_some());
     let action_identity =
         neha::tool::identity_arguments_for_tool(&call.tool, action.server, &action.arguments);
     let call_identity =
-        neha::tool::identity_arguments_for_tool(&call.tool, call.server, &call.arguments);
+        neha::tool::identity_arguments_for_tool(&call.tool, call.server, &effective_call_args);
     let matched = if action_identity == call_identity {
         true
     } else {
@@ -978,9 +995,12 @@ fn call_matches_action(
                     .decided_outgoing_draft
                     .as_ref()
                     .unwrap_or(&draft.values);
-                let effective =
-                    neha::record::apply_outgoing_draft_override(&call.arguments, draft, values)
-                        .ok()?;
+                let effective = neha::record::apply_outgoing_draft_override(
+                    &effective_call_args,
+                    draft,
+                    values,
+                )
+                .ok()?;
                 Some(
                     neha::tool::identity_arguments_for_tool(
                         &call.tool,
@@ -1295,6 +1315,8 @@ pub fn prepare_resume_with(
 
             if let Some(approval) = approval {
                 if approval.decided == Some(true) {
+                    let effective_call_args =
+                        effective_call_arguments_for_mcp(call, approval.server.is_some());
                     if approval.tool != call.tool
                         || approval.server != call.server
                         || neha::tool::identity_arguments_for_tool(
@@ -1304,7 +1326,7 @@ pub fn prepare_resume_with(
                         ) != neha::tool::identity_arguments_for_tool(
                             &call.tool,
                             call.server,
-                            &call.arguments,
+                            &effective_call_args,
                         )
                     {
                         return Err(BotError::internal(

@@ -1304,6 +1304,7 @@ pub fn screens_offered(
 }
 
 /// The tools a run offers: the built-in ones, a skill's, and a server's.
+#[derive(Clone)]
 pub struct OfferedTools {
     pub tools: Vec<neha_loop::ToolSpec>,
     pub skills: String,
@@ -1359,6 +1360,7 @@ pub fn restore_loaded_tools(
     // Only the loader's own answer rebuilds schemas: a Memory answer that
     // happens to carry a `loaded` field was written by something else.
     let mut loaded_calls: std::collections::HashSet<(u32, &str)> = std::collections::HashSet::new();
+    let mut used_mcp_gateway = false;
     for (reply_index, reply) in state.run_replies(run).iter().enumerate() {
         for (call_index, call) in reply.calls.iter().enumerate() {
             order
@@ -1366,6 +1368,11 @@ pub fn restore_loaded_tools(
                 .or_insert((reply_index, call_index));
             if call.server.is_none() && neha_loop::tools::is_load_tools(&call.tool) {
                 loaded_calls.insert((reply.step, call.call.as_str()));
+            }
+            if call.model_name.as_deref() == Some(neha_loop::tools::CALL_MCP_TOOL)
+                || (call.server.is_none() && neha_loop::tools::is_call_mcp_tool(&call.tool))
+            {
+                used_mcp_gateway = true;
             }
         }
     }
@@ -1390,16 +1397,41 @@ pub fn restore_loaded_tools(
         let Some(loaded) = value.get("loaded").and_then(|loaded| loaded.as_array()) else {
             continue;
         };
+        let has_inline_definitions = value
+            .get("definitions")
+            .and_then(|defs| defs.as_array())
+            .is_some_and(|defs| !defs.is_empty());
+        if has_inline_definitions {
+            used_mcp_gateway = true;
+        }
         for name in loaded.iter().filter_map(|name| name.as_str()) {
-            let Some(tool) = mcp.resolve(name) else {
-                continue;
+            let spec = if has_inline_definitions {
+                match mcp.builtin_spec(name) {
+                    Some(spec) => spec,
+                    None => continue,
+                }
+            } else {
+                match mcp.resolve(name) {
+                    Some(tool) => tool.spec(),
+                    None => continue,
+                }
             };
-            let spec = tool.spec();
             if tools.iter().any(|known| known.name == spec.name) {
                 continue;
             }
             tools.push(spec);
         }
+    }
+    // If this Run loaded deferred MCP definitions or called `call_mcp_tool`
+    // before pausing (for example, a cold-started Computer MCP server that is
+    // now warm in the link cache, or an MCP catalog that shrank <= 20 tools),
+    // ensure `call_mcp_tool` stays in `tools` so the approved call can resume.
+    if used_mcp_gateway
+        && !tools
+            .iter()
+            .any(|known| known.name == neha_loop::tools::CALL_MCP_TOOL)
+    {
+        tools.push(neha_loop::tools::call_mcp_tool_spec());
     }
 }
 

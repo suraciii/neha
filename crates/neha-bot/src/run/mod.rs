@@ -66,6 +66,15 @@ pub use journal::memory_pause;
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::mid_run_cut;
 pub use journal::{
+    COMPACTION_MCP_CARRY_MAX_BYTES, LOADED_MCP_TOOLS_TAG, TOOL_AVAILABILITY_UPDATE_TAG,
+    TOOL_UPDATE_MAX_BYTES, TOOL_WINDOW_CACHE_CAPACITY, ToolWindowCache, ToolWindowKey,
+    ToolWindowOutcome, ToolWindowSnapshot, WINDOW_BUILTIN_TOOL_LIMIT,
+    append_carried_mcp_definitions_to_message, attach_tool_availability_updates,
+    collect_recent_deferred_mcp_names, mcp_tool_schema_signature, reconcile_tool_window,
+    render_carried_mcp_definitions, restore_window_builtin_tools, tool_window_fingerprint,
+    validate_mcp_gateway_arguments,
+};
+pub use journal::{
     COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, PendingComputerMcp,
     computer_mcp_exposed_tools,
 };

@@ -920,6 +920,21 @@ pub(crate) async fn finish_run(
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
+    let thread = history_snapshot
+        .message(pending.message)
+        .and_then(|message| message.thread_id);
+    let raw_offered = Box::new(offered.clone());
+    let initial_memory_window = memory_window;
+    apply_tool_window_and_builtins(
+        state,
+        &deps.plane.runtime,
+        &pending,
+        thread,
+        initial_memory_window,
+        &history_cursors,
+        &mut history,
+        &mut offered,
+    );
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let channel_plain_text = store
         .channel_run_origin(pending.run)
@@ -977,7 +992,7 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
-    let (mut history, history_cursors, memory_window) = compact_history(
+    let (mut history, history_cursors, memory_window) = Box::pin(compact_history(
         store,
         state,
         &log,
@@ -989,9 +1004,25 @@ pub(crate) async fn finish_run(
         memory_window,
         &history_snapshot,
         &interrupted_context.stopped_message_seqs,
-    )
+    ))
     .await;
     let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
+    if memory_window != initial_memory_window {
+        // Pre-run compaction advanced the window boundary: open a fresh
+        // ToolWindow from the live discovered offer and carry over recently
+        // used deferred MCP definitions onto the new compaction summary.
+        offered = *raw_offered;
+        apply_tool_window_and_builtins(
+            state,
+            &deps.plane.runtime,
+            &pending,
+            thread,
+            memory_window,
+            &history_cursors,
+            &mut history,
+            &mut offered,
+        );
+    }
     neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
     neha_bot::run::apply_interrupted_context(
         &mut history,
@@ -1639,6 +1670,126 @@ pub(crate) fn offer_subagent_tools(
     } else if origin != neha::record::RunOrigin::ProcessEvent {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }
+}
+
+/// Reconciles one non-Subagent Run's offered tools against its Compaction
+/// Window cache, attaches any anchored `<tool-availability-update>` deltas and
+/// post-compaction `<loaded-mcp-tools>` carry-over, and inherits built-in
+/// on-demand group tools loaded earlier in the same Compaction Window.
+#[allow(clippy::too_many_arguments)]
+fn apply_tool_window_and_builtins(
+    state: neha_record::state::StateRef<'_>,
+    runtime: &neha_bot::runtime::SharedRuntime,
+    pending: &PendingRun,
+    thread: Option<Id>,
+    memory_window: Option<neha_bot::run::HistoryMemoryWindow>,
+    history_cursors: &[neha_bot::run::HistoryCursor],
+    history: &mut [neha_loop::Message],
+    offered: &mut OfferedTools,
+) {
+    if pending.subagent.is_some() {
+        return;
+    }
+    let Some(window) = memory_window else {
+        return;
+    };
+    let carried_mcp = if window.has_summary {
+        let mut recent = runtime
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard.tool_windows.recent_deferred_mcp_for(
+                    pending.bot.id,
+                    pending.chat.id(),
+                    thread,
+                )
+            })
+            .unwrap_or_default();
+        if let Ok(state_guard) = state.read() {
+            for name in neha_bot::run::collect_recent_deferred_mcp_names(
+                &state_guard,
+                pending.bot.id,
+                pending.chat.id(),
+                thread,
+                None,
+                Some(window.cutoff_seq),
+            ) {
+                if !recent.contains(&name) {
+                    recent.push(name);
+                }
+            }
+        }
+        neha_bot::run::render_carried_mcp_definitions(
+            &offered.mcp,
+            &recent,
+            neha_bot::run::COMPACTION_MCP_CARRY_MAX_BYTES,
+        )
+    } else {
+        None
+    };
+    let key = neha_bot::run::ToolWindowKey {
+        bot: pending.bot.id,
+        chat: pending.chat.id(),
+        thread,
+        cutoff_seq: window.cutoff_seq,
+    };
+    let provider_id = pending.provider.id.to_string();
+    let builtin_groups = offered.mcp.builtin_group_names();
+    let fingerprint = neha_bot::run::tool_window_fingerprint(
+        &provider_id,
+        &pending.model.name,
+        pending.model.context_limit,
+        &builtin_groups,
+    );
+    let summary_offset = usize::from(window.has_summary);
+    let current_user_seq = history_cursors
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, cursor)| {
+            history
+                .get(idx + summary_offset)
+                .is_some_and(|message| message.role == neha_loop::Role::User)
+                .then_some(cursor.seq)
+        })
+        .or_else(|| history_cursors.last().map(|cursor| cursor.seq));
+    let outcome = runtime.lock().ok().map(|mut guard| {
+        neha_bot::run::reconcile_tool_window(
+            &mut guard.tool_windows,
+            key,
+            fingerprint,
+            current_user_seq,
+            offered,
+            carried_mcp,
+        )
+    });
+    let mut cached_builtins = Vec::new();
+    if let Some(outcome) = outcome {
+        if window.has_summary
+            && let Some(carried) = outcome.carried_mcp.as_deref()
+            && let Some(first) = history.first_mut()
+        {
+            neha_bot::run::append_carried_mcp_definitions_to_message(first, carried);
+        }
+        neha_bot::run::attach_tool_availability_updates(
+            history_cursors,
+            history,
+            window.has_summary,
+            &outcome.anchored_updates,
+        );
+        cached_builtins = outcome.inherited_builtins;
+    }
+    neha_bot::run::restore_window_builtin_tools(
+        state,
+        pending.bot.id,
+        pending.chat.id(),
+        thread,
+        pending.run,
+        window.cutoff_seq,
+        &cached_builtins,
+        &offered.mcp,
+        &mut offered.tools,
+    );
 }
 
 /// Adds the multi-Computer offer when this Run may act on a granted Computer.

@@ -69,21 +69,34 @@ pub(crate) async fn ensure_resumed_computer_mcp_tools(
     }
     let mut exact_servers: Vec<Id> = Vec::new();
     let mut referred_names: Vec<String> = Vec::new();
+    let mut gateway_referred_names: Vec<String> = Vec::new();
     let mut loaded_names: Vec<String> = Vec::new();
     let mut needed_tools: Vec<(Id, String)> = Vec::new();
+    let mut gateway_needed_tools: Vec<(Id, String)> = Vec::new();
     if let Ok(state_ref) = state.read() {
         for reply in state_ref.run_replies(run.id) {
             for call in &reply.calls {
+                let is_gateway_call = call.model_name.as_deref()
+                    == Some(neha_loop::tools::CALL_MCP_TOOL)
+                    || (call.server.is_none() && neha_loop::tools::is_call_mcp_tool(&call.tool));
                 if let Some(server) = call.server
                     && neha::computer::is_computer_mcp_server(server)
                 {
                     push_unique(&mut exact_servers, server);
                     let identity = (server, call.tool.clone());
-                    if !needed_tools.contains(&identity) {
+                    if is_gateway_call {
+                        if !gateway_needed_tools.contains(&identity) {
+                            gateway_needed_tools.push(identity);
+                        }
+                    } else if !needed_tools.contains(&identity) {
                         needed_tools.push(identity);
                     }
                 }
-                if let Some(model_name) = call.model_name.as_deref() {
+                if is_gateway_call {
+                    if let Ok(gateway) = neha_loop::tools::unwrap_call_mcp_tool(&call.arguments) {
+                        push_unique(&mut gateway_referred_names, gateway.tool);
+                    }
+                } else if let Some(model_name) = call.model_name.as_deref() {
                     push_unique(&mut referred_names, model_name.to_owned());
                 }
                 if call.server.is_none() && neha_loop::tools::is_load_tools(&call.tool) {
@@ -142,6 +155,10 @@ pub(crate) async fn ensure_resumed_computer_mcp_tools(
             note_resumed_computer_approval(&approval, &mut exact_servers, &mut needed_tools);
         }
     }
+    // An approval card whose recorded RunReply call used `call_mcp_tool` keeps
+    // its server in `exact_servers` so discovery runs, without injecting a
+    // direct `mcp__*` schema into top-level `offered.tools`.
+    needed_tools.retain(|identity| !gateway_needed_tools.contains(identity));
     // Start the exact servers named by recorded calls, load_tools arguments,
     // and approval cards first in recorded order, so a normalized-name server
     // (`foo_bar`) cannot be preempted by an earlier-sorted sibling (`foo.bar`).
@@ -166,7 +183,11 @@ pub(crate) async fn ensure_resumed_computer_mcp_tools(
     // Only names still unresolved after the exact starts fall back to every
     // possible folded-name candidate; re-check resolution before each start.
     let mut fallback_names: Vec<String> = Vec::new();
-    for name in referred_names.iter().chain(loaded_names.iter()) {
+    for name in referred_names
+        .iter()
+        .chain(gateway_referred_names.iter())
+        .chain(loaded_names.iter())
+    {
         push_unique(&mut fallback_names, name.clone());
     }
     for name in fallback_names {
@@ -289,6 +310,8 @@ async fn start_pending_computer_mcp_group(
                     wanted_names.push(name.to_owned());
                 }
             }
+            // Only legacy direct `mcp__*` calls/approvals (never `call_mcp_tool`
+            // gateway calls) restore direct `ToolSpec`s into top-level `tools[]`.
             for name in wanted_names {
                 let spec = offered.mcp.resolve(&name).map(|tool| tool.spec());
                 let Some(spec) = spec else {
@@ -314,6 +337,48 @@ async fn start_pending_computer_mcp_group(
             );
         }
     }
+}
+
+/// Restores built-in on-demand group tools loaded in earlier Runs of the same
+/// Compaction Window before replaying this Run's own `load_tools` answers.
+async fn restore_window_builtins_for_resume(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    runtime: &neha_bot::runtime::SharedRuntime,
+    run: &neha_record::state::RunView,
+    offered: &mut OfferedTools,
+) {
+    if run.subagent.is_some() {
+        return;
+    }
+    let cached_builtins = runtime
+        .lock()
+        .ok()
+        .map(|guard| {
+            guard
+                .tool_windows
+                .loaded_builtins_for(run.bot, run.chat, run.thread_id)
+        })
+        .unwrap_or_default();
+    let cutoff = store
+        .reader()
+        .compaction(run.chat, run.thread_id, run.bot)
+        .await
+        .ok()
+        .flatten()
+        .filter(|view| view.up_to_seq < run.started.unwrap_or(run.seq))
+        .map_or(neha::seq::Seq::ZERO, |view| view.seq);
+    neha_bot::run::restore_window_builtin_tools(
+        state,
+        run.bot,
+        run.chat,
+        run.thread_id,
+        run.id,
+        cutoff,
+        &cached_builtins,
+        &offered.mcp,
+        &mut offered.tools,
+    );
 }
 
 /// Records the synthetic Computer MCP server and tool one resumable approval
@@ -519,7 +584,22 @@ async fn resume_run_inner(
             &mut offered,
         )
         .await;
+        Box::pin(restore_window_builtins_for_resume(
+            store,
+            state,
+            &deps.plane.runtime,
+            run,
+            &mut offered,
+        ))
+        .await;
         restore_loaded_tools(state, run.id, &offered.mcp, &mut offered.tools);
+        if offered
+            .tools
+            .iter()
+            .any(|spec| spec.name == neha_loop::tools::CALL_MCP_TOOL)
+        {
+            offered.mcp.set_gateway_forced(true);
+        }
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs_port, picture_computer, run).await;
@@ -638,12 +718,27 @@ async fn resume_run_inner(
         &mut recovered_offered,
     )
     .await;
+    Box::pin(restore_window_builtins_for_resume(
+        store,
+        state,
+        &deps.plane.runtime,
+        run,
+        &mut recovered_offered,
+    ))
+    .await;
     restore_loaded_tools(
         state,
         run.id,
         &recovered_offered.mcp,
         &mut recovered_offered.tools,
     );
+    if recovered_offered
+        .tools
+        .iter()
+        .any(|spec| spec.name == neha_loop::tools::CALL_MCP_TOOL)
+    {
+        recovered_offered.mcp.set_gateway_forced(true);
+    }
     let pictures = replay_pictures(blobs_port, picture_computer, run).await;
     let mut recovery =
         match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {

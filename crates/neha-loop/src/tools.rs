@@ -80,15 +80,16 @@ pub use web::{
 
 pub use neha::tool::{
     APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
-    BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CANVAS_READ, DELETE_CREDENTIAL, DOCUMENT_CONVERT,
-    DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, EDIT_FILE, FORGET, GROUP_READ,
-    GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
-    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
-    READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, SCREEN_ACT,
-    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
-    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH, WRITE_FILE,
-    clears_observation, is_browser, is_document, is_document_convert, is_document_recalculate,
-    is_document_render, is_screen, is_subagent, observes_screen, observes_screen_result,
+    BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CALL_MCP_TOOL, CANVAS_READ, DELETE_CREDENTIAL,
+    DOCUMENT_CONVERT, DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, EDIT_FILE, FORGET,
+    GROUP_READ, GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES,
+    LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
+    READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
+    SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST,
+    SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH,
+    WRITE_FILE, clears_observation, is_browser, is_document, is_document_convert,
+    is_document_recalculate, is_document_render, is_screen, is_subagent, observes_screen,
+    observes_screen_result,
 };
 
 pub use automation::{
@@ -202,7 +203,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 98] = [
+pub const NAMES: [&str; 99] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -288,6 +289,7 @@ pub const NAMES: [&str; 98] = [
     APP_NAMES[1],
     APP_NAMES[2],
     LOAD_TOOLS,
+    CALL_MCP_TOOL,
     LIST_COMPUTERS,
     TRANSFER_FILE,
     PRESENT_ACTION,
@@ -441,6 +443,12 @@ pub fn is_question(name: &str) -> bool {
 #[must_use]
 pub fn is_load_tools(name: &str) -> bool {
     name == LOAD_TOOLS
+}
+
+/// Returns whether a tool invokes an on-demand MCP tool through the gateway.
+#[must_use]
+pub fn is_call_mcp_tool(name: &str) -> bool {
+    name == CALL_MCP_TOOL
 }
 
 /// Returns whether a tool operates on an Automation.
@@ -974,6 +982,50 @@ const MAX_LOAD_CHARS: usize = 200;
 /// The largest pagination offset accepted by `load_tools`.
 const MAX_LOAD_OFFSET: usize = 10_000;
 
+/// The largest serialized payload `call_mcp_tool` accepts for target MCP arguments.
+pub const MAX_MCP_GATEWAY_ARGS_BYTES: usize = 256 * 1024;
+
+/// The maximum JSON nesting depth `call_mcp_tool` accepts for target MCP arguments.
+pub const MAX_MCP_GATEWAY_DEPTH: usize = 64;
+
+/// The maximum JSON node count `call_mcp_tool` accepts for target MCP arguments.
+pub const MAX_MCP_GATEWAY_NODES: usize = 10_000;
+
+/// Returns the gateway tool that invokes an on-demand MCP tool without adding
+/// its schema to the top-level `tools` array.
+#[must_use]
+pub fn call_mcp_tool_spec() -> ToolSpec {
+    ToolSpec {
+        name: CALL_MCP_TOOL.to_owned(),
+        description: "Call an on-demand MCP tool whose schema you loaded with `load_tools`. \
+                      Pass the exact tool name and either `arguments` (JSON object) or \
+                      `arguments_json` (JSON string)."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "tool": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_LOAD_CHARS,
+                    "description": "Exact MCP tool name from the catalog or `load_tools` (e.g. 'linear/list_issues' or 'mcp__linear__list_issues')."
+                },
+                "arguments": {
+                    "type": "object",
+                    "description": "JSON object of arguments for the target MCP tool. Do not pass together with `arguments_json`."
+                },
+                "arguments_json": {
+                    "type": "string",
+                    "maxLength": MAX_MCP_GATEWAY_ARGS_BYTES,
+                    "description": "JSON-encoded object string of arguments for the target MCP tool. Do not pass together with `arguments`."
+                }
+            },
+            "required": ["tool"],
+            "additionalProperties": false
+        }),
+    }
+}
+
 /// Returns the on-demand tool loader, which a run offers when its discovered
 /// MCP catalog is larger than its direct-exposure limit or it may load one
 /// of the built-in `neha`, `automation`, or `document` groups.
@@ -1076,6 +1128,16 @@ pub struct LoadToolsCall {
     pub offset: Option<usize>,
 }
 
+/// What one `call_mcp_tool` gateway call asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallMcpToolCall {
+    /// The target MCP tool name (catalog name such as `server/tool` or
+    /// model-facing name such as `mcp__server__tool`).
+    pub tool: String,
+    /// The validated JSON object arguments forwarded to the target MCP tool.
+    pub arguments: serde_json::Value,
+}
+
 /// A tool call the Space serves without its Computer running it as a plain
 /// action: it reads what the Space holds, or runs a script it delivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1152,6 +1214,9 @@ pub enum SpaceCall {
         /// The arguments the server receives.
         arguments: serde_json::Value,
     },
+    /// Calls an on-demand MCP tool through the `call_mcp_tool` gateway, under
+    /// the target tool's real server identity and approvals.
+    InvokeMcp(CallMcpToolCall),
     /// Operates on an Automation in the record.
     Automation(AutomationCall),
     /// Manages the acting User's Bots and Groups.
@@ -1404,6 +1469,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         _ if is_load_tools(name) => Ok(Call::Space(SpaceCall::LoadTools(load_tools_arguments(
             arguments,
         )?))),
+        _ if is_call_mcp_tool(name) => Ok(Call::Space(SpaceCall::InvokeMcp(
+            call_mcp_tool_arguments(arguments)?,
+        ))),
         RUN_SKILL_SCRIPT => {
             if arguments.len() > MAX_SCRIPT_CALL_BYTES {
                 return Err(format!(
@@ -1786,6 +1854,137 @@ fn load_tools_arguments(arguments: &str) -> Result<LoadToolsCall, String> {
         group,
         offset,
     })
+}
+
+/// Unwraps and validates a `call_mcp_tool` wrapper object into the target MCP
+/// tool name and JSON object arguments.
+pub fn unwrap_call_mcp_tool(value: &serde_json::Value) -> Result<CallMcpToolCall, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "call_mcp_tool takes a JSON object".to_owned())?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "tool" | "arguments" | "arguments_json"))
+    {
+        return Err(format!("call_mcp_tool does not take {unknown:?}"));
+    }
+    let raw_tool = object
+        .get("tool")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "call_mcp_tool requires a non-empty `tool` string".to_owned())?;
+    if raw_tool.chars().count() > MAX_LOAD_CHARS {
+        return Err(format!(
+            "call_mcp_tool `tool` is at most {MAX_LOAD_CHARS} characters"
+        ));
+    }
+    let tool = raw_tool.trim();
+    if tool.is_empty() {
+        return Err("call_mcp_tool requires a non-empty `tool` string".to_owned());
+    }
+    let has_arguments = object
+        .get("arguments")
+        .is_some_and(|value| !value.is_null());
+    let has_arguments_json = object
+        .get("arguments_json")
+        .is_some_and(|value| !value.is_null());
+    if has_arguments && has_arguments_json {
+        return Err(
+            "call_mcp_tool accepts either `arguments` or `arguments_json`, not both".to_owned(),
+        );
+    }
+    let arguments = if has_arguments {
+        let args = object
+            .get("arguments")
+            .expect("checked has_arguments above");
+        if !args.is_object() {
+            return Err("call_mcp_tool `arguments` must be a JSON object".to_owned());
+        }
+        let serialized_len = serde_json::to_string(args)
+            .map(|text| text.len())
+            .unwrap_or(usize::MAX);
+        if serialized_len > MAX_MCP_GATEWAY_ARGS_BYTES {
+            return Err(format!(
+                "call_mcp_tool `arguments` exceeds {MAX_MCP_GATEWAY_ARGS_BYTES} bytes"
+            ));
+        }
+        validate_mcp_gateway_json(args)?;
+        args.clone()
+    } else if has_arguments_json {
+        let raw_json = object
+            .get("arguments_json")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "call_mcp_tool `arguments_json` must be a JSON string".to_owned())?;
+        if raw_json.len() > MAX_MCP_GATEWAY_ARGS_BYTES {
+            return Err(format!(
+                "call_mcp_tool `arguments_json` exceeds {MAX_MCP_GATEWAY_ARGS_BYTES} bytes"
+            ));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+            format!("call_mcp_tool `arguments_json` is not valid JSON: {error}")
+        })?;
+        if !parsed.is_object() {
+            return Err("call_mcp_tool `arguments_json` must decode to a JSON object".to_owned());
+        }
+        validate_mcp_gateway_json(&parsed)?;
+        parsed
+    } else {
+        serde_json::Value::Object(serde_json::Map::new())
+    };
+    Ok(CallMcpToolCall {
+        tool: tool.to_owned(),
+        arguments,
+    })
+}
+
+/// Parses raw JSON arguments for `call_mcp_tool`.
+fn call_mcp_tool_arguments(arguments: &str) -> Result<CallMcpToolCall, String> {
+    if arguments.len() > MAX_MCP_GATEWAY_ARGS_BYTES + 4096 {
+        return Err(format!(
+            "call_mcp_tool arguments exceed {MAX_MCP_GATEWAY_ARGS_BYTES} bytes"
+        ));
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    unwrap_call_mcp_tool(&value)
+}
+
+/// Validates JSON nesting depth, total node count, and rejects prototype-
+/// pollution keys anywhere in the target MCP arguments tree.
+fn validate_mcp_gateway_json(root: &serde_json::Value) -> Result<(), String> {
+    let mut stack: Vec<(&serde_json::Value, usize)> = vec![(root, 0)];
+    let mut nodes: usize = 0;
+    while let Some((value, depth)) = stack.pop() {
+        if depth > MAX_MCP_GATEWAY_DEPTH {
+            return Err(format!(
+                "call_mcp_tool arguments exceed maximum nesting depth of {MAX_MCP_GATEWAY_DEPTH}"
+            ));
+        }
+        nodes += 1;
+        if nodes > MAX_MCP_GATEWAY_NODES {
+            return Err(format!(
+                "call_mcp_tool arguments exceed maximum size of {MAX_MCP_GATEWAY_NODES} JSON nodes"
+            ));
+        }
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
+                        return Err(format!(
+                            "call_mcp_tool arguments must not contain forbidden key {key:?}"
+                        ));
+                    }
+                    stack.push((child, depth + 1));
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for child in items {
+                    stack.push((child, depth + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Turns one raw tool call into a Computer action.

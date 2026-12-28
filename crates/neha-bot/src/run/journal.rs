@@ -30,6 +30,7 @@ mod replay;
 mod review;
 mod state;
 mod subagents;
+mod tool_window;
 mod vault;
 
 pub use answers::approval_summary;
@@ -57,8 +58,9 @@ pub use handoff::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 pub use log::RunLog;
 pub use mcp::{
     COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, ComputerMcpSource, ExposedMcpTool,
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog, NEHA_GROUP_SUMMARY,
-    PendingComputerMcp, ToolCatalog, computer_mcp_exposed_tools, mcp_call_identity_matches,
+    LOAD_DEFINITIONS_MAX_BYTES, MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog,
+    NEHA_GROUP_SUMMARY, PendingComputerMcp, ToolCatalog, computer_mcp_exposed_tools,
+    mcp_call_identity_matches, validate_mcp_gateway_arguments,
 };
 pub use mcp_url::check_mcp_url_for_log;
 #[cfg(feature = "test-support")]
@@ -66,6 +68,14 @@ pub use pause::{memory_pause, subagent_pause};
 pub use recorder::{DEFAULT_STEER_PREEMPT_DEBOUNCE, RunRecorder, deliveries_in_thread};
 pub use state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};
 pub use subagents::{subagent_id, subagent_run_id};
+pub use tool_window::{
+    COMPACTION_MCP_CARRY_MAX_BYTES, LOADED_MCP_TOOLS_TAG, TOOL_AVAILABILITY_UPDATE_TAG,
+    TOOL_UPDATE_MAX_BYTES, TOOL_WINDOW_CACHE_CAPACITY, ToolWindowCache, ToolWindowKey,
+    ToolWindowOutcome, ToolWindowSnapshot, WINDOW_BUILTIN_TOOL_LIMIT,
+    append_carried_mcp_definitions_to_message, attach_tool_availability_updates,
+    collect_recent_deferred_mcp_names, mcp_tool_schema_signature, reconcile_tool_window,
+    render_carried_mcp_definitions, restore_window_builtin_tools, tool_window_fingerprint,
+};
 
 /// The longest name a Model's tool may take.
 pub const MAX_TOOL_NAME_BYTES: usize = 64;
