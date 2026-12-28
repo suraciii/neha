@@ -236,11 +236,6 @@
     white-space: nowrap;
   }
 
-  .companion-bar__history-reply {
-    max-height: none;
-    overflow: visible;
-  }
-
   .companion-bar__pill {
     --line: var(--card-line);
     --line-soft: var(--card-line);
@@ -395,11 +390,20 @@
     user-select: text;
   }
 
-  .companion-bar__shell:has(.companion-bar__preview) .companion-bar__reply-body {
+  .companion-bar__reply-body.companion-bar__history-reply {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .companion-bar__shell:has(.companion-bar__preview)
+    .companion-bar__reply
+    > .companion-bar__reply-body {
     max-height: 120px;
   }
 
-  .companion-bar__shell:has(.companion-bar__history-list) .companion-bar__reply-body {
+  .companion-bar__shell:has(.companion-bar__history-list)
+    .companion-bar__reply
+    > .companion-bar__reply-body {
     max-height: 132px;
   }
 
