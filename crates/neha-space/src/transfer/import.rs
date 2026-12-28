@@ -1856,12 +1856,12 @@ async fn consume_archive<R: AsyncRead + Unpin>(
                         })?;
                     let bytes = read_entry_all(&mut reader, header.size).await?;
                     let sha256 = super::format::sha256_hex(&bytes);
-                    let files = crate::plugins::decode_stored_archive(&bytes).map_err(|_| {
+                    let files = neha_mcp::plugins::decode_stored_archive(&bytes).map_err(|_| {
                         archive_error(format!(
                             "plugin blob {relative} is not a decodable package archive"
                         ))
                     })?;
-                    if crate::plugins::digest(&files) != digest {
+                    if neha_mcp::plugins::digest(&files) != digest {
                         return Err(archive_error(format!(
                             "plugin blob {relative} does not match its package digest"
                         )));

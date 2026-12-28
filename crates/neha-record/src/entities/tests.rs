@@ -634,3 +634,1126 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
         })
     );
 }
+
+/// Static first-version wire payloads for every event kind.
+///
+/// Each payload is a literal historical record, not a serialization of the
+/// current payload structs. They intentionally use the oldest accepted wire
+/// shape where one differs from today's writer: legacy aliases and retired
+/// fields, omitted optional fields that predate the field, and only the fields
+/// version 1 carried. A field rename, removal, or newly required field in any
+/// event payload must fail this table instead of silently breaking stored
+/// records.
+fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
+    const OWNER: &str = "01900000-0000-7000-8000-000000000001";
+    const OTHER_USER: &str = "01900000-0000-7000-8000-000000000002";
+    const BOT: &str = "01900000-0000-7000-8000-000000000003";
+    const COMPUTER: &str = "01900000-0000-7000-8000-000000000004";
+    const OTHER_COMPUTER: &str = "01900000-0000-7000-8000-000000000005";
+    const CHAT: &str = "01900000-0000-7000-8000-000000000006";
+    const GROUP: &str = "01900000-0000-7000-8000-000000000007";
+    const BOARD: &str = "01900000-0000-7000-8000-000000000008";
+    const TASK: &str = "01900000-0000-7000-8000-000000000009";
+    const ROOT_MESSAGE: &str = "01900000-0000-7000-8000-000000000010";
+    const PAGE: &str = "01900000-0000-7000-8000-000000000011";
+    const FILE: &str = "01900000-0000-7000-8000-000000000012";
+    const PROVIDER: &str = "01900000-0000-7000-8000-000000000013";
+    const MODEL: &str = "01900000-0000-7000-8000-000000000014";
+    const RUN: &str = "01900000-0000-7000-8000-000000000015";
+    const ACTION: &str = "01900000-0000-7000-8000-000000000016";
+    const MESSAGE: &str = "01900000-0000-7000-8000-000000000017";
+    const APPROVAL: &str = "01900000-0000-7000-8000-000000000018";
+    const RULE: &str = "01900000-0000-7000-8000-000000000019";
+    const SKILL: &str = "01900000-0000-7000-8000-000000000020";
+    const SERVER: &str = "01900000-0000-7000-8000-000000000021";
+    const PLUGIN: &str = "01900000-0000-7000-8000-000000000022";
+    const MEMORY: &str = "01900000-0000-7000-8000-000000000023";
+    const REQUEST: &str = "01900000-0000-7000-8000-000000000024";
+    const VAULT_ENTRY: &str = "01900000-0000-7000-8000-000000000025";
+    const AUTOMATION: &str = "01900000-0000-7000-8000-000000000026";
+    const QUESTION: &str = "01900000-0000-7000-8000-000000000027";
+    const COMMAND: &str = "01900000-0000-7000-8000-000000000028";
+    const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    vec![
+        (
+            EventKind::UserJoined,
+            "neha.user.joined",
+            json!({"display_name": "Ada", "is_admin": false}),
+        ),
+        (
+            EventKind::UserRemoved,
+            "neha.user.removed",
+            json!({"user": OTHER_USER, "owner": OWNER}),
+        ),
+        (
+            EventKind::UserUpdated,
+            "neha.user.updated",
+            json!({"user": OTHER_USER, "role": "admin"}),
+        ),
+        (
+            EventKind::UserTransferred,
+            "neha.user.transferred",
+            json!({"to": OTHER_USER}),
+        ),
+        (
+            EventKind::InvitationChanged,
+            "neha.invitation.changed",
+            json!({}),
+        ),
+        (
+            EventKind::SpaceUpdated,
+            "neha.space.updated",
+            json!({"standing_work_paused": true}),
+        ),
+        (
+            EventKind::SpaceQuotasUpdated,
+            "neha.space.quotas_updated",
+            json!({"desktops_per_user": 3, "desktops_per_space": 9}),
+        ),
+        (
+            EventKind::SpaceReviewModel,
+            "neha.space.review_model",
+            json!({"model": null}),
+        ),
+        (
+            EventKind::ProviderAdded,
+            "neha.provider.added",
+            json!({
+                "provider": PROVIDER,
+                "protocol": "openai",
+                "base_url": "https://api.example/v1",
+                "models": [{
+                    "id": MODEL,
+                    "name": "gpt-5",
+                    "context_limit": 128000,
+                    "max_output": 4096,
+                    "reads_images": false,
+                }],
+            }),
+        ),
+        (
+            EventKind::ProviderModelsUpdated,
+            "neha.provider.models_updated",
+            json!({
+                "provider": PROVIDER,
+                "models": [{
+                    "id": MODEL,
+                    "name": "gpt-5",
+                    "context_limit": 128000,
+                    "max_output": 4096,
+                    "reads_images": false,
+                }],
+            }),
+        ),
+        (
+            EventKind::ProviderUpdated,
+            "neha.provider.updated",
+            json!({"provider": PROVIDER, "name": "Primary", "enabled": true}),
+        ),
+        (
+            EventKind::ProviderKeyReplaced,
+            "neha.provider.key_replaced",
+            json!({"provider": PROVIDER}),
+        ),
+        (
+            EventKind::ProviderRemoved,
+            "neha.provider.removed",
+            json!({"provider": PROVIDER}),
+        ),
+        (
+            EventKind::BotCreated,
+            "neha.bot.created",
+            json!({
+                "bot": BOT,
+                "owner": OWNER,
+                "name": "Scout",
+                "computer": COMPUTER,
+                "chat": CHAT,
+                "working_dir": "Scout",
+            }),
+        ),
+        (
+            EventKind::BotMoved,
+            "neha.bot.moved",
+            json!({"bot": BOT, "from": COMPUTER, "to": OTHER_COMPUTER}),
+        ),
+        (
+            EventKind::BotUpdated,
+            "neha.bot.updated",
+            json!({"bot": BOT, "working_dir": "Scout"}),
+        ),
+        (
+            EventKind::BotRenamed,
+            "neha.bot.renamed",
+            json!({"bot": BOT, "name": "Scout"}),
+        ),
+        (
+            EventKind::BotAccessChanged,
+            "neha.bot.access.changed",
+            json!({"bot": BOT, "access": {"kind": "owner_only"}}),
+        ),
+        (
+            EventKind::BotDeleted,
+            "neha.bot.deleted",
+            json!({"bot": BOT, "deleted_by": OWNER, "groups": []}),
+        ),
+        (
+            EventKind::BotTemplateLinkPublished,
+            "neha.bot.template_link_published",
+            json!({"bot": BOT, "token_hash": SHA256}),
+        ),
+        (
+            EventKind::BotTemplateLinkRevoked,
+            "neha.bot.template_link_revoked",
+            json!({"bot": BOT}),
+        ),
+        (
+            EventKind::ComputerCreated,
+            "neha.computer.created",
+            json!({
+                "computer": COMPUTER,
+                "owner": OWNER,
+                "kind": "real",
+                "workspace": "/home/ada/Neha",
+            }),
+        ),
+        (
+            EventKind::ComputerUpdated,
+            "neha.computer.updated",
+            json!({
+                "computer": COMPUTER,
+                "sharing": "shared",
+                "default_working_dir": "/home/ada/Neha",
+            }),
+        ),
+        (
+            EventKind::ComputerRenamed,
+            "neha.computer.renamed",
+            json!({"computer": COMPUTER, "name": "Laptop"}),
+        ),
+        (
+            EventKind::ComputerDeleted,
+            "neha.computer.deleted",
+            json!({"computer": COMPUTER}),
+        ),
+        (
+            EventKind::ComputerGrantAdded,
+            "neha.computer.grant.added",
+            json!({"computer": OTHER_COMPUTER, "bot": BOT}),
+        ),
+        (
+            EventKind::ComputerGrantRemoved,
+            "neha.computer.grant.removed",
+            json!({"computer": OTHER_COMPUTER, "bot": BOT}),
+        ),
+        (
+            EventKind::LocalExecutionPolicySet,
+            "neha.computer.execution_policy",
+            json!({"computer": COMPUTER, "policy": "disabled"}),
+        ),
+        (
+            EventKind::ChatCreated,
+            "neha.chat.created",
+            json!({"chat": CHAT, "owner": OWNER, "bot": BOT}),
+        ),
+        (
+            EventKind::GroupCreated,
+            "neha.group.created",
+            json!({"group": GROUP, "owner": OWNER, "name": "Team"}),
+        ),
+        (
+            EventKind::GroupUpdated,
+            "neha.group.updated",
+            json!({"group": GROUP, "name": "Team Two"}),
+        ),
+        (
+            EventKind::GroupMemberAdded,
+            "neha.group.member_added",
+            json!({
+                "group": GROUP,
+                "member": {"kind": "user", "id": OTHER_USER},
+                "added_by": OWNER,
+            }),
+        ),
+        (
+            EventKind::GroupMemberRemoved,
+            "neha.group.member_removed",
+            json!({
+                "group": GROUP,
+                "member": {"kind": "user", "id": OTHER_USER},
+                "removed_by": OWNER,
+            }),
+        ),
+        (
+            EventKind::GroupArchived,
+            "neha.group.archived",
+            json!({"group": GROUP, "archived": true}),
+        ),
+        (
+            EventKind::GroupDeleted,
+            "neha.group.deleted",
+            json!({"group": GROUP, "deleted_by": OWNER, "members": [OTHER_USER]}),
+        ),
+        (
+            EventKind::GroupGrantSet,
+            "neha.group.grant_set",
+            json!({
+                "group": GROUP,
+                "principal": {"kind": "user", "id": OTHER_USER},
+                "role": "read",
+            }),
+        ),
+        (
+            EventKind::GroupGrantRevoked,
+            "neha.group.grant_revoked",
+            json!({"group": GROUP, "principal": {"kind": "everyone"}}),
+        ),
+        (
+            EventKind::GroupBotSubscriptionSet,
+            "neha.group.bot_subscription_set",
+            json!({"group": GROUP, "bot": BOT, "subscription": "mentions"}),
+        ),
+        (
+            EventKind::GroupStateChanged,
+            "neha.group.state_changed",
+            json!({"group": GROUP}),
+        ),
+        (
+            EventKind::GroupBoardSet,
+            "neha.group.board_set",
+            json!({"group": GROUP, "board": null}),
+        ),
+        (
+            EventKind::GroupCanvasSaved,
+            "neha.group.canvas_saved",
+            json!({"group": GROUP, "revision": 1, "content": "## Goals\n\n- ship it"}),
+        ),
+        (
+            EventKind::TaskCreated,
+            "neha.task.created",
+            json!({
+                "task": TASK,
+                "group": GROUP,
+                "root_message": ROOT_MESSAGE,
+                "owner": OWNER,
+                "state": "ready",
+            }),
+        ),
+        (
+            EventKind::TaskUpdated,
+            "neha.task.updated",
+            json!({"task": TASK, "tags": ["bug"]}),
+        ),
+        (
+            EventKind::TaskStateChanged,
+            "neha.task.state_changed",
+            json!({"task": TASK, "state": "claimed", "by": OWNER}),
+        ),
+        (
+            EventKind::BoardCreated,
+            "neha.board.created",
+            json!({
+                "board": BOARD,
+                "owner": OWNER,
+                "name": "Roadmap",
+                "claimants": [],
+                "tags": [],
+            }),
+        ),
+        (
+            EventKind::BoardUpdated,
+            "neha.board.updated",
+            json!({"board": BOARD, "name": "Roadmap Two"}),
+        ),
+        (
+            EventKind::BoardGrantSet,
+            "neha.board.grant_set",
+            json!({
+                "board": BOARD,
+                "principal": {"kind": "user", "id": OTHER_USER},
+                "role": "manage",
+            }),
+        ),
+        (
+            EventKind::BoardGrantRevoked,
+            "neha.board.grant_revoked",
+            json!({"board": BOARD, "principal": {"kind": "user", "id": OTHER_USER}}),
+        ),
+        (
+            EventKind::BoardArchived,
+            "neha.board.archived",
+            json!({"board": BOARD, "archived": true}),
+        ),
+        (
+            EventKind::BoardCanvasSaved,
+            "neha.board.canvas_saved",
+            json!({
+                "board": BOARD,
+                "doc": "Overview",
+                "revision": 1,
+                "content": "# Roadmap",
+            }),
+        ),
+        (
+            EventKind::BoardDeleted,
+            "neha.board.deleted",
+            json!({"board": BOARD}),
+        ),
+        (
+            EventKind::MessageAdded,
+            "neha.message.added",
+            json!({"message": MESSAGE, "chat": CHAT, "text": "See attached", "file": FILE}),
+        ),
+        (
+            EventKind::FileAdded,
+            "neha.file.added",
+            json!({
+                "file": FILE,
+                "chat": CHAT,
+                "name": "notes.txt",
+                "media_type": "text/plain",
+                "size": 5,
+                "sha256": SHA256,
+            }),
+        ),
+        (
+            EventKind::FileDeleted,
+            "neha.file.deleted",
+            json!({"file": FILE, "chat": BOARD}),
+        ),
+        (
+            EventKind::PageCreated,
+            "neha.page.created",
+            json!({
+                "page": PAGE,
+                "owner": OWNER,
+                "bot": BOT,
+                "source_chat": CHAT,
+                "title": "Guide",
+            }),
+        ),
+        (
+            EventKind::PageSaved,
+            "neha.page.saved",
+            json!({
+                "page": PAGE,
+                "version": 1,
+                "sha256": SHA256,
+                "size": 12,
+                "media_type": "text/html",
+            }),
+        ),
+        (
+            EventKind::PageRenamed,
+            "neha.page.renamed",
+            json!({"page": PAGE, "title": "Guide Two"}),
+        ),
+        (
+            EventKind::PageAccessChanged,
+            "neha.page.access.changed",
+            json!({
+                "page": PAGE,
+                "previous": {"kind": "owner_only"},
+                "access": {"kind": "space"},
+            }),
+        ),
+        (
+            EventKind::PageDeleted,
+            "neha.page.deleted",
+            json!({"page": PAGE, "access": {"kind": "owner_only"}}),
+        ),
+        (
+            EventKind::PageTransferred,
+            "neha.page.transferred",
+            json!({
+                "page": PAGE,
+                "from": OWNER,
+                "to": OTHER_USER,
+                "access": {"kind": "space"},
+            }),
+        ),
+        (
+            EventKind::PageArchived,
+            "neha.page.archived",
+            json!({"page": PAGE, "bot": BOT, "archived_by": OWNER}),
+        ),
+        (
+            EventKind::PagePublicLinkEnabled,
+            "neha.page.public_link_enabled",
+            json!({"page": PAGE, "token_hash": SHA256}),
+        ),
+        (
+            EventKind::PagePublicLinkRevoked,
+            "neha.page.public_link_revoked",
+            json!({"page": PAGE, "token_hash": SHA256}),
+        ),
+        (
+            EventKind::RunQueued,
+            "neha.run.queued",
+            json!({
+                "run": RUN,
+                "chat": CHAT,
+                "bot": BOT,
+                "command": COMMAND,
+                "message": MESSAGE,
+            }),
+        ),
+        (
+            EventKind::RunStarted,
+            "neha.run.started",
+            json!({
+                "run": RUN,
+                "chat": CHAT,
+                "bot": BOT,
+                "command": COMMAND,
+                "message": MESSAGE,
+            }),
+        ),
+        (
+            EventKind::RunContext,
+            "neha.run.context",
+            json!({"run": RUN, "working_dir": "/home/ada/Neha"}),
+        ),
+        (
+            EventKind::RunAccess,
+            "neha.run.access",
+            json!({"run": RUN, "full_access": false, "grants": []}),
+        ),
+        (
+            EventKind::RunFinished,
+            "neha.run.finished",
+            json!({"run": RUN, "status": "succeeded"}),
+        ),
+        (
+            EventKind::RunStep,
+            "neha.run.step",
+            json!({"run": RUN, "step": 1, "tool_calls": 0}),
+        ),
+        (
+            EventKind::ActionStarted,
+            "neha.action.started",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "action": ACTION,
+                "tool": "shell",
+                "arguments": {"command": "pwd"},
+            }),
+        ),
+        (
+            EventKind::ActionFinished,
+            "neha.action.finished",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "action": ACTION,
+                "tool": "shell",
+                "status": "succeeded",
+                "output": "ok",
+            }),
+        ),
+        (
+            EventKind::RunReply,
+            "neha.run.reply",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "content": "Done",
+                "calls": [{
+                    "call": "call-1-0",
+                    "tool": "shell",
+                    "arguments": {"command": "pwd"},
+                }],
+            }),
+        ),
+        (
+            EventKind::RunSteered,
+            "neha.run.steered",
+            json!({"run": RUN, "message": MESSAGE}),
+        ),
+        (
+            EventKind::SubagentAnswered,
+            "neha.subagent.answered",
+            json!({"run": RUN, "step": 1, "call": "call-1-0", "answer": "ok"}),
+        ),
+        (
+            EventKind::ApprovalRequested,
+            "neha.approval.requested",
+            json!({
+                "approval": APPROVAL,
+                "run": RUN,
+                "bot": BOT,
+                "computer": COMPUTER,
+                "chat": CHAT,
+                "acting": OWNER,
+                "action": ACTION,
+                "index": 0,
+                "step": 1,
+                "call": "call-1-0",
+                "tool": "shell",
+                "arguments": {"command": "pwd"},
+                "summary": "Run pwd",
+                "reason": "first_use_local",
+                "ambiguous": false,
+                "lasting_scope": null,
+                "undoable": "no",
+            }),
+        ),
+        (
+            EventKind::ApprovalDecided,
+            "neha.approval.decided",
+            json!({
+                "approval": APPROVAL,
+                "run": RUN,
+                "allow": true,
+                "lasting": false,
+                "user": OWNER,
+            }),
+        ),
+        (
+            EventKind::ApprovalExpired,
+            "neha.approval.expired",
+            json!({"approval": APPROVAL, "run": RUN}),
+        ),
+        (
+            EventKind::RuleAdded,
+            "neha.rule.added",
+            json!({
+                "rule": RULE,
+                "bot": BOT,
+                "user": OWNER,
+                "effect": "allow",
+                "tool": "shell",
+            }),
+        ),
+        (
+            EventKind::RuleRemoved,
+            "neha.rule.removed",
+            json!({"rule": RULE, "bot": BOT, "user": OWNER}),
+        ),
+        (
+            EventKind::SkillAdded,
+            "neha.skill.added",
+            json!({
+                "skill": SKILL,
+                "library": "space",
+                "name": "deploy",
+                "description": "Deploy the app.",
+                "body": "# Deploy",
+                "scripts": [{"name": "run.sh", "sha256": SHA256}],
+            }),
+        ),
+        (
+            EventKind::SkillUpdated,
+            "neha.skill.updated",
+            json!({
+                "skill": SKILL,
+                "library": "space",
+                "name": "deploy",
+                "description": "Deploy the app.",
+                "body": "# Deploy again",
+                "scripts": [{"name": "run.sh", "sha256": SHA256}],
+            }),
+        ),
+        (
+            EventKind::SkillRemoved,
+            "neha.skill.removed",
+            json!({"skill": SKILL}),
+        ),
+        (
+            EventKind::BotSkillEnabled,
+            "neha.bot.skill.enabled",
+            json!({"bot": BOT, "skill": SKILL}),
+        ),
+        (
+            EventKind::BotSkillDisabled,
+            "neha.bot.skill.disabled",
+            json!({"bot": BOT, "skill": SKILL}),
+        ),
+        (
+            EventKind::McpServerAdded,
+            "neha.mcp.server.added",
+            json!({
+                "server": SERVER,
+                "name": "alpha",
+                "url": "https://mcp.example/mcp",
+                "scope": "space",
+                "by": OWNER,
+            }),
+        ),
+        (
+            EventKind::McpServerUpdated,
+            "neha.mcp.server.updated",
+            json!({
+                "server": SERVER,
+                "url": "https://mcp.example/v2",
+                "credential": false,
+                "by": OWNER,
+            }),
+        ),
+        (
+            EventKind::McpServerRemoved,
+            "neha.mcp.server.removed",
+            json!({"server": SERVER}),
+        ),
+        (
+            EventKind::McpServerAuthRequired,
+            "neha.mcp.server.auth_required",
+            json!({"server": SERVER, "auth_required": true, "scope": "space"}),
+        ),
+        (
+            EventKind::McpOAuthClientSet,
+            "neha.mcp.oauth_client.set",
+            json!({
+                "server": SERVER,
+                "client_id": "client-123",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": OWNER,
+                "scope": "space",
+            }),
+        ),
+        (
+            EventKind::McpOAuthClientCleared,
+            "neha.mcp.oauth_client.cleared",
+            json!({"server": SERVER, "by": OWNER, "scope": "space"}),
+        ),
+        (
+            EventKind::BotMcpEnabled,
+            "neha.bot.mcp.enabled",
+            json!({"bot": BOT, "server": SERVER}),
+        ),
+        (
+            EventKind::BotMcpDisabled,
+            "neha.bot.mcp.disabled",
+            json!({"bot": BOT, "server": SERVER}),
+        ),
+        (
+            EventKind::PluginInstalled,
+            "neha.plugin.installed",
+            json!({
+                "plugin": PLUGIN,
+                "name": "alpha",
+                "digest": SHA256,
+                "source": "https://example.com/alpha.git",
+                "servers": [],
+                "skills": [],
+            }),
+        ),
+        (
+            EventKind::PluginUpdated,
+            "neha.plugin.updated",
+            json!({
+                "plugin": PLUGIN,
+                "name": "alpha",
+                "version": "1.1.0",
+                "digest": SHA256,
+                "source": "https://example.com/alpha.git",
+                "servers": [],
+                "skills": [],
+            }),
+        ),
+        (
+            EventKind::PluginRemoved,
+            "neha.plugin.removed",
+            json!({"plugin": PLUGIN}),
+        ),
+        (
+            EventKind::PluginEnabled,
+            "neha.plugin.enabled",
+            json!({"plugin": PLUGIN}),
+        ),
+        (
+            EventKind::PluginDisabled,
+            "neha.plugin.disabled",
+            json!({"plugin": PLUGIN}),
+        ),
+        (
+            EventKind::PluginReported,
+            "neha.plugin.reported",
+            json!({"plugin": PLUGIN, "skipped": ["optional skill skipped"]}),
+        ),
+        (
+            EventKind::MemoryAdded,
+            "neha.memory.added",
+            json!({
+                "memory": MEMORY,
+                "bot": BOT,
+                "kind": "rule",
+                "scope": "owner",
+                "author": OWNER,
+                "author_bot": false,
+                "acting": OWNER,
+                "source": COMMAND,
+                "source_kind": "command",
+                "text": "Always run the tests before pushing.",
+            }),
+        ),
+        (
+            EventKind::MemoryRemoved,
+            "neha.memory.removed",
+            json!({"memory": MEMORY}),
+        ),
+        (
+            EventKind::MemoryAnswered,
+            "neha.memory.answered",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "call": "call-1-0",
+                "answer": "Removed.",
+            }),
+        ),
+        (
+            EventKind::ChatCompacted,
+            "neha.chat.compacted",
+            json!({
+                "chat": CHAT,
+                "bot": BOT,
+                "up_to_seq": "7",
+                "summary": "The deploy notes live in eng/deploy.md.",
+            }),
+        ),
+        (
+            EventKind::RunPlanned,
+            "neha.run.planned",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "call": "call-1-0",
+                "entries": [{"title": "Ship the fix", "state": "pending"}],
+            }),
+        ),
+        (
+            EventKind::VaultRequested,
+            "neha.vault.requested",
+            json!({
+                "request": REQUEST,
+                "run": RUN,
+                "chat": CHAT,
+                "bot": BOT,
+                "acting": OWNER,
+                "step": 1,
+                "index": 0,
+                "call": "call-1-0",
+                "kind": "secret",
+                "name": "deploy-token",
+                "label": "Deploy token",
+                "purpose": "Sign in to the deploy service.",
+            }),
+        ),
+        (
+            EventKind::VaultSaved,
+            "neha.vault.saved",
+            json!({
+                "entry": VAULT_ENTRY,
+                "owner": OWNER,
+                "kind": "secret",
+                "name": "deploy-token",
+                "label": "Deploy token",
+                "hint": "Use for deploys.",
+                "bots": "all",
+            }),
+        ),
+        (
+            EventKind::VaultAnswered,
+            "neha.vault.answered",
+            json!({
+                "run": RUN,
+                "step": 1,
+                "call": "call-1-0",
+                "answer": "Saved deploy-token.",
+            }),
+        ),
+        (
+            EventKind::VaultDeclined,
+            "neha.vault.declined",
+            json!({"request": REQUEST, "run": RUN, "user": OWNER}),
+        ),
+        (
+            EventKind::CredentialExpired,
+            "neha.credential.expired",
+            json!({"request": REQUEST, "run": RUN}),
+        ),
+        (
+            EventKind::VaultRemoved,
+            "neha.vault.removed",
+            json!({"entry": VAULT_ENTRY}),
+        ),
+        (
+            EventKind::VaultUsed,
+            "neha.vault.used",
+            json!({"entry": VAULT_ENTRY, "bot": BOT, "computer": COMPUTER}),
+        ),
+        (
+            EventKind::VaultUpdated,
+            "neha.vault.updated",
+            json!({
+                "entry": VAULT_ENTRY,
+                "owner": OWNER,
+                "label": "Deploy token",
+                "hint": "Use for staging deploys.",
+                "bots": "all",
+                "value_replaced": false,
+            }),
+        ),
+        (
+            EventKind::VaultRequestGranted,
+            "neha.vault.request_granted",
+            json!({
+                "request": REQUEST,
+                "run": RUN,
+                "entry": VAULT_ENTRY,
+                "bot": BOT,
+                "persistent": true,
+            }),
+        ),
+        (
+            EventKind::ScreenControl,
+            "neha.computer.control",
+            json!({
+                "session": "session-1",
+                "bot": BOT,
+                "controller": OWNER,
+                "action": "claimed",
+            }),
+        ),
+        (
+            EventKind::RunWaiting,
+            "neha.run.waiting",
+            json!({
+                "run": RUN,
+                "reason": "takeover",
+                "text": "Sign in, then tell me.",
+            }),
+        ),
+        (
+            EventKind::RunResumed,
+            "neha.run.resumed",
+            json!({
+                "run": RUN,
+                "reason": "takeover_declined",
+                "instruction": "The User cannot take over; continue.",
+            }),
+        ),
+        (
+            EventKind::QuestionRequested,
+            "neha.question.requested",
+            json!({
+                "question": QUESTION,
+                "message": MESSAGE,
+                "run": RUN,
+                "chat": CHAT,
+                "bot": BOT,
+                "acting": OWNER,
+                "step": 1,
+                "index": 0,
+                "call": "call-1-0",
+                "input": {
+                    "text": "Which environment?",
+                    "options": ["Staging", "Production"],
+                },
+            }),
+        ),
+        (
+            EventKind::QuestionDecided,
+            "neha.question.decided",
+            json!({
+                "question": QUESTION,
+                "run": RUN,
+                "user": OWNER,
+                "message": MESSAGE,
+                "decision": {"kind": "answered", "text": "Staging", "option": 0},
+            }),
+        ),
+        (
+            EventKind::QuestionExpired,
+            "neha.question.expired",
+            json!({"question": QUESTION, "run": RUN}),
+        ),
+        (
+            EventKind::AutomationAdded,
+            "neha.automation.added",
+            json!({
+                "work": AUTOMATION,
+                "bot": BOT,
+                "conversation": CHAT,
+                "creator": OWNER,
+                "name": "Daily digest",
+                "trigger": {"kind": "schedule", "daily": {"time": "09:00"}},
+                "prompt": "Summarize the new issues.",
+                "time_zone": "UTC",
+            }),
+        ),
+        (
+            EventKind::AutomationUpdated,
+            "neha.automation.updated",
+            json!({"work": AUTOMATION, "paused": true}),
+        ),
+        (
+            EventKind::AutomationRemoved,
+            "neha.automation.removed",
+            json!({"work": AUTOMATION}),
+        ),
+        (
+            EventKind::AutomationFired,
+            "neha.automation.fired",
+            json!({
+                "work": AUTOMATION,
+                "scheduled_at": "2025-01-01T00:00:00Z",
+                "outcome": {"kind": "started", "run": RUN},
+            }),
+        ),
+        (
+            EventKind::AutomationFingerprint,
+            "neha.automation.fingerprint",
+            json!({"work": AUTOMATION, "fingerprint": SHA256}),
+        ),
+        (
+            EventKind::AutomationAutoPaused,
+            "neha.automation.auto_paused",
+            json!({"work": AUTOMATION, "failures": 3}),
+        ),
+        (
+            EventKind::AutomationStopped,
+            "neha.automation.stopped",
+            json!({
+                "work": AUTOMATION,
+                "bot": BOT,
+                "creator": OWNER,
+                "conversation": CHAT,
+            }),
+        ),
+        (
+            EventKind::NotificationMuted,
+            "neha.notification.muted",
+            json!({"user": OWNER, "scope": {"kind": "space"}, "muted": true}),
+        ),
+        (
+            EventKind::UserInFlightMode,
+            "neha.user.in_flight_mode",
+            json!({"user": OWNER, "in_flight_mode": "steer"}),
+        ),
+        (
+            EventKind::UserApprovalMode,
+            "neha.user.approval_mode",
+            json!({"user": OWNER, "approval_mode": "standard"}),
+        ),
+        (
+            EventKind::UserWebSearchSet,
+            "neha.user.web_search_set",
+            json!({"user": OWNER, "web_search": {"mode": "off", "provider": "auto"}}),
+        ),
+        (
+            EventKind::UserPrimaryBotSet,
+            "neha.user.primary_bot_set",
+            json!({"user": OWNER, "bot": BOT}),
+        ),
+        (
+            EventKind::ApprovalExceptionAdded,
+            "neha.approval_exception.added",
+            json!({
+                "user": OWNER,
+                "id": "rule-1",
+                "effect": "ask",
+                "text": "Ask before emailing anyone outside the team",
+                "enabled": true,
+                "created_at": 1_700_000_000_000_000_i64,
+            }),
+        ),
+        (
+            EventKind::ApprovalExceptionRemoved,
+            "neha.approval_exception.removed",
+            json!({"user": OWNER, "id": "rule-1"}),
+        ),
+        (
+            EventKind::ApprovalExceptionToggled,
+            "neha.approval_exception.toggled",
+            json!({"user": OWNER, "id": "builtin:payments", "enabled": false}),
+        ),
+        (
+            EventKind::LabsFlagSet,
+            "neha.labs.set",
+            json!({"key": "space_experiment", "scope": "space", "enabled": true}),
+        ),
+    ]
+}
+
+/// Append-only gate: every event kind has one static historical payload that
+/// passes the production decode and version checks.
+///
+/// The table pins each wire name and payload independently of today's writer,
+/// so a renamed or removed field, a newly required field, a changed default or
+/// alias, or a forgotten fixture for a new kind fails here with the wire name.
+#[test]
+fn every_event_kind_decodes_its_historical_payload_fixture() {
+    use std::collections::HashSet;
+
+    let fixtures = historical_event_fixtures();
+    let mut covered = HashSet::new();
+    let mut wire_names = HashSet::new();
+
+    for (kind, wire, payload) in fixtures {
+        assert_eq!(
+            kind.as_str(),
+            wire,
+            "EventKind wire name changed for {kind:?}"
+        );
+        assert!(
+            covered.insert(kind),
+            "duplicate historical payload fixture for `{wire}`"
+        );
+        assert!(
+            wire_names.insert(wire),
+            "two historical payload fixtures share the wire name `{wire}`"
+        );
+        assert_eq!(
+            wire.parse::<EventKind>()
+                .unwrap_or_else(|error| panic!("`{wire}` must parse back to its kind: {error}")),
+            kind,
+            "`{wire}` must parse back to {kind:?}"
+        );
+
+        let decoded = kind.decode(&payload).unwrap_or_else(|error| {
+            panic!("historical `{wire}` payload must decode: {error}\npayload: {payload}")
+        });
+        let encoded = serde_json::to_value(&decoded).expect("a decoded payload encodes");
+        assert_eq!(
+            encoded.get("kind").and_then(Value::as_str),
+            Some(wire),
+            "the decoded `{wire}` payload must carry its wire name"
+        );
+
+        kind.check_version(1, &payload).unwrap_or_else(|error| {
+            panic!("historical `{wire}` payload must stay valid at version 1: {error}")
+        });
+        let supported = kind.supported_version();
+        kind.check_version(supported, &payload)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "historical `{wire}` payload must stay valid at supported version {supported}: {error}"
+                )
+            });
+    }
+
+    let missing: Vec<&str> = EventKind::ALL
+        .iter()
+        .filter(|kind| !covered.contains(kind))
+        .map(|kind| kind.as_str())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "historical payload fixtures are missing for event kinds: {missing:?}"
+    );
+    assert_eq!(
+        EventKind::ALL.len(),
+        134,
+        "update the historical payload fixture table when EventKind changes"
+    );
+    assert_eq!(
+        covered.len(),
+        EventKind::ALL.len(),
+        "every event kind must have exactly one historical payload fixture"
+    );
+}

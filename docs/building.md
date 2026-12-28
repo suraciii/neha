@@ -48,7 +48,7 @@ just ci                   # the full gate, including the browser client
 just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
 ```
 
-`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; Nightly packaging (`linux/amd64` `:nightly` container images, Linux `x86_64` binary archives, desktop installers, and the Android APK) runs in `.github/workflows/nightly.yml`.
+`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; it also lints the workspace and runs the `neha-host`, `neha-deployment`, and `neha-app` unit tests with default features (no PostgreSQL, no test-support), mirroring the CI **Rust default features** job. Nightly packaging (`linux/amd64` `:nightly` container images, Linux `x86_64` binary archives, desktop installers, and the Android APK) runs in `.github/workflows/nightly.yml`.
 
 Underlying toolchain commands when running outside `just`:
 

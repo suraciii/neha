@@ -848,6 +848,7 @@ async fn a_wrong_pool_single_origin_space_gets_a_bare_421() {
     assert!(supervisor.calls().is_empty());
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_same_pool_space_opens_and_wakes_normally() {
     let supervisor = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;

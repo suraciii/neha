@@ -1117,10 +1117,10 @@ async fn read_plugin_archive(
             ),
         ));
     }
-    let files = crate::plugins::decode_stored_archive(&bytes).map_err(|error| {
+    let files = neha_mcp::plugins::decode_stored_archive(&bytes).map_err(|error| {
         TransferError::corrupt_blob(rel, format!("plugin archive does not decode: {error}"))
     })?;
-    if crate::plugins::digest(&files) != digest {
+    if neha_mcp::plugins::digest(&files) != digest {
         return Err(TransferError::corrupt_blob(
             rel,
             "plugin archive file-map digest does not match the recorded plugins.digest",
