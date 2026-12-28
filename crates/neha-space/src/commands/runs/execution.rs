@@ -1702,6 +1702,7 @@ fn apply_tool_window_and_builtins(
                     pending.bot.id,
                     pending.chat.id(),
                     thread,
+                    pending.acting,
                 )
             })
             .unwrap_or_default();
@@ -1711,6 +1712,7 @@ fn apply_tool_window_and_builtins(
                 pending.bot.id,
                 pending.chat.id(),
                 thread,
+                pending.acting,
                 None,
                 Some(window.cutoff_seq),
             ) {
@@ -1731,6 +1733,7 @@ fn apply_tool_window_and_builtins(
         bot: pending.bot.id,
         chat: pending.chat.id(),
         thread,
+        acting: pending.acting,
         cutoff_seq: window.cutoff_seq,
     };
     let provider_id = pending.provider.id.to_string();
@@ -1784,6 +1787,7 @@ fn apply_tool_window_and_builtins(
         pending.bot.id,
         pending.chat.id(),
         thread,
+        pending.acting,
         pending.run,
         window.cutoff_seq,
         &cached_builtins,

@@ -1762,7 +1762,7 @@ fn check_multiline(value: &str, max_chars: usize, what: &str) -> Result<(), Even
     Ok(())
 }
 
-fn is_bidi_or_zero_width(character: char) -> bool {
+pub fn is_bidi_or_zero_width(character: char) -> bool {
     // Reject bidi overrides/isolates, Unicode line/paragraph separators, and
     // invisible zero-width spaces while allowing ZWNJ (U+200C) and ZWJ (U+200D)
     // for compound emojis and RTL/Indic scripts.
@@ -1778,6 +1778,31 @@ fn is_bidi_or_zero_width(character: char) -> bool {
             | '\u{2060}'..='\u{206F}'
             | '\u{FEFF}'
     )
+}
+
+/// Clips and flattens one piece of remote or untrusted display text.
+///
+/// Control characters (other than whitespace) and invisible bidi/zero-width
+/// format characters (see [`is_bidi_or_zero_width`]) are dropped, runs of
+/// whitespace become one space, and the text is clipped to `max_chars`; empty
+/// text is `None`.
+#[must_use]
+pub fn clean_display_text(text: &str, max_chars: usize) -> Option<String> {
+    let stripped: String = text
+        .chars()
+        .filter(|&character| {
+            (!character.is_control() || character.is_whitespace())
+                && !is_bidi_or_zero_width(character)
+        })
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(max_chars).collect();
+    let clipped = clipped.trim();
+    (!clipped.is_empty()).then(|| clipped.to_owned())
 }
 
 fn is_disallowed_single_line_char(character: char) -> bool {
@@ -2721,5 +2746,22 @@ mod tests {
             ]
         );
         assert_eq!(parsed.image_ids().len(), 1);
+    }
+
+    #[test]
+    fn clean_display_text_strips_bidi_overrides_and_line_separators_while_keeping_zwj() {
+        let dirty = "Safe\u{202E}gnp.exe\u{2066}Tool\u{2028}Name\u{2029}\u{200B}  \t  ok";
+        assert_eq!(
+            clean_display_text(dirty, 100).as_deref(),
+            Some("Safegnp.exeToolName ok")
+        );
+        // Only invisible / bidi / control characters yields None.
+        assert_eq!(
+            clean_display_text("\u{202E}\u{2066}\u{2028}\u{200B}\x07", 32),
+            None
+        );
+        // ZWJ / ZWNJ remain intact for compound emojis and RTL/Indic scripts.
+        let family = "Team \u{1F469}\u{200D}\u{1F4BB}";
+        assert_eq!(clean_display_text(family, 32).as_deref(), Some(family));
     }
 }

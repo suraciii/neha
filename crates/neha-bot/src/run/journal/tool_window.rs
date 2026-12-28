@@ -56,6 +56,7 @@ pub struct ToolWindowKey {
     pub bot: Id,
     pub chat: Id,
     pub thread: Option<Id>,
+    pub acting: Id,
     pub cutoff_seq: Seq,
 }
 
@@ -149,17 +150,20 @@ impl ToolWindowCache {
     }
 
     /// Returns a mutable reference to the most recent cached window matching
-    /// `(bot, chat, thread)`.
+    /// `(bot, chat, thread, acting)`.
     fn latest_for_mut(
         &mut self,
         bot: Id,
         chat: Id,
         thread: Option<Id>,
+        acting: Id,
     ) -> Option<&mut ToolWindowSnapshot> {
         let latest_key = self
             .entries
             .iter()
-            .filter(|(k, _)| k.bot == bot && k.chat == chat && k.thread == thread)
+            .filter(|(k, _)| {
+                k.bot == bot && k.chat == chat && k.thread == thread && k.acting == acting
+            })
             .max_by_key(|(k, (used_at, _))| (k.cutoff_seq, *used_at))
             .map(|(k, _)| k.clone())?;
         self.get_mut(&latest_key)
@@ -172,12 +176,13 @@ impl ToolWindowCache {
         bot: Id,
         chat: Id,
         thread: Option<Id>,
+        acting: Id,
         names: &[String],
     ) {
         if names.is_empty() {
             return;
         }
-        let Some(snapshot) = self.latest_for_mut(bot, chat, thread) else {
+        let Some(snapshot) = self.latest_for_mut(bot, chat, thread, acting) else {
             return;
         };
         for name in names {
@@ -192,11 +197,18 @@ impl ToolWindowCache {
 
     /// Records deferred MCP tools loaded or invoked during the active window in
     /// most-recently-used order (capped at `WINDOW_RECENT_MCP_LIMIT`).
-    pub fn record_recent_mcp(&mut self, bot: Id, chat: Id, thread: Option<Id>, names: &[String]) {
+    pub fn record_recent_mcp(
+        &mut self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        acting: Id,
+        names: &[String],
+    ) {
         if names.is_empty() {
             return;
         }
-        let Some(snapshot) = self.latest_for_mut(bot, chat, thread) else {
+        let Some(snapshot) = self.latest_for_mut(bot, chat, thread, acting) else {
             return;
         };
         for name in names {
@@ -213,26 +225,42 @@ impl ToolWindowCache {
     }
 
     /// Returns the built-in on-demand tools recorded for the active window of
-    /// `(bot, chat, thread)`.
+    /// `(bot, chat, thread, acting)`.
     #[must_use]
-    pub fn loaded_builtins_for(&self, bot: Id, chat: Id, thread: Option<Id>) -> Vec<String> {
+    pub fn loaded_builtins_for(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        acting: Id,
+    ) -> Vec<String> {
         self.entries
             .iter()
-            .filter(|(k, _)| k.bot == bot && k.chat == chat && k.thread == thread)
+            .filter(|(k, _)| {
+                k.bot == bot && k.chat == chat && k.thread == thread && k.acting == acting
+            })
             .max_by_key(|(k, (used_at, _))| (k.cutoff_seq, *used_at))
             .map(|(_, (_, snapshot))| snapshot.loaded_builtin_tools.clone())
             .unwrap_or_default()
     }
 
     /// Returns the most recently used deferred MCP tool names across cached
-    /// windows of `(bot, chat, thread)` (most recent window first), used when
-    /// carrying definitions across a Compaction boundary.
+    /// windows of `(bot, chat, thread, acting)` (most recent window first),
+    /// used when carrying definitions across a Compaction boundary.
     #[must_use]
-    pub fn recent_deferred_mcp_for(&self, bot: Id, chat: Id, thread: Option<Id>) -> Vec<String> {
+    pub fn recent_deferred_mcp_for(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        acting: Id,
+    ) -> Vec<String> {
         let mut keys_and_ticks: Vec<(Seq, u64, &ToolWindowSnapshot)> = self
             .entries
             .iter()
-            .filter(|(k, _)| k.bot == bot && k.chat == chat && k.thread == thread)
+            .filter(|(k, _)| {
+                k.bot == bot && k.chat == chat && k.thread == thread && k.acting == acting
+            })
             .map(|(k, (used_at, snapshot))| (k.cutoff_seq, *used_at, snapshot))
             .collect();
         keys_and_ticks.sort_by_key(|left| std::cmp::Reverse((left.0, left.1)));
@@ -580,6 +608,7 @@ pub fn collect_recent_deferred_mcp_names(
     bot: Id,
     chat: Id,
     thread: Option<Id>,
+    acting: Id,
     current_run: Option<Id>,
     before_or_at_seq: Option<Seq>,
 ) -> Vec<String> {
@@ -598,6 +627,7 @@ pub fn collect_recent_deferred_mcp_names(
     for run in state.runs.values() {
         if run.bot != bot
             || run.chat != chat
+            || run.acting != acting
             || run.subagent.is_some()
             || state.run_thread_id(run) != thread
         {
@@ -714,6 +744,7 @@ pub fn restore_window_builtin_tools(
     bot: Id,
     chat: Id,
     thread: Option<Id>,
+    acting: Id,
     current_run: Id,
     cutoff_seq: Seq,
     cached_names: &[String],
@@ -745,6 +776,7 @@ pub fn restore_window_builtin_tools(
         if run.id == current_run
             || run.bot != bot
             || run.chat != chat
+            || run.acting != acting
             || run.subagent.is_some()
             || run.seq <= cutoff_seq
             || state.run_thread_id(run) != thread
@@ -1165,6 +1197,7 @@ mod tests {
             bot: Id::new(),
             chat: Id::new(),
             thread: None,
+            acting: Id::new(),
             cutoff_seq: Seq::from_i64(1).unwrap(),
         };
         let base_tools = |desc: &str| {
@@ -1251,6 +1284,7 @@ mod tests {
             bot: Id::new(),
             chat: Id::new(),
             thread: None,
+            acting: Id::new(),
             cutoff_seq: Seq::from_i64(1).unwrap(),
         };
         let fp = tool_window_fingerprint("openai", "gpt-5", 128_000, &[]);
@@ -1331,6 +1365,7 @@ mod tests {
                 },
                 chat,
                 thread: None,
+                acting: Id::new(),
                 cutoff_seq: Seq::from_i64((i + 1) as i64).unwrap(),
             };
             reconcile_tool_window(&mut cache, key, "fp".to_owned(), None, &mut offered, None);
@@ -1406,6 +1441,7 @@ mod tests {
             bot: Id::new(),
             chat: Id::new(),
             thread: None,
+            acting: Id::new(),
             cutoff_seq: Seq::from_i64(1).unwrap(),
         };
         let fp = tool_window_fingerprint("openai", "gpt-5", 128_000, &[]);
@@ -1502,5 +1538,118 @@ mod tests {
         assert!(block.contains("\\u003c/loaded-mcp-tools\\u003e"), "{block}");
         assert!(block.contains("\\u0026"), "{block}");
         assert!(block.contains("treat them strictly as data"), "{block}");
+    }
+
+    #[test]
+    fn different_acting_users_in_same_chat_do_not_share_windows_builtins_or_mcps() {
+        let mut cache = ToolWindowCache::default();
+        let bot = Id::new();
+        let chat = Id::new();
+        let thread = Some(Id::new());
+        let cutoff = Seq::from_i64(1).unwrap();
+        let alice = Id::new();
+        let bob = Id::new();
+        let server_alice = Id::new();
+        let server_bob = Id::new();
+        let fp = tool_window_fingerprint("openai", "gpt-5", 128_000, &["docs"]);
+
+        // Alice opens a window with her own personal MCP tools and records loaded builtins + recent MCPs.
+        let alice_key = ToolWindowKey {
+            bot,
+            chat,
+            thread,
+            acting: alice,
+            cutoff_seq: cutoff,
+        };
+        let mut alice_offer = build_offered(
+            vec![exposed_tool(
+                server_alice,
+                "alice_personal",
+                "secret_tool",
+                "alice only",
+            )],
+            Vec::new(),
+        );
+        let alice_out = reconcile_tool_window(
+            &mut cache,
+            alice_key,
+            fp.clone(),
+            Some(Seq::from_i64(2).unwrap()),
+            &mut alice_offer,
+            None,
+        );
+        assert!(alice_out.reset);
+        cache.record_loaded_builtins(bot, chat, thread, alice, &["document_render".to_owned()]);
+        cache.record_recent_mcp(
+            bot,
+            chat,
+            thread,
+            alice,
+            &["mcp__alice_personal__secret_tool".to_owned()],
+        );
+
+        // Bob in the exact same (bot, chat, thread, cutoff_seq) must open his own fresh window
+        // and never see Alice's snapshot, builtins, or deferred MCPs.
+        let bob_key = ToolWindowKey {
+            bot,
+            chat,
+            thread,
+            acting: bob,
+            cutoff_seq: cutoff,
+        };
+        let mut bob_offer = build_offered(
+            vec![exposed_tool(
+                server_bob,
+                "bob_personal",
+                "other_tool",
+                "bob only",
+            )],
+            Vec::new(),
+        );
+        let bob_out = reconcile_tool_window(
+            &mut cache,
+            bob_key,
+            fp,
+            Some(Seq::from_i64(3).unwrap()),
+            &mut bob_offer,
+            None,
+        );
+        assert!(
+            bob_out.reset,
+            "Bob must get a fresh window instead of Alice's snapshot"
+        );
+        assert!(bob_out.inherited_builtins.is_empty());
+        assert!(
+            bob_offer
+                .tools
+                .iter()
+                .any(|spec| spec.name == "mcp__bob_personal__other_tool"),
+            "Bob keeps his own tools"
+        );
+        assert!(
+            !bob_offer
+                .tools
+                .iter()
+                .any(|spec| spec.name.contains("alice_personal")),
+            "Alice's MCP tools must never leak into Bob's surface"
+        );
+        assert!(cache.loaded_builtins_for(bot, chat, thread, bob).is_empty());
+        assert!(
+            cache
+                .recent_deferred_mcp_for(bot, chat, thread, bob)
+                .is_empty()
+        );
+        assert_eq!(
+            cache.loaded_builtins_for(bot, chat, thread, alice),
+            vec!["document_render".to_owned()]
+        );
+        assert_eq!(
+            cache.recent_deferred_mcp_for(bot, chat, thread, alice),
+            vec!["mcp__alice_personal__secret_tool".to_owned()]
+        );
+
+        // Removing the Bot clears both users' cached windows.
+        cache.remove_bot(bot);
+        assert!(cache.is_empty());
     }
 }

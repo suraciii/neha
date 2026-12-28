@@ -2172,3 +2172,102 @@ async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_bac
         );
     }
 }
+
+struct FailingCatalogDeployment;
+
+impl DelegatedModels for FailingCatalogDeployment {
+    fn catalog(
+        &self,
+        _: Id,
+        _: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        Box::pin(async { Err("control plane unavailable".to_owned()) })
+    }
+
+    fn resolve_runtime(
+        &self,
+        _: Id,
+        _: Id,
+    ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn account_credit(
+        &self,
+        _: Id,
+        _: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn record_debit(
+        &self,
+        _: crate::seam::DeploymentUsageDebit,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn delegated_catalog_failure_fails_closed_for_default_scope_while_local_config_still_works() {
+    let space = TestSpace::builder()
+        .delegated_models(Arc::new(FailingCatalogDeployment))
+        .open()
+        .await;
+    let acting = Id::new();
+    let provider = ProviderView {
+        id: Id::new(),
+        protocol: "openai_responses".to_owned(),
+        base_url: "https://api.openai.com/v1".to_owned(),
+        vendor: Some("openai".to_owned()),
+        metadata_vendor: None,
+        discovery_mode: None,
+        owner: None,
+        scope: ProviderScope::Space,
+        name: Some("OpenAI".to_owned()),
+        enabled: None,
+    };
+    let model: ModelView = serde_json::from_value(json!({
+        "id": Id::new(),
+        "provider": provider.id,
+        "name": "gpt-5",
+        "context_limit": 128_000,
+        "max_output": 8_192,
+        "reads_images": true,
+        "thinks": true,
+        "tools": true,
+        "is_default": true,
+    }))
+    .unwrap();
+
+    // Default scope (inheriting from Deployment): catalog failure must fail closed.
+    let err = space
+        .plane
+        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .err()
+        .expect("default scope must fail closed when delegated catalog fails");
+    assert!(
+        err.contains("cannot verify Deployment web search settings"),
+        "{err}"
+    );
+    let plan = space
+        .deps()
+        .model
+        .refresh_run_web_search(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .unwrap();
+    assert!(plan.native_web_search.is_none());
+    assert!(!plan.offer_web_search);
+    assert!(!plan.offer_web_fetch);
+
+    // Explicit Space config bypasses the Deployment catalog and still works.
+    space.plane.state.write().unwrap().space_web_search = Some(Default::default());
+    let tools = space
+        .plane
+        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .await
+        .expect("explicit Space config does not depend on Deployment catalog");
+    assert!(tools.plan.native_web_search.is_some());
+    assert!(tools.plan.offer_web_fetch);
+}

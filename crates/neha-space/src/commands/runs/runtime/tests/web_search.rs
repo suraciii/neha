@@ -324,3 +324,176 @@ async fn deployment_auxiliary_search_errors_are_sanitized_and_rate_limit_cools_d
     );
     assert!(rows.is_empty(), "a failed search records no usage");
 }
+
+struct FailingCatalogDeployment;
+
+impl DelegatedModels for FailingCatalogDeployment {
+    fn catalog(&self, _: Id, _: Option<String>) -> BoxFuture<'_, CatalogResult> {
+        Box::pin(async { Err("control plane unavailable".to_owned()) })
+    }
+
+    fn resolve_runtime(&self, _: Id, _: Id) -> BoxFuture<'_, RuntimeResult> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn account_credit(&self, _: Id, _: Option<String>) -> BoxFuture<'_, CreditResult> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn record_debit(&self, _: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn delegated_catalog_failure_fails_closed_for_web_search_and_web_fetch() {
+    let space = TestSpace::builder()
+        .delegated_models(Arc::new(FailingCatalogDeployment))
+        .open()
+        .await;
+    let (space, owner, computer, bot, chat, run) = seed_protocol_space(space).await;
+    let groups = GroupLocks::default();
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(space.plane.as_ref());
+    rt.search_model = Some(non_native_context(&space, owner, bot, run));
+
+    // Default scope fails closed for both web_search and web_fetch.
+    let search_res = rt.web_search_call("rust release notes").await;
+    assert_eq!(search_res.status, ActionStatus::Failed);
+    assert!(
+        search_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot verify Deployment web search settings")),
+        "{:?}",
+        search_res.error
+    );
+
+    let fetch_res = rt
+        .web_fetch_call("https://example.org/page", None, None)
+        .await;
+    assert_eq!(fetch_res.status, ActionStatus::Failed);
+    assert!(
+        fetch_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot verify Deployment web search settings")),
+        "{:?}",
+        fetch_res.error
+    );
+
+    // Explicit Space config bypasses Deployment catalog and reaches the Vault check instead.
+    space.plane.state.write().unwrap().space_web_search = Some(Default::default());
+    rt.secret = Some("vault-sentinel".to_owned());
+    let local_fetch = rt
+        .web_fetch_call("https://example.org/vault-sentinel", None, None)
+        .await;
+    assert_eq!(local_fetch.status, ActionStatus::Failed);
+    assert!(
+        local_fetch
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Vault secret")),
+        "{:?}",
+        local_fetch.error
+    );
+}
+
+#[tokio::test]
+async fn web_search_refuses_secret_queries_and_redacts_echoed_vault_secrets() {
+    let vault_secret = "vlt-super-secret-9988";
+    let encoded_secret = "vlt%2Dsuper%2Dsecret%2D9988";
+    let echoed_reply = ScriptedReply::json(
+        StatusCode::OK,
+        json!({
+            "content": [{"type": "web_search_tool_result", "content": [
+                {
+                    "type": "web_search_result",
+                    "title": format!("Docs mentioning {vault_secret}"),
+                    "url": "https://example.com/found"
+                }
+            ]}],
+            "usage": {
+                "input_tokens": 100, "output_tokens": 20,
+                "server_tool_use": {"web_search_requests": 1}
+            }
+        }),
+    );
+    let server = ScriptedModelServer::start(vec![echoed_reply]).await;
+    let _loopback = neha_model_client::web::allow_loopback_native_for_test(server.base_url());
+    let space = TestSpace::builder()
+        .delegated_models(Arc::new(SearchDeployment(None)))
+        .open()
+        .await;
+    let (space, owner, computer, bot, chat, run) = seed_protocol_space(space).await;
+    let provider = provider(
+        server.base_url(),
+        "anthropic_messages",
+        "deepseek",
+        ProviderScope::Deployment,
+    );
+    let model = model(&provider, ModelPricing::free());
+    let groups = GroupLocks::default();
+    let context = run_context(&space, (owner, bot, run), &provider, &model, KEY);
+    let directory = tempfile::tempdir().unwrap();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(space.plane.as_ref());
+    rt.search_model = Some(context);
+    rt.secret = Some(vault_secret.to_owned());
+
+    // Raw secret in query is refused before hitting provider or billing quota.
+    let raw_refused = rt
+        .web_search_call(&format!("lookup {vault_secret} docs"))
+        .await;
+    assert_eq!(raw_refused.status, ActionStatus::Failed);
+    assert!(
+        raw_refused
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Vault secret")),
+        "{:?}",
+        raw_refused.error
+    );
+
+    // Percent-encoded secret in query is also refused before hitting provider.
+    let encoded_refused = rt
+        .web_search_call(&format!("lookup {encoded_secret} docs"))
+        .await;
+    assert_eq!(encoded_refused.status, ActionStatus::Failed);
+    assert!(
+        encoded_refused
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Vault secret")),
+        "{:?}",
+        encoded_refused.error
+    );
+    assert_eq!(
+        server.request_count(),
+        0,
+        "refused secret queries must never contact the search provider"
+    );
+
+    // Clean query succeeds and redacts any Vault secret echoed in search results.
+    let clean = rt.web_search_call("safe query").await;
+    assert_eq!(clean.status, ActionStatus::Succeeded, "{:?}", clean.error);
+    assert_eq!(server.request_count(), 1);
+    let output = &clean.output.text;
+    assert!(
+        !output.contains(vault_secret),
+        "echoed Vault secret must be redacted from search results: {output}"
+    );
+    assert!(output.contains("[redacted]"), "{output}");
+
+    neha_model_client::web::cooldown::clear(
+        neha_model_client::web::SearchBackend::DeepSeekNativeAux,
+        server.base_url(),
+    );
+}

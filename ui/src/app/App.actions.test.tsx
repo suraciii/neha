@@ -1,7 +1,7 @@
 // Every navigation target an action Card can name, the startup landing and
 // action deep links, and the two Card kinds in the Chat timeline.
 
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pendingPluginAddUrl, pendingPluginFocus } from "@/pages/library";
@@ -343,6 +343,30 @@ describe("action Card navigation", () => {
       expect(pendingPluginAddUrl()).toBeNull();
     },
   );
+
+  it("clears pendingPluginAddUrl when leaving Plugins before busy reads finish", async () => {
+    const release = space.holdCommand("plugin_list");
+    const url = "https://mcp.example.com/deferred/mcp";
+    const view = await openActionInChat(
+      { kind: "plugins", add_url: url, name: "Deferred" },
+      "Connect Deferred",
+    );
+    try {
+      clickAction(view);
+      await waitFor(() => expect(space.holds.plugin_list).toHaveLength(0));
+      const dialog = await waitFor(() => screen.getByRole("dialog"));
+      expect(pendingPluginAddUrl()?.url).toBe(url);
+
+      const close = within(dialog).getByRole("button", { name: /close/i });
+      flush(() => fireEvent.click(close));
+      await waitFor(() => expect(pendingPluginAddUrl()).toBeNull());
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(space.asked).toContain("plugin_list"));
+    expect(space.asked).not.toContain("plugin_preview_url");
+    expect(pendingPluginAddUrl()).toBeNull();
+  });
 
   it("focuses a plugin after the library finishes its busy reads", async () => {
     const release = space.holdCommand("plugin_list");

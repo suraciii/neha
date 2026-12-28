@@ -162,6 +162,24 @@ pub enum DiscoveryError {
     ClientUnavailable,
 }
 
+/// Caller options controlling which derived endpoints discovery may contact.
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoveryOptions<'a> {
+    /// Deployment's MCP domain allowlist (`allowed_mcp_domains`). Empty means unrestricted.
+    pub allowed_domains: &'a [String],
+    /// Whether discovery should fetch remote icon candidates.
+    pub fetch_icon: bool,
+}
+
+impl Default for DiscoveryOptions<'_> {
+    fn default() -> Self {
+        Self {
+            allowed_domains: &[],
+            fetch_icon: true,
+        }
+    }
+}
+
 /// Reads what one remote MCP server says about itself.
 ///
 /// The probe is best effort: an unreachable server, a timeout, or a malformed
@@ -178,14 +196,16 @@ pub enum DiscoveryError {
 pub async fn read_remote_mcp_details(
     url: &str,
     security: &SecurityPolicy,
+    options: DiscoveryOptions<'_>,
 ) -> Result<RemoteMcpDetails, DiscoveryError> {
-    read_details_within(url, security, DISCOVERY_TIMEOUT).await
+    read_details_within(url, security, options, DISCOVERY_TIMEOUT).await
 }
 
 /// Reads one server's details with a caller-chosen request and stage timeout.
 async fn read_details_within(
     url: &str,
     security: &SecurityPolicy,
+    options: DiscoveryOptions<'_>,
     timeout: Duration,
 ) -> Result<RemoteMcpDetails, DiscoveryError> {
     let text = url.trim();
@@ -196,7 +216,9 @@ async fn read_details_within(
     if !addressable(&address) || address.query().is_some() || address.fragment().is_some() {
         return Err(DiscoveryError::InvalidUrl);
     }
-    if !endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false) {
+    if !endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false)
+        || !neha::config::mcp_url_matches_allowed_domains(address.as_str(), options.allowed_domains)
+    {
         return Err(DiscoveryError::PolicyRefused);
     }
 
@@ -249,7 +271,7 @@ async fn read_details_within(
 
     // The icons the server declared are tried first; the homepage is read only
     // while a name, description, or usable icon is still missing.
-    let mut icon = if enrichment.icon_urls.is_empty() {
+    let mut icon = if !options.fetch_icon || enrichment.icon_urls.is_empty() {
         None
     } else {
         tokio::time::timeout(
@@ -258,18 +280,24 @@ async fn read_details_within(
                 derived_http,
                 &enrichment.icon_urls,
                 security,
+                options.allowed_domains,
                 derived_public,
             ),
         )
         .await
         .unwrap_or_default()
     };
-    let homepage_gap =
-        enrichment.name.is_none() || enrichment.description.is_none() || icon.is_none();
+    let homepage_gap = enrichment.name.is_none()
+        || enrichment.description.is_none()
+        || (options.fetch_icon && icon.is_none());
     if homepage_gap
         && let Some(homepage) = homepage_for(&address)
-        && let Ok(Some(page)) =
-            tokio::time::timeout(timeout, read_homepage(&public_http, &homepage, security)).await
+        && neha::config::mcp_url_matches_allowed_domains(homepage.as_str(), options.allowed_domains)
+        && let Ok(Some(page)) = tokio::time::timeout(
+            timeout,
+            read_homepage(&public_http, &homepage, security, options.allowed_domains),
+        )
+        .await
     {
         let HomepageMetadata {
             title,
@@ -285,11 +313,18 @@ async fn read_details_within(
         if enrichment.description.is_none() {
             enrichment.description = description;
         }
-        if icon.is_none()
+        if options.fetch_icon
+            && icon.is_none()
             && !icon_urls.is_empty()
             && let Ok(found) = tokio::time::timeout(
                 timeout,
-                fetch_first_icon(&public_http, &icon_urls, security, true),
+                fetch_first_icon(
+                    &public_http,
+                    &icon_urls,
+                    security,
+                    options.allowed_domains,
+                    true,
+                ),
             )
             .await
         {
@@ -673,7 +708,11 @@ async fn read_homepage(
     client: &reqwest::Client,
     start: &Url,
     security: &SecurityPolicy,
+    allowed_domains: &[String],
 ) -> Option<HomepageMetadata> {
+    if !neha::config::mcp_url_matches_allowed_domains(start.as_str(), allowed_domains) {
+        return None;
+    }
     let site = site_of(start.host_str()?)?;
     // A real homepage is always a public site and must resolve publicly; a
     // loopback homepage is the local test/local-site case and keeps its local
@@ -697,7 +736,9 @@ async fn read_homepage(
                 return None;
             }
             let next = current.join(&location).ok()?;
-            if !homepage_redirect_allowed(&next, current.scheme(), &site) {
+            if !homepage_redirect_allowed(&next, current.scheme(), &site)
+                || !neha::config::mcp_url_matches_allowed_domains(next.as_str(), allowed_domains)
+            {
                 return None;
             }
             redirects = redirects.saturating_add(1);
@@ -752,9 +793,13 @@ async fn fetch_first_icon(
     client: &reqwest::Client,
     candidates: &[Url],
     security: &SecurityPolicy,
+    allowed_domains: &[String],
     require_public: bool,
 ) -> Option<RemoteIcon> {
     for candidate in candidates.iter().take(MAX_ICON_CANDIDATES) {
+        if !neha::config::mcp_url_matches_allowed_domains(candidate.as_str(), allowed_domains) {
+            continue;
+        }
         let Ok(fetched) = fetch(client, candidate, MAX_ICON_BYTES, security, require_public).await
         else {
             continue;
@@ -1026,21 +1071,11 @@ fn decode_entity(entity: &str) -> Option<char> {
 
 /// Clips and flattens one piece of remote display text.
 ///
-/// Control characters are dropped, runs of whitespace become one space, and
-/// the text is clipped to `max_chars`; empty text is `None`.
+/// Control characters and invisible bidi/zero-width format characters are
+/// dropped, runs of whitespace become one space, and the text is clipped to
+/// `max_chars`; empty text is `None`.
 pub(crate) fn clean_display(text: &str, max_chars: usize) -> Option<String> {
-    let stripped: String = text
-        .chars()
-        .filter(|character| !character.is_control() || character.is_whitespace())
-        .collect();
-    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let clipped: String = trimmed.chars().take(max_chars).collect();
-    let clipped = clipped.trim();
-    (!clipped.is_empty()).then(|| clipped.to_owned())
+    neha::record::clean_display_text(text, max_chars)
 }
 
 /// Makes one remote name safe to use as a plugin identifier.

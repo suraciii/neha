@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::{
-    DiscoveryError, FetchFailure, MAX_ICON_BYTES, MAX_NAME_BYTES, MAX_TOOL_DESCRIPTION_CHARS,
-    MAX_TOOLS, default_name_for_host, discovery_client, discovery_public_client, fetch,
-    fetch_first_icon, homepage_for, homepage_redirect_allowed, parse_homepage, parse_server_card,
-    public_resolution_allowed, read_details_within, read_homepage, registrable_domain,
-    resolve_icon_url, sanitize_plugin_name,
+    DiscoveryError, DiscoveryOptions, FetchFailure, MAX_ICON_BYTES, MAX_NAME_BYTES,
+    MAX_TOOL_DESCRIPTION_CHARS, MAX_TOOLS, default_name_for_host, discovery_client,
+    discovery_public_client, fetch, fetch_first_icon, homepage_for, homepage_redirect_allowed,
+    parse_homepage, parse_server_card, public_resolution_allowed, read_details_within,
+    read_homepage, registrable_domain, resolve_icon_url, sanitize_plugin_name,
 };
 use crate::SecurityPolicy;
 use crate::mcp::PROTOCOL_VERSION;
@@ -195,6 +195,7 @@ async fn details_merge_the_handshake_tools_and_icon() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -252,6 +253,7 @@ async fn tool_summaries_are_bounded() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -288,6 +290,7 @@ async fn a_401_handshake_reports_auth_and_reads_the_protected_resource() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -334,6 +337,7 @@ async fn a_401_with_untrusted_protected_resource_is_not_read_into_details() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -378,6 +382,7 @@ async fn the_server_card_fills_remaining_gaps() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -423,6 +428,7 @@ async fn an_oversized_server_card_is_ignored() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -485,7 +491,7 @@ async fn homepage_follows_same_site_redirects_and_refuses_off_site_ones() {
     let security = SecurityPolicy::default();
 
     let start = reqwest::Url::parse(&format!("{}/", server.base)).unwrap();
-    let page = read_homepage(&client, &start, &security)
+    let page = read_homepage(&client, &start, &security, &[])
         .await
         .expect("a same-site redirect is followed");
     assert_eq!(page.title.as_deref(), Some("Final"));
@@ -497,7 +503,9 @@ async fn homepage_follows_same_site_redirects_and_refuses_off_site_ones() {
 
     let looping = reqwest::Url::parse(&format!("{}/loop0", server.base)).unwrap();
     assert!(
-        read_homepage(&client, &looping, &security).await.is_none(),
+        read_homepage(&client, &looping, &security, &[])
+            .await
+            .is_none(),
         "more than two redirects are refused"
     );
     assert!(
@@ -523,7 +531,9 @@ async fn homepage_follows_same_site_redirects_and_refuses_off_site_ones() {
         serve(move |_method, _path, _body, _base| redirect(&format!("{off_site}/page"))).await;
     let start = reqwest::Url::parse(&format!("{}/", origin.base)).unwrap();
     assert!(
-        read_homepage(&client, &start, &security).await.is_none(),
+        read_homepage(&client, &start, &security, &[])
+            .await
+            .is_none(),
         "an off-site redirect is refused"
     );
     assert!(
@@ -665,8 +675,14 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes) in cases {
         *current.lock().unwrap() = bytes;
-        let icon =
-            fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false).await;
+        let icon = fetch_first_icon(
+            &client,
+            std::slice::from_ref(&candidate),
+            &security,
+            &[],
+            false,
+        )
+        .await;
         assert!(icon.is_none(), "{name} was accepted as an icon");
     }
 
@@ -683,9 +699,15 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes, expected) in accepted {
         *current.lock().unwrap() = bytes.clone();
-        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false)
-            .await
-            .unwrap_or_else(|| panic!("{name} is a valid icon"));
+        let icon = fetch_first_icon(
+            &client,
+            std::slice::from_ref(&candidate),
+            &security,
+            &[],
+            false,
+        )
+        .await
+        .unwrap_or_else(|| panic!("{name} is a valid icon"));
         assert_eq!(icon.media_type, expected, "{name}");
         assert_eq!(icon.bytes, bytes, "{name}");
     }
@@ -721,6 +743,7 @@ async fn a_hostile_declared_icon_leaves_details_without_an_icon() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -746,6 +769,7 @@ async fn a_silent_server_falls_back_to_the_host_name() {
     let details = read_details_within(
         &format!("http://{address}/mcp"),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_millis(80),
     )
     .await
@@ -777,6 +801,7 @@ async fn a_strict_policy_refuses_a_loopback_endpoint_before_connecting() {
     let error = read_details_within(
         &format!("{}/mcp", server.base),
         &strict,
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -797,7 +822,7 @@ async fn invalid_urls_are_rejected_without_network() {
         "ftp://mcp.example.com/mcp",
         "not a url",
     ] {
-        let error = super::read_remote_mcp_details(url, &security)
+        let error = super::read_remote_mcp_details(url, &security, DiscoveryOptions::default())
             .await
             .unwrap_err();
         assert_eq!(error, DiscoveryError::InvalidUrl, "{url}");
@@ -822,6 +847,7 @@ async fn probe_requests_never_follow_redirects() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -927,7 +953,7 @@ async fn a_public_card_or_homepage_never_requests_a_private_icon() {
         enrichment.icon_urls
     );
     assert!(
-        fetch_first_icon(&client, &enrichment.icon_urls, &security, false)
+        fetch_first_icon(&client, &enrichment.icon_urls, &security, &[], false)
             .await
             .is_none()
     );
@@ -945,7 +971,7 @@ async fn a_public_card_or_homepage_never_requests_a_private_icon() {
         homepage.icon_urls
     );
     assert!(
-        fetch_first_icon(&client, &homepage.icon_urls, &security, true)
+        fetch_first_icon(&client, &homepage.icon_urls, &security, &[], true)
             .await
             .is_none()
     );
@@ -1086,9 +1112,14 @@ async fn a_long_server_or_card_name_is_probed_into_a_synthesizable_plugin_name()
     // name the synthesized package accepts.
     for length in 29..=60 {
         let url = format!("{}/name/{length}/mcp", server.base);
-        let details = read_details_within(&url, &SecurityPolicy::default(), Duration::from_secs(2))
-            .await
-            .unwrap();
+        let details = read_details_within(
+            &url,
+            &SecurityPolicy::default(),
+            DiscoveryOptions::default(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
         assert!(
             details.name.len() <= MAX_NAME_BYTES,
             "{length}-character server name became {}",
@@ -1121,6 +1152,7 @@ async fn a_long_server_or_card_name_is_probed_into_a_synthesizable_plugin_name()
     let details = read_details_within(
         &card_url,
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -1168,6 +1200,7 @@ async fn protected_resource_falls_back_to_the_root_after_a_404() {
     let details = read_details_within(
         &format!("{}/mcp", server.base),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -1222,6 +1255,7 @@ async fn protected_resource_errors_do_not_fall_back_to_the_root() {
         let details = read_details_within(
             &format!("{}{path}", server.base),
             &SecurityPolicy::default(),
+            DiscoveryOptions::default(),
             Duration::from_secs(2),
         )
         .await
@@ -1259,6 +1293,7 @@ async fn a_root_endpoint_url_keeps_its_written_spelling_for_the_resource_check()
     let details = read_details_within(
         &server.base,
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_secs(2),
     )
     .await
@@ -1329,6 +1364,7 @@ async fn a_slow_tool_listing_is_bounded_by_the_probe_stage_timeout() {
     let details = read_details_within(
         &format!("http://{address}/mcp"),
         &SecurityPolicy::default(),
+        DiscoveryOptions::default(),
         Duration::from_millis(120),
     )
     .await
@@ -1406,4 +1442,157 @@ async fn a_public_document_cannot_resolve_a_loopback_hostname_even_with_private_
         public_resolution_allowed(&public_unresolvable, &proxied).await,
         "proxied pre-flight delegates public hostname resolution to the proxy"
     );
+}
+
+#[tokio::test]
+async fn allowed_domains_and_fetch_icon_gate_initial_icon_and_homepage_fetches() {
+    let icon_server = serve(|_method, path, _body, _base| match path {
+        "/icon.png" => bytes_response(StatusCode::OK, "image/png", PNG.to_vec()),
+        _ => not_found(),
+    })
+    .await;
+    let icon_origin = icon_server.base.clone();
+
+    let server = serve(
+        move |method, path, body, _base| match (method.as_str(), path) {
+            ("POST", "/mcp") => {
+                let message = mcp_message(body);
+                match message["method"].as_str() {
+                    Some("initialize") => rpc_initialize(
+                        &message["id"],
+                        json!({
+                            "name": "drawio",
+                            "description": "Make diagrams",
+                            "icons": [
+                                {"src": format!("{icon_origin}/icon.png"), "mimeType": "image/png"},
+                                {"src": "/local-icon.png", "mimeType": "image/png"}
+                            ],
+                        }),
+                        false,
+                    ),
+                    Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                    _ => not_found(),
+                }
+            }
+            ("GET", "/local-icon.png") => bytes_response(StatusCode::OK, "image/png", PNG.to_vec()),
+            _ => not_found(),
+        },
+    )
+    .await;
+
+    // 1. Disallowed initial URL is refused with PolicyRefused without hitting the server.
+    let err = read_details_within(
+        &format!("{}/mcp", server.base),
+        &SecurityPolicy::default(),
+        DiscoveryOptions {
+            allowed_domains: &["allowed.example".to_owned()],
+            fetch_icon: true,
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, DiscoveryError::PolicyRefused);
+    assert!(server.log.lock().unwrap().is_empty());
+
+    // 2. fetch_icon: false skips icon fetches entirely.
+    let no_icon = read_details_within(
+        &format!("{}/mcp", server.base),
+        &SecurityPolicy::default(),
+        DiscoveryOptions {
+            allowed_domains: &["127.0.0.1".to_owned()],
+            fetch_icon: false,
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert!(no_icon.icon.is_none());
+    assert!(
+        icon_server.log.lock().unwrap().is_empty(),
+        "external icon must not be fetched when fetch_icon is false"
+    );
+    assert!(
+        !server
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, p)| p == "/local-icon.png"),
+        "local icon must not be fetched when fetch_icon is false"
+    );
+
+    // 3. fetch_first_icon skips candidates outside allowed_domains without fetching them.
+    let security = SecurityPolicy::default();
+    let client = discovery_client(&security, Duration::from_secs(2)).unwrap();
+    let disallowed_icon = reqwest::Url::parse(&format!("{}/icon.png", icon_server.base)).unwrap();
+    let skipped = fetch_first_icon(
+        &client,
+        std::slice::from_ref(&disallowed_icon),
+        &security,
+        &["only-this.example".to_owned()],
+        false,
+    )
+    .await;
+    assert!(skipped.is_none());
+    assert!(
+        icon_server.log.lock().unwrap().is_empty(),
+        "disallowed icon candidate must never be fetched"
+    );
+
+    // 4. Disallowed eTLD+1 homepage is never fetched, and disallowed homepage redirect target is never fetched.
+    let redirect_target = serve(|_method, _path, _body, _base| {
+        bytes_response(
+            StatusCode::OK,
+            "text/html",
+            b"<title>Target</title>".to_vec(),
+        )
+    })
+    .await;
+    let target_port = reqwest::Url::parse(&redirect_target.base)
+        .unwrap()
+        .port()
+        .unwrap();
+    let homepage_server = serve(move |_method, path, _body, _base| match path {
+        "/redir" => redirect(&format!("http://localhost:{target_port}/landing")),
+        _ => bytes_response(StatusCode::OK, "text/html", b"<title>Home</title>".to_vec()),
+    })
+    .await;
+
+    let home_url = reqwest::Url::parse(&format!("{}/", homepage_server.base)).unwrap();
+    assert!(
+        read_homepage(
+            &client,
+            &home_url,
+            &security,
+            &["mcp.only.example".to_owned()]
+        )
+        .await
+        .is_none()
+    );
+    assert!(
+        homepage_server.log.lock().unwrap().is_empty(),
+        "disallowed homepage must never be fetched"
+    );
+
+    // Allow 127.0.0.1 for start, but not localhost for redirect target.
+    let redir_url = reqwest::Url::parse(&format!("{}/redir", homepage_server.base)).unwrap();
+    assert!(
+        read_homepage(&client, &redir_url, &security, &["127.0.0.1".to_owned()])
+            .await
+            .is_none()
+    );
+    assert!(
+        redirect_target.log.lock().unwrap().is_empty(),
+        "disallowed homepage redirect target must never be fetched"
+    );
+
+    // Verify eTLD+1 homepage URL is rejected by narrow subdomain allowlist.
+    let sub_endpoint = reqwest::Url::parse("https://mcp.example.com/v1").unwrap();
+    let etld_homepage = homepage_for(&sub_endpoint).expect("eTLD+1 homepage");
+    assert_eq!(etld_homepage.as_str(), "https://example.com/");
+    assert!(!neha::config::mcp_url_matches_allowed_domains(
+        etld_homepage.as_str(),
+        &["mcp.example.com".to_owned()],
+    ));
 }

@@ -80,7 +80,7 @@ import {
   setDraft,
   unavailableTemplatePluginNames,
 } from "@/pages/chat";
-import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
+import { clearPendingPluginAddUrl, clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
   clearComputerAddRequest,
@@ -474,6 +474,7 @@ export default function App() {
     (open, previous) => {
       if (previous === true && !open) {
         clearPendingPluginFocus();
+        clearPendingPluginAddUrl();
         clearComputerAddRequest();
         clearComputerDetailRequest();
         clearModelConfigRequest();
@@ -483,7 +484,10 @@ export default function App() {
   createEffect(
     () => view(),
     (next, previous) => {
-      if (previous === "plugins" && next !== "plugins") clearPendingPluginFocus();
+      if (previous === "plugins" && next !== "plugins") {
+        clearPendingPluginFocus();
+        clearPendingPluginAddUrl();
+      }
     },
   );
   // A Members-sheet request belongs to the Group active when it is consumed.
@@ -946,6 +950,7 @@ export default function App() {
       route.clearThreadRequest();
       clearBoardFocus();
       clearPendingPluginFocus();
+      clearPendingPluginAddUrl();
       clearComputerAddRequest();
       clearComputerDetailRequest();
       clearModelConfigRequest();
@@ -1535,6 +1540,7 @@ export default function App() {
 
   onSettled(() => () => {
     clearPendingPluginFocus();
+    clearPendingPluginAddUrl();
     clearComputerAddRequest();
     clearComputerDetailRequest();
     clearModelConfigRequest();
