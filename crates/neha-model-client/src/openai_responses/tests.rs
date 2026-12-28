@@ -1213,6 +1213,89 @@ async fn an_output_limit_with_only_partial_tool_arguments_keeps_no_text() {
 }
 
 #[tokio::test]
+async fn an_output_limit_keeps_plaintext_reasoning_preferring_the_final_output() {
+    struct Case {
+        name: &'static str,
+        /// The reasoning summary deltas the stream showed before the cut.
+        deltas: &'static [&'static str],
+        /// The final `output`: `None` carries no reasoning item, `Some(&[])`
+        /// a reasoning item whose summary the cut left empty.
+        output_summary: Option<&'static [&'static str]>,
+        reasoning_tokens: u64,
+        /// The reasoning the failure keeps.
+        expected: Option<&'static str>,
+    }
+    let summary = |parts: &[&str]| {
+        json!({"type": "reasoning", "id": "rs_1", "summary": parts
+            .iter()
+            .map(|part| json!({"type": "summary_text", "text": part}))
+            .collect::<Vec<_>>()})
+    };
+    let cases = [
+        Case {
+            name: "the streamed deltas stand in for a summary the cut output omits",
+            deltas: &["First ", "second"],
+            output_summary: None,
+            reasoning_tokens: 0,
+            expected: Some("First second"),
+        },
+        Case {
+            name: "the final output's summary wins over the streamed deltas",
+            deltas: &["Streamed "],
+            output_summary: Some(&["Final ", "summary"]),
+            reasoning_tokens: 0,
+            expected: Some("Final summary"),
+        },
+        Case {
+            name: "reasoning the Provider never showed in plain text stays hidden",
+            deltas: &[],
+            output_summary: Some(&[]),
+            reasoning_tokens: 7,
+            expected: None,
+        },
+    ];
+    for case in cases {
+        let Case {
+            name,
+            deltas,
+            output_summary,
+            reasoning_tokens,
+            expected,
+        } = case;
+        let mut events: Vec<serde_json::Value> = deltas
+            .iter()
+            .map(|delta| json!({"type": "response.reasoning_summary_text.delta", "delta": delta}))
+            .collect();
+        events.push(json!({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": output_summary.map_or(json!([]), |parts| json!([summary(parts)])),
+                "usage": {"input_tokens": 10, "output_tokens": 12,
+                    "output_tokens_details": {"reasoning_tokens": reasoning_tokens}},
+            },
+        }));
+        let server = ScriptedModelServer::start(vec![ScriptedReply::sse(sse(&events))]).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        let error = client.chat(responses_request(server.base_url())).await;
+
+        match error {
+            Err(ModelError::Truncated {
+                partial_text,
+                partial_reasoning,
+                ..
+            }) => {
+                assert_eq!(partial_text, None, "{name}");
+                assert_eq!(partial_reasoning.as_deref(), expected, "{name}");
+            }
+            other => panic!("{name}: expected a truncated stream, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_unstated_max_output_is_omitted_from_responses() {
     use axum::body::Bytes;
 

@@ -875,8 +875,75 @@ async fn a_max_tokens_stop_with_only_partial_tool_input_keeps_no_text() {
     let error = client.chat(anthropic_request(&base)).await;
 
     match error {
-        Err(ModelError::Truncated { partial_text, .. }) => {
+        Err(ModelError::Truncated {
+            partial_text,
+            partial_reasoning,
+            ..
+        }) => {
             assert_eq!(partial_text, None, "a cut tool call is not a partial reply");
+            assert_eq!(partial_reasoning, None, "no thinking block, no reasoning");
+        }
+        other => panic!("expected a truncated stream, got {other:?}"),
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_max_tokens_stop_keeps_only_the_thinking_text_it_produced() {
+    let stream = named_sse(&[
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "First "}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "thought"}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "redacted_thinking", "data": "opaque"}}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"},
+                "usage": {"output_tokens": 12}}),
+        ),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let error = client.chat(anthropic_request(&base)).await;
+
+    match error {
+        Err(ModelError::Truncated {
+            partial_text,
+            partial_reasoning,
+            ..
+        }) => {
+            assert_eq!(
+                partial_text, None,
+                "a cut before any text keeps no reply text"
+            );
+            assert_eq!(
+                partial_reasoning.as_deref(),
+                Some("First thought"),
+                "the thinking text is kept in block order; the redacted block adds nothing"
+            );
         }
         other => panic!("expected a truncated stream, got {other:?}"),
     }
