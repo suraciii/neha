@@ -30,6 +30,13 @@
     gap: var(--sp-3);
   }
 
+  .board-library__upload-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
   .board-library__filters {
     display: flex;
     flex-wrap: wrap;

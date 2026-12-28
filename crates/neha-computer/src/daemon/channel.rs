@@ -570,21 +570,22 @@ const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 /// How many unprocessed bytes may wait toward the worker (inbound).
 ///
-/// Two File limits in production. A test build uses a smaller sum so the
-/// budget path is exercised cheaply.
+/// Two cross-Computer transfer limits in production. A test build uses a
+/// smaller sum so the budget path is exercised cheaply.
 const INBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test-support")) {
     1 << 20
 } else {
-    2 * (neha::file::MAX_FILE_BYTES as usize)
+    2 * (neha::file::MAX_TRANSFER_BYTES as usize)
 };
 /// How many unprocessed bytes may wait toward the socket (outbound).
 ///
-/// Two File limits in production. A test build keeps a cap above the socket
-/// buffers a test can fill, so the write-deadline path stays reachable.
+/// Two cross-Computer transfer limits in production. A test build keeps a cap
+/// above the socket buffers a test can fill, so the write-deadline path stays
+/// reachable.
 pub(super) const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test-support")) {
     32 << 20
 } else {
-    2 * (neha::file::MAX_FILE_BYTES as usize)
+    2 * (neha::file::MAX_TRANSFER_BYTES as usize)
 };
 
 /// Returns whether the Space refused the Computer's credential with a 401.

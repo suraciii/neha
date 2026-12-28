@@ -67,9 +67,9 @@ const WINDOWS_RESERVED_NAMES = new Set([
 /** Windows refuses these characters in a file name component. */
 const WINDOWS_FORBIDDEN_FILE_CHARACTERS = /[<>:"|?*]/;
 const MAX_FILE_NAME_BYTES = 120;
-/** Space Files are capped at 32 MiB (`neha::file::MAX_FILE_BYTES`). */
-const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 30_000;
+/** Space Files are capped at 100 MB (`neha::file::MAX_FILE_BYTES`). */
+const MAX_DOWNLOAD_BYTES = 100_000_000;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
 /** A whole-Space export streams to disk; this bounds a runaway answer. */
 const MAX_SPACE_EXPORT_BYTES = 8 * 1024 * 1024 * 1024;
 const SPACE_EXPORT_TIMEOUT_MS = 10 * 60_000;

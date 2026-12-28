@@ -581,10 +581,7 @@ impl BotSession {
         title: Option<&str>,
         page: Option<Id>,
     ) -> Result<PageSaveResult> {
-        let bytes = read_for_upload(path)?;
-        if bytes.len() as u64 > neha::record::MAX_PAGE_BYTES {
-            bail!("a Page must be at most 2 MiB");
-        }
+        let bytes = read_page_for_upload(path)?;
         let command = Id::new();
         let url = page.map_or_else(
             || format!("{}/api/bot/pages", self.url),
@@ -626,7 +623,7 @@ impl BotSession {
     /// Uploads one File into the token's Chat and returns what the Space
     /// recorded, validated as the same `FileSummary` the full CLI reads.
     async fn upload(&self, path: &Path) -> Result<FileSummary> {
-        let bytes = read_for_upload(path)?;
+        let (body, len) = open_upload_body(path).await?;
         let name = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -641,8 +638,9 @@ impl BotSession {
                     ),
                 ])
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .header(reqwest::header::CONTENT_LENGTH, len)
                 .bearer_auth(&self.token)
-                .body(bytes)
+                .body(body)
                 .send()
                 .await
                 .context(SPACE_UNREACHABLE)?,
@@ -1028,21 +1026,61 @@ async fn accepted(response: reqwest::Response) -> Result<reqwest::Response> {
     bail!("the Space refused ({code}): {message}");
 }
 
-/// Reads a File for upload, refusing one larger than the Space holds.
-fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
+/// Opens a File for streamed upload with its declared length, refusing one
+/// larger than the Space holds without buffering its bytes in memory.
+///
+/// The stream reads 64 KiB chunks capped at the declared `len`
+/// (`<= MAX_FILE_BYTES`) so `Content-Length` always matches the streamed body
+/// and a concurrently growing file never sends unbounded bytes.
+async fn open_upload_body(path: &Path) -> Result<(reqwest::Body, u64)> {
+    use tokio::io::AsyncReadExt as _;
+
+    let file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    let len = metadata.len();
+    if len > neha::file::MAX_FILE_BYTES {
+        bail!(
+            "{} is {len} bytes; a File can be at most {} bytes",
+            path.display(),
+            neha::file::MAX_FILE_BYTES
+        );
+    }
+    let limited = file.take(len);
+    let stream = futures_util::stream::try_unfold(limited, |mut reader| async move {
+        let mut chunk = vec![0u8; 64 * 1024];
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        chunk.truncate(read);
+        Ok(Some((chunk, reader)))
+    });
+    Ok((reqwest::Body::wrap_stream(stream), len))
+}
+
+/// Reads a Page HTML file for upload, refusing anything larger than
+/// [`neha::record::MAX_PAGE_BYTES`] before buffering it into memory.
+fn read_page_for_upload(path: &Path) -> Result<Vec<u8>> {
     let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     if !metadata.is_file() {
         bail!("{} is not a file", path.display());
     }
-    if metadata.len() > neha::file::MAX_FILE_BYTES {
-        bail!(
-            "{} is {} bytes; a File can be at most {} bytes",
-            path.display(),
-            metadata.len(),
-            neha::file::MAX_FILE_BYTES
-        );
+    if metadata.len() > neha::record::MAX_PAGE_BYTES {
+        bail!("a Page must be at most 2 MiB");
     }
-    fs::read(path).with_context(|| format!("cannot read {}", path.display()))
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if bytes.len() as u64 > neha::record::MAX_PAGE_BYTES {
+        bail!("a Page must be at most 2 MiB");
+    }
+    Ok(bytes)
 }
 
 /// Returns the default directory for `file get` and `page get` when `--out` is

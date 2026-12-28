@@ -126,7 +126,7 @@ async fn channel_media_and_streaming_share_the_exact_quota_boundary() {
     assert_eq!(stream_error.code(), ErrorCode::Quota);
     assert!(stream_error.to_string().contains("File storage limit"));
     assert!(
-        !stream_error.to_string().contains("32 MiB"),
+        !stream_error.to_string().contains("100 MB"),
         "{stream_error}"
     );
     assert_eq!(space.plane.file_quota.reserved_bytes(), 0);

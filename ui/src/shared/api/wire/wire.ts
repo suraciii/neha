@@ -875,6 +875,24 @@ export interface MessageRoute {
 // acknowledgement was lost.
 export type SendOutcome = "sent" | "failed" | "unknown";
 
+export interface UploadProgress {
+  /** 1-based index of the File currently uploading. */
+  index: number;
+  /** Total number of Files in this upload batch. */
+  total: number;
+  /** File name currently uploading. */
+  name: string;
+  /** Whole byte-weighted percentage 0..100 across the batch. */
+  percent: number;
+}
+
+export interface SendOptions {
+  /** Reports live upload progress while Files upload before MessageSend. */
+  onUploadProgress?: (progress: UploadProgress | null) => void;
+  /** Aborts in-flight File uploads without recording a Message or error. */
+  signal?: AbortSignal;
+}
+
 export interface ApiErrorBody {
   // The Space's stable code, or the client's name for a failure that arrived
   // without one.

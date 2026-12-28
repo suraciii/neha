@@ -1312,9 +1312,9 @@ impl ComputerRuntime for LocalRuntime {
     }
 
     // A File take reads what the runtime can reach: the managed workspace, or
-    // anything the machine user can read. One File is at most
-    // `neha::file::MAX_FILE_BYTES`, the same limit the managed mode has always
-    // applied; the tool action above keeps its own 8 MiB read cap.
+    // anything the machine user can read. One transfer is at most
+    // `neha::file::MAX_TRANSFER_BYTES`, keeping in-memory WebSocket frames
+    // bounded; the tool action above keeps its own 8 MiB read cap.
     fn read_bytes(
         &self,
         path: &str,
@@ -1324,8 +1324,8 @@ impl ComputerRuntime for LocalRuntime {
 
     // A File delivery writes where the runtime lets it write: the managed
     // workspace, or anywhere the machine user may write on a real machine.
-    // The limit is one `neha::file::MAX_FILE_BYTES` File; the write tool above
-    // keeps its own 64 KiB cap.
+    // The limit is one `neha::file::MAX_TRANSFER_BYTES` transfer; the write
+    // tool above keeps its own 64 KiB cap.
     fn write_bytes(
         &self,
         path: &str,

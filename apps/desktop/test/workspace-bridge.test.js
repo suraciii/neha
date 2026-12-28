@@ -848,7 +848,7 @@ test("opening a Space File uses only the active Space's own origin and session",
   session.fetch = async () =>
     new Response("x", {
       status: 200,
-      headers: { "content-length": String(32 * 1024 * 1024 + 1) },
+      headers: { "content-length": String(100_000_000 + 1) },
     });
   const tooLarge = await open(eventOf(acme), FILE_ID, "Report.pdf");
   assert.equal(tooLarge.ok, false);

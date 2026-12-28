@@ -1034,7 +1034,7 @@ impl SshRuntime {
                 "{path} is not a regular file, so its bytes cannot be read"
             )));
         }
-        if metadata.len() > neha::file::MAX_FILE_BYTES {
+        if metadata.len() > neha::file::MAX_TRANSFER_BYTES {
             return Err(too_large());
         }
         let mut file = session.open(path).await.map_err(|error| {
@@ -1045,7 +1045,7 @@ impl SshRuntime {
         // One byte past the limit proves an oversized file even when the host
         // under-reported its size, without unbounded reading.
         let read = (&mut file)
-            .take(neha::file::MAX_FILE_BYTES + 1)
+            .take(neha::file::MAX_TRANSFER_BYTES + 1)
             .read_to_end(&mut bytes)
             .await;
         if let Err(error) = read {
@@ -1059,7 +1059,7 @@ impl SshRuntime {
         if let Err(error) = file.close().await {
             evict_on_sftp_io_failure(lease, &error);
         }
-        if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
+        if bytes.len() as u64 > neha::file::MAX_TRANSFER_BYTES {
             return Err(too_large());
         }
 
@@ -1165,7 +1165,7 @@ impl ComputerRuntime for SshRuntime {
                         .to_owned(),
                 ));
             }
-            if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
+            if bytes.len() as u64 > neha::file::MAX_TRANSFER_BYTES {
                 return Err(too_large());
             }
             let deadline = tokio::time::Instant::now() + self.timeout;
@@ -1293,7 +1293,7 @@ async fn write_edited_in_place(
 fn too_large() -> ByteError {
     ByteError::Failed(format!(
         "the file is larger than {} bytes",
-        neha::file::MAX_FILE_BYTES
+        neha::file::MAX_TRANSFER_BYTES
     ))
 }
 

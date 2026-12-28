@@ -107,7 +107,7 @@ When the file is over the limit or the upload fails, the Chat says so and keeps 
 
 To point a Bot at a folder on your computer, drag the folder into the message box. In the Neha desktop app, when the Bot you are writing to (or a Bot member in a Group) works on this computer, the composer inserts the folder's path at the caret as plain text and no File is attached. Otherwise, including in a browser, for a Bot on another computer, or when the path cannot be resolved, nothing is attached and the composer shows one line: **To reference a folder, drag it into the Neha desktop app or paste its path.** You can also type or paste a path.
 
-Dragging a regular file attaches it as a File by default (up to 32 MiB). In the Neha desktop app, when the Bot works on this computer, dropping a file larger than 32 MiB automatically inserts its local path instead of failing the upload, and holding **Shift** while dragging any file inserts its local path directly so the Bot can read or edit it in place without uploading a copy.
+Attaching, dragging, or pasting a regular file uploads it as a File by default (up to 100 MB). In the Neha desktop app, when the Bot works on this computer, selecting, dropping, or pasting a file larger than 100 MB automatically inserts its local path instead of failing the upload, and holding **Shift** while dragging any file inserts its local path directly so the Bot can read or edit it in place without uploading a copy.
 
 ## Export a conversation
 
@@ -142,7 +142,7 @@ The shell commands go through the same approval gate as any other shell command,
 
 An action that breaks a limit returns an error to the Model instead of failing the whole run.
 
-- A Message carries at most 10 Files, and a File is at most 32 MiB. A larger file is refused before anything is recorded: the CLI stops with an error, the browser reports that the file was not sent, and a Bot's `chat send --file` fails.
+- A Message carries at most 10 Files, and a File is at most 100 MB. A larger file is refused before anything is recorded: the CLI stops with an error, the browser rejects it inline in the composer, and a Bot's `chat send --file` fails.
 - A Bot reaches only the Files of its own Chat. A File of another Chat is not found.
 - A Card image must be a PNG, JPEG, WebP, or GIF File of the same Conversation, and a Card carries at most four images. Another File, a remote image URL, or a File of another Conversation is refused.
 - `file get` without `--out` writes inside the Bot's own directory inside its Computer's working directory, whatever the shell's current directory; `--out`, `file put`, and `chat send --file` use paths the shell can already reach, so the shell's own approval and execution rules apply. A process-local Hosted shell reads the machine's system directories and the Computer's working directory, and writes in that working directory and the sandbox's own temporary folders. A worker-backed Hosted shell reads the worker image's files and the Computer's working directory, and writes in that working directory and the container's `/tmp`. A Local shell runs natively as the machine's user, so `--out`, `file put`, and `chat send --file` reach any path that user can, at any depth; the built-in file tools refuse only Neha's own configuration directories. [Computers](computer.md#the-local-computers-working-directory) covers that range.

@@ -808,6 +808,9 @@ export default function Composer(props: ComposerProps) {
   // can be retried here; an older upload error with a newer draft falls back
   // to the shared Banner path without offering a Retry that would send it.
   const uploadFailure = () => !props.group && composer.sendFailure() === "upload";
+  const attachmentFailure = () =>
+    composer.attachmentError() ??
+    (composer.sendFailure() === "file_too_large" ? (props.error ?? null) : null);
   // The waits that keep their own sentence: takeover, screen control, and a
   // credential request never read as an ordinary Question answer.
   const specialWait = () =>
@@ -819,7 +822,9 @@ export default function Composer(props: ComposerProps) {
   // recorded Sending preference, never a per-Message mode of its own.
   const sendMode = (): "join" | "queue" | "answer" | "retry" | null => {
     if (props.group || modelBlocked() || props.modelChoice?.needs()) return null;
-    if (composer.sendFailure() !== null) return "retry";
+    if (composer.sendFailure() !== null && composer.sendFailure() !== "file_too_large") {
+      return "retry";
+    }
     if (status.myQuestionWaiting()) return "answer";
     if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
       return "queue";
@@ -1343,6 +1348,55 @@ export default function Composer(props: ComposerProps) {
                 {t("chat.composer.checkStatus")}
               </Button>
             </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={composer.uploadProgress()}>
+        {(progress) => (
+          <div class="composer__upload">
+            <div class="composer__upload-head">
+              <p class="composer__upload-text" role="status">
+                {progress().total === 1
+                  ? t("chat.composer.uploadingFile", {
+                      name: progress().name,
+                      percent: progress().percent,
+                    })
+                  : t("chat.composer.uploadingFiles", {
+                      current: progress().index,
+                      total: progress().total,
+                      percent: progress().percent,
+                    })}
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="composer__upload-cancel"
+                onClick={() => composer.cancelUpload()}
+              >
+                {t("chat.composer.cancelUpload")}
+              </Button>
+            </div>
+            <div class="composer__upload-track" aria-hidden="true">
+              <div class="composer__upload-bar" style={{ width: `${progress().percent}%` }} />
+            </div>
+          </div>
+        )}
+      </Show>
+      <Show when={attachmentFailure()}>
+        {(message) => (
+          <div class="composer__failure">
+            <p class="composer__failure-text" role="alert">
+              <Icon name="alert" size="sm" />
+              <span>{message()}</span>
+            </p>
+            <IconButton
+              class="composer__failure-dismiss"
+              icon="x"
+              size="xs"
+              shape="circle"
+              label={t("chat.composer.dismissError")}
+              onClick={() => composer.dismissAttachmentError()}
+            />
           </div>
         )}
       </Show>

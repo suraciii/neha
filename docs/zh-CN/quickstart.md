@@ -146,7 +146,7 @@ neha chat send --bot Runner "pwd && echo hello > hello.txt"
 
 ## 发送和查看文件
 
-可将最多 10 个文件（单个不超过 32 MiB）拖放到任意聊天中，或通过 CLI 添加文件：
+可将最多 10 个文件（单个不超过 100 MB）拖放到任意聊天中，或通过 CLI 添加文件：
 
 ```bash
 printf 'remember the milk\n' > notes.txt

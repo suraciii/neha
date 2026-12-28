@@ -2392,12 +2392,12 @@ async fn a_byte_transfer_reads_only_a_regular_file() {
     }
 
     let sparse = std::fs::File::create(server.root().join("huge.bin")).unwrap();
-    sparse.set_len(neha::file::MAX_FILE_BYTES + 1).unwrap();
+    sparse.set_len(neha::file::MAX_TRANSFER_BYTES + 1).unwrap();
     assert_eq!(
         runtime.read_bytes("huge.bin").await,
         Err(ByteError::Failed(format!(
             "the file is larger than {} bytes",
-            neha::file::MAX_FILE_BYTES
+            neha::file::MAX_TRANSFER_BYTES
         )))
     );
 }

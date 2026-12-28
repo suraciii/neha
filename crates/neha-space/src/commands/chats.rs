@@ -1074,7 +1074,7 @@ where
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 ErrorCode::InvalidArgument,
-                "a File must be at most 32 MiB",
+                "a File must be at most 100 MB",
             ));
         }
         Err(BlobsError::Upload(_)) => {

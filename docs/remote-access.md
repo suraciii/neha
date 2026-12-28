@@ -198,12 +198,12 @@ proxy_set_header X-Forwarded-For $remote_addr;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $connection_upgrade;
-client_max_body_size 36m;
+client_max_body_size 110m;
 proxy_read_timeout 3600s;
 proxy_request_buffering off;
 ```
 
-The 36m body limit leaves room for a 32 MiB upload. The one-hour timeout keeps long uploads and WebSockets open, and `proxy_request_buffering off` streams uploads to the Space instead of buffering them in Nginx.
+The 110m body limit leaves room for a 100 MB upload. The one-hour timeout keeps long uploads and WebSockets open, and `proxy_request_buffering off` streams uploads to the Space instead of buffering them in Nginx.
 
 Start the Space:
 

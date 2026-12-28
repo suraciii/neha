@@ -1429,7 +1429,13 @@ describe("a standalone Board", () => {
       const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
       flush(() => fireEvent.change(input, { target: { files: [file] } }));
       await waitFor(() =>
-        expect(uploadSpy).toHaveBeenCalledWith("board1", file, "notes.md", "text/markdown"),
+        expect(uploadSpy).toHaveBeenCalledWith(
+          "board1",
+          file,
+          "notes.md",
+          "text/markdown",
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        ),
       );
       await waitFor(() =>
         expect(view.container.querySelectorAll(".board-library__file")).toHaveLength(3),
@@ -1463,7 +1469,7 @@ describe("a standalone Board", () => {
       const big = new File(["x"], "huge.bin", { type: "application/octet-stream" });
       flush(() => fireEvent.change(input, { target: { files: [big] } }));
       await waitFor(() =>
-        expect(element(view, ".board-library__banner").textContent).toContain("32 MiB"),
+        expect(element(view, ".board-library__banner").textContent).toContain("100 MB"),
       );
     } finally {
       uploadSpy.mockRestore();
@@ -3828,7 +3834,7 @@ describe("a standalone Board", () => {
       Object.defineProperty(oversized, "size", { value: MAX_FILE_BYTES + 1 });
       flush(() => fireEvent.change(input, { target: { files: [oversized] } }));
       await waitFor(() =>
-        expect(element(view, ".board-library__banner").textContent).toContain("32 MiB"),
+        expect(element(view, ".board-library__banner").textContent).toContain("100 MB"),
       );
       expect(uploadSpy).not.toHaveBeenCalled();
 

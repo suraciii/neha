@@ -724,7 +724,7 @@ for name, selector, minimum in (
     }
 
 ingress = one(cluster, "Ingress", "neha-gateway", "neha-system")
-assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "36m"
+assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "110m"
 assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-read-timeout"] == "3600"
 assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-send-timeout"] == "3600"
 assert {rule["host"] for rule in ingress["spec"]["rules"]} == {

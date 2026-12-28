@@ -750,7 +750,13 @@ describe("App Groups", () => {
     await waitFor(() => expect(element(view, ".attachment__name").textContent).toBe("brief.txt"));
     fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
     await waitFor(() => expect(space.sent).toHaveLength(1));
-    expect(upload).toHaveBeenCalledWith("g1", picked, "brief.txt", "text/plain");
+    expect(upload).toHaveBeenCalledWith(
+      "g1",
+      picked,
+      "brief.txt",
+      "text/plain",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(space.sent[0]).toEqual({ chat: "g1", text: "", file: "f-group", files: ["f-group"] });
   });
 
@@ -1548,7 +1554,13 @@ describe("App Groups", () => {
     expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeTruthy();
     fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
     await waitFor(() => expect(space.sent).toHaveLength(2), { timeout: 3000 });
-    expect(upload).toHaveBeenCalledWith("g1", expect.any(File), "brief.txt", "text/plain");
+    expect(upload).toHaveBeenCalledWith(
+      "g1",
+      expect.any(File),
+      "brief.txt",
+      "text/plain",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     const restoredSend = space.sent[1] as { mentions?: string[]; file?: string };
     expect(restoredSend).toMatchObject({ chat: "g1", reply_to: "a2" });
     expect(restoredSend.mentions?.length).toBeGreaterThan(0);

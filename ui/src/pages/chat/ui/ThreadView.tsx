@@ -8,6 +8,7 @@ import type {
   MessageRoute,
   QuestionView,
   RunActivity,
+  SendOptions,
   TaskView,
   ThreadSummary,
   VaultRequest,
@@ -54,6 +55,7 @@ import {
   type ComposerContextKeep,
   type ComposerContextSlot,
   createComposer,
+  isAttachmentSizeError,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import QuestionDock from "./QuestionDock";
@@ -96,6 +98,9 @@ type ThreadViewProps = ChatViewProps & {
   threadComposerState?: () => ComposerContextSlot | undefined;
   onThreadComposerPublish?: NonNullable<ComposerContextKeep["publish"]>;
   onThreadComposerRelease?: ComposerContextKeep["release"];
+  // Tells the parent Group view when this Thread composer owns the shell's
+  // current upload/413 error so the parent Banner does not duplicate it.
+  onComposerErrorOwned?: (owned: boolean) => void;
 };
 
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
@@ -781,6 +786,7 @@ export default function ThreadView(props: ThreadViewProps) {
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
+    options?: SendOptions,
   ) {
     // The dock owns the answer while a Question waits, and a Thread whose body
     // has never been read cannot promise that no Question is waiting. An App
@@ -796,8 +802,15 @@ export default function ThreadView(props: ThreadViewProps) {
         { ...route, replyTo: route?.replyTo ?? thread, thread },
         inFlightMode,
         onSent,
+        options,
       );
-      if (outcome === "failed") setSendError(t("group.threads.sendFailed"));
+      if (
+        outcome === "failed" &&
+        !options?.signal?.aborted &&
+        !(files.length > 0 && isAttachmentSizeError(props.error, files))
+      ) {
+        setSendError(t("group.threads.sendFailed"));
+      }
       if (outcome === "unknown") setSendError(t("group.threads.sendUnknown"));
       if (outcome !== "failed" && !disposed) await load(thread);
       return outcome;
@@ -814,6 +827,9 @@ export default function ThreadView(props: ThreadViewProps) {
       get bot() {
         return null;
       },
+      get localComputerId() {
+        return props.localComputerId;
+      },
       get submitting() {
         return sending();
       },
@@ -825,6 +841,9 @@ export default function ThreadView(props: ThreadViewProps) {
       },
       get retiring() {
         return props.retiring;
+      },
+      get error() {
+        return props.error;
       },
       onDraft: (text) => writeDraft(text),
       onEdit: (text) => {
@@ -840,6 +859,16 @@ export default function ThreadView(props: ThreadViewProps) {
       current: props.threadComposerState,
       publish: props.onThreadComposerPublish,
       release: props.onThreadComposerRelease,
+    },
+  );
+
+  createEffect(
+    () =>
+      composer.uploading() ||
+      composer.sendFailure() === "file_too_large" ||
+      (props.error != null && composer.dismissedError() === props.error),
+    (owned) => {
+      props.onComposerErrorOwned?.(owned);
     },
   );
 

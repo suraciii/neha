@@ -1,9 +1,10 @@
 import type { FileSummary } from "../wire";
 
-// The largest File a Space accepts; the Space refuses anything larger.
-export const MAX_FILE_LABEL = "32 MiB";
+// The largest File a Space accepts (100 MB, decimal SI); the Space refuses
+// anything larger.
+export const MAX_FILE_LABEL = "100 MB";
 
-export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_FILE_BYTES = 100_000_000;
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
   gif: "image/gif",
@@ -55,17 +56,38 @@ export async function mediaTypeFor(file: File): Promise<string> {
   return file.type || "application/octet-stream";
 }
 
-// A size for a reader: 20 B, 1.5 KiB, 32 MiB.
+// A human-readable decimal SI size: 20 B, 1.5 KB, 100 MB, 1.5 GB.
 export function formatBytes(size: number): string {
-  if (size < 1024) return `${size} B`;
-  const units = ["KiB", "MiB", "GiB"];
-  let value = size / 1024;
+  if (size < 1000) return `${size} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = size / 1000;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
     unit += 1;
   }
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+// Formats an oversized File's size for refusal copy so a borderline file like
+// 100,000,001 bytes never rounds down to "100 MB" beside the "100 MB" limit.
+export function formatOversizedBytes(size: number): string {
+  if (size > MAX_FILE_BYTES && size < 1_000_000_000) {
+    const tenths = Math.ceil(size / 100_000) / 10;
+    if (tenths < 101) return `${tenths.toFixed(1)} MB`;
+  }
+  return formatBytes(size);
+}
+
+// Classifies an HTTP 413 upload rejection: a Space limit refusal carries
+// `invalid_argument` (or the File exceeds `MAX_FILE_BYTES`), while a plain-text
+// or HTML 413 for a smaller File came from an upstream proxy or gateway.
+export function classifyPayloadTooLarge(
+  fileSize: number,
+  code: string | undefined,
+): "space_limit" | "proxy_limit" {
+  if (fileSize > MAX_FILE_BYTES || code === "invalid_argument") return "space_limit";
+  return "proxy_limit";
 }
 
 // The Chat's Files, by identifier.

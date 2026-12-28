@@ -1409,8 +1409,10 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn user_and_bot_uploads_share_the_space_file_quota() {
-    let (_dir, running, invite) =
-        running_with_config("[limits]\nmax_space_file_bytes = 33554432\n").await;
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[limits]\nmax_space_file_bytes = {MAX_FILE_BYTES}\n"
+    ))
+    .await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let acting = {
@@ -1459,7 +1461,7 @@ async fn user_and_bot_uploads_share_the_space_file_quota() {
             .unwrap()
             .contains("File storage limit")
     );
-    assert!(!error["message"].as_str().unwrap().contains("32 MiB"));
+    assert!(!error["message"].as_str().unwrap().contains("100 MB"));
 
     let run = running.queue_run_for_test(bot, chat, acting);
     let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {

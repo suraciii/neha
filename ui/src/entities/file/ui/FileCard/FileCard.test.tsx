@@ -93,7 +93,7 @@ describe("FileCard", () => {
       expect(download.download).toBe("photo.png");
       expect(download.getAttribute("aria-label")).toBe("Download photo.png");
       expect(view.container.textContent).toContain("photo.png");
-      expect(view.container.textContent).toContain("2.0 KiB");
+      expect(view.container.textContent).toContain("2.0 KB");
     },
   );
 
@@ -106,7 +106,7 @@ describe("FileCard", () => {
       expect(card.getAttribute("href")).toBe("/api/files/f1");
       expect(card.download).toBe("report.pdf");
       expect(card.textContent).toContain("report.pdf");
-      expect(card.textContent).toContain("2.0 KiB");
+      expect(card.textContent).toContain("2.0 KB");
     },
   );
 
@@ -168,7 +168,7 @@ describe("FileCard", () => {
     expect(card.download).toBe("f1");
     expect(card.getAttribute("aria-label")).toBe("Download f1");
     expect(card.textContent).toContain("f1");
-    expect(card.textContent).not.toContain("2.0 KiB");
+    expect(card.textContent).not.toContain("2.0 KB");
   });
 
   it("falls back to the download card when the preview cannot load", () => {
@@ -179,7 +179,7 @@ describe("FileCard", () => {
     const card = element<HTMLAnchorElement>(view.container, ".file-card");
     expect(card.getAttribute("href")).toBe("/api/files/f1");
     expect(card.textContent).toContain("photo.png");
-    expect(card.textContent).toContain("2.0 KiB");
+    expect(card.textContent).toContain("2.0 KB");
   });
 
   it("shows the preview again when the card switches to another File id", () => {

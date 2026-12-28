@@ -786,15 +786,15 @@ impl LocalRuntime {
                     path.display()
                 )));
             }
-            if metadata.len() > neha::file::MAX_FILE_BYTES {
+            if metadata.len() > neha::file::MAX_TRANSFER_BYTES {
                 return Err(ByteError::Failed(format!(
                     "the file is larger than {} bytes",
-                    neha::file::MAX_FILE_BYTES
+                    neha::file::MAX_TRANSFER_BYTES
                 )));
             }
             read_file_bounded(
                 file,
-                neha::file::MAX_FILE_BYTES,
+                neha::file::MAX_TRANSFER_BYTES,
                 &path.display().to_string(),
             )
         }
@@ -874,10 +874,10 @@ impl LocalRuntime {
     ) -> impl std::future::Future<Output = Result<(), ByteError>> + Send {
         let path = path.to_owned();
         async move {
-            if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
+            if bytes.len() as u64 > neha::file::MAX_TRANSFER_BYTES {
                 return Err(ByteError::Failed(format!(
                     "the content is larger than {} bytes",
-                    neha::file::MAX_FILE_BYTES
+                    neha::file::MAX_TRANSFER_BYTES
                 )));
             }
             self.write_to_root(&path, &bytes, None, false)
