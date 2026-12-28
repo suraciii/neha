@@ -1397,6 +1397,7 @@ mod tests {
         let chat = Id::new();
         let mut state = space_state(home, "local");
         let make_wake = |external_taint: Option<bool>| crate::state::RunView {
+            queued_at: None,
             id: Id::new(),
             chat,
             bot,
@@ -1495,6 +1496,7 @@ mod tests {
         let chat = Id::new();
         let mut state = space_state(home, "local");
         let make_active_clean_wake = || crate::state::RunView {
+            queued_at: None,
             id: Id::new(),
             chat,
             bot,

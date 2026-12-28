@@ -308,6 +308,7 @@ mod tests {
         // or BotDeleted).
         let make_run =
             |id: Id, bot: Id, status: neha_record::state::RunStatus| neha_record::state::RunView {
+                queued_at: None,
                 cwd_configured: false,
                 id,
                 chat: Id::new(),

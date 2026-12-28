@@ -239,6 +239,11 @@ pub struct ColdDelta {
     /// their canonical match key. A permanent deletion recorded after a write
     /// drops that write here: the deletion's SQL cascade removes the row.
     pub memory_tombstones: BTreeMap<MemoryTombstoneKey, MemoryTombstoneChange>,
+    /// The `RunSteered` facts this batch records, keyed by `(run, message)`
+    /// with the steering event's sequence. The projected row outlives both the
+    /// Run's Hot state and the pruned event stream, so a permanent deletion of
+    /// the Run drops the write here: its SQL cascade removes the row.
+    pub run_steers: BTreeMap<(Id, Id), Seq>,
     /// Final changes to Vault requests.
     pub vault_requests: MapDelta<Id, VaultRequestView>,
     /// Final membership changes to Vault uses.
@@ -277,6 +282,7 @@ impl ColdDelta {
     pub fn is_empty(&self) -> bool {
         self.memories.changes.is_empty()
             && self.memory_tombstones.is_empty()
+            && self.run_steers.is_empty()
             && self.vault_requests.changes.is_empty()
             && self.vault_uses.changes.is_empty()
             && self.approvals.changes.is_empty()
@@ -297,8 +303,9 @@ impl ColdDelta {
 
     /// Applies this delta to a materialized cold snapshot.
     pub fn apply_to(&self, snapshot: &mut ColdSnapshot) {
-        // Memory tombstones are projection rows the planner writes, not cold
-        // snapshot state; applying a delta leaves them alone.
+        // Memory tombstones and Run steer facts are projection rows the
+        // planner writes, not cold snapshot state; applying a delta leaves
+        // them alone.
         apply_map_delta(&self.memories, &mut snapshot.memories);
         apply_map_delta(&self.vault_requests, &mut snapshot.vault_requests);
         self.vault_uses.apply_to(&mut snapshot.vault_uses);

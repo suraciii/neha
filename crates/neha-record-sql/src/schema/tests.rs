@@ -3,11 +3,16 @@ use super::{
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, build_schema_version,
-    migrate, parse_schema_build_label, schema_build_label, verify_current_reader,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
+    build_schema_version, migrate, parse_schema_build_label, schema_build_label,
+    verify_current_reader,
 };
 use std::collections::BTreeSet;
 
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
+use neha::time::Timestamp;
+use serde_json::json;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 
@@ -93,6 +98,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
         .chain(V70_TABLES)
         .chain(V74_TABLES)
         .chain(V76_TABLES)
+        .chain(V77_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
@@ -111,6 +117,8 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert!(index_exists(&mut connection, "bot_template_links_token").await);
     assert!(index_exists(&mut connection, "runs_started_at").await);
     assert!(index_exists(&mut connection, "memory_tombstones_scope_seq").await);
+    assert!(index_exists(&mut connection, "run_steers_seq").await);
+    assert!(index_exists(&mut connection, "runs_queued_at").await);
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -130,6 +138,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert_computer_update_policy_shape(&mut connection).await;
     assert_usage_totals_shapes(&mut connection).await;
     assert_background_conversation_shape(&mut connection).await;
+    assert_event_fact_shapes(&mut connection).await;
     let totals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals")
         .fetch_one(&mut connection)
         .await
@@ -360,6 +369,259 @@ async fn assert_background_conversation_shape(connection: &mut SqliteConnection)
     );
 }
 
+async fn assert_event_fact_shapes(connection: &mut SqliteConnection) {
+    let tasks = table_columns(connection, "tasks").await;
+    for (column, data_type) in [("external_taint", "INTEGER"), ("origin_message_id", "TEXT")] {
+        assert!(
+            tasks.iter().any(|(name, kind, not_null, default, _)| {
+                name == column && kind == data_type && *not_null == 0 && default.is_none()
+            }),
+            "tasks.{column} must be a nullable {data_type} column: {tasks:?}"
+        );
+    }
+    let runs = table_columns(connection, "runs").await;
+    for (column, data_type) in [
+        ("origin_automation_id", "TEXT"),
+        ("queued_at", "BIGINT"),
+        ("locale", "TEXT"),
+    ] {
+        assert!(
+            runs.iter().any(|(name, kind, not_null, default, _)| {
+                name == column && kind == data_type && *not_null == 0 && default.is_none()
+            }),
+            "runs.{column} must be a nullable {data_type} column: {runs:?}"
+        );
+    }
+    let steers = table_columns(connection, "run_steers").await;
+    assert_eq!(
+        steers
+            .iter()
+            .map(|(name, data_type, not_null, default, pk)| {
+                (
+                    name.as_str(),
+                    data_type.as_str(),
+                    *not_null,
+                    default.as_deref(),
+                    *pk,
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            ("run_id", "TEXT", 1, None, 1),
+            ("message_id", "TEXT", 1, None, 2),
+            ("seq", "BIGINT", 1, None, 0),
+        ],
+        "run_steers keys (run_id, message_id) with a required event sequence"
+    );
+}
+
+/// Removes the additive schema 77 objects so a fresh database simulates a
+/// schema 76 source before a migration test.
+async fn drop_schema_77_objects(connection: &mut SqliteConnection) {
+    for statement in [
+        "DROP TABLE run_steers",
+        "ALTER TABLE tasks DROP COLUMN external_taint",
+        "ALTER TABLE tasks DROP COLUMN origin_message_id",
+        "DROP INDEX runs_queued_at",
+        "ALTER TABLE runs DROP COLUMN origin_automation_id",
+        "ALTER TABLE runs DROP COLUMN queued_at",
+        "ALTER TABLE runs DROP COLUMN locale",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+}
+
+async fn insert_event(
+    connection: &mut SqliteConnection,
+    seq: i64,
+    at: i64,
+    kind: EventKind,
+    author: Author,
+    acting: Option<Id>,
+    data: serde_json::Value,
+) {
+    let mut draft = EventDraft::new(kind, author, data);
+    if let Some(acting) = acting {
+        draft = draft.acting(acting);
+    }
+    draft.validate().expect("test event validates");
+    sqlx::query(
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+    )
+    .bind(seq)
+    .bind(draft.kind.as_str())
+    .bind(draft.kind.class().as_str())
+    .bind(i64::from(draft.version))
+    .bind(at)
+    .bind(serde_json::to_string(&draft.author).unwrap())
+    .bind(draft.acting.map(|id| id.to_string()))
+    .bind(draft.data.to_string())
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_run_fact_row(
+    connection: &mut SqliteConnection,
+    run: Id,
+    bot: Id,
+    chat: Id,
+    owner: Id,
+    origin: &str,
+    quiet: bool,
+    automation: Option<Id>,
+    parent: Option<Id>,
+    status: &str,
+    seq: i64,
+    usage_seq: i64,
+    finished_at: Option<i64>,
+) {
+    sqlx::query(
+        "INSERT INTO runs \
+         (run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+          standing_work_id, subagent_parent, status, seq, usage_seq, cwd_writable, \
+          usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+          usage_reasoning, steps_json, plan_json, finished_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, '[]', '[]', ?)",
+    )
+    .bind(run.to_string())
+    .bind(chat.to_string())
+    .bind(bot.to_string())
+    .bind(owner.to_string())
+    .bind(Id::new().to_string())
+    .bind(Id::new().to_string())
+    .bind(origin)
+    .bind(i64::from(quiet))
+    .bind(automation.map(|id| id.to_string()))
+    .bind(parent.map(|id| id.to_string()))
+    .bind(status)
+    .bind(seq)
+    .bind(usage_seq)
+    .bind(finished_at)
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+async fn insert_task_fact_row(
+    connection: &mut SqliteConnection,
+    task: Id,
+    group: Id,
+    root: Id,
+    owner: Id,
+) {
+    sqlx::query(
+        "INSERT INTO tasks \
+         (task_id, group_id, root_message_id, thread_id, owner_id, state, created, \
+          changed_seq, tags_json, needs_json) \
+         VALUES (?, ?, ?, ?, ?, 'ready', 0, 0, '[]', '[]')",
+    )
+    .bind(task.to_string())
+    .bind(group.to_string())
+    .bind(root.to_string())
+    .bind(root.to_string())
+    .bind(owner.to_string())
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+async fn insert_standing_work_fact_row(
+    connection: &mut SqliteConnection,
+    work: Id,
+    bot: Id,
+    chat: Id,
+    creator: Id,
+    prompt_author: Option<Id>,
+) {
+    sqlx::query(
+        "INSERT INTO standing_works \
+         (work_id, bot_id, conversation_id, creator_id, name, trigger_json, prompt, \
+          prompt_author_id, time_zone, paused, done, failures, seq, trigger_generation) \
+         VALUES (?, ?, ?, ?, 'test', '{}', 'prompt', ?, 'UTC', 0, 0, 0, 0, 0)",
+    )
+    .bind(work.to_string())
+    .bind(bot.to_string())
+    .bind(chat.to_string())
+    .bind(creator.to_string())
+    .bind(prompt_author.map(|id| id.to_string()))
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
+async fn run_event_fact_backfills(connection: &mut SqliteConnection) {
+    let mut transaction = connection.begin().await.unwrap();
+    {
+        let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
+        crate::projection::backfill_event_facts(&mut exec)
+            .await
+            .unwrap();
+        crate::projection::backfill_run_steers(&mut exec)
+            .await
+            .unwrap();
+    }
+    transaction.commit().await.unwrap();
+}
+
+type RunFactRow = (Option<i64>, Option<String>, Option<String>, Option<i64>);
+
+async fn read_event_fact_state(
+    connection: &mut SqliteConnection,
+    task: Id,
+    run: Id,
+    refill_run: Id,
+    work: Id,
+) -> (
+    (Option<i64>, Option<String>),
+    RunFactRow,
+    RunFactRow,
+    Option<String>,
+    Vec<(String, String, i64)>,
+) {
+    let task_facts: (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT external_taint, origin_message_id FROM tasks WHERE task_id = ?")
+            .bind(task.to_string())
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    let run_facts: RunFactRow = sqlx::query_as(
+        "SELECT queued_at, locale, origin_automation_id, finished_at \
+         FROM runs WHERE run_id = ?",
+    )
+    .bind(run.to_string())
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    let refill_facts: RunFactRow = sqlx::query_as(
+        "SELECT queued_at, locale, origin_automation_id, finished_at \
+         FROM runs WHERE run_id = ?",
+    )
+    .bind(refill_run.to_string())
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    let author: Option<String> =
+        sqlx::query_scalar("SELECT prompt_author_id FROM standing_works WHERE work_id = ?")
+            .bind(work.to_string())
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    let steers: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    (task_facts, run_facts, refill_facts, author, steers)
+}
+
 async fn insert_bot_with_folder(
     connection: &mut SqliteConnection,
     bot: &str,
@@ -568,6 +830,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
         .execute(&mut connection)
         .await
         .unwrap();
+    drop_schema_77_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut connection)
         .await
@@ -653,6 +916,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
         .unwrap();
     }
     // A legacy record with no completeness watermark or per-Computer maps.
+    drop_schema_77_objects(&mut connection).await;
     sqlx::query("DROP TABLE bot_workspace_dir_reservations")
         .execute(&mut connection)
         .await
@@ -795,6 +1059,21 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "memory_tombstones_scope_seq",
             "DROP INDEX memory_tombstones_scope_seq",
         ),
+        ("run_steers_seq", "DROP INDEX run_steers_seq"),
+        ("runs_queued_at", "DROP INDEX runs_queued_at"),
+        (
+            "tasks.external_taint",
+            "ALTER TABLE tasks DROP COLUMN external_taint",
+        ),
+        (
+            "tasks.origin_message_id",
+            "ALTER TABLE tasks DROP COLUMN origin_message_id",
+        ),
+        (
+            "runs.origin_automation_id",
+            "ALTER TABLE runs DROP COLUMN origin_automation_id",
+        ),
+        ("runs.locale", "ALTER TABLE runs DROP COLUMN locale"),
         (
             "read_watermarks.manual_unread",
             "ALTER TABLE read_watermarks DROP COLUMN manual_unread",
@@ -979,6 +1258,34 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE run_steers")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    for column in ["external_taint", "origin_message_id"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE tasks DROP COLUMN {column}"
+        )))
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ALTER TABLE runs DROP COLUMN origin_automation_id")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX runs_queued_at")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    for column in ["queued_at", "locale"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE runs DROP COLUMN {column}"
+        )))
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    }
     for column in [
         "origin_run_id",
         "externally_tainted",
@@ -1062,6 +1369,31 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         !table_exists(&mut opened, "memory_tombstones").await,
         "the rolled-back upgrade must not keep the additive schema 76 table"
     );
+    assert!(
+        !table_exists(&mut opened, "run_steers").await,
+        "the rolled-back upgrade must not keep the additive schema 77 table"
+    );
+    let task_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('tasks')")
+            .fetch_all(&mut opened)
+            .await
+            .unwrap();
+    for column in ["external_taint", "origin_message_id"] {
+        assert!(
+            !task_columns.iter().any(|name| name == column),
+            "the rolled-back upgrade must not keep the additive schema 77 column tasks.{column}"
+        );
+    }
+    let run_columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('runs')")
+        .fetch_all(&mut opened)
+        .await
+        .unwrap();
+    for column in ["origin_automation_id", "queued_at", "locale"] {
+        assert!(
+            !run_columns.iter().any(|name| name == column),
+            "the rolled-back upgrade must not keep the additive schema 77 column runs.{column}"
+        );
+    }
     let process_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('background_processes')")
             .fetch_all(&mut opened)
@@ -1233,6 +1565,7 @@ async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-73 database prior to `read_watermarks` and `origin_run_id`.
+    drop_schema_77_objects(&mut connection).await;
     sqlx::query("DROP TABLE read_watermarks")
         .execute(&mut connection)
         .await
@@ -1266,6 +1599,7 @@ async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() 
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-74 database prior to `background_processes.origin_run_id`
     // and `background_processes.externally_tainted`.
+    drop_schema_77_objects(&mut connection).await;
     sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
         .execute(&mut connection)
         .await
@@ -1295,6 +1629,7 @@ async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-75 database prior to the schema 76 tombstone table.
+    drop_schema_77_objects(&mut connection).await;
     sqlx::query("DROP TABLE memory_tombstones")
         .execute(&mut connection)
         .await
@@ -1315,6 +1650,948 @@ async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
     verify_current_reader(&mut connection).await.unwrap();
     assert!(table_exists(&mut connection, "memory_tombstones").await);
     assert!(index_exists(&mut connection, "memory_tombstones_scope_seq").await);
+}
+
+#[tokio::test]
+async fn upgrades_a_v76_database_to_v77_with_event_fact_columns_and_run_steers() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Simulate a schema-76 database prior to the schema 77 event-fact columns,
+    // run_steers table, and runs_queued_at index.
+    sqlx::query("DROP TABLE run_steers")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    for column in ["external_taint", "origin_message_id"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE tasks DROP COLUMN {column}"
+        )))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ALTER TABLE runs DROP COLUMN origin_automation_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX runs_queued_at")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    for column in ["queued_at", "locale"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE runs DROP COLUMN {column}"
+        )))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 76")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '76' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(!table_exists(&mut connection, "run_steers").await);
+    assert!(!index_exists(&mut connection, "runs_queued_at").await);
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "run_steers").await);
+    assert!(index_exists(&mut connection, "run_steers_seq").await);
+    assert!(index_exists(&mut connection, "runs_queued_at").await);
+    assert_event_fact_shapes(&mut connection).await;
+}
+
+#[tokio::test]
+async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    drop_schema_77_objects(&mut connection).await;
+    let base = 1_700_000_000_000_000_i64;
+    let at = |seq: i64| base + seq;
+    let owner = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let origin_message = Id::new();
+    let clean_task = Id::new();
+    let tainted_task = Id::new();
+    let pruned_task = Id::new();
+    let work = Id::new();
+    let work2 = Id::new();
+    let work3 = Id::new();
+    let watch_work = Id::new();
+    let run1 = Id::new();
+    let run2 = Id::new();
+    let run3 = Id::new();
+    let run4 = Id::new();
+    let run5 = Id::new();
+    let run6 = Id::new();
+    let run7 = Id::new();
+    let run8 = Id::new();
+    let run9 = Id::new();
+    let run10 = Id::new();
+    let old_parent = Id::new();
+    let pruned_run = Id::new();
+    let steer = Id::new();
+    let deleted_run = Id::new();
+    let deleted_steer = Id::new();
+    let keep_author = Id::new();
+    let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+    let schedule = json!({"kind": "schedule", "at": due});
+    let watch = json!({"kind": "watch", "command": "echo ok", "every_seconds": 300});
+    let run_queued = |run: Id,
+                      origin: &str,
+                      quiet: bool,
+                      automation: Option<Id>,
+                      parent: Option<Id>,
+                      payload: Option<Id>,
+                      locale: Option<&str>| {
+        let mut data = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": root,
+            "origin": origin,
+            "quiet": quiet,
+        });
+        if let Some(automation) = automation {
+            data["automation"] = json!(automation);
+        }
+        if let Some(parent) = parent {
+            data["subagent_parent"] = json!(parent);
+        }
+        if let Some(payload) = payload {
+            data["origin_automation"] = json!(payload);
+        }
+        if let Some(locale) = locale {
+            data["locale"] = json!(locale);
+        }
+        data
+    };
+
+    insert_event(
+        &mut connection,
+        10,
+        at(10),
+        EventKind::TaskCreated,
+        Author::User(owner),
+        None,
+        json!({
+            "task": clean_task,
+            "group": group,
+            "root_message": root,
+            "owner": owner,
+            "state": "ready",
+            "origin_message": origin_message,
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        11,
+        at(11),
+        EventKind::TaskCreated,
+        Author::User(owner),
+        None,
+        json!({
+            "task": tainted_task,
+            "group": group,
+            "root_message": root,
+            "owner": owner,
+            "state": "ready",
+            "external_taint": true,
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        12,
+        at(12),
+        EventKind::AutomationAdded,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "work": watch_work,
+            "bot": bot,
+            "conversation": chat,
+            "creator": owner,
+            "name": "watcher",
+            "trigger": watch.clone(),
+            "prompt": "watch prompt",
+            "time_zone": "UTC",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        13,
+        at(13),
+        EventKind::AutomationAdded,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "work": work,
+            "bot": bot,
+            "conversation": chat,
+            "creator": owner,
+            "name": "scheduled",
+            "trigger": schedule.clone(),
+            "prompt": "work prompt",
+            "time_zone": "UTC",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        14,
+        at(14),
+        EventKind::AutomationAdded,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "work": work2,
+            "bot": bot,
+            "conversation": chat,
+            "creator": owner,
+            "name": "updated prompt",
+            "trigger": schedule.clone(),
+            "prompt": "original prompt",
+            "time_zone": "UTC",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        15,
+        at(15),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run1,
+            "automation",
+            false,
+            Some(work),
+            None,
+            None,
+            Some("zh-CN"),
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        16,
+        at(16),
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"run": run1, "status": "succeeded"}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        17,
+        at(17),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(run2, "subagent", false, None, Some(run1), None, None),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        18,
+        at(18),
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"run": run2, "status": "succeeded"}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        19,
+        at(19),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run3,
+            "subagent_delivery",
+            false,
+            None,
+            Some(run2),
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        20,
+        at(20),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run4,
+            "subagent_delivery",
+            false,
+            None,
+            None,
+            Some(work),
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        21,
+        at(21),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run5,
+            "subagent_delivery",
+            false,
+            None,
+            None,
+            Some(watch_work),
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        22,
+        at(22),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(run6, "process_event", false, None, None, Some(work), None),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        23,
+        at(23),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(run7, "automation", true, Some(work), None, None, None),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        24,
+        at(24),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run8,
+            "automation",
+            false,
+            Some(watch_work),
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        25,
+        at(25),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run10,
+            "subagent_delivery",
+            false,
+            None,
+            Some(old_parent),
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        26,
+        at(26),
+        EventKind::AutomationUpdated,
+        Author::Bot(bot),
+        Some(other),
+        json!({"work": work2, "prompt": "updated prompt"}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        27,
+        at(27),
+        EventKind::AutomationUpdated,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"work": work, "trigger": watch.clone()}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        28,
+        at(28),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(run9, "automation", false, Some(work), None, None, None),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        29,
+        at(29),
+        EventKind::RunSteered,
+        Author::User(owner),
+        None,
+        json!({"run": run1, "message": steer}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        30,
+        at(30),
+        EventKind::RunSteered,
+        Author::User(owner),
+        None,
+        json!({"run": deleted_run, "message": deleted_steer}),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('projection_seq', '100') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    insert_task_fact_row(&mut connection, clean_task, group, root, owner).await;
+    insert_task_fact_row(&mut connection, tainted_task, group, root, owner).await;
+    insert_task_fact_row(&mut connection, pruned_task, group, root, owner).await;
+    insert_standing_work_fact_row(&mut connection, work, bot, chat, owner, None).await;
+    insert_standing_work_fact_row(&mut connection, work2, bot, chat, owner, None).await;
+    insert_standing_work_fact_row(&mut connection, work3, bot, chat, owner, Some(keep_author))
+        .await;
+    for (run, origin, quiet, automation, parent, status, seq, usage_seq, finished_at) in [
+        (
+            run1,
+            "automation",
+            false,
+            Some(work),
+            None,
+            "succeeded",
+            15,
+            16,
+            None,
+        ),
+        (
+            run2,
+            "subagent",
+            false,
+            None,
+            Some(run1),
+            "succeeded",
+            17,
+            18,
+            Some(7777),
+        ),
+        (
+            run3,
+            "subagent_delivery",
+            false,
+            None,
+            Some(run2),
+            "running",
+            19,
+            0,
+            None,
+        ),
+        (
+            run4,
+            "subagent_delivery",
+            false,
+            None,
+            None,
+            "running",
+            20,
+            0,
+            None,
+        ),
+        (
+            run5,
+            "subagent_delivery",
+            false,
+            None,
+            None,
+            "running",
+            21,
+            0,
+            None,
+        ),
+        (
+            run6,
+            "process_event",
+            false,
+            None,
+            None,
+            "running",
+            22,
+            0,
+            None,
+        ),
+        (
+            run7,
+            "automation",
+            true,
+            Some(work),
+            None,
+            "running",
+            23,
+            0,
+            None,
+        ),
+        (
+            run8,
+            "automation",
+            false,
+            Some(watch_work),
+            None,
+            "running",
+            24,
+            0,
+            None,
+        ),
+        (
+            run9,
+            "automation",
+            false,
+            Some(work),
+            None,
+            "running",
+            28,
+            0,
+            None,
+        ),
+        (
+            run10,
+            "subagent_delivery",
+            false,
+            None,
+            Some(old_parent),
+            "running",
+            25,
+            0,
+            None,
+        ),
+        (
+            old_parent,
+            "automation",
+            false,
+            Some(work),
+            None,
+            "succeeded",
+            2,
+            0,
+            None,
+        ),
+        (
+            pruned_run,
+            "user",
+            false,
+            None,
+            None,
+            "succeeded",
+            99,
+            98,
+            None,
+        ),
+    ] {
+        insert_run_fact_row(
+            &mut connection,
+            run,
+            bot,
+            chat,
+            owner,
+            origin,
+            quiet,
+            automation,
+            parent,
+            status,
+            seq,
+            usage_seq,
+            finished_at,
+        )
+        .await;
+    }
+    sqlx::query("PRAGMA user_version = 76")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '76' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_event_fact_shapes(&mut connection).await;
+
+    for (task, expected) in [
+        (clean_task, (Some(0), Some(origin_message.to_string()))),
+        (tainted_task, (Some(1), None)),
+        (pruned_task, (None, None)),
+    ] {
+        let actual: (Option<i64>, Option<String>) =
+            sqlx::query_as("SELECT external_taint, origin_message_id FROM tasks WHERE task_id = ?")
+                .bind(task.to_string())
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected, "Task {task} event facts");
+    }
+    for (work, expected) in [
+        (work, Some(owner.to_string())),
+        (work2, Some(other.to_string())),
+        (work3, Some(keep_author.to_string())),
+    ] {
+        let actual: Option<String> =
+            sqlx::query_scalar("SELECT prompt_author_id FROM standing_works WHERE work_id = ?")
+                .bind(work.to_string())
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected, "Automation {work} prompt author");
+    }
+    for (run, expected) in [
+        (
+            run1,
+            (
+                Some(at(15)),
+                Some("zh-CN".to_owned()),
+                Some(work.to_string()),
+                Some(at(16)),
+            ),
+        ),
+        (
+            run2,
+            (Some(at(17)), None, Some(work.to_string()), Some(7777)),
+        ),
+        (run3, (Some(at(19)), None, Some(work.to_string()), None)),
+        (run4, (Some(at(20)), None, Some(work.to_string()), None)),
+        (run5, (Some(at(21)), None, None, None)),
+        (run6, (Some(at(22)), None, Some(work.to_string()), None)),
+        (run7, (Some(at(23)), None, None, None)),
+        (run8, (Some(at(24)), None, None, None)),
+        (run9, (Some(at(28)), None, None, None)),
+        (run10, (Some(at(25)), None, Some(work.to_string()), None)),
+        (old_parent, (None, None, None, None)),
+        (pruned_run, (None, None, None, None)),
+    ] {
+        let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT queued_at, locale, origin_automation_id, finished_at \
+                 FROM runs WHERE run_id = ?",
+        )
+        .bind(run.to_string())
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(actual, expected, "Run {run} event facts");
+    }
+    let steers: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT run_id, message_id, seq FROM run_steers ORDER BY run_id, message_id",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        steers,
+        vec![(run1.to_string(), steer.to_string(), 29)],
+        "run_steers keeps a live steer and drops a deleted Run's steer"
+    );
+
+    // Once materialized, the cold Subagent delivery lineage and its steer
+    // survive event pruning and a repeated backfill.
+    sqlx::query("DELETE FROM events")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    run_event_fact_backfills(&mut connection).await;
+    let inherited: Option<String> =
+        sqlx::query_scalar("SELECT origin_automation_id FROM runs WHERE run_id = ?")
+            .bind(run3.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        inherited,
+        Some(work.to_string()),
+        "cold Subagent delivery lineage survives event pruning"
+    );
+    let surviving_steers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_steers")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(surviving_steers, 1);
+}
+
+#[tokio::test]
+async fn event_fact_backfill_is_idempotent_and_preserves_existing_values() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    let base = 1_700_100_000_000_000_i64;
+    let at = |seq: i64| base + seq;
+    let owner = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let origin_message = Id::new();
+    let task = Id::new();
+    let work = Id::new();
+    let run = Id::new();
+    let refill_run = Id::new();
+    let steer = Id::new();
+    let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+    let schedule = json!({"kind": "schedule", "at": due});
+
+    insert_event(
+        &mut connection,
+        10,
+        at(10),
+        EventKind::TaskCreated,
+        Author::User(owner),
+        None,
+        json!({
+            "task": task,
+            "group": group,
+            "root_message": root,
+            "owner": owner,
+            "state": "ready",
+            "origin_message": origin_message,
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        11,
+        at(11),
+        EventKind::AutomationAdded,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "work": work,
+            "bot": bot,
+            "conversation": chat,
+            "creator": owner,
+            "name": "scheduled",
+            "trigger": schedule.clone(),
+            "prompt": "work prompt",
+            "time_zone": "UTC",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        12,
+        at(12),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": root,
+            "origin": "automation",
+            "automation": work,
+            "locale": "zh-CN",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        13,
+        at(13),
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"run": run, "status": "succeeded"}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        14,
+        at(14),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        json!({
+            "run": refill_run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": root,
+            "origin": "automation",
+            "automation": work,
+            "locale": "en-US",
+        }),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        15,
+        at(15),
+        EventKind::RunSteered,
+        Author::User(owner),
+        None,
+        json!({"run": run, "message": steer}),
+    )
+    .await;
+    insert_task_fact_row(&mut connection, task, group, root, owner).await;
+    insert_standing_work_fact_row(&mut connection, work, bot, chat, owner, None).await;
+    insert_run_fact_row(
+        &mut connection,
+        run,
+        bot,
+        chat,
+        owner,
+        "automation",
+        false,
+        Some(work),
+        None,
+        "succeeded",
+        12,
+        13,
+        None,
+    )
+    .await;
+    insert_run_fact_row(
+        &mut connection,
+        refill_run,
+        bot,
+        chat,
+        owner,
+        "automation",
+        false,
+        Some(work),
+        None,
+        "running",
+        14,
+        0,
+        None,
+    )
+    .await;
+
+    run_event_fact_backfills(&mut connection).await;
+    let initial = read_event_fact_state(&mut connection, task, run, refill_run, work).await;
+    assert_eq!(
+        initial,
+        (
+            (Some(0), Some(origin_message.to_string())),
+            (
+                Some(at(12)),
+                Some("zh-CN".to_owned()),
+                Some(work.to_string()),
+                Some(at(13)),
+            ),
+            (
+                Some(at(14)),
+                Some("en-US".to_owned()),
+                Some(work.to_string()),
+                None,
+            ),
+            Some(owner.to_string()),
+            vec![(run.to_string(), steer.to_string(), 15)],
+        )
+    );
+
+    let sentinel_message = Id::new();
+    let sentinel_automation = Id::new();
+    let sentinel_author = Id::new();
+    sqlx::query("UPDATE tasks SET external_taint = 1, origin_message_id = ?")
+        .bind(sentinel_message.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE runs SET queued_at = 4242, locale = 'keep', \
+         origin_automation_id = ?, finished_at = 5555 WHERE run_id = ?",
+    )
+    .bind(sentinel_automation.to_string())
+    .bind(run.to_string())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE runs SET queued_at = NULL, locale = NULL, \
+         origin_automation_id = NULL, finished_at = NULL WHERE run_id = ?",
+    )
+    .bind(refill_run.to_string())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE standing_works SET prompt_author_id = ? WHERE work_id = ?")
+        .bind(sentinel_author.to_string())
+        .bind(work.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    run_event_fact_backfills(&mut connection).await;
+    let preserved = read_event_fact_state(&mut connection, task, run, refill_run, work).await;
+    assert_eq!(
+        preserved,
+        (
+            (Some(1), Some(sentinel_message.to_string())),
+            (
+                Some(4242),
+                Some("keep".to_owned()),
+                Some(sentinel_automation.to_string()),
+                Some(5555),
+            ),
+            (
+                Some(at(14)),
+                Some("en-US".to_owned()),
+                Some(work.to_string()),
+                None,
+            ),
+            Some(sentinel_author.to_string()),
+            vec![(run.to_string(), steer.to_string(), 15)],
+        ),
+        "a repeated backfill must not overwrite a value a newer writer recorded"
+    );
+
+    sqlx::query("DELETE FROM events")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    run_event_fact_backfills(&mut connection).await;
+    assert_eq!(
+        read_event_fact_state(&mut connection, task, run, refill_run, work).await,
+        preserved,
+        "facts survive a repeat after the retained events were pruned"
+    );
 }
 
 #[tokio::test]

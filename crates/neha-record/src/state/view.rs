@@ -1485,6 +1485,13 @@ pub struct RunView {
     /// The wall-clock deadline chosen for this run's origin.
     #[serde(skip)]
     pub budget_deadline: Option<Timestamp>,
+    /// When the Run was queued.
+    ///
+    /// Captured from the `RunQueued` event so automation admission windows
+    /// and cold reads keep the enqueue time after the event leaves Hot state.
+    /// It is not part of the wire view.
+    #[serde(skip)]
+    pub queued_at: Option<Timestamp>,
     /// The Message that started it.
     pub message: Id,
     /// The Group Thread of that Message when the Run was queued.

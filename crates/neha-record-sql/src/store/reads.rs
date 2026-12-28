@@ -50,7 +50,7 @@ use super::read::{
     SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
     TERMINAL_RUN_STATUSES, THREAD_COLUMNS, TaskAssignment, ThreadActivity, ThreadActivityRequest,
     VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
-    history_list_limit, optional_id, ordered_events, read_limit, run_status_count_from_row, scalar,
+    history_list_limit, optional_id, read_limit, run_status_count_from_row, scalar,
     search_like_pattern, sorted_unique_ids, sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
@@ -77,8 +77,8 @@ pub(crate) use self::automation::read_wakeup_hydration;
 pub use self::cold::{read_cold, read_cold_unchecked};
 pub use self::history::read_history_snapshot;
 pub use self::route::{
-    read_automation_prompt_source, read_events_from, read_last_run_locale, read_raw_events_from,
-    read_routing, read_task_created_origin,
+    read_events_from, read_last_run_locale, read_raw_events_from, read_routing,
+    read_run_origin_automation, read_task_created_origin,
 };
 pub use self::snapshot::{read_projection_snapshot, read_projection_snapshot_with_batch};
 
@@ -135,6 +135,26 @@ use self::runs::{
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                       FROM events";
 
+/// Returns whether the schema 77 event-fact columns and the `run_steers` table
+/// are authoritative in the caller's transaction.
+///
+/// SQLite migrates synchronously on open, so it always is. PostgreSQL runs a
+/// rolling upgrade: a pre-77 Pod may still serve a database whose
+/// `min_reader_version` is lower until `migrate-schema --contract` backfills
+/// the new columns and table. The gate is read inside the same transaction as
+/// the read so a long-lived Pod never serves a stale flag across the flip.
+pub(super) async fn event_facts_readable(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    match exec.dialect() {
+        Dialect::Sqlite => Ok(true),
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::EVENT_FACTS_SCHEMA_VERSION)
+        }
+    }
+}
+
 /// File-path tools whose `arguments_json.path` is extracted for Run summaries.
 const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'edit_file', 'list_files'";
 
@@ -153,18 +173,7 @@ const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id,
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
     usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
     plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
-    tainted, finished_at";
-
-/// `RUN_DETAIL_COLUMNS` without `finished_at` for joined Run reads where
-/// `push_run_read_select` supplies `COALESCE(runs.finished_at, ...) AS finished_at`.
-const RUN_DETAIL_READ_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
-    message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, \
-    standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
-    seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
-    cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
-    plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
-    tainted";
+    tainted, finished_at, origin_automation_id, queued_at, locale";
 
 /// `RUN_COLUMNS` with `steps_json` and `plan_json` stubbed out for list reads.
 const RUN_SUMMARY_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
@@ -174,7 +183,7 @@ const RUN_SUMMARY_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
     usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, '[]' AS steps_json, \
     '[]' AS plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, \
-    delivered, tainted";
+    delivered, tainted, finished_at, origin_automation_id, queued_at, locale";
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())

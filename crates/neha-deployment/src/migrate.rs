@@ -1221,7 +1221,7 @@ mod tests {
                 expected.text,
                 expected.removed_seq,
             )],
-            "a schema 74 source backfills its stored Memory removal intent"
+            "a schema 75 source backfills its stored Memory removal intent"
         );
     }
 
@@ -1430,6 +1430,208 @@ mod tests {
         let last = appended.events.last().unwrap().seq.as_i64();
         store.close().await.unwrap();
         last
+    }
+
+    struct EventFactsSeed {
+        clean_task: Id,
+        tainted_task: Id,
+        origin_message: Id,
+        work: Id,
+        run1: Id,
+        run2: Id,
+        steer: Id,
+        run1_queued_at: i64,
+        run1_finished_at: i64,
+        run2_queued_at: i64,
+        steer_seq: i64,
+    }
+
+    async fn append_event_facts_corpus(seed: &Seed) -> EventFactsSeed {
+        let home = Home::open(&seed.root).unwrap();
+        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+            .await
+            .unwrap();
+        let owner = seed.account;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let group_root = Id::new();
+        let steer = Id::new();
+        let clean_task = Id::new();
+        let tainted_task = Id::new();
+        let work = Id::new();
+        let run1 = Id::new();
+        let run2 = Id::new();
+        let command1 = Id::new();
+        let command2 = Id::new();
+        let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        let run1_data = json!({
+            "run": run1,
+            "chat": chat,
+            "bot": bot,
+            "command": command1,
+            "message": root,
+        });
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/event-facts"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat,"owner":owner,"bot":bot}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group":group,"owner":owner,"name":"Event Facts"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":root,"chat":chat,"text":"Start"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":group_root,"chat":group,"text":"Group root"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":steer,"chat":chat,"text":"Steer"}),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": tainted_task,
+                    "group": group,
+                    "root_message": group_root,
+                    "owner": owner,
+                    "state": "ready",
+                    "origin_message": group_root,
+                    "external_taint": true,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": clean_task,
+                    "group": group,
+                    "root_message": group_root,
+                    "owner": owner,
+                    "state": "ready",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::AutomationAdded,
+                Author::Bot(bot),
+                serde_json::to_value(AutomationAdded {
+                    work,
+                    bot,
+                    conversation: chat,
+                    creator: owner,
+                    name: "event-facts-standing".to_owned(),
+                    trigger: AutomationTrigger::Schedule(AutomationSchedule {
+                        at: Some(due),
+                        ..AutomationSchedule::default()
+                    }),
+                    prompt: "do the work".to_owned(),
+                    time_zone: "UTC".to_owned(),
+                })
+                .unwrap(),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run1,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command1,
+                    "message": root,
+                    "origin": "automation",
+                    "automation": work,
+                    "locale": "zh-CN",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run1_data.clone())
+                .acting(owner),
+            EventDraft::new(
+                EventKind::RunSteered,
+                Author::User(owner),
+                json!({"run": run1, "message": steer}),
+            ),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": run1, "status": "succeeded"}),
+            )
+            .acting(owner),
+            // The parent Run already ended, so only the backfill can recover
+            // the derivation child's Schedule lineage from retained events.
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run2,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command2,
+                    "message": root,
+                    "origin": "subagent",
+                    "subagent_parent": run1,
+                }),
+            )
+            .acting(owner),
+        ];
+        let appended = store
+            .append(neha_space::AppendRequest::new(
+                Id::new(),
+                "migration:event-facts".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        let event = |kind: EventKind, field: &str, id: Id| {
+            appended
+                .events
+                .iter()
+                .find(|event| event.kind == kind && event.data.get(field) == Some(&json!(id)))
+                .unwrap_or_else(|| panic!("the batch recorded {kind:?} naming {id}"))
+        };
+        let run1_queued = event(EventKind::RunQueued, "run", run1);
+        let run1_finished = event(EventKind::RunFinished, "run", run1);
+        let run2_queued = event(EventKind::RunQueued, "run", run2);
+        let steer_event = event(EventKind::RunSteered, "message", steer);
+        let facts = EventFactsSeed {
+            clean_task,
+            tainted_task,
+            origin_message: group_root,
+            work,
+            run1,
+            run2,
+            steer,
+            run1_queued_at: run1_queued.at.as_microseconds(),
+            run1_finished_at: run1_finished.at.as_microseconds(),
+            run2_queued_at: run2_queued.at.as_microseconds(),
+            steer_seq: steer_event.seq.as_i64(),
+        };
+        store.close().await.unwrap();
+        facts
     }
 
     async fn seed_automation(seed: &Seed) -> Timestamp {
@@ -2320,8 +2522,9 @@ mod tests {
             ) {
                 assert!(
                     message.contains("migrate-schema --expand")
-                        && message
-                            .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76 objects"),
+                        && message.contains(
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects"
+                        ),
                     "{case}: {error}"
                 );
             }
@@ -3939,10 +4142,15 @@ mod tests {
         let mut db = open_sqlite_rw(&home.db_path()).await;
         for statement in [
             "DROP TABLE memory_tombstones",
-            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
-            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
-            "PRAGMA user_version = 74",
-            "UPDATE meta SET value = '74' WHERE key = 'min_reader_version'",
+            "DROP TABLE run_steers",
+            "ALTER TABLE tasks DROP COLUMN external_taint",
+            "ALTER TABLE tasks DROP COLUMN origin_message_id",
+            "DROP INDEX runs_queued_at",
+            "ALTER TABLE runs DROP COLUMN origin_automation_id",
+            "ALTER TABLE runs DROP COLUMN queued_at",
+            "ALTER TABLE runs DROP COLUMN locale",
+            "PRAGMA user_version = 75",
+            "UPDATE meta SET value = '75' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(statement).execute(&mut db).await.unwrap();
         }
@@ -4869,16 +5077,21 @@ mod tests {
             (bot, started_at.expect("started Run records started_at"))
         };
 
-        // Rewind the certified SQLite source cleanly to schema 74 (without the
-        // additive schema 75 background_processes columns or schema 76
-        // memory_tombstones table) while keeping its trust markers certified
-        // and seeding auxiliary rows so migration copies everything directly
-        // without rebuilding projections.
+        // Rewind the certified SQLite source cleanly to schema 75 (without the
+        // additive schema 76 memory_tombstones table, schema 77 event-fact
+        // columns, run_steers table, or runs_queued_at index) while keeping
+        // its trust markers certified and seeding auxiliary rows so migration
+        // copies everything directly without rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
             "DROP TABLE memory_tombstones",
-            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
-            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+            "DROP TABLE run_steers",
+            "ALTER TABLE tasks DROP COLUMN external_taint",
+            "ALTER TABLE tasks DROP COLUMN origin_message_id",
+            "DROP INDEX runs_queued_at",
+            "ALTER TABLE runs DROP COLUMN origin_automation_id",
+            "ALTER TABLE runs DROP COLUMN queued_at",
+            "ALTER TABLE runs DROP COLUMN locale",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
@@ -4911,11 +5124,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 74")
+        sqlx::query("PRAGMA user_version = 75")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '74' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '75' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
@@ -4984,7 +5197,7 @@ mod tests {
         assert!(run_count > 0, "v70 runs must copy into v72 runs");
         assert!(
             migrated.contains("memory_tombstones: 0 -> 1"),
-            "a schema 74 source backfills memory_tombstones: {migrated}"
+            "a schema 75 source backfills memory_tombstones: {migrated}"
         );
         assert_backfilled_memory_tombstone(
             &target,
@@ -5107,5 +5320,177 @@ mod tests {
                 .unwrap();
         assert_eq!(resumed_msgs, msg_count);
         target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offline_migration_backfills_schema_77_event_facts_and_run_steers_from_older_sources() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL offline event-facts test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        for version in [76_i64, 75_i64] {
+            let directory = tempfile::tempdir().unwrap();
+            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+            let facts = append_event_facts_corpus(&seed).await;
+            materialize_sqlite_projections(&seed.root, seed.space).await;
+            let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+            let mut source = open_sqlite_rw(&database).await;
+            let mut rewind = vec![
+                "DROP TABLE run_steers",
+                "ALTER TABLE tasks DROP COLUMN external_taint",
+                "ALTER TABLE tasks DROP COLUMN origin_message_id",
+                "DROP INDEX runs_queued_at",
+                "ALTER TABLE runs DROP COLUMN origin_automation_id",
+                "ALTER TABLE runs DROP COLUMN queued_at",
+                "ALTER TABLE runs DROP COLUMN locale",
+                "UPDATE runs SET finished_at = NULL",
+                "UPDATE standing_works SET prompt_author_id = NULL",
+            ];
+            if version < 76 {
+                rewind.push("DROP TABLE memory_tombstones");
+            }
+            for statement in rewind {
+                sqlx::query(statement).execute(&mut source).await.unwrap();
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {version}"
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+                .bind(version.to_string())
+                .execute(&mut source)
+                .await
+                .unwrap();
+            source.close().await.unwrap();
+
+            let target = TestTarget::fresh(&url).await;
+            let migrated = run_migration(&seed.root, &target, false, false)
+                .await
+                .unwrap_or_else(|error| panic!("schema {version} migration: {error}"))
+                .to_string();
+            assert!(
+                migrated.contains("run_steers: 0 -> 1"),
+                "schema {version} backfills run_steers: {migrated}"
+            );
+            let mut actual_tasks: Vec<(String, Option<i32>, Option<String>)> = sqlx::query_as(
+                "SELECT task_id, external_taint, origin_message_id FROM tasks \
+                 WHERE space_id = $1",
+            )
+            .bind(*seed.space.as_uuid())
+            .fetch_all(&target.admin)
+            .await
+            .unwrap();
+            actual_tasks.sort();
+            let mut expected_tasks = vec![
+                (facts.clean_task.to_string(), Some(0), None),
+                (
+                    facts.tainted_task.to_string(),
+                    Some(1),
+                    Some(facts.origin_message.to_string()),
+                ),
+            ];
+            expected_tasks.sort();
+            assert_eq!(
+                actual_tasks, expected_tasks,
+                "schema {version} Task event facts"
+            );
+            for (run, expected, message) in [
+                (
+                    facts.run1,
+                    (
+                        Some(facts.run1_queued_at),
+                        Some("zh-CN".to_owned()),
+                        Some(facts.work.to_string()),
+                        Some(facts.run1_finished_at),
+                    ),
+                    "schema 75/76 automation Run facts",
+                ),
+                (
+                    facts.run2,
+                    (
+                        Some(facts.run2_queued_at),
+                        None,
+                        Some(facts.work.to_string()),
+                        None,
+                    ),
+                    "schema 75/76 cold subagent lineage",
+                ),
+            ] {
+                let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) =
+                    sqlx::query_as(
+                        "SELECT queued_at, locale, origin_automation_id, finished_at \
+                         FROM runs WHERE space_id = $1 AND run_id = $2",
+                    )
+                    .bind(*seed.space.as_uuid())
+                    .bind(run.to_string())
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+                assert_eq!(actual, expected, "schema {version} {message}");
+            }
+            let author: Option<String> = sqlx::query_scalar(
+                "SELECT prompt_author_id FROM standing_works \
+                 WHERE space_id = $1 AND work_id = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(facts.work.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(
+                author,
+                Some(seed.account.to_string()),
+                "schema {version} Automation prompt author"
+            );
+            let steers: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT run_id, message_id, seq FROM run_steers \
+                 WHERE space_id = $1 ORDER BY run_id, message_id",
+            )
+            .bind(*seed.space.as_uuid())
+            .fetch_all(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(
+                steers,
+                vec![(
+                    facts.run1.to_string(),
+                    facts.steer.to_string(),
+                    facts.steer_seq,
+                )],
+                "schema {version} run_steers backfill"
+            );
+
+            // A `--resume` reruns the direct copy and both backfills; the
+            // already-verified facts must remain identical.
+            run_migration(&seed.root, &target, false, true)
+                .await
+                .unwrap();
+            let descendant: Option<String> = sqlx::query_scalar(
+                "SELECT origin_automation_id FROM runs \
+                 WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(facts.run2.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(
+                descendant,
+                Some(facts.work.to_string()),
+                "schema {version} resume keeps the derived Schedule lineage"
+            );
+            let steer_count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM run_steers WHERE space_id = $1")
+                    .bind(*seed.space.as_uuid())
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(steer_count, 1, "schema {version} resume keeps run_steers");
+            target.cleanup().await;
+        }
     }
 }

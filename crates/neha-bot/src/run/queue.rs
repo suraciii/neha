@@ -4726,28 +4726,12 @@ async fn read_queued_origin_automation(
     run_id: Id,
     queued_seq: neha::seq::Seq,
 ) -> Result<Option<Id>, BotError> {
-    let Some(cursor) = queued_seq
-        .as_i64()
-        .checked_sub(1)
-        .and_then(neha::seq::Seq::from_i64)
-    else {
-        return Ok(None);
-    };
-    let page = match deps.plane.store.events_from(cursor, 1).await {
-        Ok(page) => page,
-        Err(neha_record::store::StoreError::CursorExpired { .. }) => return Ok(None),
-        Err(error) => return Err(BotError::from_store_error(error)),
-    };
-    let Some(event) = page.events.into_iter().next() else {
-        return Ok(None);
-    };
-    if event.seq != queued_seq || event.kind != EventKind::RunQueued {
-        return Ok(None);
-    }
-    Ok(serde_json::from_value::<RunQueued>(event.data)
-        .ok()
-        .filter(|queued| queued.run == run_id)
-        .and_then(|queued| queued.origin_automation))
+    deps.plane
+        .store
+        .reader()
+        .run_origin_automation(run_id, queued_seq)
+        .await
+        .map_err(BotError::from_store_error)
 }
 
 async fn resolve_delivery_origin_automation(

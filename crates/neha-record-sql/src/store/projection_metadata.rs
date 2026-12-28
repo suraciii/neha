@@ -1407,12 +1407,18 @@ pub async fn read_projection_metadata(
     });
     let legacy_memory_source = sqlite_version
         .is_some_and(|version| version < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION);
+    // A trusted schema 75/76 SQLite source predates the schema 77 `run_steers`
+    // table; the target recreates it empty, so its absence is not a missing
+    // projection.
+    let legacy_run_steers_source =
+        sqlite_version.is_some_and(|version| version < neha::schema::EVENT_FACTS_SCHEMA_VERSION);
     if let Some(missing) = ProjectionTable::missing_core(|name| {
         tables.contains(name)
             || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
             || (legacy_usage_source && matches!(name, "bot_usage_totals" | "bot_usage_cost_totals"))
             || (legacy_workspace_dirs_source && name == "bot_workspace_dir_reservations")
             || (legacy_memory_source && name == ProjectionTable::MemoryTombstones.name())
+            || (legacy_run_steers_source && name == ProjectionTable::RunSteers.name())
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"

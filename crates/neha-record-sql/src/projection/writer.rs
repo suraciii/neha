@@ -1477,6 +1477,13 @@ async fn delete_one(
                     .in_strings(&ids);
                 exec.execute(q).await?;
             }
+            let mut steers = exec.sql();
+            steers
+                .push("DELETE FROM run_steers WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(*run_id);
+            exec.execute(steers).await?;
             let mut run_q = exec.sql();
             run_q
                 .push("DELETE FROM runs WHERE ")
@@ -1499,6 +1506,16 @@ async fn delete_one(
                 push_run_scope_predicate(&mut actions, &chunk);
                 actions.push(")");
                 exec.execute(actions).await?;
+
+                let mut steers = exec.sql();
+                steers
+                    .push("DELETE FROM run_steers WHERE ")
+                    .where_space()
+                    .push("run_id IN (SELECT run_id FROM runs WHERE ")
+                    .where_space();
+                push_run_scope_predicate(&mut steers, &chunk);
+                steers.push(")");
+                exec.execute(steers).await?;
 
                 let mut runs = exec.sql();
                 runs.push("DELETE FROM runs WHERE ").where_space();
@@ -1716,6 +1733,28 @@ async fn upsert_rows(
                 // Keep a backfilled or recorded completion timestamp if a later
                 // delivery/cold-read upsert carries NULL `finished_at`.
                 q.push("finished_at = COALESCE(excluded.finished_at, runs.finished_at)");
+            } else if table == ProjectionTable::Runs
+                && matches!(*column, "origin_automation_id" | "queued_at" | "locale")
+            {
+                // The event-only facts are captured once when the Run is
+                // queued; a later Run update must not clear them to NULL.
+                q.push(column)
+                    .push(" = COALESCE(excluded.")
+                    .push(column)
+                    .push(", runs.")
+                    .push(column)
+                    .push(")");
+            } else if table == ProjectionTable::Tasks
+                && matches!(*column, "external_taint" | "origin_message_id")
+            {
+                // The creating Task event owns these facts; a later Task
+                // update must not clear them to NULL.
+                q.push(column)
+                    .push(" = COALESCE(excluded.")
+                    .push(column)
+                    .push(", tasks.")
+                    .push(column)
+                    .push(")");
             } else {
                 q.push(column).push(" = excluded.").push(column);
             }

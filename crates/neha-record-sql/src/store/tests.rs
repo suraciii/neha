@@ -4,6 +4,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, PageAccess};
 use neha::seq::Seq;
+use neha::time::Timestamp;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, SqliteConnection, SqlitePool};
 
@@ -1773,30 +1774,6 @@ async fn a_reader_outlives_the_writer_without_owning_it() {
     assert_eq!(page.events.len(), 1);
 }
 
-/// Inserts one event row directly, so a fixture can seed history past the
-/// append path's cost without depending on the reader under test.
-async fn insert_raw_event(
-    connection: &mut SqliteConnection,
-    seq: i64,
-    kind: EventKind,
-    acting: Option<Id>,
-    data: serde_json::Value,
-) {
-    sqlx::query(
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (?, ?, ?, 1, 0, ?, ?, NULL, ?)",
-    )
-    .bind(seq)
-    .bind(kind.as_str())
-    .bind(kind.class().as_str())
-    .bind(serde_json::to_string(&Author::Bot(Id::new())).unwrap())
-    .bind(acting.map(|id| id.to_string()))
-    .bind(serde_json::to_string(&data).unwrap())
-    .execute(&mut *connection)
-    .await
-    .unwrap();
-}
-
 async fn insert_raw(home: &Path, seq: i64, kind: &str, class: &str) {
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -2120,130 +2097,9 @@ async fn reasoning_previews_with_a_nul_are_not_returned() {
 }
 
 #[tokio::test]
-async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
+async fn task_created_origin_reads_projection_columns_and_fails_closed() {
     let (_dir, home, store) = open().await;
-    let creator = Id::new();
-    let owner = Id::new();
-    let first = Id::new();
-    let second = Id::new();
-    let third = Id::new();
-    let bot = Id::new();
-    let mut connection = sqlx::SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(home.as_path())
-            .create_if_missing(false),
-    )
-    .await
-    .unwrap();
-    // More events than the historical 100,000-event read cap, inserted with
-    // one statement so the boundary stays affordable. A read that restored a
-    // bounded forward scan would stop before the prompt edits below.
-    sqlx::query(
-        "WITH RECURSIVE noise(seq) AS (\n\
-             SELECT 1 UNION ALL SELECT seq + 1 FROM noise WHERE seq < 100000\n\
-         )\n\
-         INSERT INTO events (seq, kind, class, version, at, author, acting, command, data)\n\
-         SELECT seq, ?, ?, 1, 0, ?, NULL, NULL, '{}' FROM noise",
-    )
-    .bind(EventKind::UserUpdated.as_str())
-    .bind(EventKind::UserUpdated.class().as_str())
-    .bind(serde_json::to_string(&Author::User(creator)).unwrap())
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    let mut seq = 100_000;
-    let mut next = || {
-        seq += 1;
-        seq
-    };
-    // The creator's later reset restores authority over the owner's edit.
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationUpdated,
-        Some(owner),
-        serde_json::json!({"work": first, "prompt": "owner edit"}),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationUpdated,
-        Some(creator),
-        serde_json::json!({"work": first, "prompt": "creator reset"}),
-    )
-    .await;
-    // A later rename names no prompt; it must not hide the prompt event or
-    // become the prompt author.
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationUpdated,
-        Some(owner),
-        serde_json::json!({"work": second, "prompt": "owner edit"}),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationUpdated,
-        Some(owner),
-        serde_json::json!({"work": second, "name": "renamed"}),
-    )
-    .await;
-    // A creation prompt keeps its creator's authority through a later rename.
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationAdded,
-        Some(creator),
-        serde_json::json!({"work": third, "bot": bot, "prompt": "creation prompt"}),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        next(),
-        EventKind::AutomationUpdated,
-        Some(owner),
-        serde_json::json!({"work": third, "name": "renamed again"}),
-    )
-    .await;
-    connection.close().await.unwrap();
-
-    assert_eq!(
-        store
-            .reader()
-            .automation_prompt_source(first)
-            .await
-            .unwrap(),
-        Some(("creator reset".to_owned(), creator)),
-        "the creator's later reset restores authority"
-    );
-    assert_eq!(
-        store
-            .reader()
-            .automation_prompt_source(second)
-            .await
-            .unwrap(),
-        Some(("owner edit".to_owned(), owner)),
-        "a later rename does not replace the prompt author"
-    );
-    assert_eq!(
-        store
-            .reader()
-            .automation_prompt_source(third)
-            .await
-            .unwrap(),
-        Some(("creation prompt".to_owned(), creator)),
-        "a later rename does not replace the creation prompt"
-    );
-}
-
-#[tokio::test]
-async fn a_task_created_origin_reads_the_event_and_old_records_default() {
-    let (_dir, home, store) = open().await;
-    let tainted = Id::new();
-    let old = Id::new();
+    let missing_taint = Id::new();
     let clean = Id::new();
     let origin = Id::new();
     let mut connection = sqlx::SqliteConnection::connect_with(
@@ -2253,87 +2109,47 @@ async fn a_task_created_origin_reads_the_event_and_old_records_default() {
     )
     .await
     .unwrap();
-    insert_raw_event(
-        &mut connection,
-        1,
-        EventKind::TaskCreated,
-        None,
-        serde_json::json!({
-            "task": tainted,
-            "group": Id::new(),
-            "root_message": Id::new(),
-            "owner": Id::new(),
-            "state": "ready",
-            "origin_message": origin,
-            "external_taint": true,
-        }),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        2,
-        EventKind::TaskCreated,
-        None,
-        serde_json::json!({
-            "task": old,
-            "group": Id::new(),
-            "root_message": Id::new(),
-            "owner": Id::new(),
-            "state": "ready",
-        }),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        3,
-        EventKind::TaskCreated,
-        None,
-        serde_json::json!({
-            "task": clean,
-            "group": Id::new(),
-            "root_message": Id::new(),
-            "owner": Id::new(),
-            "state": "ready",
-            "external_taint": false,
-        }),
-    )
-    .await;
+    for (task, taint, origin_message) in [
+        (missing_taint, None, None),
+        (clean, Some(0_i64), Some(origin)),
+    ] {
+        sqlx::query(
+            "INSERT INTO tasks (task_id, group_id, root_message_id, thread_id, owner_id, \
+             state, created, changed_seq, tags_json, needs_json, external_taint, \
+             origin_message_id) VALUES (?, ?, ?, ?, ?, 'ready', 1, 1, '[]', '[]', ?, ?)",
+        )
+        .bind(task.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(taint)
+        .bind(origin_message.map(|id| id.to_string()))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
     connection.close().await.unwrap();
 
-    let tainted_origin = store
-        .reader()
-        .task_created_origin(tainted)
-        .await
-        .unwrap()
-        .expect("the tainted TaskCreated event");
     assert_eq!(
-        tainted_origin,
-        neha_record::store::TaskCreatedOrigin {
-            origin_message: Some(origin),
-            external_taint: true,
-        }
-    );
-    let old_origin = store
-        .reader()
-        .task_created_origin(old)
-        .await
-        .unwrap()
-        .expect("the old TaskCreated event");
-    assert_eq!(
-        old_origin,
-        neha_record::store::TaskCreatedOrigin {
+        store
+            .reader()
+            .task_created_origin(missing_taint)
+            .await
+            .unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
             origin_message: None,
-            external_taint: false,
-        }
+            external_taint: true,
+        }),
+        "a Task whose taint fact is missing must fail closed as tainted"
     );
-    let clean_origin = store
-        .reader()
-        .task_created_origin(clean)
-        .await
-        .unwrap()
-        .expect("the clean TaskCreated event");
-    assert!(!clean_origin.external_taint);
-    assert_eq!(clean_origin.origin_message, None);
+    assert_eq!(
+        store.reader().task_created_origin(clean).await.unwrap(),
+        Some(neha_record::store::TaskCreatedOrigin {
+            origin_message: Some(origin),
+            external_taint: false,
+        })
+    );
     assert!(
         store
             .reader()
@@ -2341,17 +2157,26 @@ async fn a_task_created_origin_reads_the_event_and_old_records_default() {
             .await
             .unwrap()
             .is_none(),
-        "an unknown Task has no origin event"
+        "a Task row that does not exist has no facts"
     );
 }
 
 #[tokio::test]
-async fn last_run_locale_reads_latest_recorded_locale_for_chat_and_acting() {
+async fn run_projection_columns_drive_locale_and_origin_automation() {
     let (_dir, home, store) = open().await;
     let chat = Id::new();
     let other_chat = Id::new();
+    let empty_chat = Id::new();
     let user = Id::new();
     let other_user = Id::new();
+    let work = Id::new();
+    let run_with_locale = Id::new();
+    let later_without_locale = Id::new();
+    let other_chat_run = Id::new();
+    let other_user_run = Id::new();
+    let blank_locale_run = Id::new();
+    let automation_run = Id::new();
+    let plain_run = Id::new();
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(home.as_path())
@@ -2359,64 +2184,43 @@ async fn last_run_locale_reads_latest_recorded_locale_for_chat_and_acting() {
     )
     .await
     .unwrap();
-    insert_raw_event(
-        &mut connection,
-        1,
-        EventKind::RunQueued,
-        Some(user),
-        serde_json::json!({
-            "run": Id::new(),
-            "chat": chat,
-            "bot": Id::new(),
-            "locale": "en-US",
-        }),
-    )
-    .await;
-    // A later Run without a locale must not erase the last recorded locale.
-    insert_raw_event(
-        &mut connection,
-        2,
-        EventKind::RunQueued,
-        Some(user),
-        serde_json::json!({
-            "run": Id::new(),
-            "chat": chat,
-            "bot": Id::new(),
-        }),
-    )
-    .await;
-    // Another chat or user must not affect `(chat, user)`.
-    insert_raw_event(
-        &mut connection,
-        3,
-        EventKind::RunQueued,
-        Some(user),
-        serde_json::json!({
-            "run": Id::new(),
-            "chat": other_chat,
-            "bot": Id::new(),
-            "locale": "zh-CN",
-        }),
-    )
-    .await;
-    insert_raw_event(
-        &mut connection,
-        4,
-        EventKind::RunQueued,
-        Some(other_user),
-        serde_json::json!({
-            "run": Id::new(),
-            "chat": chat,
-            "bot": Id::new(),
-            "locale": "zh-CN",
-        }),
-    )
-    .await;
+    for (run, chat_id, acting, seq, locale, origin_automation) in [
+        (run_with_locale, chat, user, 1, Some("en-US"), None),
+        (later_without_locale, chat, user, 2, None, None),
+        (other_chat_run, other_chat, user, 3, Some("zh-CN"), None),
+        (other_user_run, chat, other_user, 4, Some("zh-CN"), None),
+        (blank_locale_run, empty_chat, user, 5, Some(""), None),
+        (automation_run, chat, user, 6, None, Some(work)),
+        (plain_run, chat, user, 7, None, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO runs (run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+             origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+             usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+             usage_web_search_requests, steps_json, plan_json, delivered, locale, \
+             origin_automation_id) \
+             VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 'succeeded', ?, 0, 0, 0, 0, 0, 0, 0, 0, \
+                     '[]', '[]', 0, ?, ?)",
+        )
+        .bind(run.to_string())
+        .bind(chat_id.to_string())
+        .bind(Id::new().to_string())
+        .bind(acting.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(seq)
+        .bind(locale)
+        .bind(origin_automation.map(|id| id.to_string()))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
     connection.close().await.unwrap();
 
     assert_eq!(
         store.reader().last_run_locale(chat, user).await.unwrap(),
         Some("en-US".to_owned()),
+        "a later Run without a locale must not erase the last recorded locale"
     );
     assert_eq!(
         store
@@ -2425,6 +2229,25 @@ async fn last_run_locale_reads_latest_recorded_locale_for_chat_and_acting() {
             .await
             .unwrap(),
         Some("zh-CN".to_owned()),
+        "another Chat must not affect `(chat, acting)`"
+    );
+    assert_eq!(
+        store
+            .reader()
+            .last_run_locale(chat, other_user)
+            .await
+            .unwrap(),
+        Some("zh-CN".to_owned()),
+        "another acting User must not affect `(chat, acting)`"
+    );
+    assert_eq!(
+        store
+            .reader()
+            .last_run_locale(empty_chat, user)
+            .await
+            .unwrap(),
+        None,
+        "a blank locale reads as none"
     );
     assert_eq!(
         store
@@ -2432,7 +2255,284 @@ async fn last_run_locale_reads_latest_recorded_locale_for_chat_and_acting() {
             .last_run_locale(Id::new(), user)
             .await
             .unwrap(),
-        None,
+        None
+    );
+    assert_eq!(
+        store
+            .reader()
+            .run_origin_automation(automation_run, Seq::ZERO)
+            .await
+            .unwrap(),
+        Some(work)
+    );
+    assert_eq!(
+        store
+            .reader()
+            .run_origin_automation(plain_run, Seq::ZERO)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .reader()
+            .run_origin_automation(Id::new(), Seq::ZERO)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn automation_admissions_count_quiet_checks_by_queued_at_without_events() {
+    let (_dir, home, store) = open().await;
+    let chat = Id::new();
+    let bot = Id::new();
+    let acting = Id::new();
+    let scheduled = 555_i64;
+    let work_in = Id::new();
+    let work_before = Id::new();
+    let work_after = Id::new();
+    let work_fired = Id::new();
+    let run_in = Id::new();
+    let run_before = Id::new();
+    let run_after = Id::new();
+    let run_fired = Id::new();
+    let run_nonquiet = Id::new();
+    let run_other_origin = Id::new();
+    let run_no_schedule = Id::new();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.as_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    for (index, (run, origin, quiet, work, at, queued_at)) in [
+        (
+            run_in,
+            "automation",
+            1_i64,
+            Some(work_in),
+            Some(scheduled),
+            Some(200_i64),
+        ),
+        (
+            run_before,
+            "automation",
+            1,
+            Some(work_before),
+            Some(scheduled),
+            Some(100),
+        ),
+        (
+            run_after,
+            "automation",
+            1,
+            Some(work_after),
+            Some(scheduled),
+            Some(201),
+        ),
+        (
+            run_fired,
+            "automation",
+            1,
+            Some(work_fired),
+            Some(scheduled),
+            Some(200),
+        ),
+        (
+            run_nonquiet,
+            "automation",
+            0,
+            Some(Id::new()),
+            Some(scheduled),
+            Some(200),
+        ),
+        (
+            run_other_origin,
+            "user",
+            1,
+            Some(Id::new()),
+            Some(scheduled),
+            Some(200),
+        ),
+        (
+            run_no_schedule,
+            "automation",
+            1,
+            Some(Id::new()),
+            None,
+            Some(200),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO runs (run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+             origin, quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
+             cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
+             usage_output, usage_reasoning, usage_web_search_requests, steps_json, plan_json, \
+             delivered, queued_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, 0, 0, 0, 0, 0, 0, 0, 0, \
+                     '[]', '[]', 0, ?)",
+        )
+        .bind(run.to_string())
+        .bind(chat.to_string())
+        .bind(bot.to_string())
+        .bind(acting.to_string())
+        .bind(Id::new().to_string())
+        .bind(Id::new().to_string())
+        .bind(origin)
+        .bind(quiet)
+        .bind(work.map(|id| id.to_string()))
+        .bind(at)
+        .bind(index as i64 + 1)
+        .bind(queued_at)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO standing_firings (work_id, scheduled_at, fired_at, seq, outcome_json) \
+         VALUES (?, ?, 0, NULL, '{}')",
+    )
+    .bind(work_fired.to_string())
+    .bind(scheduled)
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+
+    let since = Timestamp::from_microseconds(100).unwrap();
+    let until = Timestamp::from_microseconds(200).unwrap();
+    assert_eq!(
+        store
+            .reader()
+            .automation_admissions_in_window(since, until, None)
+            .await
+            .unwrap(),
+        1,
+        "only the unfired quiet Run whose queued_at is in (100, 200] counts"
+    );
+    assert_eq!(
+        store
+            .reader()
+            .automation_admissions_in_window(since, until, Some(run_in))
+            .await
+            .unwrap(),
+        0,
+        "excluding the quiet check frees its admission slot"
+    );
+}
+
+#[tokio::test]
+async fn run_input_messages_reads_run_steers_window_in_sequence_order() {
+    let (_dir, home, store) = open().await;
+    let run_a = Id::new();
+    let run_b = Id::new();
+    let run_c = Id::new();
+    let msg1 = Id::new();
+    let msg2 = Id::new();
+    let msg3 = Id::new();
+    let msg4 = Id::new();
+    let msg_question = Id::new();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.as_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    for (run, message, seq) in [
+        (run_a, msg1, 100_i64),
+        (run_a, msg2, 200),
+        (run_a, msg3, 300),
+        (run_b, msg4, 150),
+        (run_c, msg_question, 250),
+    ] {
+        sqlx::query("INSERT INTO run_steers (run_id, message_id, seq) VALUES (?, ?, ?)")
+            .bind(run.to_string())
+            .bind(message.to_string())
+            .bind(seq)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO questions (question_id, run_id, chat_id, bot_id, acting_id, step, call, \
+         input_json, answer_id, expired, closed, seq) \
+         VALUES (?, ?, ?, ?, ?, 1, 'q', '{}', ?, 0, 0, 1)",
+    )
+    .bind(Id::new().to_string())
+    .bind(run_c.to_string())
+    .bind(Id::new().to_string())
+    .bind(Id::new().to_string())
+    .bind(Id::new().to_string())
+    .bind(msg_question.to_string())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    connection.close().await.unwrap();
+
+    let reader = store.reader();
+    let windowed = reader
+        .run_input_messages(
+            vec![run_a, run_b],
+            Seq::from_i64(100).unwrap(),
+            Seq::from_i64(250).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        windowed.get(&run_a).cloned().unwrap_or_default(),
+        vec![msg2]
+    );
+    assert_eq!(
+        windowed.get(&run_b).cloned().unwrap_or_default(),
+        vec![msg4]
+    );
+
+    let all = reader
+        .run_input_messages(vec![run_a, run_b], Seq::ZERO, Seq::from_i64(300).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        all.get(&run_a).cloned().unwrap_or_default(),
+        vec![msg1, msg2, msg3],
+        "steers are ordered by event seq ascending"
+    );
+    assert_eq!(all.get(&run_b).cloned().unwrap_or_default(), vec![msg4]);
+
+    let deduped = reader
+        .run_input_messages(vec![run_c], Seq::ZERO, Seq::from_i64(300).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        deduped.get(&run_c).cloned().unwrap_or_default(),
+        vec![msg_question],
+        "a Question answer that is also a steer Message appears once"
+    );
+
+    assert!(
+        reader
+            .run_input_messages(
+                vec![run_a],
+                Seq::from_i64(100).unwrap(),
+                Seq::from_i64(100).unwrap()
+            )
+            .await
+            .unwrap()
+            .is_empty(),
+        "an empty `(min_seq, max_seq]` window reads no steer"
+    );
+    assert!(
+        reader
+            .run_input_messages(Vec::new(), Seq::ZERO, Seq::from_i64(300).unwrap())
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 

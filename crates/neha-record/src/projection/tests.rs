@@ -455,6 +455,9 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             delivered: 1086,
             taint_code: Some(1089),
             finished_at: None,
+            origin_automation_id: None,
+            queued_at: None,
+            locale: None,
         }),
         sample(ActionRow {
             action_id: "action_id-365".to_owned(),
@@ -577,6 +580,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             changed_seq: 1395,
             tags_json: "tags_json-466".to_owned(),
             needs_json: "needs_json-467".to_owned(),
+            external_taint: None,
+            origin_message_id: None,
         }),
         sample(AutomationFiringRow {
             work_id: "work_id-468".to_owned(),
@@ -650,6 +655,11 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             match_hash: "a".repeat(64),
             text: "Keep the deploy notes current.".to_owned(),
             removed_seq: 528,
+        }),
+        sample(RunSteerRow {
+            run_id: "run_id-529".to_owned(),
+            message_id: "message_id-530".to_owned(),
+            seq: 531,
         }),
     ]
 }
@@ -761,7 +771,7 @@ fn every_projection_row_matches_its_serialized_fields_and_primary_key() {
 /// integer column.
 #[test]
 fn usage_summary_tables_carry_their_stored_catalog() {
-    assert_eq!(ProjectionTable::ALL.len(), 52);
+    assert_eq!(ProjectionTable::ALL.len(), 53);
     assert_eq!(ProjectionTable::BotUsageTotals.name(), "bot_usage_totals");
     assert_eq!(
         ProjectionTable::BotUsageCostTotals.name(),
@@ -840,6 +850,18 @@ fn usage_summary_tables_carry_their_stored_catalog() {
         assert!(
             !ProjectionTable::MemoryTombstones.is_integer_column(column),
             "memory_tombstones.{column} is a TEXT column"
+        );
+    }
+    assert_eq!(ProjectionTable::RunSteers.name(), "run_steers");
+    assert_eq!(
+        ProjectionTable::RunSteers.primary_key(),
+        &["run_id", "message_id"]
+    );
+    assert!(ProjectionTable::RunSteers.is_integer_column("seq"));
+    for column in ["run_id", "message_id"] {
+        assert!(
+            !ProjectionTable::RunSteers.is_integer_column(column),
+            "run_steers.{column} is a TEXT column"
         );
     }
 }

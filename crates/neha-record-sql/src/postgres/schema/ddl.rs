@@ -6,7 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
-    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
+    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -23,7 +23,7 @@ pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 ///
 /// This is a fixed Required Upgrade Stop rather than a sliding `N - 2` window:
 /// every additive upgrade from schema 63 through `SCHEMA_VERSION` (`ensure_v62`
-/// through `ensure_v75`, concurrent indexes, and pre-contract backfills) lives
+/// through `ensure_v77`, concurrent indexes, and pre-contract backfills) lives
 /// idempotently in this build, so maintenance-window and Standalone upgrades
 /// can cross multiple schema bumps in one step without widening Cluster
 /// mixed-version runtime compatibility.
@@ -108,6 +108,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V70_TABLES.len()
     + V74_TABLES.len()
     + V76_TABLES.len()
+    + V77_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -240,8 +241,14 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
         index += 1;
     }
     let v76_base = v74_base + V74_TABLES.len();
+    let mut index = v76_base;
     while index < v76_base + V76_TABLES.len() {
         tables[index] = V76_TABLES[index - v76_base];
+        index += 1;
+    }
+    let v77_base = v76_base + V76_TABLES.len();
+    while index < v77_base + V77_TABLES.len() {
+        tables[index] = V77_TABLES[index - v77_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -778,6 +785,27 @@ pub(crate) const V76_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS memory_tombstones_scope_seq ON memory_tombstones(space_id, bot_id, scope, scope_id, acting_user_id, removed_seq DESC)",
 ];
 
+/// The additive schema 77 event-fact columns, `run_steers` projection table,
+/// and `runs_queued_at` lookup index, also used by `--expand` and convergence.
+///
+/// `tasks.external_taint` is a nullable `INTEGER` (`0`/`1`/`NULL`, never a
+/// `BOOLEAN`, so transfer import accepts it), `tasks.origin_message_id` names
+/// the creating Message, and `runs` gains `origin_automation_id`, `queued_at`,
+/// and `locale`. `run_steers` keeps one row per `RunSteered` fact and is
+/// indexed by `seq`; `runs_queued_at` bounds automation admission-window
+/// reads. Forced RLS, the runtime grants, and the cold-Space purge for
+/// `run_steers` follow from [`SPACE_TABLES`].
+pub(crate) const V77_SCHEMA: &[&str] = &[
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS external_taint INTEGER",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS origin_message_id TEXT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS origin_automation_id TEXT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS queued_at BIGINT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS locale TEXT",
+    "CREATE TABLE IF NOT EXISTS run_steers (space_id UUID NOT NULL, run_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, run_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS run_steers_seq ON run_steers(space_id, seq)",
+    "CREATE INDEX IF NOT EXISTS runs_queued_at ON runs(space_id, queued_at)",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -985,6 +1013,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V76_SCHEMA {
+        push(statement);
+    }
+    for statement in V77_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

@@ -17,7 +17,7 @@ use neha_record_sql::postgres::schema::{
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
-    v75_schema_present, v76_schema_present, validate_runtime_role,
+    v75_schema_present, v76_schema_present, v77_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -404,7 +404,7 @@ async fn apply_offline_contract_with_role(
     verify_contract_objects_present(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
     let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
-    if effective_space_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION {
+    if effective_space_min < neha::schema::EVENT_FACTS_SCHEMA_VERSION {
         reconcile_space_rollouts(connection, true).await?;
     }
     if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
@@ -573,9 +573,11 @@ async fn apply_with_role(
                         )));
                     }
                     // Reconcile every idle Space an N-1 Pod wrote during Expand
-                    // before flipping `min_reader_version` to 70, and seed the
-                    // schema 76 `memory_tombstones` rows while the gate is
-                    // still below 76. The helper locks each Space's
+                    // before flipping `min_reader_version`, seed the schema 76
+                    // `memory_tombstones` rows while the gate is still below
+                    // 76, and backfill the schema 77 event-fact columns and
+                    // `run_steers` table while the gate is still below 77. The
+                    // helper locks each Space's
                     // `space_cursors` row FOR UPDATE once, serializing with any
                     // Pod that is concurrently opening or appending to an idle
                     // Space. It runs before the usage-total table locks so the
@@ -658,14 +660,15 @@ async fn workspace_dir_table_lagging(
 /// flipped yet: the schema 70 `bot_workspace_dir_reservations` rows from its
 /// canonical `bots`/`computers` tables and legacy `meta.used_bot_workspace_dirs*`
 /// markers while `neha_schema.min_reader_version < 70`, and, when
-/// `seed_memory_tombstones` is set (contract and offline rollouts), the schema
-/// 76 `memory_tombstones` rows from the retained events while
-/// `min_reader_version < 76`.
+/// `seed_rollout_backfills` is set (contract and offline rollouts), the schema
+/// 76 `memory_tombstones` rows while `min_reader_version < 76` and the schema
+/// 77 event-fact columns and `run_steers` rows from the retained events while
+/// `min_reader_version < 77`.
 ///
-/// Once `min_reader_version >= 76`, live writers own both tables, so this
-/// helper is a strict no-op: otherwise a repeated `--expand`, offline run, or
-/// Host-only `--contract` would rebuild from stale/empty legacy metadata or
-/// rewrite post-contract tombstones.
+/// Once `min_reader_version >= 77`, live writers own every table and column,
+/// so this helper is a strict no-op: otherwise a repeated `--expand`,
+/// offline run, or Host-only `--contract` would rebuild from stale/empty
+/// legacy metadata or rewrite post-contract facts.
 ///
 /// Each Space takes `space_cursors ... FOR UPDATE` once before the rewrites,
 /// matching the live writer's lock order and racing safely with a concurrent
@@ -674,15 +677,17 @@ async fn workspace_dir_table_lagging(
 /// have no events to project.
 async fn reconcile_space_rollouts(
     connection: &mut PgConnection,
-    seed_memory_tombstones: bool,
+    seed_rollout_backfills: bool,
 ) -> Result<(), PostgresError> {
     let (space_version, space_min) = read_version(connection, "neha_schema").await?;
     let effective_min = space_min.unwrap_or(space_version).min(space_version);
     let reconcile_dirs =
         effective_min < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION;
     let backfill_tombstones =
-        seed_memory_tombstones && effective_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION;
-    if !reconcile_dirs && !backfill_tombstones {
+        seed_rollout_backfills && effective_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION;
+    let backfill_event_facts =
+        seed_rollout_backfills && effective_min < neha::schema::EVENT_FACTS_SCHEMA_VERSION;
+    if !reconcile_dirs && !backfill_tombstones && !backfill_event_facts {
         return Ok(());
     }
     let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
@@ -695,6 +700,7 @@ async fn reconcile_space_rollouts(
         set_space_scope(connection, uuid).await?;
         if reconcile_dirs
             && !backfill_tombstones
+            && !backfill_event_facts
             && !workspace_dir_table_lagging(connection, uuid).await?
         {
             continue;
@@ -721,6 +727,24 @@ async fn reconcile_space_rollouts(
                 space_id: Some(uuid),
             };
             neha_record_sql::projection::backfill_memory_tombstones(&mut exec)
+                .await
+                .map_err(|error| match error {
+                    SqlError::Database(error) => PostgresError::Database(error),
+                    other => PostgresError::Schema(SchemaError::Database(other.to_string())),
+                })?;
+        }
+        if backfill_event_facts {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(uuid),
+            };
+            neha_record_sql::projection::backfill_event_facts(&mut exec)
+                .await
+                .map_err(|error| match error {
+                    SqlError::Database(error) => PostgresError::Database(error),
+                    other => PostgresError::Schema(SchemaError::Database(other.to_string())),
+                })?;
+            neha_record_sql::projection::backfill_run_steers(&mut exec)
                 .await
                 .map_err(|error| match error {
                     SqlError::Database(error) => PostgresError::Database(error),
@@ -806,11 +830,12 @@ async fn verify_contract_objects_present(
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
+        || !v77_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2704,6 +2729,422 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn contract_backfills_schema_77_event_facts_and_run_steers_from_a_previous_writer() {
+        use neha::id::Id;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::time::Timestamp;
+        use neha_record_sql::store::{AppendRequest, Store};
+        use serde_json::json;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        for ddl in [
+            "DROP TABLE run_steers",
+            "ALTER TABLE tasks DROP COLUMN external_taint",
+            "ALTER TABLE tasks DROP COLUMN origin_message_id",
+            "DROP INDEX runs_queued_at",
+            "ALTER TABLE runs DROP COLUMN origin_automation_id",
+            "ALTER TABLE runs DROP COLUMN queued_at",
+            "ALTER TABLE runs DROP COLUMN locale",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(ddl))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 76, min_reader_version = 76")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let origin_message = Id::new();
+        let task_clean = Id::new();
+        let task_clean2 = Id::new();
+        let task_tainted = Id::new();
+        let work = Id::new();
+        let work2 = Id::new();
+        let run1 = Id::new();
+        let run2 = Id::new();
+        let steer = Id::new();
+        let deleted_run = Id::new();
+        let deleted_steer = Id::new();
+        let sentinel_author = Id::new();
+        let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'event-facts', 'Event Facts', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let store = Store::open_postgres((*runtime).clone(), space)
+            .await
+            .unwrap();
+        let appended = store
+            .append(AppendRequest::new(
+                Id::new(),
+                "old-event-facts-writer",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task_clean,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                            "origin_message": origin_message,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task_clean2,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task_tainted,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                            "external_taint": true,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::AutomationAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "scheduled",
+                            "trigger": {"kind": "schedule", "at": due},
+                            "prompt": "work prompt",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run1,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "origin": "automation",
+                            "automation": work,
+                            "locale": "zh-CN",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run1, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run2,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "origin": "subagent",
+                            "subagent_parent": run1,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": run1, "message": steer}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunSteered,
+                        Author::User(owner),
+                        json!({"run": deleted_run, "message": deleted_steer}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let event = |kind: EventKind, field: &str, id: Id| {
+            appended
+                .events
+                .iter()
+                .find(|event| event.kind == kind && event.data.get(field) == Some(&json!(id)))
+                .unwrap_or_else(|| panic!("the batch recorded {kind:?} naming {id}"))
+        };
+        let run1_queued = event(EventKind::RunQueued, "run", run1);
+        let run2_queued = event(EventKind::RunQueued, "run", run2);
+        let run1_finished = event(EventKind::RunFinished, "run", run1);
+        let steer_event = event(EventKind::RunSteered, "message", steer);
+        let last_seq = appended.events.last().unwrap().seq.as_i64();
+        drop(store);
+
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            for task in [task_clean, task_clean2, task_tainted] {
+                sqlx::query(
+                    "INSERT INTO tasks \
+                     (space_id, task_id, group_id, root_message_id, thread_id, owner_id, \
+                      state, created, changed_seq, tags_json, needs_json) \
+                     VALUES ($1, $2, $3, $4, $4, $5, 'ready', 0, 0, '[]', '[]')",
+                )
+                .bind(*space.as_uuid())
+                .bind(task.to_string())
+                .bind(group.to_string())
+                .bind(root.to_string())
+                .bind(owner.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            for (standing, prompt_author) in
+                [(work, None), (work2, Some(sentinel_author.to_string()))]
+            {
+                sqlx::query(
+                    "INSERT INTO standing_works \
+                     (space_id, work_id, bot_id, conversation_id, creator_id, name, \
+                      trigger_json, prompt, prompt_author_id, time_zone, paused, done, \
+                      failures, seq, trigger_generation) \
+                     VALUES ($1, $2, $3, $4, $5, 'test', '{}', 'prompt', $6, 'UTC', \
+                             0, 0, 0, 0, 0)",
+                )
+                .bind(*space.as_uuid())
+                .bind(standing.to_string())
+                .bind(bot.to_string())
+                .bind(chat.to_string())
+                .bind(owner.to_string())
+                .bind(prompt_author)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            for (run, origin, parent, status, seq, usage_seq) in [
+                (
+                    run1,
+                    "automation",
+                    None,
+                    "succeeded",
+                    run1_queued.seq.as_i64(),
+                    run1_finished.seq.as_i64(),
+                ),
+                (
+                    run2,
+                    "subagent",
+                    Some(run1),
+                    "running",
+                    run2_queued.seq.as_i64(),
+                    0,
+                ),
+            ] {
+                sqlx::query(
+                    "INSERT INTO runs \
+                     (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                      origin, quiet, standing_work_id, subagent_parent, status, seq, \
+                      usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+                      usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                      plan_json, finished_at) \
+                     VALUES ($1, $2, $3, $4, $5, 'cmd', 'msg', $6, 0, $7, $8, $9, $10, \
+                             $11, 0, 0, 0, 0, 0, 0, '[]', '[]', NULL)",
+                )
+                .bind(*space.as_uuid())
+                .bind(run.to_string())
+                .bind(chat.to_string())
+                .bind(bot.to_string())
+                .bind(owner.to_string())
+                .bind(origin)
+                .bind((run == run1).then(|| work.to_string()))
+                .bind(parent.map(|parent| parent.to_string()))
+                .bind(status)
+                .bind(seq)
+                .bind(usage_seq)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', $2) \
+                 ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(*space.as_uuid())
+            .bind(last_seq.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            // A schema 77 writer during the rollout already recorded a few
+            // facts; contract must keep those values and fill only NULLs.
+            sqlx::query("UPDATE tasks SET external_taint = 1 WHERE space_id = $1 AND task_id = $2")
+                .bind(*space.as_uuid())
+                .bind(task_clean.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE runs SET locale = 'keep' WHERE space_id = $1 AND run_id = $2")
+                .bind(*space.as_uuid())
+                .bind(run1.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        // A repeated expand (the rolling upgrade's N-1-compatible phase) must
+        // not backfill facts while the reader gate is still below 77.
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert_eq!(
+            count_space_rows(&mut conn, space, "run_steers").await,
+            0,
+            "expand must not seed run_steers before contract"
+        );
+        let run1_facts: (Option<i64>, Option<String>, Option<String>, Option<i64>) =
+            sqlx::query_as(
+                "SELECT queued_at, locale, origin_automation_id, finished_at \
+                 FROM runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(run1.to_string())
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            run1_facts,
+            (None, Some("keep".to_owned()), None, None),
+            "expand must not backfill schema 77 event facts before contract"
+        );
+
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        for (task, expected) in [
+            (task_clean, (Some(1), Some(origin_message.to_string()))),
+            (task_clean2, (Some(0), None)),
+            (task_tainted, (Some(1), None)),
+        ] {
+            let actual: (Option<i32>, Option<String>) = sqlx::query_as(
+                "SELECT external_taint, origin_message_id FROM tasks \
+                 WHERE space_id = $1 AND task_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(task.to_string())
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                (actual.0.map(i64::from), actual.1),
+                expected,
+                "Task {task} event facts"
+            );
+        }
+        for (run, expected, message) in [
+            (
+                run1,
+                (
+                    Some(run1_queued.at.as_microseconds()),
+                    Some("keep".to_owned()),
+                    Some(work.to_string()),
+                    Some(run1_finished.at.as_microseconds()),
+                ),
+                "run1 keeps the recorded locale and backfills its missing facts",
+            ),
+            (
+                run2,
+                (
+                    Some(run2_queued.at.as_microseconds()),
+                    None,
+                    Some(work.to_string()),
+                    None,
+                ),
+                "run2 inherits the Schedule lineage from its parent Run",
+            ),
+        ] {
+            let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) =
+                sqlx::query_as(
+                    "SELECT queued_at, locale, origin_automation_id, finished_at \
+                     FROM runs WHERE space_id = $1 AND run_id = $2",
+                )
+                .bind(*space.as_uuid())
+                .bind(run.to_string())
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(actual, expected, "{message}");
+        }
+        let authors: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT work_id, prompt_author_id FROM standing_works \
+             WHERE space_id = $1 ORDER BY work_id",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        let mut expected_authors = vec![
+            (work.to_string(), Some(owner.to_string())),
+            (work2.to_string(), Some(sentinel_author.to_string())),
+        ];
+        expected_authors.sort();
+        assert_eq!(authors, expected_authors);
+        let steers: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT run_id, message_id, seq FROM run_steers \
+             WHERE space_id = $1 ORDER BY run_id, message_id",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            steers,
+            vec![(
+                run1.to_string(),
+                steer.to_string(),
+                steer_event.seq.as_i64()
+            )],
+            "contract seeds live run_steers rows and drops a deleted Run's steer"
+        );
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
     async fn count_space_rows(
         conn: &mut sqlx::PgConnection,
         space: neha::id::Id,
@@ -3228,7 +3669,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

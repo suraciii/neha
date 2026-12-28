@@ -171,16 +171,6 @@ impl ReadBackend for PostgresReader {
         })
     }
 
-    fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(async move {
-            read_automation_prompt_source(&self.pool, self.space_id, work)
-                .await
-                .map_err(StoreError::from)
-        })
-    }
     fn task_created_origin(
         &self,
         task: Id,
@@ -255,16 +245,6 @@ impl ReadBackend for PostgresStore {
         })
     }
 
-    fn automation_prompt_source(
-        &self,
-        work: Id,
-    ) -> BoxFuture<'_, Result<Option<(String, Id)>, StoreError>> {
-        Box::pin(async move {
-            read_automation_prompt_source(&self.pool, self.space_id, work)
-                .await
-                .map_err(StoreError::from)
-        })
-    }
     fn task_created_origin(
         &self,
         task: Id,
@@ -2467,17 +2447,6 @@ pub fn purge_tables() -> impl Iterator<Item = &'static str> {
         .iter()
         .copied()
         .filter(|table| *table != "space_leases")
-}
-
-async fn read_automation_prompt_source(
-    pool: &PgPool,
-    space_id: Id,
-    work: Id,
-) -> Result<Option<(String, Id)>, SqlError> {
-    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
-    let prompt = reads::read_automation_prompt_source(&mut tx.exec(), work).await?;
-    tx.commit().await?;
-    Ok(prompt)
 }
 
 async fn read_task_created_origin(

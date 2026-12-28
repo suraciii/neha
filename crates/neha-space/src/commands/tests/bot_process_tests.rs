@@ -160,6 +160,7 @@ mod automation {
         status: RunStatus,
     ) -> neha_record::state::RunView {
         neha_record::state::RunView {
+            queued_at: None,
             cwd_configured: false,
             result: None,
             delivered: false,

@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 76;
+pub const SCHEMA_VERSION: i64 = 77;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -144,6 +144,18 @@ pub const BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION: i64 = 75;
 /// migration gates copying the table on this version.
 pub const MEMORY_TOMBSTONES_SCHEMA_VERSION: i64 = 76;
 
+/// Space schema version that materialized event-only facts into columns and a
+/// table.
+///
+/// Five additive nullable columns keep facts that previously lived only in the
+/// event log: `tasks.external_taint` (`0`/`1`/`NULL`), `tasks.origin_message_id`,
+/// `runs.origin_automation_id`, `runs.queued_at`, and `runs.locale`. The
+/// `run_steers` table records each `RunSteered` fact's run, message, and event
+/// sequence so stopping a Run survives event pruning. The columns are nullable
+/// and the table is additive, so a schema 76 reader keeps working during a
+/// mixed-version rollout; new-table reads gate on this version.
+pub const EVENT_FACTS_SCHEMA_VERSION: i64 = 77;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -159,6 +171,7 @@ const _: () = assert!(UNIFIED_GROUP_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(READ_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MEMORY_TOMBSTONES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(EVENT_FACTS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
