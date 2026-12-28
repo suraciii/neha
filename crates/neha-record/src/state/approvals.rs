@@ -406,10 +406,16 @@ where
         "a decided approval must belong to a started run",
     )?;
     let quiet_watcher = run.quiet;
-    let solo_owner_wake = matches!(
-        run.origin,
-        RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
-    ) && local_ends.iter().any(|(_, owner)| *owner == acting);
+    // Version 3 is the answer that retires a Bot's first-use consent from an
+    // owner wake. Historical v1/v2 answers keep their one-Run scope, so a
+    // rebuilt projection matches the one loaded from the hydrated consent
+    // table.
+    let solo_owner_wake = event.version >= 3
+        && matches!(
+            run.origin,
+            RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
+        )
+        && local_ends.iter().any(|(_, owner)| *owner == acting);
     waits::transition(
         run,
         WaitTransition::DecideApproval {
@@ -455,9 +461,10 @@ where
                 .is_some_and(|view| view.kind == "local");
             let consent_owner = state.computer(&consent_computer).map(|view| view.owner);
             // A solo owner's `ProcessEvent` or `SubagentDelivery` wake follows
-            // the same Bot-level retirement rule: the card keeps no whole-machine
-            // lasting scope on unattended/tainted wakes, while allowing it still
-            // settles this Bot's first-use consent so future wakes do not loop.
+            // the same Bot-level retirement rule since version 3: the card
+            // keeps no whole-machine lasting scope on unattended/tainted wakes,
+            // while allowing it still settles this Bot's first-use consent so
+            // future wakes do not loop.
             if solo
                 && (offered_computer.is_some()
                     || (consent_is_local

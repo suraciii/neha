@@ -348,7 +348,7 @@ async fn a_release_during_the_used_bytes_read_retries_before_admitting() {
         release: Mutex::new(Some(reservation)),
         commit: Mutex::new(Some(commit)),
     };
-    let error = quota.reserve(&racing, 1).await.unwrap_err();
+    let error = quota.reserve_capacity(&racing, 1, 1).await.unwrap_err();
     assert_eq!(error.code(), ErrorCode::Quota);
     assert_eq!(quota.reserved_bytes(), 0);
     assert_eq!(space.plane.store.total_file_bytes().await.unwrap(), 10);

@@ -160,10 +160,9 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
-    /// Returns whether v2 `ComputerGrantAdded` / `ComputerGrantRemoved` events
-    /// (which also settle/clear Local first-use consent) may be written now
-    /// (`min_reader_version >= 75`).
-    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+    /// Whether every reader understands schema 75 writes: Local consents,
+    /// process origins, larger Files and Bot invitation Cards.
+    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
     /// Reads only the identity, Thread anchor, and status used by Hot gates.

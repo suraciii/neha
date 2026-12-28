@@ -1060,16 +1060,20 @@ where
     FileAdded::check_name(&name)
         .and_then(|()| FileAdded::check_media_type(&media_type))
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let file_limit = super::file_quota::file_size_limit(context.store).await?;
     let (_reservation, max_bytes) = context
         .plane
         .file_quota
-        .reserve_stream(context.store)
+        .reserve_capacity(context.store, 1, file_limit)
         .await?;
     let stored = match context.blobs.put_stream(stream, max_bytes).await {
         Ok(stored) => stored,
         Err(BlobsError::FileTooLarge) => {
-            if max_bytes < neha::file::MAX_FILE_BYTES {
+            if max_bytes < file_limit {
                 return Err(context.plane.file_quota.quota_error());
+            }
+            if file_limit < neha::file::MAX_FILE_BYTES {
+                return Err(super::file_quota::upgrade_required());
             }
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,

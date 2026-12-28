@@ -495,7 +495,12 @@ impl EventKind {
             // Version 2 carries the editable outgoing draft of an approval
             // that sends externally; a reader that predates it refuses the
             // event instead of silently dropping the User's edits.
-            Self::ApprovalRequested | Self::ApprovalDecided => 2,
+            Self::ApprovalRequested => 2,
+            // Version 3 marks a first-use answer from an owner wake, which
+            // settles the Bot's Local first-use consent. A reader that
+            // predates it refuses the event instead of replaying the
+            // historical one-Run scope; writers wait for schema 75.
+            Self::ApprovalDecided => 3,
             // Version 2 added the schema-shaped fields to the three Vault
             // events: a template, a custom schema, non-secret values, a card's
             // defaults, and the one-off run an entry belongs to. A reader that

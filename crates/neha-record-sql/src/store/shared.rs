@@ -599,9 +599,9 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { crate::store::local_grant_consent_writable(&mut exec).await }))
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::schema_75_events_writable(&mut exec).await }))
                 .await
                 .map_err(StoreError::from)
         })

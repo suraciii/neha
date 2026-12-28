@@ -10,11 +10,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use neha::file::MAX_FILE_BYTES;
-use neha_record::store::ReadBackend;
+use neha_record::store::{ReadBackend, RecordBackend};
 
 use crate::error::ApiError;
 
 use super::store_error;
+
+// Older readers validate the size on every FileAdded, including socket catch-up.
+const PRE_75_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(super) async fn file_size_limit(store: &dyn RecordBackend) -> Result<u64, ApiError> {
+    if store
+        .schema_75_events_writable()
+        .await
+        .map_err(store_error)?
+    {
+        Ok(MAX_FILE_BYTES)
+    } else {
+        Ok(PRE_75_MAX_FILE_BYTES)
+    }
+}
+
+pub(super) fn upgrade_required() -> ApiError {
+    ApiError::unavailable(
+        "this Space is mid-upgrade; finish migrate-schema --contract before adding Files over 32 MiB",
+    )
+}
+
+pub(super) async fn check_file_reader(
+    store: &dyn RecordBackend,
+    size: u64,
+) -> Result<(), ApiError> {
+    if size > PRE_75_MAX_FILE_BYTES && file_size_limit(store).await? == PRE_75_MAX_FILE_BYTES {
+        return Err(upgrade_required());
+    }
+    Ok(())
+}
 
 /// The File quota shared by every write entry point of one Space runtime.
 #[derive(Debug)]
@@ -83,37 +114,28 @@ impl FileQuota {
     /// Reserves the exact capacity of one known-size File.
     pub(crate) async fn reserve(
         self: &Arc<Self>,
-        store: &dyn ReadBackend,
+        store: &dyn RecordBackend,
         requested: u64,
     ) -> Result<FileReservation, ApiError> {
-        let (reservation, _) = self.reserve_capacity(store, Some(requested)).await?;
+        check_file_reader(store, requested).await?;
+        let (reservation, _) = self.reserve_capacity(store, requested, requested).await?;
         Ok(reservation)
     }
 
-    /// Reserves the largest capacity a stream may consume.
-    ///
-    /// The returned bound is `MAX_FILE_BYTES.min(remaining)`. A stream that
-    /// exceeds a bound below `MAX_FILE_BYTES` therefore failed the Space quota,
-    /// not the ordinary per-File limit.
-    pub(crate) async fn reserve_stream(
+    /// Known sizes must fit in full; a stream can take any capacity from one
+    /// byte up to the per-File limit.
+    pub(super) async fn reserve_capacity(
         self: &Arc<Self>,
         store: &dyn ReadBackend,
-    ) -> Result<(FileReservation, u64), ApiError> {
-        self.reserve_capacity(store, None).await
-    }
-
-    async fn reserve_capacity(
-        self: &Arc<Self>,
-        store: &dyn ReadBackend,
-        requested: Option<u64>,
+        minimum: u64,
+        maximum: u64,
     ) -> Result<(FileReservation, u64), ApiError> {
         let limit = *self
             .limit
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(limit) = limit else {
-            let capacity = requested.unwrap_or(MAX_FILE_BYTES);
-            return Ok((FileReservation::unlimited(), capacity));
+            return Ok((FileReservation::unlimited(), maximum));
         };
 
         let _admission = self.admission.lock().await;
@@ -130,12 +152,10 @@ impl FileQuota {
                 continue;
             }
             let remaining = limit.saturating_sub(used).saturating_sub(*reserved);
-            if requested.is_some_and(|requested| requested > remaining)
-                || (requested.is_none() && remaining == 0)
-            {
+            if remaining < minimum {
                 return Err(quota_error(limit));
             }
-            let capacity = requested.unwrap_or(MAX_FILE_BYTES).min(remaining);
+            let capacity = maximum.min(remaining);
             *reserved = reserved
                 .checked_add(capacity)
                 .expect("File quota reservation stays within its configured limit");

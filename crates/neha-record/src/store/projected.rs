@@ -1105,8 +1105,8 @@ impl ProjectedStore {
         self.inner.record.unified_group_task_writable().await
     }
 
-    pub async fn local_grant_consent_writable(&self) -> Result<bool, StoreError> {
-        self.inner.record.local_grant_consent_writable().await
+    pub async fn schema_75_events_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.schema_75_events_writable().await
     }
 
     /// Applies one targeted `space_quota_policy` update and records its command
@@ -1467,8 +1467,8 @@ impl RecordBackend for ProjectedStore {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.unified_group_task_writable()
     }
-    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.local_grant_consent_writable()
+    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.schema_75_events_writable()
     }
     fn attach_projected_for_test(&self, _projected: &Arc<ProjectedStore>) {
         self.inner.record.attach_projected_for_test(_projected)

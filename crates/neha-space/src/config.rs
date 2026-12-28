@@ -2318,6 +2318,9 @@ struct LimitsSettings {
     subagent_max_actions: Option<u32>,
 }
 
+// Raising the per-File upload limit must not invalidate existing Space quotas.
+const MIN_SPACE_FILE_QUOTA: u64 = 32 * 1024 * 1024;
+
 fn deserialize_max_space_file_bytes<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -2325,7 +2328,7 @@ where
     let value = Option::<u64>::deserialize(deserializer).map_err(|error| {
         serde::de::Error::custom(format!(
             "limits.max_space_file_bytes must be 0 or an integer of at least {} bytes: {error}",
-            neha::file::MAX_FILE_BYTES
+            MIN_SPACE_FILE_QUOTA
         ))
     })?;
     Ok(value)
@@ -2487,7 +2490,7 @@ pub(crate) fn max_space_file_bytes_from_lookup(
     let parsed = value.trim().parse::<u64>().map_err(|_| {
         ConfigError::Invalid(format!(
             "NEHA_MAX_SPACE_FILE_BYTES must be 0 or an integer of at least {} bytes",
-            neha::file::MAX_FILE_BYTES
+            MIN_SPACE_FILE_QUOTA
         ))
     })?;
     Ok(Some(parsed))
@@ -2499,9 +2502,9 @@ fn validate_max_space_file_bytes(
 ) -> Result<Option<u64>, ConfigError> {
     match value {
         None | Some(0) => Ok(None),
-        Some(value) if value < neha::file::MAX_FILE_BYTES => Err(ConfigError::Invalid(format!(
+        Some(value) if value < MIN_SPACE_FILE_QUOTA => Err(ConfigError::Invalid(format!(
             "{source} must be 0 or at least {} bytes",
-            neha::file::MAX_FILE_BYTES
+            MIN_SPACE_FILE_QUOTA
         ))),
         Some(value) => Ok(Some(value)),
     }

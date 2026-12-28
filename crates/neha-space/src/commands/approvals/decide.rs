@@ -1,7 +1,7 @@
 //! Answers one approval and records its consequences.
 
 use super::*;
-use neha::record::ApprovalScope;
+use neha::record::{ApprovalScope, RunOrigin};
 use neha_record::state::{ApprovalRefusal, ApprovalView};
 
 /// Answers an approval the acting User is shown.
@@ -274,7 +274,37 @@ pub(crate) async fn approval_decide(
     } else {
         None
     };
-    let (decision, mut result) = decision_draft(
+    let (run, external_taint) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let run = state.runs.get(&view.run).cloned();
+        let external = run
+            .as_ref()
+            .and_then(|run| neha_bot::run::auto_review::known_run_external_tainted(&state, run));
+        (run, external)
+    };
+    // Version 3 marks a first-use answer whose owner wake settles Bot-level
+    // Local consent. Older readers must not replay it with the historical
+    // one-Run scope, so the new version waits for the schema 75 reader floor.
+    let first_use_owner_wake = allow
+        && view.reason == ApprovalReason::FirstUseLocal
+        && solo
+        && view.lasting_scope.is_none()
+        && run.as_ref().is_some_and(|run| {
+            matches!(
+                run.origin,
+                RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
+            )
+        });
+    let first_use_owner_wake_writable = first_use_owner_wake
+        && context
+            .store
+            .schema_75_events_writable()
+            .await
+            .map_err(store_error)?;
+    let (mut decision, mut result) = decision_draft(
         approval,
         account.id,
         &view,
@@ -283,6 +313,9 @@ pub(crate) async fn approval_decide(
         lasting_rule,
         final_draft,
     );
+    if first_use_owner_wake_writable {
+        decision = decision.at_version(3);
+    }
     let mut drafts = vec![decision];
     if lasting && view.reason == ApprovalReason::FirstUseLocal {
         // The owner's answer covers every Bot of theirs on this Computer; the
@@ -352,17 +385,6 @@ pub(crate) async fn approval_decide(
         },
         &mut result,
     )?);
-    let (run, external_taint) = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        let run = state.runs.get(&view.run).cloned();
-        let external = run
-            .as_ref()
-            .and_then(|run| neha_bot::run::auto_review::known_run_external_tainted(&state, run));
-        (run, external)
-    };
     if !allow && run.as_ref().is_some_and(|run| run.quiet) {
         // A quiet Watcher check has no Model loop to resume after a denial, so
         // the answer cancels it here: no Chat Message, and the Automation keeps

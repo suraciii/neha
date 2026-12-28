@@ -312,9 +312,8 @@ pub(crate) async fn unified_group_task_writable(
     }
 }
 
-/// Returns whether v2 `ComputerGrantAdded` / `ComputerGrantRemoved` events
-/// (settling/clearing Local first-use consent) may be written now.
-pub(crate) async fn local_grant_consent_writable(
+/// Like `message_source_channel_writable`, but for writes requiring schema 75.
+pub(crate) async fn schema_75_events_writable(
     exec: &mut crate::db::DbExec<'_>,
 ) -> Result<bool, SqlError> {
     match exec.dialect() {

@@ -100,8 +100,8 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).unified_group_task_writable()
     }
-    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).local_grant_consent_writable()
+    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).schema_75_events_writable()
     }
     fn run_identity(
         &self,

@@ -7,6 +7,25 @@ fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
     bot_state(seq)
 }
 
+/// Applies an approval answer at one event version.
+fn apply_decision_at_version(
+    state: &mut ReplayState,
+    owner: Id,
+    data: serde_json::Value,
+    seq: i64,
+    version: u16,
+) {
+    let mut event = acted_event(
+        EventKind::ApprovalDecided,
+        Author::User(owner),
+        owner,
+        data,
+        seq,
+    );
+    event.version = version;
+    state.apply(&event).unwrap();
+}
+
 #[test]
 fn an_older_space_management_lasting_answer_still_replays() {
     let (state, owner, bot, chat) = replay_bot_state(1);
@@ -3140,11 +3159,37 @@ fn solo_process_event_first_use_answer_retires_bot_consent_without_machine_eleva
             12,
         ))
         .unwrap();
-    apply_decision(
+
+    // Historical answers keep their one-Run scope, matching the hydrated
+    // consent table a rebuilt projection is compared with.
+    for version in [1, 2] {
+        let mut legacy = state.clone();
+        apply_decision_at_version(
+            &mut legacy,
+            owner,
+            approval_decided(run, approval, true, owner),
+            13,
+            version,
+        );
+        assert!(
+            !legacy
+                .hot
+                .first_use_allowed
+                .contains(&(bot, owner, computer)),
+            "version {version} must not retroactively mint Bot-level consent"
+        );
+        assert!(
+            legacy.hot.local_run_allowed(run),
+            "version {version} keeps the historical one-Run scope"
+        );
+    }
+
+    apply_decision_at_version(
         &mut state,
         owner,
         approval_decided(run, approval, true, owner),
         13,
+        3,
     );
     assert!(
         state
@@ -3152,6 +3197,10 @@ fn solo_process_event_first_use_answer_retires_bot_consent_without_machine_eleva
             .first_use_allowed
             .contains(&(bot, owner, computer)),
         "allowing a solo ProcessEvent first-use card retires Bot-level consent so wakes do not loop"
+    );
+    assert!(
+        !state.hot.local_run_allowed(run),
+        "the retired first use is Bot-level rather than a one-Run fallback"
     );
     assert!(
         state.hot.owner_computer_allowed.is_empty(),
@@ -3230,11 +3279,12 @@ fn solo_process_event_transfer_file_first_use_records_local_source_consent() {
             12,
         ))
         .unwrap();
-    apply_decision(
+    apply_decision_at_version(
         &mut state,
         owner,
         approval_decided(run, approval, true, owner),
         13,
+        3,
     );
     assert!(
         state.hot.first_use_allowed.contains(&(bot, owner, local)),
