@@ -223,7 +223,7 @@ pub(crate) async fn run_trace(
     } else {
         None
     };
-    let plan = trace_plan(
+    let mut plan = trace_plan(
         &root,
         &children,
         &active_metadata,
@@ -233,13 +233,19 @@ pub(crate) async fn run_trace(
     )?;
     let summaries = context
         .store
-        .reasoning_summaries(plan.run.id, &plan.page_steps)
+        .reasoning_summaries(plan.run.id, &plan.all_steps)
         .await
         .map_err(store_error)?;
     ensure_resolved_readable(context.state, account.id, &root)?;
+    plan.select_displayable_page(&summaries)?;
+    let page_set: HashSet<u32> = plan.page_steps.iter().copied().collect();
     let small_steps = summaries
         .values()
-        .filter(|summary| summary.provided && summary.text_bytes <= INLINE_FIELD_BYTES as u64)
+        .filter(|summary| {
+            page_set.contains(&summary.step)
+                && summary.provided
+                && summary.text_bytes <= INLINE_FIELD_BYTES as u64
+        })
         .map(|summary| summary.step)
         .collect::<Vec<_>>();
     let reasoning_text = context
@@ -837,10 +843,64 @@ struct TracePlan {
     header: RunListItem,
     subagents: Vec<RunListItem>,
     all_steps: Vec<u32>,
+    displayable_count: usize,
     page_steps: Vec<u32>,
     start: usize,
     end: usize,
     position: Option<u32>,
+}
+
+impl TracePlan {
+    /// Filters `all_steps` to the steps that have something visible to show,
+    /// then slices the requested page and cursors against those steps so a
+    /// trace page never comes back empty while claiming earlier/later pages
+    /// remain.
+    fn select_displayable_page(
+        &mut self,
+        summaries: &HashMap<u32, ReasoningSummary>,
+    ) -> Result<(), ApiError> {
+        let limit = page_limit(self.arguments.limit, MAX_TRACE_PAGE)?;
+        let direction = self.arguments.direction.unwrap_or(TraceDirection::Forward);
+        let include_internal = self.arguments.include_internal;
+        let visible_action_steps: HashSet<u32> = self
+            .run
+            .actions
+            .iter()
+            .filter(|action| include_internal || visible(action))
+            .map(|action| action.step)
+            .collect();
+        let rich_steps: HashSet<u32> = self
+            .run
+            .steps
+            .iter()
+            .filter(|recorded| {
+                recorded.usage.is_some_and(|usage| usage.reasoning > 0)
+                    || !recorded.web_activities.is_empty()
+            })
+            .map(|recorded| recorded.index)
+            .collect();
+        let displayable: Vec<u32> = self
+            .all_steps
+            .iter()
+            .copied()
+            .filter(|step| {
+                visible_action_steps.contains(step)
+                    || rich_steps.contains(step)
+                    || summaries.contains_key(step)
+            })
+            .collect();
+        let (start, end) = page_bounds(
+            &displayable,
+            limit,
+            self.arguments.step_cursor,
+            Some(direction),
+        );
+        self.displayable_count = displayable.len();
+        self.page_steps = displayable[start..end].to_vec();
+        self.start = start;
+        self.end = end;
+        Ok(())
+    }
 }
 
 fn trace_plan(
@@ -851,8 +911,6 @@ fn trace_plan(
     position: Option<u32>,
     arguments: RunTrace,
 ) -> Result<TracePlan, ApiError> {
-    let limit = page_limit(arguments.limit, MAX_TRACE_PAGE)?;
-    let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
     let run = root.run();
     let all_steps = run
         .steps
@@ -862,8 +920,6 @@ fn trace_plan(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let (start, end) = page_bounds(&all_steps, limit, arguments.step_cursor, Some(direction));
-    let page_steps = all_steps[start..end].to_vec();
     let root_costs = run_costs.get(&run.id).copied();
     let header = match root {
         ResolvedRun::Hot(run) => run_list_item(
@@ -913,9 +969,10 @@ fn trace_plan(
         header,
         subagents,
         all_steps,
-        page_steps,
-        start,
-        end,
+        displayable_count: 0,
+        page_steps: Vec::new(),
+        start: 0,
+        end: 0,
         position,
     })
 }
@@ -1251,6 +1308,7 @@ fn trace(
     let run = &plan.run;
     let cwd = trace_cwd_for(state, run, account);
     let step_count = plan.all_steps.len();
+    let displayable_count = plan.displayable_count;
     let process_labels = summary::ProcessLabels::from_actions(&run.actions);
     let (start, end) = (plan.start, plan.end);
 
@@ -1285,8 +1343,8 @@ fn trace(
             TraceDirection::Backward => start > 0 || next_action_cursor.is_some(),
         };
         let has_later = match direction {
-            TraceDirection::Forward => next_action_cursor.is_some() || end < step_count,
-            TraceDirection::Backward => end < step_count || newer_actions,
+            TraceDirection::Forward => next_action_cursor.is_some() || end < displayable_count,
+            TraceDirection::Backward => end < displayable_count || newer_actions,
         };
         let result = RunTraceResult {
             run: plan.header.clone(),

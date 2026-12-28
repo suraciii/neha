@@ -159,12 +159,14 @@ pub(crate) fn for_snapshot(
 
 /// Returns whether an action's tool is part of a Run's visible process view.
 ///
-/// Computer, screen, app, process, skill, Space management, Automation,
-/// transfer, handoff, task, takeover, and MCP work are all visible; internal
-/// Record mechanisms, loaders, subagents, credentials, and questions are not.
+/// Computer, web search/fetch, screen, app, process, skill, Space management,
+/// Automation, transfer, handoff, task, takeover, and MCP work are all
+/// visible; internal Record mechanisms, loaders, subagents, credentials, and
+/// questions are not.
 pub(crate) fn visible_tool(tool: &str, server: Option<Id>) -> bool {
     server.is_some()
         || tools::is_computer(tool)
+        || tools::is_web(tool)
         || tools::is_automation(tool)
         || tools::is_space_management(tool)
         || tools::is_self_container(tool)
@@ -254,6 +256,14 @@ fn builtin_summary(
         tools::BROWSER_NAVIGATE => browser_navigate_summary(arguments),
         tools::BROWSER_SNAPSHOT => browser_snapshot_summary(arguments),
         tools::BROWSER_ACT => browser_act_summary(arguments),
+        tools::WEB_FETCH => single_line_summary(
+            argument_str(arguments, "url")
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(masked_browser_url)
+                .as_deref(),
+        ),
+        tools::WEB_SEARCH => single_line_summary(argument_str(arguments, "query")),
         tools::APP_OBSERVE => app_observe_summary(arguments),
         tools::APP_ACT => app_act_summary(arguments),
         "app_snapshot" => app_snapshot_summary(arguments),
@@ -291,6 +301,16 @@ fn snapshot_builtin_summary(
             browser_snapshot_snapshot_summary(action.browser_query.as_deref())
         }
         tools::BROWSER_ACT => browser_act_snapshot_summary(action.browser_kinds.as_deref()),
+        tools::WEB_FETCH => single_line_summary(
+            action
+                .browser_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(masked_browser_url)
+                .as_deref(),
+        ),
+        tools::WEB_SEARCH => single_line_summary(action.browser_query.as_deref()),
         tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP => {
             process_labels.label(action.process_session.as_deref())
         }
@@ -2418,6 +2438,8 @@ mod tests {
             "read_file",
             "write_file",
             "list_files",
+            "web_search",
+            "web_fetch",
             "screenshot",
             "screen_act",
             "app_windows",

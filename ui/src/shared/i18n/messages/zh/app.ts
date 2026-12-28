@@ -973,7 +973,12 @@ const app: Record<AppKey, string> = {
   "chat.activity.sources.more": "另有 {count} 个来源",
   "chat.failure.auth_failed":
     "提供商拒绝了这个模型的凭证。请到「设置 → 模型」检查或更换 API 密钥。",
-  "chat.failure.budget_exceeded": "这次运行达到了使用上限。请调整限制或拆分任务后重试。",
+  "chat.failure.budget_exceeded":
+    "这次运行达到了单次安全上限，已自动停止。你可以发送「继续」接着完成，或拆分任务后重试。",
+  "chat.failure.budget_exceeded.actions":
+    "这次运行执行的操作步骤过多（已达 {limit} 步上限），已自动停止。你可以发送「继续」接着完成，或拆分任务后重试。",
+  "chat.failure.budget_exceeded.wall_clock":
+    "这次运行耗时超过了单次上限（{limit}），已自动停止。你可以发送「继续」接着完成，或拆分任务后重试。",
   "chat.failure.context_too_long":
     "这次对话超出了当前模型的上下文长度。请开始新对话或减少文件后重试。",
   "chat.failure.empty_reply": "模型没有返回任何内容。请重试，或换一种说法。",
@@ -2412,6 +2417,7 @@ const app: Record<AppKey, string> = {
   "runDetails.copyOutput": "复制输出",
   "runDetails.copyStats": "复制统计",
   "runDetails.empty": "暂无步骤。",
+  "runDetails.emptyInternal": "共进行了 {count} 步内部处理，没有外部工具调用。",
   "runDetails.exit": "退出码 {code}",
   "runDetails.failed": "运行失败",
   "runDetails.glance": "运行总览",

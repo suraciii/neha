@@ -61,7 +61,7 @@ import {
   compareBotIds,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
-import { failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness, deploymentCreditGateOf } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
@@ -761,6 +761,10 @@ export default function Roster(props: RosterProps) {
       if (recorded.text) {
         if (locale() === "zh-CN") {
           const code = failureCodeOf(undefined, recorded.text);
+          if (code === "budget_exceeded") {
+            const copy = budgetFailureCopy(recorded.text, locale());
+            return plainPreview(t(copy.key, copy.params));
+          }
           if (code !== null) return plainPreview(t(failureKey(code)));
         }
         return plainPreview(recorded.text);

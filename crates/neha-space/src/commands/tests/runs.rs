@@ -9925,6 +9925,60 @@ mod read_details {
     }
 
     #[tokio::test]
+    async fn a_backward_trace_skips_trailing_internal_steps_and_shows_web_fetch() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        run.actions.push(action(
+            1,
+            "web_fetch",
+            json!({"url": "https://news.ycombinator.com/"}),
+            "Hacker News",
+        ));
+        run.steps.push(StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 1,
+            skipped: Vec::new(),
+            web_activities: Vec::new(),
+        });
+        // Add 25 trailing internal-only steps (more than PAGE_SIZE = 20) with
+        // no visible actions, no web_activities, and no reasoning tokens.
+        for step in 2..=26 {
+            run.steps.push(StepView {
+                index: step,
+                usage: None,
+                tool_calls: 1,
+                skipped: Vec::new(),
+                web_activities: Vec::new(),
+            });
+        }
+        details.replace_run(&run);
+        let mut req = details.trace(run.id);
+        req.direction = Some(neha::surface::TraceDirection::Backward);
+        req.limit = Some(20);
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(req))
+            .await
+            .unwrap();
+        assert_eq!(trace["run"]["action_count"], json!(1));
+        assert_eq!(trace["step_count"], json!(26));
+        assert_eq!(trace["has_earlier"], json!(false));
+        assert_eq!(trace["has_later"], json!(false));
+        let steps = trace["steps"].as_array().unwrap();
+        assert_eq!(
+            steps.len(),
+            1,
+            "backward page must not come back empty: {trace}"
+        );
+        assert_eq!(steps[0]["step"], json!(1));
+        assert_eq!(steps[0]["actions"][0]["tool"], json!("web_fetch"));
+        assert_eq!(
+            steps[0]["actions"][0]["summary"],
+            json!("https://news.ycombinator.com/")
+        );
+    }
+
+    #[tokio::test]
     async fn a_message_keeps_the_attribution_after_the_automation_is_gone() {
         let details = Details::open().await;
         // No Automation projection holds this id, as after a deletion: the

@@ -17,7 +17,7 @@ use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use neha_loop::tools::{LoadToolsCall, MemoryCall, PlanCall, SubagentCall};
 use neha_loop::{
-    BudgetExceeded, CompactionMode, LoadedTools, LoopError, QuestionAnswer,
+    BudgetExceeded, BudgetPressure, CompactionMode, LoadedTools, LoopError, QuestionAnswer,
     RecordedCall as LoopCall, Recorder, VaultAnswer,
 };
 use neha_record::conversation::drafts::MessageDraft;
@@ -868,11 +868,15 @@ impl Recorder for RunRecorder<'_, '_> {
     }
 
     async fn draining(&mut self) -> bool {
-        self.log.pod_draining()
+        self.log.pod_draining() || self.log.is_closed()
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
         self.log.budget_exceeded()
+    }
+
+    async fn budget_pressure(&mut self) -> BudgetPressure {
+        self.log.budget_pressure()
     }
 
     async fn may_end_silently(&mut self) -> bool {

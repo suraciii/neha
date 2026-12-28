@@ -17,7 +17,7 @@ use neha::record::{Author, Compacted, Event, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
-use neha_loop::{BudgetExceeded, LoopError};
+use neha_loop::{BudgetExceeded, BudgetPressure, LoopError};
 use neha_record::locks::LockGuard;
 use neha_record::state::RunView;
 use neha_record::store::{
@@ -157,6 +157,25 @@ impl<'a> RunLog<'a> {
         let state = self.state().read().ok()?;
         let run = state.runs.get(&self.run)?;
         exceeded_budget(
+            run.origin,
+            run.actions.len(),
+            run.budget_deadline,
+            run.started_at,
+            self.automation().limits,
+            self.expiry().clock().now(),
+        )
+    }
+
+    /// Returns whether this Run is approaching its Action or wall-clock budget
+    /// ceiling so the loop can wrap up cleanly before the hard limit trips.
+    pub fn budget_pressure(&self) -> BudgetPressure {
+        let Ok(state) = self.state().read() else {
+            return BudgetPressure::Normal;
+        };
+        let Some(run) = state.runs.get(&self.run) else {
+            return BudgetPressure::Normal;
+        };
+        super::guards::budget_pressure(
             run.origin,
             run.actions.len(),
             run.budget_deadline,

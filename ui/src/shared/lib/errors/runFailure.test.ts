@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { RunActivity } from "@/shared/api";
 import {
+  budgetFailureCopy,
+  budgetFailureOf,
   failureCodeOf,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
@@ -411,5 +413,57 @@ describe("isTransientRunFailure", () => {
     expect(isTransientRunFailure("quota_exceeded")).toBe(false);
     expect(isTransientRunFailure(null)).toBe(false);
     expect(isTransientRunFailure(undefined)).toBe(false);
+  });
+});
+
+describe("budgetFailureOf and budgetFailureCopy", () => {
+  it("parses wall-clock and action limit sentences into localized, non-quota copy", () => {
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    expect(budgetFailureOf(wallClock)).toEqual({
+      kind: "wall_clock",
+      elapsedSeconds: 3731.533,
+      limitSeconds: 3600,
+    });
+    expect(budgetFailureCopy(wallClock, "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    expect(budgetFailureCopy(wallClock, "en-US")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1h" },
+    });
+
+    const actions =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 200 (limit: 200).";
+    expect(budgetFailureOf(actions)).toEqual({ kind: "actions", used: 200, limit: 200 });
+    expect(budgetFailureCopy(actions, "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.actions",
+      params: { limit: 200 },
+    });
+
+    expect(budgetFailureOf("unrelated")).toBeNull();
+    expect(budgetFailureCopy(null, "zh-CN")).toEqual({ key: "chat.failure.budget_exceeded" });
+
+    // Prefixed and limit-less wrap-up fallback sentences stay recognized cleanly
+    // without matching double-prefixed strings.
+    expect(budgetFailureOf(`I could not answer: ${wallClock}`)).toEqual({
+      kind: "wall_clock",
+      elapsedSeconds: 3731.533,
+      limitSeconds: 3600,
+    });
+    expect(
+      failureCodeOf(
+        null,
+        "I stopped this run at its next safe point because it reached its wall-clock limit.",
+      ),
+    ).toBe("budget_exceeded");
+    expect(
+      failureCodeOf(
+        null,
+        "I stopped this run at its next safe point because it reached its Action limit.",
+      ),
+    ).toBe("budget_exceeded");
+    expect(failureCodeOf(null, `I could not answer: I could not answer: ${wallClock}`)).toBeNull();
   });
 });

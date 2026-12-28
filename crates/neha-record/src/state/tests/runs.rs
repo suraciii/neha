@@ -5392,6 +5392,14 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
              0.500s elapsed (limit: 1.500s).",
             "budget_exceeded",
         ),
+        (
+            "I stopped this run at its next safe point because it reached its Action limit.",
+            "budget_exceeded",
+        ),
+        (
+            "I stopped this run at its next safe point because it reached its wall-clock limit.",
+            "budget_exceeded",
+        ),
     ]
     .into_iter()
     .map(|(sentence, code)| (sentence.to_owned(), code))

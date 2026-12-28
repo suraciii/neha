@@ -21,7 +21,7 @@ import type {
   WebActivityStep,
   WebSource,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import {
   computerDisplayName,
   computerNameOf,
@@ -32,6 +32,7 @@ import {
   queueHintKind,
 } from "@/shared/lib/computers";
 import {
+  budgetFailureCopy,
   failureCodeOf,
   failureKey,
   failureLooksLikeModel,
@@ -404,6 +405,10 @@ export default function ActivityCard(props: ActivityCardProps) {
     const code = failureCodeOf(props.activity.errorCode, why);
     if (code === null) return why;
     if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
+    if (code === "budget_exceeded") {
+      const copy = budgetFailureCopy(why, locale());
+      return t(copy.key, copy.params);
+    }
     return t(failureKey(code));
   };
   const quotaSupport = () => {
