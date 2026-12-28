@@ -16,8 +16,8 @@ pub use protocol::*;
 pub use router::{BackendFuture, PushRelayApp, PushRelayBackend, router};
 pub use runtime::{
     MAX_STREAMS_PER_CHANNEL, MAX_STREAMS_PER_HOST, PG_NOTIFY_CHANNEL, PUSH_RATE_LIMIT,
-    PUSH_RATE_WINDOW, PushRelay, SSE_KEEPALIVE_INTERVAL, STREAM_POLL_INTERVAL,
-    STREAM_TOUCH_INTERVAL, StreamGuard, StreamLimitError, WakeSignal,
+    PUSH_RATE_WINDOW, PushRelay, SSE_KEEPALIVE_INTERVAL, STREAM_DEGRADED_POLL_INTERVAL,
+    STREAM_HEALTHY_POLL_INTERVAL, STREAM_TOUCH_INTERVAL, StreamGuard, StreamLimitError, WakeSignal,
 };
 
 /// Errors the Push Relay HTTP handlers answer.

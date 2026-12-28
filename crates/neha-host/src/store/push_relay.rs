@@ -14,8 +14,11 @@
 //! channel created with a Space Session also records its Space and is removed
 //! when that Space is deleted, restored, or purged.
 
+use std::collections::HashMap;
+
 use neha::id::Id;
-use neha_sql::db::DbExec;
+use neha_sql::db::{DbExec, LockKey};
+use subtle::ConstantTimeEq as _;
 
 use super::sessions::sqlite_table_exists;
 use super::{HostError, HostStore, hash_token, random_token};
@@ -200,40 +203,83 @@ impl HostStore {
         stream_token: &str,
         now: i64,
     ) -> Result<Option<PushRelayAuth>, HostError> {
-        let token_hash = hash_token(stream_token);
+        let credentials = [(channel_id.to_owned(), stream_token.to_owned())];
+        let mut results = self
+            .authenticate_push_relay_channels(&credentials, now)
+            .await?;
+        Ok(results.pop().flatten())
+    }
+
+    /// Resolves several channels in the order given inside one read
+    /// transaction.
+    ///
+    /// Returns one result per credential; `None` marks a missing channel, a
+    /// wrong token, or a channel whose `last_seen` is older than the
+    /// inactivity window.
+    pub async fn authenticate_push_relay_channels(
+        &self,
+        credentials: &[(String, String)],
+        now: i64,
+    ) -> Result<Vec<Option<PushRelayAuth>>, HostError> {
+        if credentials.is_empty() {
+            return Ok(Vec::new());
+        }
+        let channel_ids: Vec<String> = credentials
+            .iter()
+            .map(|(channel_id, _)| channel_id.clone())
+            .collect();
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
+        // Resolve every named channel by primary key in one read, then match
+        // each token's digest in constant time.
         q.push(
-            "SELECT id, account_id, space_id FROM push_relay_channels \
-             WHERE id = ",
+            "SELECT id, stream_token_hash, account_id, space_id FROM push_relay_channels \
+             WHERE id ",
         )
-        .bind(channel_id)
-        .push(" AND stream_token_hash = ")
-        .bind(&token_hash)
+        .in_strings(&channel_ids)
         .push(" AND last_seen > ")
         .bind(now.saturating_sub(CHANNEL_INACTIVE_NANOS));
-        let Some(row) = exec.fetch_optional(q).await? else {
-            return Ok(None);
-        };
-        let space_id = row
-            .col_str(2)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                value
-                    .parse()
-                    .map_err(|_| HostError::Invalid("bad push relay space id".to_owned()))
-            })
-            .transpose()?;
-        Ok(Some(PushRelayAuth {
-            id: row.col_str(0)?,
-            account_id: row
-                .col_str(1)?
+        let rows = exec.fetch_all(q).await?;
+        let mut active: HashMap<String, (Vec<u8>, PushRelayAuth)> =
+            HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let id = row.col_str(0)?;
+            let token_hash = row.col_bytes(1)?;
+            let account_id: Id = row
+                .col_str(2)?
                 .parse()
-                .map_err(|_| HostError::Invalid("bad push relay account id".to_owned()))?,
-            space_id,
-        }))
+                .map_err(|_| HostError::Invalid("bad push relay account id".to_owned()))?;
+            let space_id: Option<Id> = row
+                .col_str(3)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|value| {
+                    value
+                        .parse()
+                        .map_err(|_| HostError::Invalid("bad push relay space id".to_owned()))
+                })
+                .transpose()?;
+            active.insert(
+                id.clone(),
+                (
+                    token_hash,
+                    PushRelayAuth {
+                        id,
+                        account_id,
+                        space_id,
+                    },
+                ),
+            );
+        }
+        let mut results = Vec::with_capacity(credentials.len());
+        for (channel_id, stream_token) in credentials {
+            let expected = hash_token(stream_token);
+            results.push(active.get(channel_id).and_then(|(stored, auth)| {
+                bool::from(stored.as_slice().ct_eq(expected.as_slice())).then(|| auth.clone())
+            }));
+        }
+        Ok(results)
     }
 
     /// Returns the state of one channel, distinguishing a collected or idle
@@ -436,9 +482,10 @@ impl HostStore {
 
     /// Returns unacknowledged messages for the given channels, oldest first.
     ///
-    /// This is a pure read; stream and poll callers refresh each channel's
-    /// `last_seen` through [`Self::touch_push_relay_channels`]. Expired
-    /// messages are filtered out by `expires_at > now` on both backends.
+    /// One read transaction returns each channel's oldest `limit_per_channel`
+    /// unexpired messages, sorted globally by creation time. This is a pure
+    /// read; stream and poll callers refresh each channel's `last_seen` through
+    /// [`Self::touch_push_relay_channels`].
     pub async fn push_relay_messages_for_channels(
         &self,
         channels: &[String],
@@ -448,31 +495,29 @@ impl HostStore {
         if channels.is_empty() {
             return Ok(Vec::new());
         }
+        let limit = i64::try_from(limit_per_channel).unwrap_or(i64::MAX);
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
-        let mut messages = Vec::new();
-        for channel in channels {
-            let mut q = exec.sql();
-            q.push(
-                "SELECT id, channel_id, payload, encoding, ttl, created_at, expires_at \
-                 FROM push_relay_messages WHERE channel_id = ",
-            )
-            .bind(channel)
-            .push(" AND expires_at > ")
-            .bind(now)
-            .push(" ORDER BY created_at ASC, id ASC LIMIT ")
-            .bind(i64::try_from(limit_per_channel).unwrap_or(i64::MAX));
-            let rows = exec.fetch_all(q).await?;
-            for row in &rows {
-                messages.push(message_from_row(row)?);
-            }
-        }
-        messages.sort_by(|left, right| {
-            left.created_at
-                .cmp(&right.created_at)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        Ok(messages)
+        let mut q = exec.sql();
+        q.push(
+            "SELECT id, channel_id, payload, encoding, ttl, created_at, expires_at \
+             FROM ( \
+                 SELECT id, channel_id, payload, encoding, ttl, created_at, expires_at, \
+                        ROW_NUMBER() OVER ( \
+                            PARTITION BY channel_id \
+                            ORDER BY created_at ASC, id ASC \
+                        ) AS message_rank \
+                 FROM push_relay_messages \
+                 WHERE channel_id ",
+        )
+        .in_strings(channels)
+        .push(" AND expires_at > ")
+        .bind(now)
+        .push(") AS ranked WHERE message_rank <= ")
+        .bind(limit)
+        .push(" ORDER BY created_at ASC, id ASC");
+        let rows = exec.fetch_all(q).await?;
+        rows.iter().map(message_from_row).collect()
     }
 
     /// Refreshes the activity stamp of the named live channels and returns how
@@ -493,18 +538,14 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let updated = {
             let mut exec = tx.exec();
-            let mut updated = 0_usize;
-            for channel in channels {
-                let mut q = exec.sql();
-                q.push("UPDATE push_relay_channels SET last_seen = ")
-                    .bind(now)
-                    .push(" WHERE id = ")
-                    .bind(channel)
-                    .push(" AND last_seen > ")
-                    .bind(cutoff);
-                updated += usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX);
-            }
-            updated
+            let mut q = exec.sql();
+            q.push("UPDATE push_relay_channels SET last_seen = ")
+                .bind(now)
+                .push(" WHERE id ")
+                .in_strings(channels)
+                .push(" AND last_seen > ")
+                .bind(cutoff);
+            usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX)
         };
         tx.commit().await?;
         Ok(updated)
@@ -516,24 +557,19 @@ impl HostStore {
         &self,
         items: &[(String, Vec<String>)],
     ) -> Result<usize, HostError> {
-        if items.iter().all(|(_, ids)| ids.is_empty()) {
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        for (channel_id, message_ids) in items {
+            for message_id in message_ids {
+                pairs.push((message_id.as_str(), channel_id.as_str()));
+            }
+        }
+        if pairs.is_empty() {
             return Ok(0);
         }
         let mut tx = self.begin_write().await?;
         let removed = {
             let mut exec = tx.exec();
-            let mut removed = 0_usize;
-            for (channel_id, message_ids) in items {
-                for id in message_ids {
-                    let mut q = exec.sql();
-                    q.push("DELETE FROM push_relay_messages WHERE id = ")
-                        .bind(id.as_str())
-                        .push(" AND channel_id = ")
-                        .bind(channel_id.as_str());
-                    removed += usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX);
-                }
-            }
-            removed
+            delete_acked_messages(&mut exec, &pairs).await?
         };
         tx.commit().await?;
         Ok(removed)
@@ -556,10 +592,20 @@ impl HostStore {
     /// Collects Push Relay channels idle past the window, expired messages,
     /// and messages of deleted channels.
     ///
-    /// Returns `(removed_channels, removed_messages)`.
+    /// Returns `(removed_channels, removed_messages)`. On PostgreSQL only one
+    /// Host Pod per schema runs a sweep at a time; a contended sweep commits
+    /// immediately and returns `(0, 0)`.
     pub async fn gc_push_relay(&self, now: i64) -> Result<(usize, usize), HostError> {
         let cutoff = now.saturating_sub(CHANNEL_INACTIVE_NANOS);
         let mut tx = self.begin_write().await?;
+        let acquired = {
+            let mut exec = tx.exec();
+            exec.try_lock(LockKey::HostPushRelayGc).await?
+        };
+        if !acquired {
+            tx.commit().await?;
+            return Ok((0, 0));
+        }
         let (table_exists, removed_channels, removed_messages) = {
             let mut exec = tx.exec();
             let table_exists = sqlite_table_exists(&mut exec, "push_relay_channels").await?;
@@ -771,6 +817,50 @@ async fn delete_push_relay_channels_where(
         removed += usize::try_from(exec.execute(channel).await?).unwrap_or(usize::MAX);
     }
     Ok(removed)
+}
+
+/// Deletes the acknowledged `(message_id, channel_id)` pairs in one statement.
+async fn delete_acked_messages(
+    exec: &mut DbExec<'_>,
+    pairs: &[(&str, &str)],
+) -> Result<usize, HostError> {
+    #[cfg(feature = "postgres")]
+    if let DbExec::Postgres { conn, .. } = exec {
+        let message_ids: Vec<String> = pairs
+            .iter()
+            .map(|(message_id, _)| (*message_id).to_owned())
+            .collect();
+        let channel_ids: Vec<String> = pairs
+            .iter()
+            .map(|(_, channel_id)| (*channel_id).to_owned())
+            .collect();
+        let result = sqlx::query(
+            "DELETE FROM push_relay_messages \
+             USING UNNEST($1::text[], $2::text[]) AS acked(id, channel_id) \
+             WHERE push_relay_messages.id = acked.id \
+             AND push_relay_messages.channel_id = acked.channel_id",
+        )
+        .bind(message_ids)
+        .bind(channel_ids)
+        .execute(&mut **conn)
+        .await?;
+        return Ok(usize::try_from(result.rows_affected()).unwrap_or(usize::MAX));
+    }
+    let mut q = exec.sql();
+    q.non_persistent();
+    q.push("DELETE FROM push_relay_messages WHERE (id, channel_id) IN (VALUES ");
+    for (index, (message_id, channel_id)) in pairs.iter().enumerate() {
+        if index > 0 {
+            q.push(", ");
+        }
+        q.push("(")
+            .bind(*message_id)
+            .push(", ")
+            .bind(*channel_id)
+            .push(")");
+    }
+    q.push(")");
+    Ok(usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX))
 }
 
 /// Deletes Push Relay channels bound to any of the named root Host Sessions.

@@ -248,6 +248,20 @@ impl PushRelayBackend for HostBackend {
         })
     }
 
+    fn authenticate_channels<'a>(
+        &'a self,
+        credentials: &'a [(String, String)],
+        now: i64,
+    ) -> BackendFuture<'a, Result<Vec<Option<PushRelayAuth>>, PushRelayError>> {
+        Box::pin(async move {
+            self.hosting
+                .store
+                .authenticate_push_relay_channels(credentials, now)
+                .await
+                .map_err(|error| PushRelayError::from(HostApiError::from(error)))
+        })
+    }
+
     fn channel_status<'a>(
         &'a self,
         channel_id: &'a str,

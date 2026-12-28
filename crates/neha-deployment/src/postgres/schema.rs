@@ -11,6 +11,7 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use neha_host::HOST_SCHEMA_VERSION;
+use neha_host::store::schema::PUSH_RELAY_INDEXES;
 
 use super::migrate_schema::{self, SchemaMigration};
 
@@ -108,7 +109,7 @@ static HOST_SCHEMA_OBJECTS: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new
 
 /// Read-only verification that an already-at-`HOST_SCHEMA_VERSION` Host schema
 /// has every baseline table, valid index, non-null `min_reader_version`, v15..v22
-/// schema contract, and Gateway `host_spaces` grant already converged.
+/// schema contract, relay indexes, and Gateway `host_spaces` grant already converged.
 ///
 /// Any discrepancy returns `Ok(false)` so `initialize_connection_with_role`
 /// falls through to full convergence and self-heals the schema.
@@ -151,15 +152,7 @@ async fn current_host_schema_converged_in_tx(
     if valid_indexes != host_indexes.len() as i64 {
         return Ok(false);
     }
-    if !host_v15_schema_present(connection).await?
-        || !host_v16_schema_present(connection).await?
-        || !host_v17_schema_present(connection).await?
-        || !host_v18_schema_present(connection).await?
-        || !host_v19_schema_present(connection).await?
-        || !host_v20_schema_present(connection).await?
-        || !host_v21_schema_present(connection).await?
-        || !host_v22_schema_present(connection).await?
-    {
+    if !host_rollout_objects_present(connection).await? {
         return Ok(false);
     }
     if let Some(gw) = space_schema::configured_gateway_role_if_exists(connection).await? {
@@ -193,6 +186,9 @@ static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     };
     for statement in HOST_SCHEMA {
         push(statement);
+    }
+    for (name, target) in PUSH_RELAY_INDEXES {
+        push(&format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
     }
     push("ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT");
     push(&format!(
@@ -460,7 +456,7 @@ pub(crate) async fn reconcile_v20_account_credits_delta_pg(
     Ok(())
 }
 
-/// Adds the Host schema 15..20 columns, constraints, and tables in place (pure DDL).
+/// Adds Host columns, constraints and tables. Online indexes are built after commit.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
@@ -489,6 +485,21 @@ pub(super) async fn grant_gateway_host_role(
     .await
     .map_err(schema_database)?;
     Ok(())
+}
+
+/// The same rollout gate applies to runtime admission, import and contract.
+pub(crate) async fn host_rollout_objects_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(host_v15_schema_present(connection).await?
+        && host_v16_schema_present(connection).await?
+        && host_v17_schema_present(connection).await?
+        && host_v18_schema_present(connection).await?
+        && host_v19_schema_present(connection).await?
+        && host_v20_schema_present(connection).await?
+        && host_v21_schema_present(connection).await?
+        && host_v22_schema_present(connection).await?
+        && host_v23_schema_present(connection).await?)
 }
 
 /// Returns whether a Host baseline already has the schema 15 compute pool
@@ -673,6 +684,72 @@ pub(crate) async fn host_v22_schema_present(
         "catalog_credits_per_usd",
     )
     .await
+}
+
+async fn relay_index_status(
+    connection: &mut PgConnection,
+) -> Result<Vec<(String, bool)>, SchemaError> {
+    sqlx::query_as(
+        "SELECT c.relname::text, i.indisvalid \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND c.relname = ANY($1)",
+    )
+    .bind(PUSH_RELAY_INDEXES.map(|(name, _)| name).as_slice())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(schema_database)
+}
+
+pub(crate) async fn host_v23_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let indexes = relay_index_status(connection).await?;
+    Ok(indexes.len() == PUSH_RELAY_INDEXES.len() && indexes.iter().all(|(_, valid)| *valid))
+}
+
+/// Called in autocommit mode under the same session lock as the Space indexes.
+pub(super) async fn ensure_concurrent_indexes(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    space_schema::ensure_concurrent_space_indexes(connection).await?;
+    let indexes = relay_index_status(connection).await?;
+    for (name, target) in PUSH_RELAY_INDEXES {
+        if let Some((_, valid)) = indexes.iter().find(|(index, _)| index == name) {
+            if *valid {
+                continue;
+            }
+            // A failed concurrent build leaves an INVALID index behind.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP INDEX CONCURRENTLY {name}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {target}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+    }
+    Ok(())
+}
+
+async fn repair_concurrent_indexes(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if host_v23_schema_present(connection).await? {
+        return space_schema::ensure_concurrent_space_indexes_locked(connection).await;
+    }
+    let lock = space_schema::acquire_schema_session_lock(
+        connection,
+        space_schema::CONCURRENT_INDEX_SESSION_LOCK_KEY,
+    )
+    .await?;
+    let result = ensure_concurrent_indexes(connection).await;
+    let unlock = space_schema::release_schema_session_lock(connection, lock).await;
+    result.and(unlock)
 }
 
 /// Returns whether a Host baseline already has every schema 20 table, column,
@@ -942,19 +1019,12 @@ pub(crate) async fn initialize_connection_with_role(
             if space < SCHEMA_VERSION || host < HOST_SCHEMA_VERSION {
                 space_schema::verify_existing_space_objects_in_tx(&mut transaction, space).await?;
                 if host < HOST_SCHEMA_VERSION
-                    && (!host_v15_schema_present(&mut transaction).await?
-                        || !host_v16_schema_present(&mut transaction).await?
-                        || !host_v17_schema_present(&mut transaction).await?
-                        || !host_v18_schema_present(&mut transaction).await?
-                        || !host_v19_schema_present(&mut transaction).await?
-                        || !host_v20_schema_present(&mut transaction).await?
-                        || !host_v21_schema_present(&mut transaction).await?
-                        || !host_v22_schema_present(&mut transaction).await?)
+                    && !host_rollout_objects_present(&mut transaction).await?
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20/21/22 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline is missing rollout objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -977,8 +1047,7 @@ pub(crate) async fn initialize_connection_with_role(
                 )
                 .await?;
                 transaction.commit().await.map_err(schema_database)?;
-                space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
-                return Ok(());
+                return repair_concurrent_indexes(connection).await;
             }
             space_schema::verify_space_baseline_objects_in_tx(&mut transaction, space).await?;
             if space_schema::current_space_schema_converged_in_tx(&mut transaction, runtime_role)
@@ -999,8 +1068,7 @@ pub(crate) async fn initialize_connection_with_role(
     }
     initialize_convergence_with_role(&mut transaction, runtime_role).await?;
     transaction.commit().await.map_err(schema_database)?;
-    space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
-    Ok(())
+    repair_concurrent_indexes(connection).await
 }
 
 #[cfg(test)]
@@ -1403,9 +1471,7 @@ mod tests {
         let mut tx = conn.begin().await.unwrap();
         initialize_convergence(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
-        super::space_schema::ensure_concurrent_space_indexes(&mut conn)
-            .await
-            .unwrap();
+        super::ensure_concurrent_indexes(&mut conn).await.unwrap();
         conn.close().await.unwrap();
         let converged_admin = test_admin_pool(&url, &converged_schema).await.unwrap();
 
@@ -1556,6 +1622,10 @@ mod tests {
             );
             let damages = [
                 ("dropped Host index", "DROP INDEX host_spaces_custom_host"),
+                (
+                    "dropped relay index",
+                    "DROP INDEX push_relay_channels_session",
+                ),
                 (
                     "dropped Space concurrent index",
                     "DROP INDEX runs_started_at",

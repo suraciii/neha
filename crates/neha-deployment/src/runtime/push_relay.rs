@@ -131,7 +131,7 @@ impl PushRelayListener {
     /// The wait is cancel-safe, so the caller can race it with its tick and
     /// shutdown signal in a `select!`. A lost connection is dropped and
     /// reported as `None`, so the caller backs off and reconnects while every
-    /// open SSE stream still rechecks its backlog on its own short interval.
+    /// open SSE stream falls back to its short backlog recheck interval.
     pub(crate) async fn recv(&mut self) -> Option<String> {
         #[cfg(feature = "postgres")]
         {

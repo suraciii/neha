@@ -2880,7 +2880,15 @@ impl DeploymentRuntime {
                 let mut listener: Option<push_relay::PushRelayListener> = if has_pg_listener {
                     match relay_hosting.upgrade() {
                         Some(hosting) => {
-                            push_relay::PushRelayListener::connect(&hosting.cp.store).await
+                            // Until LISTEN is subscribed a cross-Pod wake can
+                            // be missed: start degraded so streams already open
+                            // poll quickly, then flip to healthy (which wakes
+                            // them) once the subscription is live.
+                            hosting.cp.push_relay.set_notify_healthy(false);
+                            let listener =
+                                push_relay::PushRelayListener::connect(&hosting.cp.store).await;
+                            hosting.cp.push_relay.set_notify_healthy(listener.is_some());
+                            listener
                         }
                         None => return,
                     }
@@ -2935,6 +2943,7 @@ impl DeploymentRuntime {
                                     connected_at = None;
                                     reconnect_at =
                                         Some(tokio::time::Instant::now() + backoff.next_delay());
+                                    hosting.cp.push_relay.set_notify_healthy(false);
                                 }
                                 None => {}
                             }
@@ -2964,8 +2973,10 @@ impl DeploymentRuntime {
                                 // connect-then-immediate-drop loop still backs off.
                                 connected_at = Some(tokio::time::Instant::now());
                                 reconnect_at = None;
-                                // Self-heal any notifications missed while disconnected.
-                                hosting.cp.push_relay.wake_all();
+                                // Flipping back to healthy wakes every open
+                                // stream, which also self-heals notifications
+                                // missed while the listener was down.
+                                hosting.cp.push_relay.set_notify_healthy(true);
                             } else {
                                 reconnect_at =
                                     Some(tokio::time::Instant::now() + backoff.next_delay());

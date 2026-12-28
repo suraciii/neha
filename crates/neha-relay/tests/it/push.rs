@@ -593,6 +593,7 @@ async fn push_relay_revokes_channels_when_their_invite_token_is_removed() {
     let mut config = push_config(true);
     config.token = None;
     config.tokens_file = Some(tokens_path.clone());
+    config.set_token_refresh_interval_for_test(Duration::from_millis(20));
     let relay = start(config).await.expect("start relay");
     let addr = relay.public_addr();
 
@@ -645,16 +646,23 @@ async fn push_relay_revokes_channels_when_their_invite_token_is_removed() {
     let (status, _, mut stream_a, _) = open_sse_stream(addr, &creds_a).await;
     assert_eq!(status, 200);
 
-    // Revoke token A while keeping token B active.
-    std::fs::write(&tokens_path, &token_b.entry).expect("rewrite tokens");
+    // Revoke token A while keeping token B active; the background token
+    // refresh prunes token A's channel and wakes its SSE stream.
+    let replacement = tempfile::NamedTempFile::new_in(dir.path()).expect("temporary tokens file");
+    std::fs::write(replacement.path(), &token_b.entry).expect("write replacement tokens");
     let file = std::fs::File::options()
         .write(true)
-        .open(&tokens_path)
-        .expect("open tokens");
+        .open(replacement.path())
+        .expect("open replacement tokens");
     file.set_modified(SystemTime::now() + Duration::from_secs(2))
         .expect("bump mtime");
+    drop(file);
+    replacement
+        .persist(&tokens_path)
+        .expect("replace tokens atomically");
 
-    // Token B continues working and triggers revocation of token A's channel.
+    // Token B continues working while the background refresh revokes token
+    // A's channel.
     let (status, _, _) = send_request(
         addr,
         "POST",

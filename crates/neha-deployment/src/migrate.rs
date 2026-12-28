@@ -727,14 +727,7 @@ async fn verify_target_versions(
     let (space_version, space_minimum, space_supported) =
         verify_target_space_version(connection).await?;
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
-    let host_schema_ready = crate::postgres::host_v15_schema_present(connection).await?
-        && crate::postgres::host_v16_schema_present(connection).await?
-        && crate::postgres::host_v17_schema_present(connection).await?
-        && crate::postgres::host_v18_schema_present(connection).await?
-        && crate::postgres::host_v19_schema_present(connection).await?
-        && crate::postgres::host_v20_schema_present(connection).await?
-        && crate::postgres::host_v21_schema_present(connection).await?
-        && crate::postgres::host_v22_schema_present(connection).await?;
+    let host_schema_ready = crate::postgres::host_rollout_objects_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -743,7 +736,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63/64/65/66/67/68/69/70 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, 17, 18, 19, 20, and 21 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} and Host {}/{} or expanded {}/{} or {}/{} with all rollout objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

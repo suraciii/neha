@@ -69,10 +69,11 @@ const HEARTBEAT_JITTER_SECS: u64 = 10;
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 /// The buffer between one WebSocket and its Yamux multiplexer.
 const BRIDGE_BUFFER_BYTES: usize = 256 * 1024;
-/// How often the standalone Push Relay sweeps idle channels, expired
-/// ciphertexts, and channels whose invite tokens were removed from
-/// `tokens.toml`.
+/// How often the standalone Push Relay sweeps idle channels and expired
+/// ciphertexts.
 const PUSH_GC_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the background task checks `tokens.toml` for changes.
+const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// The relay could not start.
 #[derive(Debug, Error)]
 pub enum RelayError {
@@ -102,6 +103,7 @@ pub struct RunningRelay {
     state: Arc<ServerState>,
     public_task: JoinHandle<()>,
     internal_task: JoinHandle<()>,
+    token_task: JoinHandle<()>,
 }
 
 impl RunningRelay {
@@ -124,6 +126,7 @@ impl RunningRelay {
             state,
             mut public_task,
             mut internal_task,
+            mut token_task,
             ..
         } = self;
         // Mark shutdown in the registry before waking tasks: a reconnect
@@ -137,7 +140,7 @@ impl RunningRelay {
         state.push_relay.notify_shutdown();
         state.shutdown.send_replace(true);
         let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
-            let _ = tokio::join!(&mut public_task, &mut internal_task);
+            let _ = tokio::join!(&mut public_task, &mut internal_task, &mut token_task);
             while state.active_tunnels.load(Ordering::Acquire) > 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -153,6 +156,7 @@ impl RunningRelay {
         if drained.is_err() {
             public_task.abort();
             internal_task.abort();
+            token_task.abort();
         }
     }
 }
@@ -291,13 +295,73 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
             })
             .await;
     });
+    let token_shutdown = state.shutdown.subscribe();
+    let token_task = tokio::spawn(refresh_tokens(Arc::clone(&state), token_shutdown));
     Ok(RunningRelay {
         public_addr,
         internal_addr,
         state,
         public_task,
         internal_task,
+        token_task,
     })
+}
+
+/// Refreshes `tokens.toml` away from the request path and prunes Push Relay
+/// channels whose invite tokens were removed.
+async fn refresh_tokens(state: Arc<ServerState>, mut shutdown: watch::Receiver<bool>) {
+    if state.config.tokens_file.is_none() {
+        return;
+    }
+    let interval = state
+        .config
+        .token_refresh_interval()
+        .unwrap_or(TOKEN_REFRESH_INTERVAL);
+    let mut tick = tokio::time::interval(interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            () = wait_flag(&mut shutdown) => break,
+            _ = tick.tick() => refresh_tokens_once(Arc::clone(&state)).await,
+        }
+    }
+}
+
+async fn refresh_tokens_once(state: Arc<ServerState>) {
+    let tokens = Arc::clone(&state.tokens);
+    let refreshed = tokio::task::spawn_blocking(move || tokens.refresh()).await;
+    match refreshed {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "neha::relay",
+                event = "relay.tokens.refresh_failed",
+                error = %error,
+                "could not refresh tokens.toml"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::relay",
+                event = "relay.tokens.refresh_failed",
+                error = %error,
+                "the tokens.toml refresh task did not complete"
+            );
+            return;
+        }
+    }
+    if state.config.push_enabled
+        && let Err(error) = state.push_backend.prune_revoked_channels()
+    {
+        tracing::warn!(
+            target: "neha::relay",
+            event = "relay.push.token_prune_failed",
+            error = %error,
+            "could not prune Push Relay channels after refreshing tokens.toml"
+        );
+    }
 }
 
 /// Accepts public connections and serves each with the public router.

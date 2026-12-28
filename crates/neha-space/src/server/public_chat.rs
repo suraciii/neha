@@ -6,18 +6,20 @@
 //! Each `POST /c/.../messages` turn validates both the public blob pointer and
 //! the Bot's current sealed auxiliary secret (making revocation immediate and
 //! fail-closed), checks the `bot_temp_chat_link` feature flag, enforces
-//! per-IP rate limiting and the per-link 100-message fuse, forbids Personal
-//! Models and tools, meters usage under the Bot owner's account with
-//! `shared_audience = true`, and streams text deltas back over SSE.
+//! per-IP rate limiting, a per-Space concurrent-turn cap, and the per-link
+//! 100-message fuse, forbids Personal Models and tools, meters usage under the
+//! Bot owner's account with `shared_audience = true`, and streams text deltas
+//! back over SSE with a bounded frame queue that cancels the turn when a
+//! visitor stops reading.
 
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path as PathParams, State};
@@ -38,7 +40,7 @@ use neha_record::billing::{RunUsageMeter, provider_label};
 use neha_record::state::{BotView, ModelView, ProviderView};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use crate::commands::bot_temp_chat_link::{
     PublicTempChatPointer, TEMP_CHAT_MAX_MESSAGE_CHARS, TEMP_CHAT_MAX_MESSAGES,
@@ -51,6 +53,12 @@ use super::client::escape_html;
 
 /// Maximum JSON request body accepted by `POST /c/.../messages`.
 pub(super) const MAX_TEMP_CHAT_BODY_BYTES: usize = 160 * 1024;
+/// Maximum concurrent temporary Bot chat turns per Space.
+pub(super) const TEMP_CHAT_MAX_CONCURRENT_TURNS: usize = 8;
+/// Maximum wall-clock duration of one temporary chat turn.
+pub(super) const TEMP_CHAT_TURN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Bounded queue of SSE frames awaiting delivery to one visitor.
+const TEMP_CHAT_SSE_BUFFER: usize = 64;
 
 /// Strict CSP for the self-contained temporary chat HTML page.
 ///
@@ -358,20 +366,15 @@ async fn serve_messages(
     ) {
         Ok(()) => {}
         Err(TempChatLimitError::RateLimited) => {
-            return json_error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "Too many messages. Please wait a moment and try again.",
-            );
+            return rate_limited_response();
         }
     }
 
-    // Hold passivation open across model resolution, prompt build, CAS counter
-    // persistence, LLM streaming + usage settlement, and SSE response delivery.
-    // Early error returns drop the guard automatically.
-    let active_guard = Arc::new(ActiveTempChatGuard::new(Arc::clone(
-        &server.active_temp_chats,
-    )));
+    // Keep the Space active through both response delivery and usage settlement.
+    let Ok(permit) = Arc::clone(&server.temp_chat_turns).try_acquire_owned() else {
+        return rate_limited_response();
+    };
+    let active_guard = Arc::new(permit);
 
     let resolved = match resolve_temp_chat_model(&server, &active.bot).await {
         Ok(target) => target,
@@ -450,8 +453,9 @@ async fn serve_messages(
     }
     let meter = Arc::new(meter);
 
-    let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+    let (tx, rx) = mpsc::channel::<Bytes>(TEMP_CHAT_SSE_BUFFER);
     let (abort_tx, abort_rx) = watch::channel(false);
+    let task_abort = abort_tx.clone();
     let model_client = Arc::clone(&server.plane.model);
     let space_closed = Arc::clone(&server.plane.closed);
     let task_active_guard = Arc::clone(&active_guard);
@@ -461,17 +465,27 @@ async fn serve_messages(
         let streamed_any = Arc::new(AtomicBool::new(false));
         let delta_tx = tx.clone();
         let delta_flag = Arc::clone(&streamed_any);
+        let delta_abort = task_abort.clone();
         let on_delta = Arc::new(move |delta: &str| {
             if !delta.is_empty() {
                 delta_flag.store(true, Ordering::Relaxed);
-                let _ = delta_tx.send(sse_frame(&json!({ "delta": delta })));
+                send_temp_chat_frame(
+                    &delta_tx,
+                    &delta_abort,
+                    sse_frame(&json!({ "delta": delta })),
+                );
             }
         });
         let restart_tx = tx.clone();
         let restart_flag = Arc::clone(&streamed_any);
+        let restart_abort = task_abort.clone();
         let on_restart = Arc::new(move || {
             restart_flag.store(false, Ordering::Relaxed);
-            let _ = restart_tx.send(sse_frame(&json!({ "restart": true })));
+            send_temp_chat_frame(
+                &restart_tx,
+                &restart_abort,
+                sse_frame(&json!({ "restart": true })),
+            );
         });
         let shutdown_guard = move || {
             if space_closed.load(Ordering::SeqCst) {
@@ -483,7 +497,7 @@ async fn serve_messages(
         let abort_check_rx = abort_rx.clone();
         let abort_guard = move || {
             if *abort_check_rx.borrow() {
-                Err("visitor disconnected".to_owned())
+                Err("temporary chat turn cancelled".to_owned())
             } else {
                 Ok(())
             }
@@ -514,33 +528,47 @@ async fn serve_messages(
             on_text_delta: Some(on_delta),
             on_text_restart: Some(on_restart),
         };
-        match model_client
-            .chat_with_controls_and_abort_watch(
+        let outcome = run_temp_chat_model_call(
+            &task_abort,
+            model_client.chat_with_controls_and_abort_watch(
                 request,
                 Some(&shutdown_guard),
                 Some(&abort_guard),
                 Some(abort_rx),
                 Some(meter.as_ref()),
-            )
-            .await
-        {
+            ),
+        )
+        .await;
+        match outcome {
             Ok(reply) => {
                 if !streamed_any.load(Ordering::Relaxed) && !reply.text.is_empty() {
-                    let _ = tx.send(sse_frame(&json!({ "delta": reply.text })));
+                    send_temp_chat_frame(
+                        &tx,
+                        &task_abort,
+                        sse_frame(&json!({ "delta": reply.text })),
+                    );
                 }
-                let _ = tx.send(sse_frame(&json!({
-                    "done": true,
-                    "used_messages": used_messages,
-                    "max_messages": TEMP_CHAT_MAX_MESSAGES,
-                })));
+                send_temp_chat_frame(
+                    &tx,
+                    &task_abort,
+                    sse_frame(&json!({
+                        "done": true,
+                        "used_messages": used_messages,
+                        "max_messages": TEMP_CHAT_MAX_MESSAGES,
+                    })),
+                );
             }
             Err(_) => {
                 // Never expose owner balance, quota amounts, or provider details
                 // to anonymous visitors.
-                let _ = tx.send(sse_frame(&json!({
-                    "error": "unavailable",
-                    "message": "This Bot is temporarily unavailable. Please try again later.",
-                })));
+                send_temp_chat_frame(
+                    &tx,
+                    &task_abort,
+                    sse_frame(&json!({
+                        "error": "unavailable",
+                        "message": "This Bot is temporarily unavailable. Please try again later.",
+                    })),
+                );
             }
         }
     });
@@ -563,28 +591,10 @@ async fn serve_messages(
     response
 }
 
-/// RAII guard holding an active temporary chat SSE stream in
-/// [`SpaceServer::active_temp_chats`] so Cluster passivation does not evict
-/// the Space mid-stream.
-struct ActiveTempChatGuard(Arc<AtomicUsize>);
-
-impl ActiveTempChatGuard {
-    fn new(counter: Arc<AtomicUsize>) -> Self {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Self(counter)
-    }
-}
-
-impl Drop for ActiveTempChatGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 struct TempChatSseStream {
-    rx: mpsc::UnboundedReceiver<Bytes>,
+    rx: mpsc::Receiver<Bytes>,
     abort_tx: watch::Sender<bool>,
-    _active_guard: Arc<ActiveTempChatGuard>,
+    _active_guard: Arc<OwnedSemaphorePermit>,
 }
 
 impl Stream for TempChatSseStream {
@@ -602,6 +612,34 @@ impl Stream for TempChatSseStream {
 impl Drop for TempChatSseStream {
     fn drop(&mut self) {
         self.abort_tx.send_replace(true);
+    }
+}
+
+/// Runs one temporary chat Model call under the turn's wall-clock cap.
+///
+/// When the cap elapses first, the shared abort signal ends the in-flight
+/// Provider attempt so the task can report unavailability and release its turn
+/// permit.
+async fn run_temp_chat_model_call<F>(abort_tx: &watch::Sender<bool>, call: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    tokio::pin!(call);
+    tokio::select! {
+        output = &mut call => output,
+        () = tokio::time::sleep(TEMP_CHAT_TURN_TIMEOUT) => {
+            // Cancel the provider attempt without dropping its usage settlement.
+            abort_tx.send_replace(true);
+            call.await
+        }
+    }
+}
+
+/// Queues one SSE frame for the visitor, cancelling the turn when the bounded
+/// queue is full or the visitor has disconnected.
+fn send_temp_chat_frame(tx: &mpsc::Sender<Bytes>, abort_tx: &watch::Sender<bool>, frame: Bytes) {
+    if tx.try_send(frame).is_err() {
+        abort_tx.send_replace(true);
     }
 }
 
@@ -866,6 +904,14 @@ fn json_error_response(status: StatusCode, code: &'static str, message: &'static
     apply_public_chat_headers(out);
     out.remove(SET_COOKIE);
     response
+}
+
+fn rate_limited_response() -> Response {
+    json_error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Too many messages. Please wait a moment and try again.",
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1569,10 +1615,14 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
-    fn with_peer(mut request: Request<Body>) -> Request<Body> {
+    fn with_peer(request: Request<Body>) -> Request<Body> {
+        with_peer_ip(request, [127, 0, 0, 1])
+    }
+
+    fn with_peer_ip(mut request: Request<Body>, ip: [u8; 4]) -> Request<Body> {
         request
             .extensions_mut()
-            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))));
+            .insert(ConnectInfo(SocketAddr::from((ip, 12345))));
         request
     }
 
@@ -2066,17 +2116,14 @@ mod tests {
         );
         let resp = app.clone().oneshot(post_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(server.active_temp_chats.load(Ordering::SeqCst), 1);
         assert!(
             !server.passivation_due(std::time::Duration::ZERO),
             "active temp-chat SSE stream must block Cluster passivation"
         );
 
-        // Once the stream completes and drops, active_temp_chats returns to 0
-        // and passivation is allowed again.
+        // Passivation resumes after the response and usage settlement finish.
         let sse = body_string(resp).await;
         assert!(sse.contains("\"used_messages\":1"), "{sse}");
-        assert_eq!(server.active_temp_chats.load(Ordering::SeqCst), 0);
         assert!(
             server.passivation_due(std::time::Duration::ZERO),
             "passivation resumes after temp-chat SSE stream drops"
@@ -2414,5 +2461,136 @@ mod tests {
             app.oneshot(req_inactive).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn temp_chat_sse_queue_backpressure_cancels_the_turn() {
+        let (tx, _rx) = mpsc::channel::<Bytes>(TEMP_CHAT_SSE_BUFFER);
+        let (abort_tx, _abort_rx) = watch::channel(false);
+        for _ in 0..TEMP_CHAT_SSE_BUFFER {
+            send_temp_chat_frame(&tx, &abort_tx, Bytes::from_static(b"data: {}\n\n"));
+        }
+        assert!(
+            !*abort_tx.borrow(),
+            "a queue within its bound must not cancel the turn"
+        );
+        send_temp_chat_frame(&tx, &abort_tx, Bytes::from_static(b"data: {}\n\n"));
+        assert!(*abort_tx.borrow(), "a full SSE queue must cancel the turn");
+
+        let (closed_tx, closed_rx) = mpsc::channel::<Bytes>(1);
+        drop(closed_rx);
+        let (closed_abort_tx, _closed_abort_rx) = watch::channel(false);
+        send_temp_chat_frame(
+            &closed_tx,
+            &closed_abort_tx,
+            Bytes::from_static(b"data: {}\n\n"),
+        );
+        assert!(
+            *closed_abort_tx.borrow(),
+            "a disconnected visitor must cancel the turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_temp_chat_stream_cancels_the_turn_and_releases_its_permit() {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::clone(&semaphore).try_acquire_owned().unwrap();
+        let (abort_tx, abort_rx) = watch::channel(false);
+        let (_tx, rx) = mpsc::channel::<Bytes>(1);
+        let stream = TempChatSseStream {
+            rx,
+            abort_tx,
+            _active_guard: Arc::new(permit),
+        };
+        assert_eq!(semaphore.available_permits(), 0);
+        drop(stream);
+        assert!(
+            *abort_rx.borrow(),
+            "dropping the response must cancel the in-flight turn"
+        );
+        assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn temp_chat_turn_timeout_raises_the_abort_signal() {
+        let (abort_tx, mut abort_rx) = watch::channel(false);
+        let call = async move {
+            let _ = abort_rx.wait_for(|aborted| *aborted).await;
+        };
+        run_temp_chat_model_call(&abort_tx, call).await;
+        assert!(
+            *abort_tx.borrow(),
+            "the wall-clock cap must signal the in-flight turn to abort"
+        );
+    }
+
+    #[tokio::test]
+    async fn temp_chat_concurrency_cap_rejects_and_releases_turns() {
+        let captured = Arc::new(std::sync::Mutex::new(None));
+        let (base_url, mock_handle) = start_mock_openai_server(Arc::clone(&captured)).await;
+        let (_dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&base_url).await;
+        let server = opened.server().clone();
+        let app = server.router();
+
+        let turn_request = |ip: [u8; 4]| {
+            with_peer_ip(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/c/{token}/messages"))
+                    .header(HOST, PUBLIC_HOST)
+                    .header(ORIGIN, PUBLIC_ORIGIN)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"messages": [{"role": "user", "content": "hello"}]}).to_string(),
+                    ))
+                    .unwrap(),
+                ip,
+            )
+        };
+
+        let mut held = Vec::with_capacity(TEMP_CHAT_MAX_CONCURRENT_TURNS);
+        for i in 0..TEMP_CHAT_MAX_CONCURRENT_TURNS {
+            let ip = [198, 51, 100, u8::try_from(i + 1).unwrap()];
+            let response = app.clone().oneshot(turn_request(ip)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            held.push(response);
+        }
+        let rejected = app
+            .clone()
+            .oneshot(turn_request([198, 51, 100, 200]))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = body_string(rejected).await;
+        assert!(body.contains("\"error\":\"rate_limited\""), "{body}");
+
+        let sealed = read_sealed_link(&server.plane.secrets, bot_id)
+            .await
+            .unwrap()
+            .expect("sealed link");
+        assert_eq!(
+            sealed.used_messages, TEMP_CHAT_MAX_CONCURRENT_TURNS as u32,
+            "a turn rejected by the concurrency cap must not burn the message fuse"
+        );
+
+        for response in held {
+            let sse = body_string(response).await;
+            assert!(sse.contains("\"done\":true"), "{sse}");
+        }
+        assert_eq!(
+            server.temp_chat_turns.available_permits(),
+            TEMP_CHAT_MAX_CONCURRENT_TURNS
+        );
+
+        let replacement = app
+            .clone()
+            .oneshot(turn_request([198, 51, 100, 201]))
+            .await
+            .unwrap();
+        assert_eq!(replacement.status(), StatusCode::OK);
+        let sse = body_string(replacement).await;
+        assert!(sse.contains("\"done\":true"), "{sse}");
+
+        mock_handle.abort();
     }
 }

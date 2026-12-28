@@ -11,13 +11,13 @@ use neha_record_sql::postgres::schema::{
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_MIGRATABLE_SPACE_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
     acquire_schema_session_lock, baseline_space_catalog_present, clean_space_indexes_valid,
-    column_exists, configured_runtime_role, ensure_concurrent_space_indexes, event_guard_finalized,
-    expand_space_in_tx_for, finalize_event_delete_guard_for,
-    preserve_finalized_event_delete_guard_for, quote_pg_identifier, release_schema_session_lock,
-    space_tables_present, table_exists, v63_schema_present, v64_schema_present, v65_schema_present,
-    v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
-    v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
-    v74_schema_present, v75_schema_present, validate_runtime_role,
+    column_exists, configured_runtime_role, event_guard_finalized, expand_space_in_tx_for,
+    finalize_event_delete_guard_for, preserve_finalized_event_delete_guard_for,
+    quote_pg_identifier, release_schema_session_lock, space_tables_present, table_exists,
+    v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
+    v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
+    v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
+    v75_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -28,10 +28,10 @@ use neha_host::HOST_SCHEMA_VERSION;
 
 use super::schema::{
     HOST_V20_INITIAL_SEED_LOCKS, OLDEST_MIGRATABLE_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION,
-    backfill_account_credits_from_spaces_pg, ensure_host_cluster_schema, ensure_host_schema,
-    grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
-    host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
-    host_v20_schema_present, host_v21_schema_present, host_v22_schema_present,
+    backfill_account_credits_from_spaces_pg, ensure_concurrent_indexes, ensure_host_cluster_schema,
+    ensure_host_schema, grant_gateway_host_role, host_rollout_objects_present,
+    host_v15_schema_present, host_v16_schema_present, host_v17_schema_present,
+    host_v18_schema_present, host_v19_schema_present, host_v20_schema_present,
     reconcile_v20_account_credits_delta_pg,
 };
 
@@ -256,7 +256,7 @@ pub(crate) async fn run_migrate_schema_on_connection_with_role(
                 })
                 .await?;
                 if phase == SchemaMigration::Expand {
-                    ensure_concurrent_space_indexes(connection).await?;
+                    ensure_concurrent_indexes(connection).await?;
                 }
                 Ok::<SchemaMigrationReport, PostgresError>(report)
             }
@@ -289,8 +289,8 @@ async fn run_offline_locked_with_role(
         Box::pin(async move { apply_offline_expand_with_role(tx, Some(role.as_str())).await })
     })
     .await?;
-    // Phase 2: build/repair every clean and trigram index outside transactions.
-    ensure_concurrent_space_indexes(connection).await?;
+    // Phase 2: build/repair Space and Host indexes outside transactions.
+    ensure_concurrent_indexes(connection).await?;
     // Phase 3: verify zero active nodes, verify all objects/indexes, run
     // version-gated backfills, drop retired tables, advance versions, and lock
     // down the event-delete guard.
@@ -471,21 +471,14 @@ async fn apply_with_role(
                     host_version
                 )));
             }
-            let missing_host_baseline = if host_version == HOST_SCHEMA_VERSION - 2 {
-                !host_v15_schema_present(connection).await?
+            if host_version < HOST_SCHEMA_VERSION
+                && (!host_v15_schema_present(connection).await?
                     || !host_v16_schema_present(connection).await?
                     || !host_v17_schema_present(connection).await?
                     || !host_v18_schema_present(connection).await?
                     || !host_v19_schema_present(connection).await?
-            } else {
-                !host_v15_schema_present(connection).await?
-                    || !host_v16_schema_present(connection).await?
-                    || !host_v17_schema_present(connection).await?
-                    || !host_v18_schema_present(connection).await?
-                    || !host_v19_schema_present(connection).await?
-                    || !host_v20_schema_present(connection).await?
-            };
-            if host_version < HOST_SCHEMA_VERSION && missing_host_baseline {
+                    || !host_v20_schema_present(connection).await?)
+            {
                 return Err(PostgresError::Config(format!(
                     "the PostgreSQL Host schema {} baseline has no schema 15/16/17/18/19/20 objects; upgrade through Host {} (with its schema 20 objects) before expanding to Host {}",
                     host_version,
@@ -720,6 +713,7 @@ pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), Postgres
     let mut tx = connection.begin().await?;
     expand_with_role(&mut tx, role.as_deref()).await?;
     tx.commit().await?;
+    ensure_concurrent_indexes(connection).await?;
     Ok(())
 }
 
@@ -788,17 +782,10 @@ async fn verify_contract_objects_present(
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
-        || !host_v15_schema_present(connection).await?
-        || !host_v16_schema_present(connection).await?
-        || !host_v17_schema_present(connection).await?
-        || !host_v18_schema_present(connection).await?
-        || !host_v19_schema_present(connection).await?
-        || !host_v20_schema_present(connection).await?
-        || !host_v21_schema_present(connection).await?
-        || !host_v22_schema_present(connection).await?
+        || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20/21/22 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2805,6 +2792,22 @@ mod tests {
             !before_valid,
             "failed CONCURRENTLY build must leave approvals_run indisvalid = false"
         );
+        // An interrupted Host index build must also be repaired, not just
+        // skipped because an object with the expected name exists.
+        sqlx::raw_sql(
+            "DROP INDEX push_relay_channels_last_seen;
+             INSERT INTO push_relay_channels(id,account_id,stream_token_hash,created_at,last_seen)
+             VALUES ('a','account','a',1,1),('b','account','b',1,1)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let invalid = sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY push_relay_channels_last_seen ON push_relay_channels(last_seen)")
+            .execute(&admin).await.unwrap_err();
+        assert_eq!(
+            invalid.as_database_error().unwrap().code().as_deref(),
+            Some("23505")
+        );
         // 2. Run full Expand on an autocommit connection: recovers INVALID
         // index, builds missing GIN index, and releases session advisory lock.
         let mut conn = admin.acquire().await.unwrap();
@@ -2813,6 +2816,7 @@ mod tests {
             .unwrap();
         for index in [
             "approvals_run",
+            "push_relay_channels_last_seen",
             "runs_chat_thread_seq",
             "runs_subagent_parent",
             "messages_text_trgm",
@@ -4362,7 +4366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_v20_to_v21_expand_and_contract_install_push_relay_tables() {
+    async fn host_v20_requires_offline_to_install_push_relay_tables() {
         use super::run_migrate_schema_on_connection_with_role;
 
         let Some(url) = test_database_url() else {
@@ -4392,7 +4396,7 @@ mod tests {
             .await
             .unwrap();
 
-        // A v20 Host row survives the expand and contract steps.
+        // The previous online floor remains a supported offline baseline.
         sqlx::query(
             "INSERT INTO host_accounts \
              (id, email, display_name, password_hash, is_operator, space_quota, status, \
@@ -4412,24 +4416,30 @@ mod tests {
         .await
         .unwrap();
 
-        let expand = run_migrate_schema_on_connection_with_role(
+        let refused = run_migrate_schema_on_connection_with_role(
             &mut conn,
             SchemaMigration::Expand,
             Some("neha_runtime"),
         )
         .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("--offline"), "{refused}");
+        let offline = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Offline,
+            Some("neha_runtime"),
+        )
+        .await
         .unwrap();
-        assert_eq!(expand.host_version, 20);
-        assert_eq!(expand.host_min_reader_version, 20);
+        assert_eq!(offline.host_version, HOST_SCHEMA_VERSION);
         assert!(
             super::super::host_v21_schema_present(&mut conn)
                 .await
                 .unwrap(),
-            "expand installs the v21 Push Relay tables and indexes"
+            "offline migration installs the v21 Push Relay tables and indexes"
         );
 
-        // A v21 Host can create a channel and store ciphertext while N-1
-        // readers still see Host 20.
+        // A migrated Host can create a channel and store ciphertext.
         sqlx::query(
             "INSERT INTO push_relay_channels \
              (id, account_id, host_session_id, space_id, stream_token_hash, created_at, last_seen) \
@@ -4449,6 +4459,46 @@ mod tests {
         .await
         .unwrap();
 
+        // Rewind just the v23 indexes. The v22 Host can keep reading and
+        // writing while --expand builds them without advancing either marker.
+        for (name, _) in neha_host::store::schema::PUSH_RELAY_INDEXES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {name}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE host_schema SET version = 22, min_reader_version = 22")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(
+            crate::postgres::verify_schema_versions(&runtime)
+                .await
+                .is_err()
+        );
+        assert!(
+            run_migrate_schema_on_connection_with_role(
+                &mut conn,
+                SchemaMigration::Contract,
+                Some("neha_runtime")
+            )
+            .await
+            .is_err()
+        );
+        let expand = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (expand.host_version, expand.host_min_reader_version),
+            (22, 22)
+        );
+        crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
         let contract = run_migrate_schema_on_connection_with_role(
             &mut conn,
             SchemaMigration::Contract,
@@ -4459,7 +4509,7 @@ mod tests {
         assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
         assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
 
-        // Contract keeps the rows an N-1/v21 Host wrote, and a repeated
+        // Contract keeps the existing rows, and a repeated
         // expand/contract pair is a strict no-op.
         let messages: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM push_relay_messages WHERE id = 'message_v21_001'",

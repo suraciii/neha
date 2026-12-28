@@ -7,7 +7,9 @@
 //! and the raw bearer token plus metadata are sealed in auxiliary secrets
 //! under `bot-temp-chat-link:<bot_id>`. Every `/c/` request validates both
 //! the blob pointer and the current sealed secret so revocation is immediate
-//! and fail-closed even on eventually-consistent object stores.
+//! and fail-closed even on eventually-consistent object stores. A periodic
+//! Space maintenance pass reclaims expired link blobs, sealed secrets, and
+//! their in-memory rate buckets.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -25,6 +27,7 @@ use neha_blob::blobs::Blobs;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::plane::CommandPlane;
 use crate::commands::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -48,8 +51,9 @@ pub(crate) const TEMP_CHAT_MAX_OUTPUT_TOKENS: u32 = 2_048;
 const TEMP_CHAT_RATE_LIMIT_PER_MIN: usize = 10;
 /// Sliding window duration for per-IP rate limiting.
 const TEMP_CHAT_RATE_WINDOW: Duration = Duration::from_secs(60);
-/// Upper bound on tracked in-memory guard buckets before stale entries are pruned.
-const MAX_GUARD_ENTRIES: usize = 4_096;
+/// Upper bound on tracked in-memory guard buckets. Expired buckets are pruned
+/// first, then the least recently seen buckets are evicted before inserting.
+pub(crate) const MAX_GUARD_ENTRIES: usize = 4_096;
 
 /// Auxiliary-secret prefix sealing one Bot's active temporary chat link.
 const TEMP_CHAT_LINK_SECRET_PREFIX: &str = "bot-temp-chat-link:";
@@ -141,18 +145,29 @@ impl TempChatGuard {
             if window.len() >= TEMP_CHAT_RATE_LIMIT_PER_MIN {
                 return Err(TempChatLimitError::RateLimited);
             }
+            window.push_back(now);
+            return Ok(());
+        }
+        // A flood of distinct IPs must not grow the map without bound: prune
+        // expired buckets first, then evict the least recently seen buckets
+        // until the new one fits.
+        if guard.rates.len() >= MAX_GUARD_ENTRIES {
+            if let Some(cutoff) = cutoff {
+                guard
+                    .rates
+                    .retain(|_, window| window.back().is_some_and(|last| *last >= cutoff));
+            }
+            if guard.rates.len() >= MAX_GUARD_ENTRIES
+                && let Some(oldest) = guard
+                    .rates
+                    .iter()
+                    .min_by_key(|(_, instants)| instants.back().copied())
+                    .map(|(key, _)| key.clone())
+            {
+                guard.rates.remove(&oldest);
+            }
         }
         guard.rates.entry(rate_key).or_default().push_back(now);
-        if guard.rates.len() > MAX_GUARD_ENTRIES
-            && let Some(cutoff) = cutoff
-        {
-            guard.rates.retain(|_, instants| {
-                while instants.front().is_some_and(|instant| *instant < cutoff) {
-                    instants.pop_front();
-                }
-                !instants.is_empty()
-            });
-        }
         Ok(())
     }
 
@@ -163,6 +178,16 @@ impl TempChatGuard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.rates.retain(|(hash, _), _| hash != token_hash);
+    }
+
+    /// Number of tracked rate-limit buckets, for tests.
+    #[cfg(test)]
+    pub(crate) fn tracked_rate_buckets(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rates
+            .len()
     }
 }
 
@@ -272,6 +297,70 @@ pub(crate) async fn delete_temp_chat_link_assets(
         }
     }
     Ok(was_active)
+}
+
+/// Reclaims expired temporary chat link blobs, sealed secrets, and in-memory
+/// rate buckets for every Bot in this Space.
+///
+/// Batch the lookup outside the library lock. A rotated link has a new blob
+/// key, but shares the Bot's secret name, so recheck it under the creation lock.
+pub(crate) async fn sweep_expired_temp_chat_links(plane: &CommandPlane, now: Timestamp) -> usize {
+    let names = {
+        let Ok(state) = plane.state.read() else {
+            return 0;
+        };
+        state
+            .bots
+            .keys()
+            .copied()
+            .map(temp_chat_link_secret_name)
+            .collect::<Vec<_>>()
+    };
+    let Ok(secrets) = plane.secrets.open_secrets_batch(&names).await else {
+        tracing::warn!(target: "neha::space", "could not read temporary chat links for expiry");
+        return 0;
+    };
+    let mut reclaimed = 0;
+    for (name, raw) in secrets {
+        let Some(link) = raw.ok().and_then(|raw| parse_sealed_link(&raw)) else {
+            continue;
+        };
+        if now < link.expires_at {
+            continue;
+        }
+        plane.temp_chat.clear(&link.token_hash);
+        // Expiry already denies access. Keep the pointer discoverable for the
+        // next sweep if remote deletion fails; don't hold the lock over S3.
+        if let Err(error) = plane.blobs.delete_public_temp_chat(&link.token_hash).await {
+            tracing::warn!(target: "neha::space", %error, "could not remove expired temporary chat blob");
+            continue;
+        }
+        let removed = crate::commands::command_root(async {
+            let _library = plane.locks.library().await;
+            let current = plane.secrets.get_named_secret(&name).await?;
+            if !current
+                .as_deref()
+                .and_then(parse_sealed_link)
+                .is_some_and(|current| current.token_hash == link.token_hash)
+            {
+                return Ok(false);
+            }
+            plane
+                .secrets
+                .delete_named_secret(&name)
+                .await
+                .map(|()| true)
+        })
+        .await;
+        match removed {
+            Ok(true) => reclaimed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(target: "neha::space", %error, "could not remove expired temporary chat secret")
+            }
+        }
+    }
+    reclaimed
 }
 
 /// Checks that `account` owns `bot`.

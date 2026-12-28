@@ -997,6 +997,84 @@ pub async fn push_relay_contract(store: &HostStore) {
             .is_some()
     );
 
+    // Batch authentication resolves every credential in one read transaction,
+    // preserving order and rejecting wrong tokens and unknown channels.
+    let second_id = foreign_id.clone();
+    let (third_id, third_token) = channels[2].clone();
+    let fourth_id = channels[3].0.clone();
+    store.reset_read_count_for_test();
+    let authenticated = store
+        .authenticate_push_relay_channels(
+            &[
+                (second_id.clone(), foreign_token.clone()),
+                (third_id.clone(), "wrong-token".to_owned()),
+                ("unknown-channel-id".to_owned(), third_token),
+            ],
+            now + 100,
+        )
+        .await
+        .expect("batch authenticate");
+    assert_eq!(
+        store.read_count_for_test(),
+        1,
+        "one read transaction per batch"
+    );
+    assert_eq!(
+        authenticated[0].as_ref().expect("second channel").id,
+        second_id
+    );
+    assert!(authenticated[1].is_none());
+    assert!(authenticated[2].is_none());
+
+    // Batch reads return each channel's bounded slice in one read transaction,
+    // ordered across channels by creation time.
+    for (channel, payload, created_at) in [
+        (second_id.as_str(), b"b0".as_slice(), now + 60),
+        (third_id.as_str(), b"c0".as_slice(), now + 61),
+    ] {
+        store
+            .enqueue_push_relay_message(channel, payload, "aes128gcm", 60, created_at)
+            .await
+            .expect("enqueue for batch read");
+    }
+    store.reset_read_count_for_test();
+    let batch_messages = store
+        .push_relay_messages_for_channels(
+            &[third_id.clone(), second_id.clone(), channel_id.clone()],
+            now + 100,
+            2,
+        )
+        .await
+        .expect("batch messages");
+    assert_eq!(
+        store.read_count_for_test(),
+        1,
+        "one read transaction per batch"
+    );
+    assert_eq!(
+        batch_messages
+            .iter()
+            .map(|message| (message.channel_id.as_str(), message.payload.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (channel_id.as_str(), 2_u64.to_be_bytes().to_vec()),
+            (channel_id.as_str(), 3_u64.to_be_bytes().to_vec()),
+            (second_id.as_str(), b"b0".to_vec()),
+            (third_id.as_str(), b"c0".to_vec()),
+        ]
+    );
+
+    // Batch ack deletes matching (message id, channel id) pairs across channels
+    // in one write transaction.
+    let removed = store
+        .ack_push_relay_batch(&[
+            (second_id.clone(), vec![batch_messages[2].id.clone()]),
+            (third_id.clone(), vec![batch_messages[3].id.clone()]),
+        ])
+        .await
+        .expect("batch ack");
+    assert_eq!(removed, 2);
+
     // Inactivity is reported before collection and collected by maintenance.
     let stale = now - super::push_relay::CHANNEL_INACTIVE_NANOS - 1;
     store
@@ -1027,6 +1105,48 @@ pub async fn push_relay_contract(store: &HostStore) {
             .expect("status"),
         super::push_relay::PushRelayChannelStatus::Missing
     ));
+
+    // Batch touches refresh live channels only.
+    store
+        .expire_push_relay_channel_for_test(&fourth_id, stale)
+        .await
+        .expect("expire fourth channel");
+    assert_eq!(
+        store
+            .touch_push_relay_channels(&[second_id.clone(), fourth_id.clone()], now + 200)
+            .await
+            .expect("batch touch"),
+        1,
+        "the idle channel is not revived"
+    );
+
+    // On PostgreSQL only one Host Pod sweeps a schema at a time: a sweep while
+    // another transaction holds the GC lock commits without doing any work.
+    #[cfg(feature = "postgres")]
+    if let Some(control_pool) = store.control_pool() {
+        let mut held = control_pool.begin().await.expect("GC lock transaction");
+        let locked: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(734_220_113, \
+             hashtext(COALESCE(current_schema(), '')))",
+        )
+        .fetch_one(&mut *held)
+        .await
+        .expect("hold the Push Relay GC lock");
+        assert!(locked);
+        assert_eq!(
+            store.gc_push_relay(now + 200).await.expect("contended gc"),
+            (0, 0),
+            "a contended sweep is skipped"
+        );
+        held.rollback()
+            .await
+            .expect("release the Push Relay GC lock");
+        let (removed_channels, _) = store
+            .gc_push_relay(now + 200)
+            .await
+            .expect("uncontended gc");
+        assert!(removed_channels >= 1, "the idle channel is collected");
+    }
 
     // Revoking the Host Session cascades every remaining channel it created,
     // and attempting to create a channel with a revoked Session or disabled

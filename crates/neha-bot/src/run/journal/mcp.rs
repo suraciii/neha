@@ -4027,8 +4027,8 @@ mod tests {
         }
         for query in ["mcp", "install", "connect"] {
             let result = catalog.load(&LoadToolsCall {
-                tools: Vec::new(),
                 query: Some(query.to_owned()),
+                ..Default::default()
             });
             assert!(
                 result

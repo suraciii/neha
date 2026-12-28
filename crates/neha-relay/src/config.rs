@@ -2,14 +2,15 @@
 //!
 //! `relay.toml` supplies the baseline and `NEHA_RELAY_*` environment variables
 //! override it. A single operator token is the two-line self-hosted path; a
-//! `tokens.toml` file adds labels and per-token tunnel limits and is reloaded
-//! lazily when its modification time changes.
+//! `tokens.toml` file adds labels and per-token tunnel limits. The server
+//! refreshes it in the background and publishes an immutable in-memory
+//! snapshot, so request handlers never perform filesystem I/O.
 
 use std::collections::HashSet;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -301,6 +302,10 @@ pub struct Config {
     /// Test-only override of the total request upload/header wait ceiling.
     #[cfg(feature = "test-support")]
     max_request_header_wait: Option<Duration>,
+    /// Test-only override of how often the token refresh task checks
+    /// `tokens.toml`.
+    #[cfg(feature = "test-support")]
+    token_refresh_interval: Option<Duration>,
 }
 
 impl fmt::Debug for Config {
@@ -341,6 +346,8 @@ impl Config {
             response_header_timeout: None,
             #[cfg(feature = "test-support")]
             max_request_header_wait: None,
+            #[cfg(feature = "test-support")]
+            token_refresh_interval: None,
         })
     }
 
@@ -370,6 +377,19 @@ impl Config {
         }
     }
 
+    /// The token refresh interval override, when a test set one.
+    #[must_use]
+    pub(crate) fn token_refresh_interval(&self) -> Option<Duration> {
+        #[cfg(feature = "test-support")]
+        {
+            self.token_refresh_interval
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            None
+        }
+    }
+
     /// Enables or disables the optional Push Relay routes for tests.
     #[cfg(feature = "test-support")]
     pub fn set_push_enabled_for_test(&mut self, enabled: bool) {
@@ -386,6 +406,12 @@ impl Config {
     #[cfg(feature = "test-support")]
     pub fn set_max_request_header_wait_for_test(&mut self, timeout: Duration) {
         self.max_request_header_wait = Some(timeout);
+    }
+
+    /// Overrides how often the background task checks `tokens.toml`.
+    #[cfg(feature = "test-support")]
+    pub fn set_token_refresh_interval_for_test(&mut self, interval: Duration) {
+        self.token_refresh_interval = Some(interval);
     }
 }
 
@@ -556,6 +582,8 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
         response_header_timeout: None,
         #[cfg(feature = "test-support")]
         max_request_header_wait: None,
+        #[cfg(feature = "test-support")]
+        token_refresh_interval: None,
     };
     validate(&config)?;
     Ok(config)
@@ -764,18 +792,24 @@ fn parse_tokens(text: &str) -> Result<Vec<TokenEntry>, ConfigError> {
     Ok(entries)
 }
 
-/// The runtime token set, reloading `tokens.toml` when its mtime changes.
+/// The invite-token snapshot published by the latest refresh.
+///
+/// A failed refresh publishes an unavailable snapshot until the next good read.
+struct ActiveKeys {
+    revision: u64,
+    modified: Option<SystemTime>,
+    entries: Vec<TokenEntry>,
+    owner_keys: HashSet<String>,
+    unavailable: Option<String>,
+}
+
+/// The runtime token set, refreshed in the background when `tokens.toml`
+/// changes.
 pub struct TokenStore {
     mode: AuthMode,
     single: Option<TokenEntry>,
     tokens_file: Option<PathBuf>,
-    cached: Mutex<Option<CachedTokens>>,
-}
-
-struct CachedTokens {
-    modified: Option<SystemTime>,
-    revision: u64,
-    entries: Vec<TokenEntry>,
+    snapshot: Mutex<Arc<ActiveKeys>>,
 }
 
 impl fmt::Debug for TokenStore {
@@ -797,24 +831,26 @@ impl TokenStore {
             max_active_tunnels: DEFAULT_MAX_ACTIVE_TUNNELS,
         });
         let tokens_file = config.tokens_file.clone();
-        let store = Self {
+        let mut active = ActiveKeys {
+            revision: 0,
+            modified: None,
+            entries: Vec::new(),
+            owner_keys: active_owner_keys(single.as_ref(), &[]),
+            unavailable: None,
+        };
+        if let Some(path) = &tokens_file {
+            let (modified, entries) = read_tokens_file(path)?;
+            active.revision = 1;
+            active.modified = modified;
+            active.owner_keys = active_owner_keys(single.as_ref(), &entries);
+            active.entries = entries;
+        }
+        Ok(Self {
             mode: config.auth_mode,
             single,
             tokens_file,
-            cached: Mutex::new(None),
-        };
-        if let Some(path) = &store.tokens_file {
-            let (modified, entries) = read_tokens_file(path)?;
-            *store
-                .cached
-                .lock()
-                .expect("the token cache lock is not poisoned") = Some(CachedTokens {
-                modified,
-                revision: 1,
-                entries,
-            });
-        }
-        Ok(store)
+            snapshot: Mutex::new(Arc::new(active)),
+        })
     }
 
     /// The configured auth rule.
@@ -838,8 +874,8 @@ impl TokenStore {
             return Err(TokenAuthError::Missing);
         };
         let presented_hash = hash_token(token);
+        let snapshot = self.available_keys()?;
         let mut matched: Option<TokenIdentity> = None;
-        let cached = self.reload_if_changed()?;
         if let Some(single) = &self.single
             && single.hash.ct_eq(&presented_hash).into()
         {
@@ -848,79 +884,156 @@ impl TokenStore {
                 max_active_tunnels: single.max_active_tunnels,
             });
         }
-        if let Some(cached) = cached.as_ref() {
-            for entry in &cached.entries {
-                if entry.hash.ct_eq(&presented_hash).into() && matched.is_none() {
-                    matched = Some(TokenIdentity {
-                        key: encode_hash(&entry.hash),
-                        max_active_tunnels: entry.max_active_tunnels,
-                    });
-                }
+        for entry in &snapshot.entries {
+            if entry.hash.ct_eq(&presented_hash).into() && matched.is_none() {
+                matched = Some(TokenIdentity {
+                    key: encode_hash(&entry.hash),
+                    max_active_tunnels: entry.max_active_tunnels,
+                });
             }
         }
         matched.map(Some).ok_or(TokenAuthError::Invalid)
     }
 
-    /// Reloads `tokens.toml` if its modification time changed and returns the
-    /// current active owner keys whenever the token revision advanced past
-    /// `seen_revision`.
+    /// Fails closed when the last refresh could not read `tokens.toml`.
     ///
-    /// Returns `Ok(None)` when no `tokens.toml` is configured or the revision
-    /// has not changed, so callers can prune revoked Push Relay channels
-    /// without extra work on the steady-state path.
+    /// Request handlers call this against the in-memory snapshot, so they never
+    /// perform blocking filesystem I/O.
+    pub(crate) fn check_available(&self) -> Result<(), TokenAuthError> {
+        self.available_keys().map(|_| ())
+    }
+
+    // A caller may have authenticated before a refresh pruned its channels.
+    // Serialize the in-memory insert with publication, never with file I/O.
+    pub(crate) fn with_active_owner<T>(
+        &self,
+        owner: &str,
+        create: impl FnOnce() -> T,
+    ) -> Result<T, TokenAuthError> {
+        let keys = self
+            .snapshot
+            .lock()
+            .expect("the token snapshot lock is not poisoned");
+        if let Some(message) = &keys.unavailable {
+            return Err(TokenAuthError::Unavailable(message.clone()));
+        }
+        if !keys.owner_keys.contains(owner) {
+            return Err(TokenAuthError::Invalid);
+        }
+        Ok(create())
+    }
+
+    /// Returns the current active owner keys whenever the published token
+    /// revision advanced past `seen_revision`.
+    ///
+    /// Reads only the in-memory snapshot; the background refresh publishes new
+    /// revisions after `tokens.toml` changes. Returns `Ok(None)` when no
+    /// `tokens.toml` is configured or the revision has not changed, so callers
+    /// can prune revoked Push Relay channels without extra work on the
+    /// steady-state path.
     pub fn reload_active_keys_since(
         &self,
         seen_revision: u64,
     ) -> Result<Option<(u64, HashSet<String>)>, TokenAuthError> {
-        let Some(cached) = self.reload_if_changed()? else {
-            return Ok(None);
-        };
-        if cached.revision == seen_revision {
+        if self.tokens_file.is_none() {
             return Ok(None);
         }
-        let mut keys =
-            HashSet::with_capacity(cached.entries.len() + usize::from(self.single.is_some()));
-        if let Some(single) = &self.single {
-            keys.insert(encode_hash(&single.hash));
+        let snapshot = self.available_keys()?;
+        if snapshot.revision == seen_revision {
+            return Ok(None);
         }
-        for entry in &cached.entries {
-            keys.insert(encode_hash(&entry.hash));
-        }
-        Ok(Some((cached.revision, keys)))
+        Ok(Some((snapshot.revision, snapshot.owner_keys.clone())))
     }
 
-    fn reload_if_changed(&self) -> Result<Option<CachedTokens>, TokenAuthError> {
+    /// Checks `tokens.toml` for changes and publishes a new active-key
+    /// snapshot.
+    ///
+    /// Performs blocking filesystem I/O, so the relay calls it from
+    /// `tokio::task::spawn_blocking`, never from a request handler. A failed
+    /// read or parse publishes an unavailable snapshot so token mode fails
+    /// closed until a later refresh succeeds.
+    pub(crate) fn refresh(&self) -> Result<(), TokenAuthError> {
         let Some(path) = &self.tokens_file else {
-            return Ok(None);
+            return Ok(());
         };
-        let modified = std::fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .map_err(|error| TokenAuthError::Unavailable(format!("{}: {error}", path.display())))?;
-        let mut cached = self
-            .cached
-            .lock()
-            .expect("the token cache lock is not poisoned");
-        let stale = cached
-            .as_ref()
-            .is_none_or(|current| current.modified != Some(modified));
-        if stale {
-            let next_revision = cached
-                .as_ref()
-                .map_or(1, |current| current.revision.saturating_add(1));
-            let (modified, entries) = read_tokens_file(path)
-                .map_err(|error| TokenAuthError::Unavailable(error.to_string()))?;
-            *cached = Some(CachedTokens {
-                modified,
-                revision: next_revision,
-                entries,
-            });
+        // The refresh task is the sole writer. It awaits each blocking read
+        // before starting the next one.
+        let current = self.active_snapshot();
+        let observed = match std::fs::metadata(path).and_then(|metadata| metadata.modified()) {
+            Ok(modified) => modified,
+            Err(error) => {
+                let message = format!("{}: {error}", path.display());
+                self.publish_unavailable(&current, message.clone());
+                return Err(TokenAuthError::Unavailable(message));
+            }
+        };
+        if current.unavailable.is_none() && current.modified == Some(observed) {
+            return Ok(());
         }
-        Ok(cached.as_ref().map(|current| CachedTokens {
-            modified: current.modified,
-            revision: current.revision,
-            entries: current.entries.clone(),
-        }))
+        match read_tokens_file(path) {
+            Ok((modified, entries)) => {
+                let owner_keys = active_owner_keys(self.single.as_ref(), &entries);
+                self.publish(ActiveKeys {
+                    revision: current.revision.saturating_add(1),
+                    modified,
+                    entries,
+                    owner_keys,
+                    unavailable: None,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.publish_unavailable(&current, message.clone());
+                Err(TokenAuthError::Unavailable(message))
+            }
+        }
     }
+
+    fn available_keys(&self) -> Result<Arc<ActiveKeys>, TokenAuthError> {
+        let snapshot = self.active_snapshot();
+        if let Some(message) = &snapshot.unavailable {
+            return Err(TokenAuthError::Unavailable(message.clone()));
+        }
+        Ok(snapshot)
+    }
+
+    fn active_snapshot(&self) -> Arc<ActiveKeys> {
+        Arc::clone(
+            &self
+                .snapshot
+                .lock()
+                .expect("the token snapshot lock is not poisoned"),
+        )
+    }
+
+    fn publish(&self, active: ActiveKeys) {
+        *self
+            .snapshot
+            .lock()
+            .expect("the token snapshot lock is not poisoned") = Arc::new(active);
+    }
+
+    fn publish_unavailable(&self, current: &ActiveKeys, message: String) {
+        self.publish(ActiveKeys {
+            revision: current.revision,
+            modified: None,
+            entries: Vec::new(),
+            owner_keys: HashSet::new(),
+            unavailable: Some(message),
+        });
+    }
+}
+
+fn active_owner_keys(single: Option<&TokenEntry>, entries: &[TokenEntry]) -> HashSet<String> {
+    let mut keys = HashSet::with_capacity(entries.len() + usize::from(single.is_some()));
+    if let Some(single) = single {
+        keys.insert(encode_hash(&single.hash));
+    }
+    for entry in entries {
+        keys.insert(encode_hash(&entry.hash));
+    }
+    keys
 }
 
 fn read_tokens_file(path: &Path) -> Result<(Option<SystemTime>, Vec<TokenEntry>), ConfigError> {
@@ -1081,7 +1194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_store_reloads_tokens_when_the_file_changes() {
+    fn a_token_store_publishes_file_changes_only_on_refresh() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tokens.toml");
         let first = generate_token("first", 1).unwrap();
@@ -1095,18 +1208,82 @@ mod tests {
 
         let second = generate_token("second", 3).unwrap();
         // Bump the mtime explicitly so a coarse filesystem clock cannot hide
-        // the rewrite from the lazy reload.
+        // the rewrite from the background refresh.
         std::fs::write(&path, &second.entry).unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() + std::time::Duration::from_secs(1))
             .unwrap();
-        assert!(store.authenticate(Some(&second.token)).unwrap().is_some());
+
+        // Request-path authentication reads only the published snapshot.
+        assert!(store.authenticate(Some(&first.token)).unwrap().is_some());
         assert_eq!(
-            store.authenticate(Some("wrong")),
+            store.authenticate(Some(&second.token)),
+            Err(TokenAuthError::Invalid)
+        );
+        assert_eq!(
+            store.reload_active_keys_since(1).unwrap(),
+            None,
+            "the unpublished revision has not advanced yet"
+        );
+
+        store.refresh().unwrap();
+        assert_eq!(
+            store.authenticate(Some(&first.token)),
             Err(TokenAuthError::Invalid)
         );
         let identity = store.authenticate(Some(&second.token)).unwrap().unwrap();
         assert_eq!(identity.max_active_tunnels, 3);
+        let (revision, keys) = store.reload_active_keys_since(1).unwrap().unwrap();
+        assert_eq!(revision, 2);
+        assert!(keys.contains(&identity.key));
+    }
+
+    #[test]
+    fn a_token_store_fails_closed_while_the_file_is_invalid_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.toml");
+        let first = generate_token("first", 1).unwrap();
+        std::fs::write(&path, &first.entry).unwrap();
+        let mut config = Config::new("relay.example.com").unwrap();
+        config.token = None;
+        config.tokens_file = Some(path.clone());
+        let store = TokenStore::new(&config).unwrap();
+
+        std::fs::write(&path, "not valid toml = [").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(1))
+            .unwrap();
+        // The published snapshot stays in use until the next refresh runs.
+        assert!(store.authenticate(Some(&first.token)).unwrap().is_some());
+        assert!(matches!(
+            store.refresh(),
+            Err(TokenAuthError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.authenticate(Some(&first.token)),
+            Err(TokenAuthError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.check_available(),
+            Err(TokenAuthError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.reload_active_keys_since(1),
+            Err(TokenAuthError::Unavailable(_))
+        ));
+
+        let second = generate_token("second", 2).unwrap();
+        std::fs::write(&path, &second.entry).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
+        store.refresh().unwrap();
+        assert!(store.check_available().is_ok());
+        assert_eq!(
+            store.authenticate(Some(&first.token)),
+            Err(TokenAuthError::Invalid)
+        );
+        assert!(store.authenticate(Some(&second.token)).unwrap().is_some());
     }
 
     #[test]

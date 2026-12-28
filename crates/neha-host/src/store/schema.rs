@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 29 Control Plane business tables and 23 indexes use identical names and
+//! All Control Plane business tables and indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -46,6 +46,24 @@ pub const HOST_SHARED_TABLES: [&str; 29] = [
     "host_mcp_oauth_clients",
     "push_relay_channels",
     "push_relay_messages",
+];
+
+/// Host v23 indexes shared by SQLite and PostgreSQL. Existing PostgreSQL
+/// deployments build them concurrently, outside the schema transaction.
+pub const PUSH_RELAY_INDEXES: [(&str, &str); 4] = [
+    (
+        "push_relay_channels_last_seen",
+        "push_relay_channels(last_seen)",
+    ),
+    (
+        "push_relay_channels_session",
+        "push_relay_channels(host_session_id)",
+    ),
+    ("push_relay_channels_space", "push_relay_channels(space_id)"),
+    (
+        "push_relay_messages_expires",
+        "push_relay_messages(expires_at)",
+    ),
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
@@ -350,6 +368,13 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
     ensure_catalog_credits_per_usd_column(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    for (name, target) in PUSH_RELAY_INDEXES {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE INDEX IF NOT EXISTS {name} ON {target}"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
     if version > 0 && version < 20 {
         backfill_account_credits_from_spaces_sqlite(&mut tx).await?;
@@ -1687,6 +1712,46 @@ mod tests {
                 "revoking the creating Host Session deletes its channels"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sqlite_v22_adds_relay_cleanup_indexes_without_losing_channels() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = open_sqlite(directory.path()).await.unwrap();
+        sqlx::raw_sql(
+            "DROP INDEX push_relay_channels_last_seen;
+             DROP INDEX push_relay_channels_session;
+             DROP INDEX push_relay_channels_space;
+             DROP INDEX push_relay_messages_expires;
+             INSERT INTO push_relay_channels (id, account_id, stream_token_hash, created_at, last_seen)
+                 VALUES ('channel', 'owner', X'ff', 1, 2);
+             PRAGMA user_version = 22;",
+        ).execute(&pool).await.unwrap();
+        pool.close().await;
+
+        let pool = open_sqlite(directory.path()).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for (name, _) in super::PUSH_RELAY_INDEXES {
+            let sql: String = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+            )
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(sql.contains("ON push_relay_"));
+        }
+        let seen: i64 =
+            sqlx::query_scalar("SELECT last_seen FROM push_relay_channels WHERE id = 'channel'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(seen, 2);
+        pool.close().await;
     }
 
     #[tokio::test]
