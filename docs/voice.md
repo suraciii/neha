@@ -226,12 +226,18 @@ The Dock shows **Connecting…**, **Scout is listening**, **Scout is thinking**,
 **Scout is speaking**, **Scout is working in the background**, **Ready to talk**
 while **Hold to talk** waits, **Muted**, or **Voice conversation ended**. In
 **Hands-free** listening it adds **Sent when you finish speaking**. While the
-Bot thinks, speaks, or works, it adds **Interrupting stops this task**.
+Bot thinks, speaks, or works, it adds **Speak to add to or redirect this task;
+use Stop to end it.**
 **Muted** adds **You can still hear replies**. A long tool that runs for more
-than a moment is announced as **Scout is working in the background**. During
-speech, starting to talk (or pressing the hold-to-talk control) interrupts the
-current reply. The Bot stops speaking, its active Run is cancelled, and no
-extra Message is written. Say nothing and the Dock keeps listening.
+than a moment is announced as **Scout is working in the background**, and the
+Bot says a short spoken note that it is still working. During speech, starting
+to talk (or pressing the hold-to-talk control) stops the Bot's speech; the
+active task keeps running, and what you say next is added to it as a steering
+follow-up. If you say nothing, the Dock returns to listening while the task
+keeps running; later replies from that task are still read aloud. To stop the
+work itself, use **Stop** above the composer; hanging up only releases the
+conversation. A long-running tool also gets one short spoken note per user
+message that the Bot is still on it.
 
 While the live conversation owns the composer, the single Chat's jobline keeps
 **Stop** and turns active work into a short **View process** entry for the Run
@@ -253,7 +259,9 @@ read.
 When a Run waits for an Approval, a credential, or a Control request, the Dock shows
 **Voice input paused** with a short hint naming the card (**Approve or decline
 on the card**, **Fill in the credential on the card**, or **Take control on the
-card**) and keeps only **Switch to keyboard** and **Hang up**. It never
+card**) and keeps only **Switch to keyboard** and **Hang up**. When the wait
+appears, the Bot also speaks one short sentence naming what it needs and the
+card's summary. It never
 reviews or resolves that card for you; answer it with the button or form on the
 card. **View card** brings off-screen actions into view and focuses the card
 itself. If several cards of that kind are waiting, use the Chat's waiting
@@ -307,7 +315,8 @@ through the API) before a conversation can use it; v1, v2, and v3
 system-voice Models work with their default voice. The conversation uses the
 speech-to-text and synthesis choices saved on this device and the Bot's
 **Voice**; the `/api/voice/session` query also accepts `stt_provider`,
-`stt_model`, `tts_provider`, `tts_model`, `voice`, and `language` overrides.
+`stt_model`, `tts_provider`, `tts_model`, `voice`, `language`, and `locale`
+(the short spoken working and card notes use the `locale` language).
 Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed

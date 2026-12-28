@@ -123,7 +123,8 @@ impl Billing {
 
 /// Starts synthesizing one sentence; it reports its audio and its end to
 /// the loop, and stops when the loop's epoch moves past it. The returned
-/// handle lets the conversation abort the task on a barge-in or close.
+/// handle lets the conversation abort the task on a barge-in, stop_work, or
+/// close.
 pub(super) fn spawn_synthesis(synthesis: Synthesis) -> AbortHandle {
     let task = tokio::spawn(async move {
         let result = synthesize(&synthesis).await;

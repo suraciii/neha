@@ -28,7 +28,7 @@ import {
   type VoiceSessionMode,
   voiceSessionMode,
 } from "@/shared/dictation";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { createMediaQuery } from "@/shared/lib/interaction";
@@ -401,6 +401,7 @@ export default function Composer(props: ComposerProps) {
     const session = openVoiceSession({
       chatId,
       mode: initialMode,
+      locale: locale(),
       ...(stt === null ? {} : { sttProviderId: stt.providerId, sttModelId: stt.modelId }),
       ...(tts === null ? {} : { ttsProviderId: tts.providerId, ttsModelId: tts.modelId }),
       ...(voice === null ? {} : { voice }),

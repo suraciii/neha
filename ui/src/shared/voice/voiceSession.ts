@@ -130,6 +130,9 @@ export interface VoiceSessionPreferences {
   ttsModelId?: string;
   voice?: string;
   language?: string;
+  // The interface language the Space speaks its transitions and Card briefs in.
+  // It is not the transcription language hint above.
+  locale?: string;
 }
 
 export interface VoiceSessionOptions extends VoiceSessionPreferences {
@@ -224,6 +227,7 @@ export function voiceSessionUrl(
   appendPreference(parts, "tts_model", preferences.ttsModelId);
   appendPreference(parts, "voice", preferences.voice);
   appendPreference(parts, "language", preferences.language);
+  appendPreference(parts, "locale", preferences.locale);
   return `${secure ? "wss:" : "ws:"}//${host}/api/voice/session?${parts.join("&")}`;
 }
 

@@ -104,9 +104,21 @@ describe("VoiceDock", () => {
     expect(hint()).toBe("Sent when you finish speaking");
 
     for (const [phase, text, hintText] of [
-      ["speaking", "Scout is speaking", "Interrupting stops this task"],
-      ["thinking", "Scout is thinking", "Interrupting stops this task"],
-      ["working", "Scout is working in the background", "Interrupting stops this task"],
+      [
+        "speaking",
+        "Scout is speaking",
+        "Speak to add to or redirect this task; use Stop to end it.",
+      ],
+      [
+        "thinking",
+        "Scout is thinking",
+        "Speak to add to or redirect this task; use Stop to end it.",
+      ],
+      [
+        "working",
+        "Scout is working in the background",
+        "Speak to add to or redirect this task; use Stop to end it.",
+      ],
       ["connecting", "Connecting…", null],
       ["waiting", "Waiting for you", null],
       ["listening", "Scout is listening", "Sent when you finish speaking"],

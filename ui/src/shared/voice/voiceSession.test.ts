@@ -389,11 +389,16 @@ describe("voice session transport", () => {
           ttsModelId: "m-tts",
           voice: "nova",
           language: "zh-CN",
+          locale: "zh-CN",
         },
       ),
     ).toBe(
-      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p%20openai&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=zh-CN",
+      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p%20openai&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=zh-CN&locale=zh-CN",
     );
+    // The locale is its own query key, encoded like every other preference.
+    expect(
+      voiceSessionUrl("abc", { protocol: "http:", host: "localhost:8080" }, { locale: "zh CN" }),
+    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&locale=zh%20CN");
     // Unset or blank preferences leave no key behind, keeping the old Space's
     // query contract intact.
     expect(
@@ -405,6 +410,7 @@ describe("voice session transport", () => {
           sttModelId: "  ",
           ttsProviderId: undefined,
           voice: "nova",
+          locale: "   ",
         },
       ),
     ).toBe("ws://localhost:8080/api/voice/session?chat=abc&voice=nova");
@@ -418,10 +424,11 @@ describe("voice session transport", () => {
       ttsModelId: "m-tts",
       voice: "nova",
       language: "en-US",
+      locale: "en-US",
     });
     await open(env);
     expect(env.transportFactory).toHaveBeenCalledWith(
-      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p-stt&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=en-US",
+      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p-stt&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=en-US&locale=en-US",
     );
     env.session.hangUp();
   });

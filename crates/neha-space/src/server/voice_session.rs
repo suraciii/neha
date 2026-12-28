@@ -129,6 +129,43 @@ const NORMAL_CLOSE: u16 = 1000;
 /// The playback sample rate every sentence is synthesized at.
 const PLAYBACK_SAMPLE_RATE: u32 = 24_000;
 
+/// The longest UI locale tag a conversation keeps.
+const MAX_LOCALE_CHARS: usize = 35;
+
+/// The language the conversation's own spoken prompts use.
+///
+/// This is the client's UI locale, not the transcription language hint: it
+/// only picks the language of the Bot's transition and card-brief sentences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Locale {
+    English,
+    Chinese,
+}
+
+/// Normalizes the client's UI locale into the prompts' language.
+///
+/// A missing, empty, or malformed tag falls back to English rather than
+/// refusing the session: the locale is a presentation hint, not a contract.
+fn session_locale(raw: Option<&str>) -> Locale {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Locale::English;
+    };
+    let bytes = value.as_bytes();
+    let valid = (2..=MAX_LOCALE_CHARS).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if !valid {
+        return Locale::English;
+    }
+    if bytes[..2].eq_ignore_ascii_case(b"zh") {
+        Locale::Chinese
+    } else {
+        Locale::English
+    }
+}
+
 /// The query of one voice session: the Chat the conversation is in and the
 /// speech preferences the client chose for it.
 #[derive(Debug, Deserialize)]
@@ -140,6 +177,7 @@ pub(super) struct SessionQuery {
     tts_model: Option<Id>,
     voice: Option<String>,
     language: Option<String>,
+    locale: Option<String>,
 }
 
 /// The validated speech preferences of one session.
@@ -152,6 +190,8 @@ struct SessionPreferences {
     voice: Option<String>,
     /// The language hint the transcription Providers expect.
     language: Option<String>,
+    /// The UI locale the Bot's own prompts speak.
+    locale: Locale,
 }
 
 impl SessionPreferences {
@@ -180,6 +220,7 @@ impl SessionPreferences {
             tts: pair(query.tts_provider, query.tts_model)?,
             voice,
             language: parse_language_hint(query.language.as_deref())?,
+            locale: session_locale(query.locale.as_deref()),
         })
     }
 }
@@ -271,6 +312,7 @@ pub(super) async fn session(
                     stt,
                     tts,
                     slot,
+                    locale: preferences.locale,
                 }))
                 .await;
                 // The stop waits for this handler to end before it returns.
@@ -368,6 +410,7 @@ struct SessionSetup {
     stt: Option<SttPlan>,
     tts: Option<TtsPlan>,
     slot: Arc<StdMutex<Option<SessionSlot>>>,
+    locale: Locale,
 }
 
 /// Serves one conversation until either end closes the socket.
@@ -383,6 +426,7 @@ async fn serve(setup: SessionSetup) {
         stt,
         tts,
         slot,
+        locale,
     } = setup;
     let slot = slot
         .lock()
@@ -468,6 +512,7 @@ async fn serve(setup: SessionSetup) {
         bot_name,
         stt,
         tts,
+        locale,
         mode: "hands_free",
         _slot: slot,
         _registration: registration,
@@ -497,6 +542,8 @@ async fn serve(setup: SessionSetup) {
         run_outcome: None,
         pending_stops: Vec::new(),
         working_tool: None,
+        working_announced: false,
+        working_spoken: false,
     };
     // A socket can open while the Chat already waits on an Approval,
     // Credential, takeover, or Question. Restore those exact Runs before the
@@ -660,7 +707,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
         sync_timer(
             &mut working,
             &mut working_armed,
-            conversation.working_tool.is_some(),
+            conversation.working_wanted(),
             conversation.server.plane.voice.working_delay(WORKING_AFTER),
             far_ahead,
         );
@@ -744,7 +791,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            () = &mut working, if conversation.working_tool.is_some() => {
+            () = &mut working, if conversation.working_wanted() => {
                 conversation.on_working_timer().await;
             }
             () = &mut finalize, if conversation.finalizing => {
@@ -827,4 +874,36 @@ fn str_at(data: &Value, key: &str) -> Option<String> {
         .as_str()
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Locale, session_locale};
+
+    #[test]
+    fn the_session_locale_parses_tags_and_falls_back_to_english() {
+        assert_eq!(session_locale(Some("zh-CN")), Locale::Chinese);
+        assert_eq!(session_locale(Some(" zh_hans ")), Locale::Chinese);
+        assert_eq!(session_locale(Some("ZH")), Locale::Chinese);
+        assert_eq!(session_locale(Some("en-US")), Locale::English);
+        assert_eq!(session_locale(Some("fr")), Locale::English);
+
+        let too_long = "z".repeat(64);
+        for invalid in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("z"),
+            Some("zh!"),
+            Some("zh CN"),
+            Some("中文"),
+            Some(too_long.as_str()),
+        ] {
+            assert_eq!(
+                session_locale(invalid),
+                Locale::English,
+                "{invalid:?} falls back to English"
+            );
+        }
+    }
 }

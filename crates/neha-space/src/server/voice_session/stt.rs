@@ -59,9 +59,33 @@ impl Conversation {
                     self.send(text_frame(frame)).await;
                 }
                 self.on_barge_in();
-                self.stop_pending().await;
                 // A wait the screen answers stays a wait; otherwise the
-                // listener is back to listening.
+                // listener is back to listening. The active Run keeps working
+                // so the next words steer it.
+                let state = if self.waiting.is_empty() {
+                    "listening"
+                } else {
+                    "waiting"
+                };
+                self.force_state(state, None).await;
+            }
+            VoiceClientFrame::StopWork => {
+                let Some(synced) = self.sync_safety_state() else {
+                    self.error(
+                        "internal",
+                        "the conversation state is unavailable; try again in a moment",
+                    )
+                    .await;
+                    return;
+                };
+                for frame in synced {
+                    self.send(text_frame(frame)).await;
+                }
+                self.stop_playback();
+                self.working_tool = None;
+                self.working_announced = false;
+                self.queue_active_stops();
+                self.stop_pending().await;
                 let state = if self.waiting.is_empty() {
                     "listening"
                 } else {
@@ -178,9 +202,22 @@ impl Conversation {
         }
     }
 
-    /// Stops the speech and, unless the Bot waits on the User's answer,
-    /// the Run that was producing it.
+    /// Stops the speech the Bot is playing; the active Runs keep working so
+    /// the listener's next words steer them, and a wait the screen owns stays
+    /// a wait.
     fn on_barge_in(&mut self) {
+        self.stop_playback();
+        // The tool may still be running: let its timer re-announce the
+        // working state after the interruption, without repeating this turn's
+        // transition speech.
+        if self.working_tool.is_some() {
+            self.working_announced = false;
+        }
+    }
+
+    /// Stops the Bot's playback and unsent sentences, leaving the followed
+    /// Runs, the waiting state, and the working tool alone.
+    fn stop_playback(&mut self) {
         self.bump_epoch();
         for (_, task) in self.tts_tasks.drain() {
             task.abort();
@@ -190,32 +227,26 @@ impl Conversation {
         self.speech = Speech::new();
         self.synthesizing = 0;
         self.cancel_utterance();
-        self.working_tool = None;
         self.run_outcome = None;
         self.retired_replies.clear();
         for track in self.runs.values_mut() {
             track.deferred_text.clear();
         }
-        if self.waiting.is_empty() {
-            // The Bot was speaking, thinking, or working: its Run ends as
-            // cancelled, exactly as the Chat's Stop ends it.
-            let mut runs = Vec::new();
-            self.runs.retain(|run, track| {
-                if track.quiet {
-                    true
-                } else {
-                    runs.push(*run);
-                    false
-                }
-            });
-            self.speak_run = None;
-            self.pending_stops.extend(runs);
-        }
-        // Waiting on the User's Approval, Credential, or takeover: only the
-        // speech stops. Nothing is decided and no Run is stopped.
     }
 
-    /// Stops the Runs a barge_in named, in the order they came.
+    /// Queues an explicit `stop_work` of every active non-quiet Run, in the
+    /// order they were followed.
+    fn queue_active_stops(&mut self) {
+        let runs: Vec<Id> = self
+            .runs
+            .iter()
+            .filter(|(_, track)| !track.quiet)
+            .map(|(run, _)| *run)
+            .collect();
+        self.pending_stops.extend(runs);
+    }
+
+    /// Stops the Runs an explicit `stop_work` named, in the order they came.
     async fn stop_pending(&mut self) {
         let stops = std::mem::take(&mut self.pending_stops);
         for run in stops {
@@ -227,7 +258,7 @@ impl Conversation {
                     event = "voice.session.run_stop",
                     code = error.code().as_str(),
                     chat_id = %self.chat,
-                    "a barge-in found no Run to stop"
+                    "a stop_work found no Run to stop"
                 );
             }
         }
@@ -527,8 +558,8 @@ impl Conversation {
     }
 
     /// Starts the recording endpoint's transcription without blocking the
-    /// socket loop, so a close or a barge-in can abort it and let the
-    /// conversation slot go immediately.
+    /// socket loop, so a close, barge-in, or stop_work can abort it and let
+    /// the conversation slot go immediately.
     async fn start_recording_transcription(&mut self) {
         self.finalizing = false;
         self.stt_session = None;
@@ -736,6 +767,7 @@ impl Conversation {
             return;
         };
         let decision = voice_decision(text, &options, multi);
+        self.reset_working_turn();
         match self
             .execute(CommandCall::QuestionDecide { question, decision })
             .await
@@ -766,6 +798,7 @@ impl Conversation {
     /// Records the listener's words as an ordinary Message and follows the
     /// Run they start.
     async fn dispatch_message(&mut self, text: String) {
+        self.reset_working_turn();
         let call = CommandCall::MessageSend(MessageSend {
             chat: self.chat,
             text,
@@ -804,6 +837,16 @@ impl Conversation {
                 self.error("run_failed", error.message()).await;
                 self.settle_listening().await;
             }
+        }
+    }
+
+    /// A new committed user utterance begins a new turn for the long-tool
+    /// transition: a tool still running may announce its working state once
+    /// more.
+    fn reset_working_turn(&mut self) {
+        self.working_spoken = false;
+        if self.working_tool.is_some() {
+            self.working_announced = false;
         }
     }
 }

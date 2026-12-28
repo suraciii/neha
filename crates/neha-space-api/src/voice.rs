@@ -120,6 +120,8 @@ pub enum VoiceClientFrame {
     Cancel,
     /// Stops the Bot's speech and lets the listener interrupt.
     BargeIn,
+    /// Ends the Chat's active work instead of steering it.
+    StopWork,
     /// Changes the client's speaking mode.
     Mode {
         /// `hands_free` or `push_to_talk`; unknown values keep the current mode.
