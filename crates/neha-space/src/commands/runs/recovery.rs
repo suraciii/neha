@@ -479,6 +479,10 @@ async fn resume_run_inner(
             super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
         let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
         let screens_for_run = screens_offered(state, &pending, bot_links);
+        let interactive_widgets = deps
+            .plane
+            .flags
+            .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
         let mut offered = offered_tools(
             state,
             store,
@@ -497,6 +501,7 @@ async fn resume_run_inner(
             Some(bot_links),
             super::execution::existing_run_token(plane, run.id).as_deref(),
             pending.model.context_limit,
+            interactive_widgets,
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
@@ -592,6 +597,10 @@ async fn resume_run_inner(
         .map_or(neha_bot::run::ScreenOffer::None, |pending| {
             screens_offered(state, pending, bot_links)
         });
+    let interactive_widgets = deps
+        .plane
+        .flags
+        .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
     let mut recovered_offered = offered_tools(
         state,
         store,
@@ -612,6 +621,7 @@ async fn resume_run_inner(
         pending
             .as_ref()
             .map_or(0, |pending| pending.model.context_limit),
+        interactive_widgets,
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);

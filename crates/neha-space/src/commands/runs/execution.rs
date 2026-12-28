@@ -892,6 +892,10 @@ pub(crate) async fn finish_run(
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
+    let interactive_widgets = deps
+        .plane
+        .flags
+        .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, pending.acting);
     let mut offered = offered_tools(
         state,
         store,
@@ -910,6 +914,7 @@ pub(crate) async fn finish_run(
         Some(bot_links),
         None,
         pending.model.context_limit,
+        interactive_widgets,
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
@@ -944,6 +949,7 @@ pub(crate) async fn finish_run(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
+                .with_interactive_widgets(offered.interactive_widgets)
                 .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
@@ -1356,6 +1362,7 @@ pub(crate) async fn finish_run_with(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
+                .with_interactive_widgets(offered.interactive_widgets)
                 .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
@@ -1479,6 +1486,7 @@ pub(crate) async fn offered_tools(
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
     run_token: Option<&str>,
     context_window: u32,
+    interactive_widgets: bool,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1500,6 +1508,7 @@ pub(crate) async fn offered_tools(
             mcp_tools,
         },
         context_window,
+        interactive_widgets,
     )
     .await;
     // Thread history, Tasks and handoffs are available on Boards too.
@@ -1601,6 +1610,7 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_template_group();
         offered.mcp.remove_containers_group();
         offered.screens = neha_bot::run::ScreenOffer::None;
+        offered.interactive_widgets = false;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
@@ -1804,6 +1814,7 @@ mod tests {
             mcp: McpCatalog::default(),
             unavailable_mcps: Vec::new(),
             screens: neha_bot::run::ScreenOffer::None,
+            interactive_widgets: true,
         }
     }
 
@@ -1841,6 +1852,10 @@ mod tests {
             names(&parent).contains(&neha_loop::tools::PRESENT_WIDGET),
             "a non-Subagent Run receives present_widget"
         );
+        assert!(
+            parent.interactive_widgets,
+            "a non-Subagent Run preserves interactive_widgets capability"
+        );
         let mut child = offered();
         offer_subagent_tools(
             &mut child,
@@ -1854,6 +1869,10 @@ mod tests {
         assert!(
             !names(&child).contains(&neha_loop::tools::PRESENT_WIDGET),
             "a Subagent never receives present_widget"
+        );
+        assert!(
+            !child.interactive_widgets,
+            "a Subagent clears interactive_widgets capability"
         );
     }
 

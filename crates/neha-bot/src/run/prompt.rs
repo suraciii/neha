@@ -270,6 +270,9 @@ pub struct PromptCapabilities {
     /// channel (WeChat or Telegram) that cannot render Mermaid/Vega-Lite
     /// blocks or in-app rich layouts.
     pub channel_plain_text: bool,
+    /// Whether inline interactive views (`present_widget` and `visual-page`)
+    /// are enabled for this Run's acting User.
+    pub interactive_widgets: bool,
     /// What the Run's Hosted Computer can do right now.
     pub hosted_computer: HostedComputerAvailability,
     /// When set on a Main Run, the system prompt includes only active memories
@@ -287,6 +290,7 @@ impl Default for PromptCapabilities {
             offers_web_fetch: false,
             web_search_unavailable: None,
             channel_plain_text: false,
+            interactive_widgets: false,
             hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
         }
@@ -298,6 +302,14 @@ impl PromptCapabilities {
     #[must_use]
     pub const fn with_channel_plain_text(mut self, channel_plain_text: bool) -> Self {
         self.channel_plain_text = channel_plain_text;
+        self
+    }
+
+    /// Marks whether inline interactive views (`present_widget`) are enabled
+    /// for this Run's acting User.
+    #[must_use]
+    pub const fn with_interactive_widgets(mut self, interactive_widgets: bool) -> Self {
+        self.interactive_widgets = interactive_widgets;
         self
     }
 
@@ -332,6 +344,7 @@ pub fn prompt_capabilities(
         offers_web_fetch: pending.web_search.offer_web_fetch,
         web_search_unavailable: pending.web_search.unavailable,
         channel_plain_text: false,
+        interactive_widgets: false,
         // A Run starts Available; the Space overrides this from the live
         // Worker runtime when its Home Computer is Hosted.
         hosted_computer: HostedComputerAvailability::Available,
@@ -415,7 +428,7 @@ fn web_search_unavailable_prompt(
 /// Visual-presentation guidance for Main Runs on rich Neha clients (omitted on
 /// plain-text external channels and Subagents). SSH hosts omit `neha file put`
 /// and Page delivery because they have no `neha` CLI.
-fn presentation_prompt(ssh_home: bool) -> String {
+fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
             "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
@@ -429,14 +442,19 @@ fn presentation_prompt(ssh_home: bool) -> String {
             " Save full reports or wide tables as a Page.",
         )
     };
+    let widget_sentence = if interactive_widgets {
+        " For interactive tools, calculators, live charts, or custom SVG visuals, read \
+         `neha:doc` `visual-page` and call `present_widget`."
+    } else {
+        ""
+    };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
          (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply would turn into a \
          bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
          instead of prose bullets. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
          do not repeat the Card's details in prose—add at most one short line, or end with no \
-         extra prose if the Card stands alone. For interactive tools, calculators, live charts, \
-         or custom SVG visuals, read `neha:doc` `visual-page` and call `present_widget`. Use \
+         extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
          (inline `data.values`, never external `url`/`image`) for quick static diagrams.{page_sentence}"
     )
@@ -444,7 +462,19 @@ fn presentation_prompt(ssh_home: bool) -> String {
 
 /// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card` and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+
+/// Variant of [`CHANNEL_PLAIN_TEXT_PROMPT`] used when the acting User opted
+/// into `interactive_widgets` so `present_widget` is also explicitly skipped.
+const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+
+const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'static str {
+    if interactive_widgets {
+        CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS
+    } else {
+        CHANNEL_PLAIN_TEXT_PROMPT
+    }
+}
 
 /// Conversational reply-style contract for Main Runs (never injected into
 /// Subagents), keeping chat crisp, human-like, and free of report-style tables.
@@ -1904,9 +1934,12 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
         has_browser,
     ));
     if capabilities.channel_plain_text {
-        prompt.push_str(CHANNEL_PLAIN_TEXT_PROMPT);
+        prompt.push_str(channel_plain_text_prompt(capabilities.interactive_widgets));
     } else {
-        prompt.push_str(&presentation_prompt(ssh_home.is_some()));
+        prompt.push_str(&presentation_prompt(
+            ssh_home.is_some(),
+            capabilities.interactive_widgets,
+        ));
     }
     prompt.push_str(&tool_language_prompt(locale));
     if let Some(priority) = ui_tool_priority_prompt(capabilities.screens, ssh_home.is_some()) {
@@ -4161,9 +4194,13 @@ pub struct GuideScene {
     /// those references are advertised there and nowhere else; an unattended or
     /// quiet Run in the same Chat cannot call either tool.
     pub owner_chat: bool,
+    /// Whether the acting User opted into the `interactive_widgets`
+    /// experimental feature (`visual-page`).
+    pub interactive_widgets: bool,
 }
 
 /// Reads the run's context to decide which guides its index may advertise.
+#[allow(clippy::too_many_arguments)]
 pub fn guide_scene(
     state: &State,
     bot: Id,
@@ -4172,6 +4209,7 @@ pub fn guide_scene(
     chat: Option<Id>,
     screen_tools: bool,
     hosted_browser: bool,
+    interactive_widgets: bool,
 ) -> GuideScene {
     let run = run.and_then(|run| state.runs.get(&run));
     let home = run
@@ -4206,6 +4244,7 @@ pub fn guide_scene(
                     .get(&chat)
                     .is_some_and(|chat| chat.owner == acting && chat.bot == bot)
             }),
+        interactive_widgets,
     }
 }
 
@@ -4276,8 +4315,9 @@ fn reference_visible(
         // never saves one, and a Run that read outside content still reads
         // the guide: the save itself decides whether to ask for confirmation.
         ("neha:doc", "skill-authoring") => scene.owner_chat && !scene.threaded && !scene.subagent,
-        // Interactive inline widgets are offered to every non-Subagent Run.
-        ("neha:doc", "visual-page") => !scene.subagent,
+        // Interactive inline views are offered to non-Subagent Runs only when
+        // the acting User opted into `interactive_widgets`.
+        ("neha:doc", "visual-page") => !scene.subagent && scene.interactive_widgets,
         _ => false,
     }
 }
@@ -4320,9 +4360,19 @@ pub fn guide_visible(
     chat: Option<Id>,
     screen_tools: bool,
     hosted_browser: bool,
+    interactive_widgets: bool,
     name: &str,
 ) -> bool {
-    let scene = guide_scene(state, bot, acting, run, chat, screen_tools, hosted_browser);
+    let scene = guide_scene(
+        state,
+        bot,
+        acting,
+        run,
+        chat,
+        screen_tools,
+        hosted_browser,
+        interactive_widgets,
+    );
     if let Some(guide) = neha::guides::get(name) {
         return !visible_references(scene, guide).is_empty();
     }
@@ -4396,6 +4446,7 @@ pub fn run_tools_and_skills(
         chat,
         links,
         0,
+        false,
     )
 }
 
@@ -4421,6 +4472,7 @@ pub fn run_tools_and_skills_with_budget(
     chat: Option<Id>,
     links: Option<&dyn BotLinksPort>,
     context_window: u32,
+    interactive_widgets: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let max_skill_chars = skill_index_chars(context_window);
     let manages_space = state
@@ -4472,7 +4524,16 @@ pub fn run_tools_and_skills_with_budget(
     let (guides, tracked_work_pointer) = state
         .read()
         .map(|state| {
-            let scene = guide_scene(&state, bot, acting, run, chat, screen_tools, hosted_browser);
+            let scene = guide_scene(
+                &state,
+                bot,
+                acting,
+                run,
+                chat,
+                screen_tools,
+                hosted_browser,
+                interactive_widgets,
+            );
             let tracked_work =
                 scene.owner_chat && !scene.threaded && !scene.manages_space && !scene.subagent;
             (guides_for(scene), tracked_work)
@@ -4527,6 +4588,7 @@ pub fn run_tools_and_skills_with_budget(
     tools.retain(|tool| match tool.name.as_str() {
         neha_loop::tools::SKILL => !skills.is_empty() || !guides.is_empty(),
         neha_loop::tools::RUN_SKILL_SCRIPT => has_scripts && !instructions_only,
+        neha_loop::tools::PRESENT_WIDGET => interactive_widgets && !subagent,
         name if ssh_only && neha_loop::tools::PROCESS_NAMES.contains(&name) => false,
         _ => true,
     });
@@ -4764,10 +4826,20 @@ mod tests {
     #[test]
     fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         let hosted = prompt(&fixture(false, false));
-        let hosted_section = presentation_prompt(false);
+        let hosted_section = presentation_prompt(false, false);
         assert!(
             hosted.contains(&hosted_section),
             "hosted main prompt includes Card, Mermaid, Vega-Lite, and Page presentation guidance"
+        );
+        assert!(
+            !hosted.contains("present_widget") && !hosted.contains("visual-page"),
+            "default prompt omits interactive widget guidance while the lab is disabled: {hosted}"
+        );
+        let hosted_with_widgets = presentation_prompt(false, true);
+        assert!(
+            hosted_with_widgets.contains("`neha:doc` `visual-page`")
+                && hosted_with_widgets.contains("`present_widget`"),
+            "enabling interactive_widgets adds visual-page and present_widget guidance"
         );
         assert!(
             hosted.contains("`present_card`")
@@ -4805,7 +4877,7 @@ mod tests {
         });
         let ssh_prompt = prompt(&ssh);
         assert!(
-            ssh_prompt.contains(&presentation_prompt(true)),
+            ssh_prompt.contains(&presentation_prompt(true, false)),
             "SSH main prompt includes Card, Mermaid, and Vega-Lite guidance without CLI-only commands"
         );
         assert!(
@@ -4849,6 +4921,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             }),
             vec!["neha:doc"]
         );
@@ -4861,6 +4934,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             }),
             vec!["neha:doc"]
         );
@@ -4873,6 +4947,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             }),
             vec!["neha:doc"]
         );
@@ -4887,6 +4962,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             }),
             vec!["neha:doc"]
         );
@@ -4900,6 +4976,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             }),
             vec!["neha:doc"]
         );
@@ -4913,6 +4990,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: false,
+                interactive_widgets: false,
             })
             .is_empty()
         );
@@ -4934,36 +5012,33 @@ mod tests {
             screen_tools: false,
             hosted_browser: false,
             owner_chat: false,
+            interactive_widgets: false,
         };
         assert_eq!(
             refs(scene(false, false, false, false)),
-            ["computers", "collaboration", "visual-page"]
+            ["computers", "collaboration"]
         );
         assert_eq!(
             refs(scene(true, false, false, false)),
-            ["computers", "collaboration", "visual-page"]
+            ["computers", "collaboration"]
         );
         assert_eq!(
             refs(scene(true, true, false, false)),
-            ["computers", "collaboration", "primary-bot", "visual-page"]
+            ["computers", "collaboration", "primary-bot"]
         );
         assert_eq!(refs(scene(true, true, true, false)), ["collaboration"]);
-        // A private-Chat SSH Run with no management role reads computers and
-        // visual-page (present_widget runs in the Space, no CLI needed); a
+        // A private-Chat SSH Run with no management role reads computers; a
         // threaded SSH Run still learns the collaboration and handoff rules.
-        assert_eq!(
-            refs(scene(false, false, false, true)),
-            ["computers", "visual-page"]
-        );
+        assert_eq!(refs(scene(false, false, false, true)), ["computers"]);
         assert_eq!(
             refs(scene(true, false, false, true)),
-            ["computers", "collaboration", "visual-page"]
+            ["computers", "collaboration"]
         );
         // An SSH manager is offered collaboration and primary-bot even in a
         // private Chat, where only the Primary Bot reads them.
         assert_eq!(
             refs(scene(false, true, false, true)),
-            ["computers", "collaboration", "primary-bot", "visual-page"]
+            ["computers", "collaboration", "primary-bot"]
         );
         let none: Vec<&str> = Vec::new();
         assert_eq!(refs(scene(true, true, true, true)), none);
@@ -4978,10 +5053,11 @@ mod tests {
             screen_tools: true,
             hosted_browser: false,
             owner_chat: false,
+            interactive_widgets: false,
         };
         assert_eq!(
             refs(with_screen),
-            ["computers", "collaboration", "computer-use", "visual-page"]
+            ["computers", "collaboration", "computer-use"]
         );
         let with_hosted_browser = GuideScene {
             threaded: false,
@@ -4991,16 +5067,19 @@ mod tests {
             screen_tools: false,
             hosted_browser: true,
             owner_chat: false,
+            interactive_widgets: false,
         };
         assert_eq!(
             refs(with_hosted_browser),
-            [
-                "computers",
-                "collaboration",
-                "hosted-browser",
-                "visual-page"
-            ]
+            ["computers", "collaboration", "hosted-browser"]
         );
+        // Enabling `interactive_widgets` exposes `visual-page` for non-Subagent
+        // Runs (including SSH, since `present_widget` runs in the Space).
+        let with_widgets = GuideScene {
+            interactive_widgets: true,
+            ..scene(false, false, false, true)
+        };
+        assert_eq!(refs(with_widgets), ["computers", "visual-page"]);
         // All UI guides stay hidden from a Subagent even on UI-capable Runs:
         // Subagents are offered no screen, browser, widget, or application tools.
         let subagent_refs = refs(GuideScene {
@@ -5011,6 +5090,7 @@ mod tests {
             screen_tools: true,
             hosted_browser: true,
             owner_chat: false,
+            interactive_widgets: true,
         });
         assert!(!subagent_refs.contains(&"computer-use"));
         assert!(!subagent_refs.contains(&"hosted-browser"));
@@ -5033,6 +5113,7 @@ mod tests {
             screen_tools: false,
             hosted_browser: false,
             owner_chat: true,
+            interactive_widgets: false,
         };
         assert!(
             refs(owner_chat).contains(&"template"),
@@ -5073,6 +5154,7 @@ mod tests {
             Some(fixture.chat),
             false,
             false,
+            false,
         );
         // A Run queued for a Chat with no user Message is unattended, so it is
         // not the owner-watched Chat either authoring tool is offered in.
@@ -5102,6 +5184,7 @@ mod tests {
             screen_tools: false,
             hosted_browser: false,
             owner_chat: true,
+            interactive_widgets: false,
         };
         assert!(
             refs(owner_chat).contains(&"skill-authoring"),
@@ -5362,6 +5445,7 @@ mod tests {
             None,
             // 80 characters of budget: one 72-character line fits.
             1_000,
+            false,
         );
         assert!(
             tools
@@ -5428,6 +5512,7 @@ mod tests {
                 Some(fixture.chat),
                 None,
                 window,
+                false,
             )
             .1
         };
@@ -5484,6 +5569,7 @@ mod tests {
             None,
             // No description fits in a one-token window.
             1,
+            false,
         );
         let guide = format!(
             "- {}: {}",
@@ -10501,6 +10587,7 @@ mod tests {
                 offers_web_fetch: true,
                 web_search_unavailable: None,
                 channel_plain_text: false,
+                interactive_widgets: false,
                 hosted_computer: HostedComputerAvailability::Available,
                 memory_cutoff_seq: None,
             },
@@ -10510,7 +10597,7 @@ mod tests {
         assert!(hosted_browser.contains("as a Page or File"));
         assert!(hosted_browser.contains("Accuracy & boundaries:"));
         assert!(hosted_browser.contains("reading that same public page in the browser"));
-        assert!(hosted_browser.contains(&presentation_prompt(false)));
+        assert!(hosted_browser.contains(&presentation_prompt(false, false)));
         assert!(!hosted_browser.contains(CHANNEL_PLAIN_TEXT_PROMPT));
         assert!(hosted_browser.contains("Tool priority:"));
         assert!(hosted_browser.contains("`hosted-browser`"));
@@ -10536,15 +10623,40 @@ mod tests {
                 offers_web_fetch: true,
                 web_search_unavailable: None,
                 channel_plain_text: true,
+                interactive_widgets: false,
                 hosted_computer: HostedComputerAvailability::Available,
                 memory_cutoff_seq: None,
             },
         );
         assert!(channel_prompt.contains(CHANNEL_PLAIN_TEXT_PROMPT));
         assert!(channel_prompt.contains("skip `present_card`"));
+        assert!(!channel_prompt.contains("present_widget"));
         assert!(!channel_prompt.contains("Presentation:"));
         assert!(!channel_prompt.contains("Tool priority:"));
         assert!(!channel_prompt.contains("reading that same public page in the browser"));
+
+        // When interactive_widgets is opted in, the channel prompt also skips
+        // `present_widget`, and the standard prompt adds `visual-page`.
+        let channel_with_widgets = prompt_for_with_previews_and_memories_and_capabilities(
+            &state,
+            "Scout",
+            base.bot,
+            base.chat,
+            base.run,
+            base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                channel_plain_text: true,
+                interactive_widgets: true,
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(channel_with_widgets.contains(CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS));
+        assert!(channel_with_widgets.contains("present_widget"));
 
         // Both halves of `offers_web_fetch && has_browser` are required for
         // the browser-fallback clause.
@@ -12042,6 +12154,7 @@ mod tests {
                 screen_tools: false,
                 hosted_browser: false,
                 owner_chat: true,
+                interactive_widgets: false,
             },
             &neha::guides::DOC,
         )
@@ -12352,5 +12465,50 @@ mod tests {
         append_background_processes_to_message(&mut summary, &note);
         assert_eq!(summary.content, once);
         assert!(summary.content.as_deref().unwrap().contains("session: s1"));
+    }
+
+    #[test]
+    fn present_widget_tool_follows_interactive_widgets_flag() {
+        let base = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(base.state.hot().clone());
+        let (off_tools, _) = run_tools_and_skills_with_budget(
+            &state,
+            base.bot,
+            base.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(base.run),
+            Some(base.chat),
+            None,
+            0,
+            false,
+        );
+        assert!(
+            !off_tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::PRESENT_WIDGET),
+            "present_widget must be omitted when interactive_widgets is off"
+        );
+
+        let (on_tools, _) = run_tools_and_skills_with_budget(
+            &state,
+            base.bot,
+            base.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(base.run),
+            Some(base.chat),
+            None,
+            0,
+            true,
+        );
+        assert!(
+            on_tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::PRESENT_WIDGET),
+            "present_widget must be offered when interactive_widgets is on"
+        );
     }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LabFlagView } from "@/shared/api";
-import { isFeatureEnabled, knownLabs } from "./index";
+import { isFeatureEnabled, knownLabs, LAB_COPY } from "./index";
 
 describe("feature flag helpers", () => {
   it("fails closed for absent or disabled flags", () => {
@@ -48,5 +48,27 @@ describe("feature flag helpers", () => {
     expect(matched).toHaveLength(1);
     expect(matched[0]?.lab.key).toBe("known_lab");
     expect(matched[0]?.copy.title).toBe("Known Lab");
+  });
+
+  it("registers localized copy for the interactive_widgets user lab", () => {
+    const matched = knownLabs(
+      [
+        {
+          key: "interactive_widgets",
+          scope: "user",
+          enabled: false,
+          base_enabled: false,
+          can_edit: true,
+          locked_off: false,
+          reason: "default",
+        },
+      ],
+      LAB_COPY,
+    );
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.copy).toEqual({
+      title: "settings.labs.interactiveWidgets.title",
+      description: "settings.labs.interactiveWidgets.description",
+    });
   });
 });

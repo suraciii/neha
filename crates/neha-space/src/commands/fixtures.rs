@@ -64,6 +64,7 @@ pub(crate) struct TestSpaceBuilder {
     authority: Arc<dyn crate::seam::SessionAuthority>,
     assist_timeout: Option<std::time::Duration>,
     delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
+    deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     directory: Arc<dyn crate::seam::SpaceDirectory>,
     deployment: DeploymentMode,
     limits: LimitsConfig,
@@ -76,6 +77,7 @@ impl Default for TestSpaceBuilder {
             authority: Arc::new(crate::seam::test_support::TestSessionAuthority),
             assist_timeout: None,
             delegated_models: None,
+            deployment_flags: None,
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
             deployment: DeploymentMode::Local,
             limits: LimitsConfig::default(),
@@ -106,6 +108,15 @@ impl TestSpaceBuilder {
         delegated: Arc<dyn crate::seam::DelegatedModels>,
     ) -> Self {
         self.delegated_models = Some(delegated);
+        self
+    }
+
+    /// Installs a Deployment feature flag seam on both [`CommandPlane`] and
+    /// [`TestSpace`] so runtime handlers and commands observe live ruleset
+    /// updates.
+    #[cfg(test)]
+    pub(crate) fn deployment_flags(mut self, flags: Arc<dyn crate::seam::DeploymentFlags>) -> Self {
+        self.deployment_flags = Some(flags);
         self
     }
 
@@ -145,6 +156,7 @@ impl TestSpaceBuilder {
             authority,
             assist_timeout,
             delegated_models,
+            deployment_flags,
             directory: directory_seam,
             deployment,
             limits,
@@ -257,7 +269,7 @@ impl TestSpaceBuilder {
             space_id: Id::new().to_string(),
             models: delegated_models,
             deployment_plugins: None,
-            deployment_flags: None,
+            deployment_flags: deployment_flags.clone(),
             hosted_compute: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
@@ -285,7 +297,7 @@ impl TestSpaceBuilder {
             deps: Some(deps),
             config,
             deployment_plugins: None,
-            deployment_flags: None,
+            deployment_flags,
             _directory: directory,
         }
     }

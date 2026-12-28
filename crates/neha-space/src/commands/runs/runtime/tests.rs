@@ -1061,7 +1061,11 @@ async fn a_read_only_ssh_snapshot_refuses_a_direct_shell() {
 /// Returns one Space with an owner, a Local Computer, a Bot, a Chat, and a
 /// started Run.
 async fn protocol_space() -> (TestSpace, Id, Id, Id, Id, Id) {
-    let space = TestSpace::open().await;
+    seed_protocol_space(TestSpace::open().await).await
+}
+
+/// Seeds an owner, Local Computer, Bot, Chat, and started Run into `space`.
+async fn seed_protocol_space(space: TestSpace) -> (TestSpace, Id, Id, Id, Id, Id) {
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();

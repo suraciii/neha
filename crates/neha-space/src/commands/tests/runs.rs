@@ -13595,6 +13595,7 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         mcp: McpCatalog::default(),
         unavailable_mcps: Vec::new(),
         screens: neha_bot::run::ScreenOffer::None,
+        interactive_widgets: false,
     };
 
     let _ = neha_bot::run::compact_history(

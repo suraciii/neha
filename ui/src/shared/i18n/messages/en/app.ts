@@ -3901,6 +3901,9 @@ const app = {
   "settings.labs.desktopCompanion.title": "Desktop companion & Point and Chat",
   "settings.labs.desktopCompanion.description":
     "Show a floating Bot on this computer with a global Quick Ask shortcut and screen block selection.",
+  "settings.labs.interactiveWidgets.title": "Interactive views",
+  "settings.labs.interactiveWidgets.description":
+    "Let Bots reply with live calculators, charts, and diagrams directly inside Chat.",
   "settings.labs.localAppControl.title": "Local app control",
   "settings.labs.localAppControl.description":
     "Let Bots inspect and control native desktop apps on your paired Local Computer.",
