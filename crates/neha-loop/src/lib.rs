@@ -22,7 +22,7 @@ pub use run::{
     ScriptIdentity, Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential,
     WaitingQuestion, WebSearchStepPlan, Yield, call_id, chars_of, context_threshold,
     estimate_tokens, estimate_tokens_with_system, input_budget, message_chars, prune_for_budget,
-    retain_tokens, run, wire_max_output,
+    retain_tokens, run, soft_line_threshold, wire_max_output,
 };
 pub use tools::{
     BrowserBatch, BrowserStep, ScreenBatch, ScreenStep, SpaceCall, SpaceManagementCall,

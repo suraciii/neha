@@ -282,6 +282,19 @@ impl RunUsageMeter {
         Arc::new(self.for_model_call(UsageCallKind::Compaction))
     }
 
+    /// Clones this meter for a background pre-compaction that must not compete
+    /// with the Run the Member is waiting on.
+    ///
+    /// It is priced as a compaction call and skips its own calls quietly once
+    /// the remaining budget reaches the low-budget threshold, so the last fifth
+    /// of a budget stays available for the foreground conversation.
+    #[must_use]
+    pub fn for_background_compaction(&self) -> Arc<Self> {
+        let mut meter = self.for_model_call(UsageCallKind::Compaction);
+        meter.skip_when_low_budget = true;
+        Arc::new(meter)
+    }
+
     /// Auxiliary searches use this Run's Model tokens, not a per-search fee.
     #[must_use]
     pub fn for_web_search(&self, shared_audience: bool) -> Self {

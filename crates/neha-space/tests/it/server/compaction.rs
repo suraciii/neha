@@ -23,13 +23,13 @@ async fn a_long_chat_compacts_before_the_run() {
     .await;
     // The pressure threshold includes the current tool schemas; adjust the
     // window when the advertised schemas grow so the third run is still the
-    // first to cross it (13,400 tokens with a 100-token output prunes at
-    // 10,720), while the prompt plus its tool schemas still leave room for
-    // the flush turn's declared output.
+    // first to cross it (64,000 tokens with a 100-token output prunes at
+    // 51,200), while the two seed turns stay below the 39,936-token soft line
+    // so the background pre-compaction does not run before the third turn.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 13_400, 100),
+        provider_add_limits(base, 64_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
@@ -38,7 +38,7 @@ async fn a_long_chat_compacts_before_the_run() {
 
     let mut sent = Vec::new();
     for index in 0..3 {
-        let message = long_text(&format!("note {index}: "), 4_000);
+        let message = long_text(&format!("note {index}: "), 60_000);
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
         sent.push(message);
@@ -788,21 +788,33 @@ async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
         text("recovered after proactive and overflow"),
     ])
     .await;
+    // A 40,000-token window prunes at 32,000 and has a 24,960-token soft line:
+    // the second seed's post-run history crosses the soft line, so its
+    // proactive compaction runs in the background and commits before the third
+    // turn starts.
     command(
         &mut socket,
         Id::new(),
-        provider_add_limits(base, 12_500, 100),
+        provider_add_limits(base, 40_000, 100),
     )
     .await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
+    let mut events = socket.subscribe_events();
     for index in 0..2 {
-        let message = long_text(&format!("seed {index}: "), 4_000);
+        let message = long_text(&format!("seed {index}: "), 40_000);
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
     }
-    let third = send(&mut socket, chat, &long_text("final: ", 4_000)).await;
+    wait_for_test_signal(
+        &mut events,
+        wait_deadline(),
+        |event: &neha::record::Event| event.kind == neha::record::EventKind::ChatCompacted,
+        "the background proactive compaction commits after the second seed",
+    )
+    .await;
+    let third = send(&mut socket, chat, &long_text("final: ", 40_000)).await;
     assert_eq!(third["status"], "succeeded", "{third}");
     assert_eq!(third["text"], "recovered after proactive and overflow");
 

@@ -1364,3 +1364,251 @@ async fn subagent_stop_aborts_an_in_flight_subagent_stream() {
     );
     fixture.shutdown().await;
 }
+
+/// A successful Run whose post-run history crosses the soft line starts one
+/// background pre-compaction that commits a summary of the earlier exchange.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_summary() {
+    let fixture = RunSpace::open().await;
+    // ~40k tokens per turn: the second request stays below the 102,400-token
+    // pressure threshold while the post-run history crosses the 79,872-token
+    // soft line (78% of it).
+    let filler = "context ".repeat(20_000);
+    let first = fixture.send(&format!("first turn {filler}")).await;
+    wait_run_terminal(&fixture.space, first).await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "the first turn stays below the soft line"
+    );
+    let second = fixture.send(&format!("second turn {filler}")).await;
+    wait_run_terminal(&fixture.space, second).await;
+    let compaction = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(view) = fixture
+                .space
+                .plane
+                .store
+                .reader()
+                .compaction(fixture.chat, None, fixture.bot)
+                .await
+                .unwrap()
+            {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the background compaction commits a summary");
+    let messages = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .messages_after(fixture.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    let first_reply = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::Bot(_)))
+        .expect("the first Bot reply");
+    assert_eq!(
+        compaction.up_to_seq, first_reply.seq,
+        "the summary replaces the first exchange only"
+    );
+    assert!(
+        compaction.summary.contains("the answer"),
+        "the background summary is the Model's answer: {}",
+        compaction.summary
+    );
+    fixture.shutdown().await;
+}
+
+/// A summary staged while the lane was busy commits before the next Run writes
+/// RunStarted; a stale staged cut is dropped instead of regressing the boundary.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_staged_background_summary_commits_before_the_next_run_started_and_never_regresses() {
+    use neha_bot::run::journal::PreparedCompaction;
+
+    let fixture = RunSpace::open().await;
+    let first = fixture.send("hello").await;
+    wait_run_terminal(&fixture.space, first).await;
+    let messages = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .messages_after(fixture.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    let user = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::User(_)))
+        .expect("the User Message");
+    let bot_reply = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::Bot(_)))
+        .expect("the Bot reply");
+    let prepared = |up_to_seq, summary: &str| PreparedCompaction {
+        chat: fixture.chat,
+        thread: None,
+        bot: fixture.bot,
+        acting: fixture.owner,
+        up_to_seq,
+        summary: summary.to_owned(),
+    };
+    let runs = Arc::clone(&fixture.space.plane.runs);
+    // An older cut staged after a newer one never replaces it.
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        prepared(bot_reply.seq, "staged summary"),
+    );
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        prepared(user.seq, "older summary"),
+    );
+    let second = fixture.send("next message").await;
+    wait_run_terminal(&fixture.space, second).await;
+    let events = fixture
+        .space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 2_000)
+        .await
+        .unwrap()
+        .events;
+    let compacted = events
+        .iter()
+        .find(|event| event.kind == EventKind::ChatCompacted)
+        .expect("the staged summary committed");
+    let started = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunStarted && event.data["run"] == json!(second))
+        .expect("the next Run started");
+    assert!(
+        compacted.seq < started.seq,
+        "the staged compaction commits before RunStarted ({} < {})",
+        compacted.seq,
+        started.seq
+    );
+    let committed = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .compaction(fixture.chat, None, fixture.bot)
+        .await
+        .unwrap()
+        .expect("the staged summary is committed");
+    assert_eq!(committed.up_to_seq, bot_reply.seq);
+    assert_eq!(committed.summary, "staged summary");
+
+    // A cut behind the committed boundary is dropped when flushed.
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        prepared(user.seq, "stale summary"),
+    );
+    runs.flush_background_compaction_for_test(
+        &fixture.space.plane.store,
+        fixture.bot,
+        fixture.chat,
+        None,
+    )
+    .await;
+    let still = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .compaction(fixture.chat, None, fixture.bot)
+        .await
+        .unwrap()
+        .expect("the earlier compaction stays");
+    assert_eq!(still.up_to_seq, bot_reply.seq);
+    assert_eq!(still.summary, "staged summary");
+    fixture.shutdown().await;
+}
+
+/// The post-run compaction snapshot freezes at the completed Run's last event:
+/// it keeps the Bot's reply and leaves out a Message written afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_run_snapshot_includes_the_reply_and_excludes_later_messages() {
+    use neha_record::store::read::HistoryRequest;
+
+    let fixture = RunSpace::open().await;
+    let run = fixture.send("first question").await;
+    wait_run_terminal(&fixture.space, run).await;
+    let events = fixture
+        .space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 2_000)
+        .await
+        .unwrap()
+        .events;
+    let finished = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .expect("the Run recorded its end");
+    let completion_seq = finished.seq;
+    let reply = run_reply(&fixture.space, fixture.chat, run)
+        .await
+        .expect("the Bot answered");
+    let later = fixture.send("later question").await;
+    wait_run_terminal(&fixture.space, later).await;
+
+    let request = HistoryRequest::for_post_run_compaction(
+        run,
+        fixture.chat,
+        None,
+        false,
+        fixture.bot,
+        fixture.owner,
+        completion_seq,
+    );
+    let snapshot = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .history_snapshot(request)
+        .await
+        .expect("the post-run snapshot loads");
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .any(|message| matches!(message.author, Author::Bot(_)) && message.text == reply),
+        "the Bot's final reply is inside the snapshot"
+    );
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .all(|message| message.seq <= completion_seq),
+        "nothing written after the completion cursor enters the snapshot"
+    );
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .all(|message| message.text != "later question"),
+        "a Message written after the Run completed stays out"
+    );
+    fixture.shutdown().await;
+}
