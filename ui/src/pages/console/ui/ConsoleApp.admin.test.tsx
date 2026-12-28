@@ -949,6 +949,31 @@ describe("ConsoleApp administration", () => {
     );
   });
 
+  it("keeps the catalog scale editor hidden when the Models read fails", async () => {
+    window.history.replaceState(null, "", "/console/admin/models");
+    mockHostApi({
+      account: operator,
+      admin: {},
+      routes: [
+        ({ path }) => {
+          if (path === "/api/host/admin/providers" || path === "/api/host/admin/models") {
+            return new Response(
+              JSON.stringify({ code: "internal", message: "Models are unavailable" }),
+              { status: 500, headers: { "content-type": "application/json" } },
+            );
+          }
+          return undefined;
+        },
+      ],
+    });
+
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Models are unavailable"));
+    expect(view.baseElement.textContent).not.toContain("Catalog pricing scale");
+    expect(view.baseElement.querySelector('input[name="catalog_credits_per_usd"]')).toBeNull();
+    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
   it("lets an Operator edit, refresh, and add models on a connected Deployment Provider card", async () => {
     window.history.replaceState(null, "", "/console/admin/models");
     const fetchSpy = mockHostApi({
@@ -959,6 +984,9 @@ describe("ConsoleApp administration", () => {
     const view = render(() => <ConsoleApp />);
     await waitFor(() => expect(view.baseElement.textContent).toContain("OpenAI Hosted"));
     expect(view.baseElement.textContent).toContain("GPT-4o mini");
+    expect(inputBySelector(view.baseElement, 'input[name="catalog_credits_per_usd"]').value).toBe(
+      "1000",
+    );
 
     // Edit the provider protocol and name inline.
     flush(() => fireEvent.click(required(buttonByText(view.baseElement, "Edit"), "Edit button")));

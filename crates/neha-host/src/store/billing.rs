@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha::usage::Usage;
+use neha::usage::{ModelPricing, Usage};
 use neha_sql::db::{DbRow, is_unique_violation};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -101,7 +101,8 @@ impl HostStore {
         &self,
         config: &HostDeploymentConfig,
     ) -> Result<(), HostError> {
-        self.set_deployment_config_inner(config, false).await
+        self.write_deployment_config(config, false, &[]).await?;
+        Ok(())
     }
 
     /// Replaces the Deployment configuration and clears its sealed web-search
@@ -110,14 +111,28 @@ impl HostStore {
         &self,
         config: &HostDeploymentConfig,
     ) -> Result<(), HostError> {
-        self.set_deployment_config_inner(config, true).await
+        self.write_deployment_config(config, true, &[]).await?;
+        Ok(())
     }
 
-    async fn set_deployment_config_inner(
+    /// Persists the Deployment configuration and refreshes the pricing of the
+    /// given catalog-matched Models in the same transaction. Only `pricing_json`
+    /// and `updated_at` are written, so a concurrent unpublish or other Model
+    /// edit is preserved. Returns how many Models actually changed price.
+    pub async fn set_deployment_config_and_sync_catalog_prices(
+        &self,
+        config: &HostDeploymentConfig,
+        prices: &[(Id, ModelPricing)],
+    ) -> Result<u64, HostError> {
+        self.write_deployment_config(config, false, prices).await
+    }
+
+    async fn write_deployment_config(
         &self,
         config: &HostDeploymentConfig,
         clear_web_search_key: bool,
-    ) -> Result<(), HostError> {
+        prices: &[(Id, ModelPricing)],
+    ) -> Result<u64, HostError> {
         // An unconfigured rate is an environment default merged in on read;
         // persisting it here would freeze that default as an Operator choice.
         let config = config.clone().normalized_for_persistence();
@@ -132,6 +147,8 @@ impl HostStore {
             .transpose()?;
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
+        // Lock the singleton config row first so concurrent resyncs serialize
+        // before rewriting any Model price.
         let mut q = exec.sql();
         q.insert("host_deployment_config")
             .col("config_key", "default")
@@ -186,8 +203,24 @@ impl HostStore {
             q.push(", sealed_web_search_api_key = NULL");
         }
         exec.execute(q).await?;
+        let mut updated = 0u64;
+        for (id, pricing) in prices {
+            let pricing_json = serde_json::to_string(pricing)
+                .map_err(|error| HostError::Invalid(error.to_string()))?;
+            let mut q = exec.sql();
+            q.push("UPDATE host_models SET pricing_json = ")
+                .bind(&pricing_json)
+                .push(", updated_at = ")
+                .bind(config.updated_at)
+                .push(" WHERE id = ")
+                .bind(*id)
+                .push(" AND (pricing_json IS NULL OR pricing_json != ")
+                .bind(&pricing_json)
+                .push(")");
+            updated = updated.saturating_add(exec.execute(q).await?);
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(updated)
     }
 
     /// Reads the Deployment web-search API key ciphertext from the internal
@@ -1790,7 +1823,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insert_host_models_and_refresh_reject_deleted_provider_and_handle_duplicates() {
+    async fn insert_refresh_and_catalog_price_sync_reject_conflicts_and_roll_back() {
         use neha::usage::ModelPricing;
 
         use super::{HostError, HostModelRecord, HostProviderRecord};
@@ -1848,6 +1881,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(added, 1);
+
+        // A catalog sync only rewrites prices and timestamps, counts actual
+        // changes, and rolls back the config and all prices on a later failure.
+        let synced = ModelPricing::free();
+        let catalog_prices = [(first.id, synced.clone()), (beta.id, synced.clone())];
+        let config = HostDeploymentConfig {
+            catalog_credits_per_usd: 720,
+            catalog_credits_per_usd_configured: true,
+            updated_at: 20,
+            ..HostDeploymentConfig::default()
+        };
+        assert_eq!(
+            store
+                .set_deployment_config_and_sync_catalog_prices(&config, &catalog_prices)
+                .await
+                .unwrap(),
+            2
+        );
+        let repeated = store
+            .set_deployment_config_and_sync_catalog_prices(
+                &HostDeploymentConfig {
+                    updated_at: 30,
+                    ..config.clone()
+                },
+                &catalog_prices,
+            )
+            .await
+            .unwrap();
+        assert_eq!(repeated, 0);
+
+        // Fail the second price update after the config and the first price.
+        let pool = match &store.pool {
+            crate::store::StorePool::Sqlite(pool) => pool,
+            #[cfg(feature = "postgres")]
+            crate::store::StorePool::Postgres { .. } => unreachable!("SQLite test store"),
+        };
+        sqlx::query(
+            "CREATE TRIGGER _fail_price_sync BEFORE UPDATE OF pricing_json ON host_models \
+             WHEN OLD.name = 'beta' BEGIN SELECT RAISE(ABORT, 'price sync failure'); END",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let failed_pricing = ModelPricing {
+            input: 11_000,
+            ..ModelPricing::free()
+        };
+        let failed = store
+            .set_deployment_config_and_sync_catalog_prices(
+                &HostDeploymentConfig {
+                    catalog_credits_per_usd: 800,
+                    updated_at: 40,
+                    ..config
+                },
+                &[
+                    (first.id, failed_pricing.clone()),
+                    (beta.id, failed_pricing),
+                ],
+            )
+            .await;
+        assert!(matches!(failed, Err(HostError::Database(_))));
+        let stored_config = store.deployment_config().await.unwrap();
+        assert_eq!(stored_config.catalog_credits_per_usd, 720);
+        assert_eq!(stored_config.updated_at, 30);
+        for model_id in [first.id, beta.id] {
+            let stored = store.host_model(model_id).await.unwrap().unwrap();
+            assert_eq!(stored.pricing, Some(synced.clone()));
+            assert!(!stored.published, "sync must not publish a draft Model");
+            assert_eq!(stored.updated_at, 20);
+        }
+
         let added_again = store
             .insert_missing_host_models(provider.id, &[dup, beta])
             .await
