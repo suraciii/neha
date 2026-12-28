@@ -305,23 +305,26 @@ impl Blobs {
                 }
             }
             Backend::Remote => {
-                let written =
-                    s3::write_remote(&self.operator, &key, Bytes::copy_from_slice(bytes)).await;
+                let payload = Bytes::copy_from_slice(bytes);
+                let written = s3::write_remote(&self.operator, &key, payload.clone()).await;
                 match written {
                     Ok(_) => {}
                     // Another writer stored this package first. Identical
                     // archives are idempotent; different bytes are not.
                     Err(error) if error.kind() == ErrorKind::ConditionNotMatch => {
-                        let stored = self
-                            .read_remote_bounded(
-                                &key,
-                                MAX_PLUGIN_ARCHIVE_BYTES,
-                                || BlobsError::PluginArchiveTooLarge,
-                                Some(|| BlobsError::PluginArchiveIncomplete),
-                            )
-                            .await?;
-                        if stored != bytes {
-                            return Err(BlobsError::ObjectConflict);
+                        self.verify_existing_plugin_archive(&key, bytes).await?;
+                    }
+                    Err(error) if s3::is_conditional_write_unsupported(&error) => {
+                        match self.operator.stat(&key).await {
+                            Ok(_) => {
+                                self.verify_existing_plugin_archive(&key, bytes).await?;
+                            }
+                            Err(stat_error) if stat_error.kind() == ErrorKind::NotFound => {
+                                s3::write_remote_unconditional(&self.operator, &key, payload)
+                                    .await
+                                    .map_err(BlobsError::Backend)?;
+                            }
+                            Err(stat_error) => return Err(BlobsError::Backend(stat_error)),
                         }
                     }
                     Err(error) => return Err(BlobsError::Backend(error)),
@@ -743,13 +746,43 @@ impl Blobs {
         }
     }
 
+    async fn verify_existing_plugin_archive(
+        &self,
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), BlobsError> {
+        let stored = self
+            .read_remote_bounded(
+                key,
+                MAX_PLUGIN_ARCHIVE_BYTES,
+                || BlobsError::PluginArchiveTooLarge,
+                Some(|| BlobsError::PluginArchiveIncomplete),
+            )
+            .await?;
+        if stored != bytes {
+            return Err(BlobsError::ObjectConflict);
+        }
+        Ok(())
+    }
+
     async fn put_immutable(&self, key: &str, bytes: Bytes) -> Result<(), BlobsError> {
         match &self.backend {
             Backend::Local { root, scratch } => local::local_put(root, scratch, key, &bytes).await,
-            Backend::Remote => match s3::write_remote(&self.operator, key, bytes).await {
+            Backend::Remote => match s3::write_remote(&self.operator, key, bytes.clone()).await {
                 Ok(()) => Ok(()),
                 // Another writer stored these bytes first; nothing to do.
                 Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
+                Err(error) if s3::is_conditional_write_unsupported(&error) => {
+                    match self.operator.stat(key).await {
+                        Ok(_) => Ok(()),
+                        Err(stat_error) if stat_error.kind() == ErrorKind::NotFound => {
+                            s3::write_remote_unconditional(&self.operator, key, bytes)
+                                .await
+                                .map_err(BlobsError::Backend)
+                        }
+                        Err(stat_error) => Err(BlobsError::Backend(stat_error)),
+                    }
+                }
                 Err(error) => Err(BlobsError::Backend(error)),
             },
         }
@@ -1171,6 +1204,15 @@ impl BlobsError {
             Self::InvalidArchiveKey => "archive_key",
             Self::RangeNotSatisfiable { .. } => "range",
             Self::InvalidDerivedName => "derived_name",
+        }
+    }
+
+    /// Returns the static OpenDAL error kind when this failure came from
+    /// opening or calling the underlying operator.
+    pub fn backend_kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Open(error) | Self::Backend(error) => Some(error.kind().into_static()),
+            _ => None,
         }
     }
 

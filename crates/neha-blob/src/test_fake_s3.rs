@@ -24,6 +24,18 @@ pub struct FakeStore {
     /// copies with `NoSuchBucket` (OpenDAL classifies it `ConfigInvalid`, the
     /// same fallback arm as `Unsupported`).
     pub unsupported_copy: Arc<std::sync::atomic::AtomicBool>,
+    /// Optional HTTP status code (e.g. `400` or `501`) with which to reject
+    /// conditional writes (`If-None-Match: *`) using an OSS-style
+    /// `NotImplemented` XML error body; `0` disables the rejection.
+    pub reject_if_none_match_status: Arc<std::sync::atomic::AtomicU16>,
+    /// When true, conditional-write rejections return an empty body instead of
+    /// the `NotImplemented` XML body (simulating a bare HTTP 501 response).
+    pub reject_if_none_match_empty_body: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether every `PUT` (including `CopyObject`) answers `403 AccessDenied`.
+    pub deny_put: Arc<std::sync::atomic::AtomicBool>,
+    /// How many unconditional object `PUT` requests (without `If-None-Match`)
+    /// reached the fake.
+    pub unconditional_puts: Arc<std::sync::atomic::AtomicUsize>,
     /// How many `HEAD` requests reached the fake.
     pub head_attempts: Arc<std::sync::atomic::AtomicUsize>,
     /// How many `DELETE` requests reached the fake.
@@ -68,6 +80,35 @@ impl FakeStore {
     pub fn set_unsupported_copy(&self, unsupported: bool) {
         self.unsupported_copy
             .store(unsupported, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes every following conditional write (`If-None-Match: *`) on `PUT`,
+    /// `CopyObject`, or `CompleteMultipartUpload` answer with `status` and a
+    /// `NotImplemented` S3 XML error body.
+    pub fn set_reject_if_none_match(&self, status: Option<axum::http::StatusCode>) {
+        self.reject_if_none_match_status.store(
+            status.map_or(0, |code| code.as_u16()),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Controls whether conditional-write rejections return an empty body
+    /// instead of `NotImplemented` XML.
+    pub fn set_reject_if_none_match_empty_body(&self, empty: bool) {
+        self.reject_if_none_match_empty_body
+            .store(empty, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes every following `PUT` (including `CopyObject`) answer `403 AccessDenied`.
+    pub fn set_deny_put(&self, deny: bool) {
+        self.deny_put
+            .store(deny, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns how many unconditional object `PUT` requests reached the fake.
+    pub fn unconditional_puts(&self) -> usize {
+        self.unconditional_puts
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns how many `HEAD` requests reached the fake.
@@ -201,6 +242,32 @@ async fn fake_s3_handler(
         }
         builder.body(Body::from(body)).unwrap()
     };
+    let reject_if_none_match_status = {
+        let code = store
+            .reject_if_none_match_status
+            .load(std::sync::atomic::Ordering::SeqCst);
+        (code != 0).then(|| StatusCode::from_u16(code).unwrap())
+    };
+    let reject_if_none_match_empty_body = store
+        .reject_if_none_match_empty_body
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let not_implemented_xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Error><Code>NotImplemented</Code>\
+        <Message>A header you provided implies functionality that is not implemented.</Message>\
+        </Error>";
+    let reject_conditional_response = |status: StatusCode| {
+        if reject_if_none_match_empty_body {
+            response(status, &[], Vec::new())
+        } else {
+            response(
+                status,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                not_implemented_xml.to_vec(),
+            )
+        }
+    };
+    let access_denied_xml = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>";
     let object = store.objects.lock().unwrap().get(&key).cloned();
     let query_parameter = |name: &str| {
         query.split('&').find_map(|pair| {
@@ -270,6 +337,9 @@ async fn fake_s3_handler(
     if method == Method::POST
         && let Some(upload_id) = query_parameter("uploadId")
     {
+        if if_none_match && let Some(status) = reject_if_none_match_status {
+            return reject_conditional_response(status);
+        }
         {
             let mut objects = store.objects.lock().unwrap();
             if if_none_match && objects.contains_key(&key) {
@@ -372,6 +442,16 @@ async fn fake_s3_handler(
             return response(StatusCode::NOT_FOUND, &[], Vec::new());
         }
         {
+            if store.deny_put.load(std::sync::atomic::Ordering::SeqCst) {
+                return response(
+                    StatusCode::FORBIDDEN,
+                    &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                    access_denied_xml.to_vec(),
+                );
+            }
+            if if_none_match && let Some(status) = reject_if_none_match_status {
+                return reject_conditional_response(status);
+            }
             let mut objects = store.objects.lock().unwrap();
             if let Some(source) = copy_source {
                 if if_none_match && objects.contains_key(&key) {
@@ -413,6 +493,11 @@ async fn fake_s3_handler(
                     &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
                     body.as_bytes().to_vec(),
                 );
+            }
+            if !if_none_match {
+                store
+                    .unconditional_puts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if if_none_match && objects.contains_key(&key) {
                 return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());

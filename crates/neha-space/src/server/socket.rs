@@ -962,6 +962,7 @@ async fn run_serial_command(
                     event = "command.fail",
                     command_id = %id,
                     code = ?error.code(),
+                    cause = error.cause(),
                     "a command failed"
                 );
             });
@@ -1078,6 +1079,7 @@ async fn run_read_command(
                     event = "command.fail",
                     command_id = %id,
                     code = ?error.code(),
+                    cause = error.cause(),
                     "a command failed"
                 );
             });
