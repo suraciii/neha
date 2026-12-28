@@ -1748,6 +1748,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
+        search_model: None,
         inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
         )),
@@ -1960,6 +1961,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     assert!(!offered.mcp.specs().is_empty());
     let groups = &super::super::GroupLocks::default();
     let runtime = super::super::RedactingRuntime {
+        search_model: None,
         inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
         )),
@@ -3293,6 +3295,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
+        search_model: None,
         inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
         )),

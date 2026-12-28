@@ -25,6 +25,10 @@ const GUARD_POLL: Duration = Duration::from_millis(50);
 #[doc(hidden)]
 pub const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The longest one auxiliary native-search call may take: one search-only
+/// Model turn plus its upstream retrievals.
+const AUX_SEARCH_TIMEOUT: Duration = Duration::from_secs(40);
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
@@ -417,6 +421,10 @@ pub struct ModelClient {
     web: OnceLock<Result<Arc<reqwest::Client>, String>>,
     /// The dedicated policy-aware pool used by configurable SearXNG endpoints.
     search: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Auxiliary Model calls never follow redirects, even on trusted Providers.
+    auxiliary: HttpPools,
+    /// Official search endpoints always use public DNS, even for Local Spaces.
+    public_search: OnceLock<Result<Arc<reqwest::Client>, String>>,
 }
 
 /// One family of Provider HTTP pools.
@@ -425,6 +433,7 @@ pub struct ModelClient {
 /// not initialize TLS roots and connection pools at startup. The families
 /// differ only in whether a request carries a total timeout.
 struct HttpPools {
+    follow_redirects: bool,
     /// The total timeout of one request, from connecting until the body ends;
     /// `None` lets a streamed body run for as long as the Provider sends.
     timeout: Option<Duration>,
@@ -445,6 +454,7 @@ impl HttpPools {
     /// when it has one.
     fn new(timeout: Option<Duration>) -> Self {
         Self {
+            follow_redirects: true,
             timeout,
             tenant: OnceLock::new(),
             deployment: OnceLock::new(),
@@ -460,6 +470,11 @@ impl HttpPools {
         let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60));
+        let builder = if self.follow_redirects {
+            builder
+        } else {
+            builder.redirect(reqwest::redirect::Policy::none())
+        };
         match self.timeout {
             Some(timeout) => builder.timeout(timeout),
             None => builder,
@@ -555,6 +570,11 @@ impl ModelClient {
             security,
             web: OnceLock::new(),
             search: OnceLock::new(),
+            auxiliary: HttpPools {
+                follow_redirects: false,
+                ..HttpPools::new(Some(AUX_SEARCH_TIMEOUT))
+            },
+            public_search: OnceLock::new(),
         })
     }
 
@@ -673,6 +693,36 @@ impl ModelClient {
         scope: ProviderScope,
     ) -> Result<reqwest::RequestBuilder, ModelError> {
         self.post_through(&self.unbounded, url, scope)
+    }
+
+    /// A configured relay keeps the Provider's policy. The official API is
+    /// public-only at both preflight and connect time, including on Local.
+    async fn post_aux_search(
+        &self,
+        url: &str,
+        scope: ProviderScope,
+        public_host: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, web::WebError> {
+        let Some(host) = public_host else {
+            return Ok(self.post_through(&self.auxiliary, url, scope)?);
+        };
+        let security = neha_net::net::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_proxy: self.security.outbound_proxy.clone(),
+            ..Default::default()
+        };
+        neha_net::net::WebFetchResolver::new(security.clone())
+            .resolve_allowed(host)
+            .await
+            .map_err(|_| web::WebError::Policy)?;
+        let pool = self.public_search.get_or_init(|| {
+            neha_net::net::apply_web_fetch_policy(self.auxiliary.builder(), &security)
+                .map_err(|error| error.to_string())?
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        Ok(HttpPools::built(pool)?.post(url))
     }
 
     /// Opens one Provider request on `pools` after the egress checks `scope`
@@ -2374,9 +2424,9 @@ mod tests {
     fn native_search_reservation_uses_the_requested_cap_and_disappears_when_tools_are_disabled() {
         use neha::model::NativeWebSearchSpec;
 
-        let mut native = request("https://api.deepseek.com/v1", "sk-test");
-        native.vendor = Some("deepseek");
-        native.model = "deepseek-flash";
+        let mut native = request("https://open.bigmodel.cn/api/paas/v4", "sk-test");
+        native.vendor = Some("zhipuai");
+        native.model = "glm-4.7";
         native.native_web_search = Some(NativeWebSearchSpec {
             enable_search: true,
             enable_fetch: true,
