@@ -469,8 +469,7 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
         .expect("the in-flight opening cell");
     let in_flight = cell
         .get()
-        .and_then(|value| value.as_ref().ok())
-        .cloned()
+        .and_then(Result::ok)
         .expect("the opening cell initialized");
     // A live open holds the shared gate across the whole opening-cell window,
     // so reclamation skips this cell immediately instead of waiting for it (or
@@ -552,6 +551,160 @@ async fn concurrent_cold_opens_share_one_opening_cell() {
         "the shared runtime stays in the serving map"
     );
     drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn cancelling_first_caller_does_not_abort_in_flight_open_space() {
+    let (directory, hosting, space) = deployment_with_space("cancel-safe-open").await;
+    let (reached, release) = crate::runtime::pause_before_recovery_for_test(space.id);
+    let first = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("cancel-safe-open").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the first caller reaches open_space recovery");
+
+    // Simulate Gateway's cold-wake timeout cancelling the first HTTP handler
+    // mid-open: the spawned open_space task must keep running uninterrupted.
+    first.abort();
+    assert!(
+        matches!(first.await, Err(error) if error.is_cancelled()),
+        "first caller future must be cancelled"
+    );
+
+    let second = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("cancel-safe-open").await })
+    };
+    // Give the second caller a turn to attach to the in-flight cell before releasing.
+    tokio::task::yield_now().await;
+    release.notify_one();
+
+    let runtime = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("the second caller finishes")
+        .expect("the second caller task")
+        .expect("the second caller receives the opened runtime");
+    assert!(!runtime.is_closed());
+    assert!(
+        hosting
+            .spaces
+            .read()
+            .await
+            .get(&space.id)
+            .is_some_and(|published| Arc::ptr_eq(published, &runtime)),
+        "the opened runtime is published in the serving map"
+    );
+    let steps = open_steps_for_test(space.id);
+    assert_eq!(
+        steps.iter().filter(|step| **step == "recovery").count(),
+        1,
+        "cancelling the first caller must not restart open_space: {steps:?}"
+    );
+    drop(runtime);
+    hosting.stop_space_runtime(space.id).await;
+    hosting.cp.store.close().await;
+    drop(hosting);
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn cancelling_only_caller_still_finishes_and_publishes_open_space() {
+    let (directory, hosting, space) = deployment_with_space("cancel-detached-open").await;
+    let (reached, release) = crate::runtime::pause_before_recovery_for_test(space.id);
+    let first = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("cancel-detached-open").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the caller reaches open_space recovery");
+
+    // Cancel the only caller before open_space completes, then let open_space finish
+    // with no active waiter. It must publish itself so the next retry finds it warm.
+    first.abort();
+    assert!(
+        matches!(first.await, Err(error) if error.is_cancelled()),
+        "caller future must be cancelled"
+    );
+    release.notify_one();
+
+    let published = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(runtime) = hosting.spaces.read().await.get(&space.id).cloned() {
+                break runtime;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the detached open publishes the Space runtime");
+    assert!(!published.is_closed());
+
+    let retry = hosting
+        .open_runtime("cancel-detached-open")
+        .await
+        .expect("retry hits the already-published runtime");
+    assert!(Arc::ptr_eq(&published, &retry));
+    let steps = open_steps_for_test(space.id);
+    assert_eq!(
+        steps.iter().filter(|step| **step == "recovery").count(),
+        1,
+        "detached completion + retry must run open_space exactly once: {steps:?}"
+    );
+    drop(retry);
+    drop(published);
+    hosting.stop_space_runtime(space.id).await;
+    hosting.cp.store.close().await;
+    drop(hosting);
+    drop(directory);
+}
+
+#[tokio::test]
+async fn aborting_opening_cell_before_first_poll_and_fencing_before_start_resolve_cleanly() {
+    use std::future::Future as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    // 1. Poll `start_or_wait` once on the current_thread runtime so it spawns
+    // the open task without polling it yet, then abort immediately before first
+    // poll: `ResolveOnDrop` must still run and resolve the waiting future.
+    let cell = OpeningCell::new();
+    let mut fut = Box::pin(cell.start_or_wait(|_cell| async {
+        std::future::pending::<()>().await;
+    }));
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    cell.fence_and_abort();
+    let result = tokio::time::timeout(Duration::from_secs(1), fut)
+        .await
+        .expect("abort before first poll must resolve waiters instead of hanging");
+    assert!(result.is_err());
+
+    // 2. A cell already marked fenced before `start_or_wait` wins the CAS
+    // resolves immediately without invoking `spawn_fn`.
+    let fenced_cell = OpeningCell::new();
+    fenced_cell.fence_and_abort();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let invoked_clone = Arc::clone(&invoked);
+    let fenced_result = tokio::time::timeout(
+        Duration::from_secs(1),
+        fenced_cell.start_or_wait(move |_cell| {
+            invoked_clone.store(true, Ordering::SeqCst);
+            async {}
+        }),
+    )
+    .await
+    .expect("fenced cell resolves immediately");
+    assert!(fenced_result.is_err());
+    assert!(
+        !invoked.load(Ordering::SeqCst),
+        "a pre-fenced OpeningCell must not spawn an open task"
+    );
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1645,23 +1798,23 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
     });
 
     let space = Id::new();
-    let cell = Arc::new(tokio::sync::OnceCell::new());
+    let cell = OpeningCell::new();
     let started = Arc::new(tokio::sync::Notify::new());
     let waiting = started.notified();
     let opening = tokio::spawn({
-        let cell = Arc::clone(&cell);
+        let cell = cell.clone();
         let started = Arc::clone(&started);
         async move {
             let _ = cell
-                .get_or_init(|| async {
+                .start_or_wait(|_cell| async move {
                     started.notify_one();
-                    std::future::pending::<Result<Arc<SpaceRuntime>, String>>().await
+                    std::future::pending::<()>().await;
                 })
                 .await;
         }
     });
     waiting.await;
-    hosting.opening.lock().await.insert(space, cell);
+    hosting.opening.lock().await.insert(space, cell.clone());
     node.expire_watchdog_for_test();
 
     let mut rejoin = crate::runtime::ClusterRejoin::default();
@@ -1670,12 +1823,14 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
         hosting.cluster_round(false, &mut rejoin),
     )
     .await
-    .expect("fencing must not wait for an in-flight OnceCell")
+    .expect("fencing must not wait for an in-flight opening")
     .unwrap();
     assert!(
         !hosting.opening.lock().await.contains_key(&space),
         "fencing forgets the in-flight opening"
     );
+    assert!(cell.is_fenced(), "fencing marks the forgotten opening cell");
+    cell.fence_and_abort();
     opening.abort();
 }
 
@@ -1933,13 +2088,9 @@ async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
 
     let runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&server)));
     runtime.spawn_background_for_test(std::future::pending());
-    let cell: OpeningCell = Arc::new(tokio::sync::OnceCell::new());
+    let cell = OpeningCell::new();
     let _ = cell.set(Ok(Arc::clone(&runtime)));
-    hosting
-        .opening
-        .lock()
-        .await
-        .insert(space, Arc::clone(&cell));
+    hosting.opening.lock().await.insert(space, cell.clone());
 
     // Fencing clears `self.opening` without tearing down the in-flight cell.
     node.expire_watchdog_for_test();

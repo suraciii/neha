@@ -59,6 +59,8 @@ pub enum LockKey<'a> {
     HostOperatorClaim,
     /// Elects one Host maintenance runner per schema (`734_220_099`, non-blocking).
     HostMaintenance,
+    /// Elects one Push Relay maintenance runner per schema (`734_220_113`, non-blocking).
+    PushRelayMaintenance,
     /// Serializes per-Space transfer mutations (`734_220_104`).
     HostSpaceTransfer(&'a str),
     /// Serializes first Space Owner creation per Space (`734_220_105`).
@@ -1324,6 +1326,10 @@ fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
         ),
         LockKey::HostMaintenance => (
             "734_220_099, hashtext(COALESCE(current_schema(), ''))",
+            None,
+        ),
+        LockKey::PushRelayMaintenance => (
+            "734_220_113, hashtext(COALESCE(current_schema(), ''))",
             None,
         ),
         LockKey::HostSpaceTransfer(space_id) => {

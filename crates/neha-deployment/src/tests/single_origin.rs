@@ -4,23 +4,23 @@ use neha::id::Id;
 use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tempfile::TempDir;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::*;
 
 pub(super) struct SingleFixture {
+    pub(super) client: reqwest::Client,
     pub(super) _running: RunningHosting,
     pub(super) base: String,
     pub(super) authority: String,
     pub(super) origin: String,
-    pub(super) client: reqwest::Client,
-    pub(super) _directory: TempDir,
+    pub(super) _directory: TestTempDir,
 }
 
 impl SingleFixture {
     pub(super) async fn shutdown(self) {
+        drop(self.client);
         self._running.shutdown().await;
         drop(self._directory);
     }
@@ -112,7 +112,7 @@ impl SingleFixture {
         default_local_space_name: Option<String>,
         channel_config: Option<crate::channel::ChannelRuntimeConfig>,
     ) -> Self {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
         std::fs::write(
@@ -2913,7 +2913,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
 #[tokio::test]
 async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
     for creating in [false, true] {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let store = HostStore::open(directory.path())
             .await
             .expect("the HostStore");

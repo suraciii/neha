@@ -82,7 +82,7 @@ async fn uninitialized_fixture_with_mode_and_mailer(
     multi_space: bool,
     mailer: Option<Mailer>,
 ) -> Fixture {
-    let directory = tempfile::tempdir().expect("a temporary directory");
+    let directory = TestTempDir::new();
     let ui = directory.path().join("ui");
     std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
     std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>")
@@ -826,6 +826,7 @@ async fn an_open_deployment_creates_a_passwordless_account_at_first_external_sig
     assert_eq!(identities.len(), 1);
     assert_eq!(identities[0].provider_id, PROVIDER);
     assert_eq!(identities[0].subject, SUBJECT);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -865,6 +866,7 @@ async fn a_provider_that_admits_its_users_creates_an_account_on_an_invite_only_d
             .any(|account| account.email.as_deref() == Some(MEMBER_EMAIL)),
         "the Account carries the address the provider proved"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -893,6 +895,7 @@ async fn an_invite_only_deployment_refuses_a_provider_that_does_not_admit_new_us
         before,
         "the refused sign-in creates no Account"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -933,6 +936,7 @@ async fn a_verified_address_links_the_external_identity_to_the_existing_account(
     assert_eq!(identities[0].account_id, original.id);
     assert_eq!(identities[0].provider_id, PROVIDER);
     assert_eq!(identities[0].subject, SUBJECT);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -976,6 +980,7 @@ async fn an_unverified_account_with_the_same_address_must_be_verified_first() {
         .await
         .expect("the linked identities");
     assert!(identities.is_empty(), "an unverified address links nothing");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1036,6 +1041,8 @@ async fn an_unverified_provider_address_is_refused_unless_the_provider_is_truste
             .any(|account| account.email.as_deref() == Some(MEMBER_EMAIL)),
         "the Account carries the address the provider reported"
     );
+    untrusted.shutdown().await;
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1089,6 +1096,7 @@ async fn an_address_outside_the_providers_allowed_domains_is_refused() {
             .any(|account| account.email.as_deref() == Some("bob@acme.com")),
         "the Account carries the admitted address"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1110,6 +1118,7 @@ async fn a_callback_without_the_binding_cookie_is_expired() {
     );
     let cleared = cookie_header(&response, "__Host-neha_oauth").expect("the cleared binding");
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1151,6 +1160,7 @@ async fn a_replayed_callback_state_is_expired() {
         signed_in,
         "the replay signs in no one"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1175,6 +1185,7 @@ async fn a_provider_cancellation_returns_to_the_sign_in_page() {
         before,
         "the cancelled sign-in creates no Account"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1228,6 +1239,7 @@ async fn a_cancelled_sign_in_restores_the_invitation_it_started_from() {
         location(&response),
         format!("/space-invite?oauth_error=cancelled#{space_invite}")
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1249,6 +1261,7 @@ async fn a_refused_token_exchange_reads_as_refused() {
     )
     .await;
     assert_refused(&response, "refused");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1310,6 +1323,7 @@ async fn a_get_start_ignores_invitation_tokens() {
         invitations[0].used_at.is_none(),
         "the dropped invitation is not spent"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1366,6 +1380,7 @@ async fn a_post_start_redeems_an_account_invitation() {
         invitations[0].used_at.is_some(),
         "the body invitation is spent"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1426,6 +1441,7 @@ async fn an_account_with_an_authenticator_signs_in_through_the_provider_without_
     let account = me(&fixture, &cookie).await;
     assert_eq!(account["has_authenticator"], json!(true));
     assert_eq!(account["email"], json!(MEMBER_EMAIL));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1497,6 +1513,7 @@ async fn a_deployment_without_password_sign_in_refuses_every_password_route() {
         .await
         .expect("the deployment configuration");
     assert_eq!(config["password_login"], json!(false));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1547,6 +1564,8 @@ async fn the_configuration_names_the_providers_in_display_order() {
             {"id": "hub", "kind": "github", "display_name": "Code Hub"},
         ])
     );
+    bare.shutdown().await;
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1586,6 +1605,7 @@ async fn the_external_sign_in_cookies_carry_their_security_attributes() {
     assert!(cleared.starts_with("__Host-neha_oauth=;"), "{cleared}");
     assert!(cleared.contains("; Max-Age=0"), "{cleared}");
     assert!(cleared.ends_with("; Secure"), "{cleared}");
+    fixture.shutdown().await;
 }
 
 #[test]
@@ -1693,6 +1713,7 @@ async fn an_external_sign_in_never_creates_the_first_account() {
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].is_operator);
     assert_eq!(accounts[0].email.as_deref(), Some("owner@example.com"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -1925,6 +1946,7 @@ async fn a_space_invitation_creates_an_account_that_lands_in_its_space() {
     );
     assert_eq!(display_name, "member");
     assert_eq!(role, "member");
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2017,6 +2039,7 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
         location(&response),
         format!("/space-invite?device=ABCD-EFGH#{token}")
     );
+    fixture.shutdown().await;
 }
 
 /// Starts linking one provider to the signed-in Account.
@@ -2185,6 +2208,7 @@ async fn a_cross_site_origin_cannot_link_or_unlink_an_identity() {
             .expect("the linked identities")
             .is_empty()
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2243,6 +2267,7 @@ async fn the_linked_identities_list_names_the_providers_of_the_caller_only() {
         "{other_list}"
     );
     let _ = (me, other);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2303,6 +2328,7 @@ async fn linking_a_provider_adds_it_to_the_account_that_started_the_link() {
     assert_eq!(identities.len(), 1);
     assert_eq!(identities[0].provider_id, PROVIDER);
     assert_eq!(identities[0].subject, SUBJECT);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2349,6 +2375,7 @@ async fn a_second_account_cannot_link_an_identity_that_already_belongs_to_one() 
     assert_eq!(confirmed.status(), StatusCode::CONFLICT);
     let body: Value = confirmed.json().await.expect("the refusal");
     assert_eq!(body["code"].as_str(), Some("identity_taken"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2409,6 +2436,7 @@ async fn a_link_started_by_one_session_cannot_be_confirmed_by_another() {
             .is_empty(),
         "another Session links nothing"
     );
+    fixture.shutdown().await;
 }
 
 /// The waiting token one link callback hands back to the signed-in browser.
@@ -2497,6 +2525,7 @@ async fn removing_the_last_way_to_sign_in_is_refused_until_another_one_exists() 
             .expect("the linked identities")
             .is_empty()
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2555,6 +2584,7 @@ async fn removing_another_accounts_identity_is_not_found() {
             .len(),
         1
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2640,6 +2670,7 @@ async fn multi_space_external_sign_in_defaults_to_console_and_preserves_return_t
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(location(&response), "/device?code=ABCD-2345");
     let _ = signed_in_cookie(&response);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2732,6 +2763,7 @@ async fn email_less_external_sign_in_creates_and_reuses_username_account() {
             .is_some_and(|u| u.starts_with("octocat-") && u != "octocat"),
         "expected a suffixed username on collision: {me_third}"
     );
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -2964,6 +2996,7 @@ async fn hosted_without_email_supports_invitations_and_invited_only_initial_cred
         .expect("admin system");
     assert_eq!(sys["require_email"], json!(false));
     assert_eq!(sys["initial_credit_invited_only"], json!(true));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -3059,6 +3092,7 @@ async fn unlinking_last_external_identity_is_refused_when_require_email_is_false
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let body: Value = refused.json().await.expect("refusal");
     assert_eq!(body["code"], json!("last_sign_in_method"));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -3143,6 +3177,7 @@ async fn email_less_external_account_receives_initial_credit_even_when_deploymen
         .unwrap()
         .expect("email-less external account must receive initial credit");
     assert_eq!(credit.granted_micro_usd, 5_000_000);
+    fixture.shutdown().await;
 }
 
 async fn setup_multi_space_operator(fixture: &Fixture) -> String {
@@ -3301,6 +3336,7 @@ async fn linking_a_verified_matching_email_verifies_the_account_and_unlocks_invi
     let second_answer: Value = second_confirmed.json().await.expect("second answer");
     assert_eq!(second_answer["provider_id"].as_str(), Some(PROVIDER));
     assert_eq!(second_answer["verified_email"], json!(false));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -3341,6 +3377,7 @@ async fn linking_a_trust_unverified_email_provider_never_verifies_the_account() 
 
     let refreshed = me(&fixture, &cookie).await;
     assert_eq!(refreshed["email_verified"], json!(false));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -3394,6 +3431,7 @@ async fn changing_email_before_completing_a_link_does_not_verify_the_new_email()
     let refreshed = me(&fixture, &cookie).await;
     assert_eq!(refreshed["email"], json!("changed@example.com"));
     assert_eq!(refreshed["email_verified"], json!(false));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -3454,4 +3492,5 @@ async fn linking_a_verified_matching_email_grants_initial_credit_when_smtp_verif
         .expect("linking a matching verified email must grant initial credit");
     assert_eq!(credit.granted_micro_usd, 3_000_000);
     let _ = operator_cookie;
+    fixture.shutdown().await;
 }

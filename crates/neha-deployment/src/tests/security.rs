@@ -4,7 +4,6 @@ use neha::id::Id;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use std::sync::Arc;
-use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use webauthn_authenticator_rs::AuthenticatorBackend;
 use webauthn_authenticator_rs::prelude::{
@@ -15,12 +14,12 @@ use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 use super::*;
 
 struct LocalFixture {
+    client: reqwest::Client,
+    task: JoinHandle<()>,
     hosting: Arc<Hosting>,
     base: String,
     origin: String,
-    client: reqwest::Client,
-    task: JoinHandle<()>,
-    _directory: TempDir,
+    _directory: TestTempDir,
 }
 
 impl LocalFixture {
@@ -29,7 +28,7 @@ impl LocalFixture {
     }
 
     async fn start_with_host_schema_version(host_schema_version: i64) -> Self {
-        let directory = tempfile::tempdir().expect("a temporary directory");
+        let directory = TestTempDir::new();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a listener");
@@ -207,6 +206,7 @@ async fn enable_authenticator(fixture: &LocalFixture, cookie: &str) -> String {
 impl Drop for LocalFixture {
     fn drop(&mut self) {
         self.task.abort();
+        self.hosting.clear_host_router();
     }
 }
 

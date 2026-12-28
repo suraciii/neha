@@ -1224,6 +1224,24 @@ impl HostStore {
         }
     }
 
+    /// Closes database connection pools exclusively owned by this store.
+    ///
+    /// On SQLite, awaiting pool close lets `sqlx`'s worker threads finish
+    /// checkpointing and release `host.db` / WAL / SHM handles before the
+    /// deployment directory is removed. On PostgreSQL, `pool` and
+    /// `control_pool` may be shared with sibling subsystems or test fixtures,
+    /// so only the store-owned `directory_lock_pool` is closed here.
+    pub async fn close(&self) {
+        match &self.pool {
+            StorePool::Sqlite(pool) => pool.close().await,
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres {
+                directory_lock_pool,
+                ..
+            } => directory_lock_pool.close().await,
+        }
+    }
+
     /// Binds the Deployment HMAC key so every Membership write stores `subject`.
     pub fn set_subject_key(&self, key: [u8; 32]) {
         *self

@@ -408,6 +408,55 @@ async fn hosting_maintenance_has_one_cross_process_owner() {
 }
 
 #[tokio::test]
+async fn push_relay_maintenance_lock_is_singleton_and_independent_of_host_maintenance() {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL Push Relay lock test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let host = neha_host::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    let push_lock = host
+        .try_push_relay_maintenance_lock()
+        .await
+        .unwrap()
+        .expect("Push Relay maintenance lock acquires");
+    assert!(
+        host.try_push_relay_maintenance_lock()
+            .await
+            .unwrap()
+            .is_none(),
+        "Push Relay maintenance lock is mutually exclusive"
+    );
+    let host_lock = host
+        .try_maintenance_lock()
+        .await
+        .unwrap()
+        .expect("Push Relay maintenance must not block Host maintenance");
+    drop(host_lock);
+    drop(push_lock);
+    let mut reacquired = None;
+    for _ in 0..200 {
+        if let Some(lock) = host.try_push_relay_maintenance_lock().await.unwrap() {
+            reacquired = Some(lock);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        reacquired.is_some(),
+        "Push Relay maintenance lease is reacquirable after release"
+    );
+    drop(reacquired);
+    drop(host);
+    pool.close().await;
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     use sqlx::Connection as _;
 
