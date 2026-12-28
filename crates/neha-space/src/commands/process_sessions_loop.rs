@@ -26,7 +26,8 @@ pub(crate) fn spawn(
         let holder = plane.plane_holder();
         let mut events = plane.events.subscribe();
         let mut sweep_intervals = plane.links.process_session_sweep_interval();
-        let mut sweep = tokio::time::interval(*sweep_intervals.borrow_and_update());
+        let initial = *sweep_intervals.borrow_and_update();
+        let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + initial, initial);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -35,7 +36,7 @@ pub(crate) fn spawn(
                 changed = sweep_intervals.changed() => {
                     if changed.is_ok() {
                         let next = *sweep_intervals.borrow_and_update();
-                        sweep = tokio::time::interval(next);
+                        sweep = tokio::time::interval_at(tokio::time::Instant::now() + next, next);
                         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     }
                 }
@@ -285,14 +286,10 @@ mod tests {
         std::sync::Arc::new(LaunchSecrets::default())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn sweep_finished_cleans_evicted_deleted_and_multiple_finished_runs_in_one_pass() {
-        let dir = tempfile::tempdir().unwrap();
-        let home =
-            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
-                .unwrap();
-        let running = crate::space::start::start(home, 0).await.unwrap();
-        let plane = std::sync::Arc::clone(&running.server.plane);
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let plane = std::sync::Arc::clone(&space.plane);
         let sessions = plane.process_sessions();
 
         let computer = Id::new();
@@ -450,6 +447,5 @@ mod tests {
             vec![active_run],
             "every finished and evicted/deleted Run must be swept in one pass"
         );
-        running.shutdown().await;
     }
 }
