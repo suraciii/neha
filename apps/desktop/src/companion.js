@@ -28,10 +28,21 @@ const MAX_HISTORY_REPLY_CHARS = 4_000;
 const MAX_MESSAGE_CHARS = 32_000;
 const MAX_REPLY_CHARS = 32_000;
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const MAX_DICTATION_AUDIO_BYTES = 8 * 1024 * 1024;
 const MAX_EXTERNAL_LINK_LENGTH = 4096;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are rejected in external links.
 const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const INLINE_MENU_BOT_LIMIT = 8;
+
+const ALLOWED_ATTACHMENT_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const ALLOWED_AUDIO_MEDIA_TYPES = new Set([
+  "audio/webm",
+  "audio/mp4",
+  "audio/ogg",
+  "audio/mpeg",
+  "audio/wav",
+]);
+const VALID_DICTATION_STATUSES = new Set(["transcribing", "done", "error"]);
 
 /** @param {string} hostname */
 function isLoopbackHostname(hostname) {
@@ -45,7 +56,6 @@ function isLoopbackHostname(hostname) {
     !hostname.includes("..")
   );
 }
-
 const VALID_BOT_STATES = new Set([
   "idle",
   "working",
@@ -188,7 +198,7 @@ function sanitizePicture(raw) {
  */
 function sanitizeCompanionSnapshot(raw) {
   if (!raw || typeof raw !== "object") {
-    return { signedIn: false, bots: [], reply: null, history: [], voice: null };
+    return { signedIn: false, bots: [], reply: null, history: [], dictation: null, voice: null };
   }
   const src = /** @type {Record<string, unknown>} */ (raw);
   const signedIn = src.signedIn === true;
@@ -279,6 +289,27 @@ function sanitizeCompanionSnapshot(raw) {
     }
   }
 
+  let dictation = null;
+  if (signedIn && src.dictation && typeof src.dictation === "object") {
+    const d = /** @type {Record<string, unknown>} */ (src.dictation);
+    const status =
+      typeof d.status === "string" && VALID_DICTATION_STATUSES.has(d.status) ? d.status : null;
+    const requestId =
+      typeof d.requestId === "string" && d.requestId.trim() !== "" && d.requestId.length <= 128
+        ? d.requestId.trim()
+        : null;
+    if (status && requestId) {
+      dictation = {
+        requestId,
+        status,
+        text: typeof d.text === "string" ? d.text.slice(0, MAX_MESSAGE_CHARS) : "",
+        error: typeof d.error === "string" ? d.error.slice(0, 400) : null,
+        errorKind: typeof d.errorKind === "string" ? d.errorKind.slice(0, 64) : null,
+        retryable: d.retryable === true,
+      };
+    }
+  }
+
   let voice = null;
   if (src.voice && typeof src.voice === "object") {
     const v = /** @type {Record<string, unknown>} */ (src.voice);
@@ -292,7 +323,7 @@ function sanitizeCompanionSnapshot(raw) {
     };
   }
 
-  return { signedIn, bots, reply, history, voice };
+  return { signedIn, bots, reply, history, dictation, voice };
 }
 
 /**
@@ -408,7 +439,9 @@ function sanitizeAttachment(raw) {
   if (!raw || typeof raw !== "object") return null;
   const att = /** @type {Record<string, unknown>} */ (raw);
   if (typeof att.name !== "string" || att.name.trim() === "" || att.name.length > 120) return null;
-  if (typeof att.mediaType !== "string" || !att.mediaType.startsWith("image/")) return null;
+  if (typeof att.mediaType !== "string" || !ALLOWED_ATTACHMENT_MEDIA_TYPES.has(att.mediaType)) {
+    return null;
+  }
   if (typeof att.base64 !== "string" || att.base64.length === 0) return null;
   const approxBytes = Math.floor((att.base64.length * 3) / 4);
   if (approxBytes > MAX_ATTACHMENT_BYTES) return null;
@@ -417,6 +450,18 @@ function sanitizeAttachment(raw) {
     mediaType: att.mediaType.slice(0, 64),
     base64: att.base64,
   };
+}
+
+/**
+ * Normalizes a MediaRecorder MIME string (stripping `;codecs=...`) against the
+ * audio container types accepted by Space voice transcription.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function normalizeDictationMimeType(raw) {
+  if (typeof raw !== "string") return null;
+  const base = raw.split(";")[0]?.trim().toLowerCase() ?? "";
+  return ALLOWED_AUDIO_MEDIA_TYPES.has(base) ? base : null;
 }
 
 /**
@@ -440,13 +485,16 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @type {Map<string, ReturnType<typeof sanitizeCompanionSnapshot>>} */
   const snapshots = new Map();
   let barHeight = BAR_MIN_HEIGHT;
+  let barVisible = false;
   let barDrafting = false;
+  let barDictating = false;
   let barPinned = false;
   let barDodging = false;
   /** @type {{ x: number, y: number } | null} */
   let preferredBarPosition = null;
   /** @type {{ offsetX: number, offsetY: number } | null} */
   let barDragGrab = null;
+  let barDragMoved = false;
   /** @type {string | null} */
   let dismissedReplyRequestId = null;
   let lastBlurDismissAt = 0;
@@ -494,6 +542,7 @@ function createCompanionShell({ ctx, electron, lib }) {
         bots: [],
         reply: null,
         history: [],
+        dictation: null,
         voice: null,
       }
     );
@@ -503,6 +552,8 @@ function createCompanionShell({ ctx, electron, lib }) {
     const snapshot = activeSnapshot();
     return (
       barDrafting ||
+      barDictating ||
+      snapshot.dictation?.status === "transcribing" ||
       barSubmitting !== null ||
       picker.stateView().contexts.length > 0 ||
       picker.isCapturing() ||
@@ -596,6 +647,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       bots: [],
       reply: null,
       history: [],
+      dictation: null,
       voice: null,
     };
     const config = companionConfig();
@@ -617,11 +669,13 @@ function createCompanionShell({ ctx, electron, lib }) {
       signedIn: snapshot.signedIn,
       bots: snapshot.bots,
       activeBotId,
+      barVisible,
       barDrafting,
       barSubmitting: barSubmitting !== null,
       barPinned,
       reply: visibleReplyFor(snapshot),
       history: (snapshot.history ?? []).filter((turn) => turn.botId === activeBotId),
+      dictation: snapshot.dictation ?? null,
       voice: snapshot.voice,
       ...picker.stateView(),
       settings: companionSettingsView(),
@@ -631,9 +685,14 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   /** @param {unknown} sender */
+  function isCompanionBarPage(sender) {
+    return Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender);
+  }
+
+  /** @param {unknown} sender */
   function isCompanionPage(sender) {
     if (orbWindow && !orbWindow.isDestroyed?.() && orbWindow.webContents === sender) return true;
-    if (barWindow && !barWindow.isDestroyed?.() && barWindow.webContents === sender) return true;
+    if (isCompanionBarPage(sender)) return true;
     if (picker.isOverlaySender(sender)) return true;
     return false;
   }
@@ -742,7 +801,9 @@ function createCompanionShell({ ctx, electron, lib }) {
       typeof screen.getCursorScreenPoint === "function" &&
       typeof screen.getDisplayNearestPoint === "function"
     ) {
-      return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+      return (
+        screen.getDisplayNearestPoint(screen.getCursorScreenPoint())?.workArea ?? primaryWorkArea()
+      );
     }
     return primaryWorkArea();
   }
@@ -750,7 +811,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @param {{ x: number, y: number } | null | undefined} point */
   function displayWorkAreaFor(point) {
     if (point && screen && typeof screen.getDisplayNearestPoint === "function") {
-      return screen.getDisplayNearestPoint(point).workArea;
+      return screen.getDisplayNearestPoint(point)?.workArea ?? primaryWorkArea();
     }
     return primaryWorkArea();
   }
@@ -842,7 +903,17 @@ function createCompanionShell({ ctx, electron, lib }) {
   function ensureBarWindow() {
     if (!isEnabled() || typeof BrowserWindow !== "function") return null;
     if (barWindow && !barWindow.isDestroyed()) return barWindow;
-    const bounds = computeBarBounds({ workArea: cursorWorkArea(), barHeight });
+    if (preferredBarPosition === null) {
+      preferredBarPosition = companionConfig().barPosition;
+    }
+    const workArea = preferredBarPosition
+      ? displayWorkAreaFor(preferredBarPosition)
+      : cursorWorkArea();
+    const bounds = computeBarBounds({
+      workArea,
+      barHeight,
+      preferred: preferredBarPosition,
+    });
     const win = new BrowserWindow({
       x: bounds.x,
       y: bounds.y,
@@ -894,6 +965,18 @@ function createCompanionShell({ ctx, electron, lib }) {
           shouldAutoDismissOnBlur()
         ) {
           closeCompanionBar({ fromBlur: true });
+        }
+      });
+      win.on("hide", () => {
+        if (barWindow === win && (barVisible || barDictating)) {
+          const wasDictating = barDictating;
+          barVisible = false;
+          barDictating = false;
+          const cleared = clearActiveSnapshotEphemera({ clearHistory: false });
+          if (wasDictating || cleared) {
+            dispatchToActiveSpace({ type: "cancelDictation" });
+          }
+          broadcastCompanionState();
         }
       });
       win.on("closed", () => {
@@ -998,6 +1081,9 @@ function createCompanionShell({ ctx, electron, lib }) {
     const win = ensureBarWindow();
     if (!win || win.isDestroyed()) return;
     setBarDodging(false);
+    if (preferredBarPosition === null) {
+      preferredBarPosition = companionConfig().barPosition;
+    }
     const workArea = preferredBarPosition
       ? displayWorkAreaFor(preferredBarPosition)
       : cursorWorkArea();
@@ -1012,6 +1098,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (options?.startPicker === true) {
       picker.start();
     }
+    barVisible = true;
     broadcastCompanionState();
     win.show();
     if (typeof win.setAlwaysOnTop === "function") {
@@ -1021,15 +1108,21 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (typeof win.focus === "function") win.focus();
   }
 
-  function clearActiveSnapshotHistory() {
+  function clearActiveSnapshotEphemera({ clearHistory = true } = {}) {
     const key = activeSpaceKey();
     if (!key) return false;
     const existing = snapshots.get(key);
-    if (existing && Array.isArray(existing.history) && existing.history.length > 0) {
-      snapshots.set(key, { ...existing, history: [] });
-      return true;
-    }
-    return false;
+    if (!existing) return false;
+    const hadHistory =
+      clearHistory && Array.isArray(existing.history) && existing.history.length > 0;
+    const hadDictation = existing.dictation != null;
+    if (!hadHistory && !hadDictation) return false;
+    snapshots.set(key, {
+      ...existing,
+      ...(clearHistory ? { history: [] } : {}),
+      dictation: null,
+    });
+    return true;
   }
 
   function clearAllSnapshotHistory() {
@@ -1056,15 +1149,20 @@ function createCompanionShell({ ctx, electron, lib }) {
   function teardownBarWindow(win, { destroy = false } = {}) {
     if (barWindow !== win) return;
     barWindow = null;
+    barVisible = false;
     barDodging = false;
     barDragGrab = null;
+    barDragMoved = false;
     barDrafting = false;
+    barDictating = false;
     barPinned = false;
     const reply = visibleReplyFor(activeSnapshot());
     if (reply && (reply.status === "done" || reply.status === "error")) {
       dismissedReplyRequestId = reply.requestId ?? "__dismissed__";
     }
     clearAllSnapshotHistory();
+    clearActiveSnapshotEphemera({ clearHistory: false });
+    dispatchToActiveSpace({ type: "cancelDictation" });
     picker.stop({ keepContexts: false });
     if (destroy && !win.isDestroyed?.()) {
       win.destroy?.();
@@ -1075,26 +1173,31 @@ function createCompanionShell({ ctx, electron, lib }) {
   function closeCompanionBar(options = {}) {
     setBarDodging(false);
     barDragGrab = null;
+    barDragMoved = false;
     picker.stop({ keepContexts: false });
     const reply = visibleReplyFor(activeSnapshot());
     if (reply && (reply.status === "done" || reply.status === "error")) {
       dismissedReplyRequestId = reply.requestId ?? "__dismissed__";
     }
-    const changed = barDrafting || barPinned;
+    const changed = barVisible || barDrafting || barDictating || barPinned;
     const wasPinned = barPinned;
+    barVisible = false;
     barDrafting = false;
+    barDictating = false;
     barPinned = false;
     let clearedHistory = false;
     if (!wasPinned || options?.fromBlur !== true) {
       clearedHistory = clearAllSnapshotHistory();
     }
+    const clearedDictation = clearActiveSnapshotEphemera({ clearHistory: false });
+    dispatchToActiveSpace({ type: "cancelDictation" });
     if (options?.fromBlur === true) {
       lastBlurDismissAt = Date.now();
     }
     if (barWindow && !barWindow.isDestroyed()) {
       barWindow.hide();
     }
-    if (changed || reply !== null || clearedHistory) {
+    if (changed || reply !== null || clearedHistory || clearedDictation) {
       broadcastCompanionState();
     }
   }
@@ -1129,9 +1232,25 @@ function createCompanionShell({ ctx, electron, lib }) {
         return;
       }
       if (hasActiveContextOrWork()) {
+        const snapshot = activeSnapshot();
         const focused = typeof barWindow.isFocused === "function" ? barWindow.isFocused() : true;
-        const hasReply = visibleReplyFor(activeSnapshot()) !== null;
-        if (focused && !hasReply) {
+        const reply = visibleReplyFor(snapshot);
+        const dictating = barDictating || snapshot.dictation?.status === "transcribing";
+        const busyTransfer = barSubmitting !== null || picker.isCapturing();
+        const terminalReply =
+          reply !== null && (reply.status === "done" || reply.status === "error");
+        if (
+          focused &&
+          !dictating &&
+          !busyTransfer &&
+          terminalReply &&
+          picker.stateView().contexts.length === 0 &&
+          !barDrafting
+        ) {
+          closeCompanionBar();
+          return;
+        }
+        if (focused && reply === null && !dictating && !busyTransfer) {
           picker.start();
         }
         focusBarWindow();
@@ -1206,8 +1325,8 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (!clean.signedIn && spaceKey === activeSpaceKey()) {
       setBarDodging(false);
       barPinned = false;
+      barDictating = false;
       dismissedReplyRequestId = null;
-      preferredBarPosition = null;
       picker.stop({ keepContexts: false });
     }
     if (spaceKey === activeSpaceKey()) {
@@ -1279,6 +1398,15 @@ function createCompanionShell({ ctx, electron, lib }) {
       }
       return { ok: true };
     }
+    if (type === "setBarDictating") {
+      const visible = Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.());
+      const next = action.active === true && visible;
+      if (barDictating !== next) {
+        barDictating = next;
+        broadcastCompanionState();
+      }
+      return { ok: true };
+    }
     if (type === "pickerStop") {
       setBarDodging(false);
       picker.stop({ keepContexts: action.keepContexts === true });
@@ -1331,6 +1459,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     if (type === "startBarDrag") {
       if (!barWindow || barWindow.isDestroyed()) return { ok: false };
+      barDragMoved = false;
       const current = barWindow.getBounds();
       if (screen && typeof screen.getCursorScreenPoint === "function") {
         const cursor = screen.getCursorScreenPoint();
@@ -1365,12 +1494,38 @@ function createCompanionShell({ ctx, electron, lib }) {
         barHeight: current.height,
         preferred: candidate,
       });
+      if (nextBounds.x !== current.x || nextBounds.y !== current.y) {
+        barDragMoved = true;
+      }
       preferredBarPosition = { x: nextBounds.x, y: nextBounds.y };
       barWindow.setBounds(nextBounds);
       return { ok: true, position: preferredBarPosition };
     }
     if (type === "endBarDrag") {
+      const moved = barDragMoved;
       barDragGrab = null;
+      barDragMoved = false;
+      if (moved && preferredBarPosition !== null) {
+        ctx.writeModel(selection.setCompanion(ctx.model, { barPosition: preferredBarPosition }));
+      }
+      return { ok: true };
+    }
+    if (type === "resetBarPosition") {
+      barDragGrab = null;
+      barDragMoved = false;
+      preferredBarPosition = null;
+      ctx.writeModel(selection.setCompanion(ctx.model, { barPosition: null }));
+      if (barWindow && !barWindow.isDestroyed()) {
+        const current = barWindow.getBounds();
+        const workArea = displayWorkAreaFor(current);
+        const nextBounds = computeBarBounds({
+          workArea,
+          barWidth: current.width,
+          barHeight,
+          preferred: null,
+        });
+        barWindow.setBounds(nextBounds);
+      }
       return { ok: true };
     }
     if (type === "openExternal") {
@@ -1496,6 +1651,58 @@ function createCompanionShell({ ctx, electron, lib }) {
       }
       broadcastCompanionState();
       return { ok, requestId };
+    }
+    if (type === "stopReply") {
+      const requestId = boundedId(action.requestId) || null;
+      const cleared = clearBarSubmitting();
+      const ok = dispatchToActiveSpace({
+        type: "stopRun",
+        ...(requestId ? { requestId } : {}),
+      });
+      if (cleared) broadcastCompanionState();
+      return { ok };
+    }
+    if (type === "transcribeDictation") {
+      const requestId = boundedId(action.requestId);
+      const mimeType = normalizeDictationMimeType(action.mimeType);
+      const audioBase64 = typeof action.audioBase64 === "string" ? action.audioBase64 : "";
+      const durationMs =
+        typeof action.durationMs === "number" &&
+        Number.isFinite(action.durationMs) &&
+        action.durationMs >= 0
+          ? Math.min(3_600_000, Math.round(action.durationMs))
+          : 0;
+      const approxBytes = Math.floor((audioBase64.length * 3) / 4);
+      if (
+        !requestId ||
+        !mimeType ||
+        audioBase64.length === 0 ||
+        approxBytes > MAX_DICTATION_AUDIO_BYTES
+      ) {
+        return { ok: false };
+      }
+      const state = companionStateView();
+      const botId = boundedId(action.botId) || state.activeBotId || "";
+      const ok = dispatchToActiveSpace({
+        type: "transcribeDictation",
+        requestId,
+        botId,
+        audioBase64,
+        mimeType,
+        durationMs,
+      });
+      return { ok, requestId };
+    }
+    if (type === "cancelDictation") {
+      const requestId = boundedId(action.requestId) || undefined;
+      barDictating = false;
+      clearActiveSnapshotEphemera({ clearHistory: false });
+      dispatchToActiveSpace({
+        type: "cancelDictation",
+        ...(requestId ? { requestId } : {}),
+      });
+      broadcastCompanionState();
+      return { ok: true };
     }
     if (type === "pickerStart") {
       picker.start();
@@ -1639,9 +1846,11 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (!saved) return { ok: false };
       setBarDodging(false);
       clearBarSubmitting();
+      barDictating = false;
       dismissedReplyRequestId = null;
-      clearActiveSnapshotHistory();
+      clearActiveSnapshotEphemera({ clearHistory: true });
       dispatchToActiveSpace({ type: "clearHistory" });
+      dispatchToActiveSpace({ type: "cancelDictation" });
       picker.clearContexts();
       void ctx
         .showSpace(key)
@@ -1690,6 +1899,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     destroyCompanion,
     forgetCompanionSnapshot,
     handleCompanionAction,
+    isCompanionBarPage,
     isCompanionPage,
     openCompanionBar,
     setCompanionSettings,

@@ -56,6 +56,10 @@ const DEFAULT_LAUNCHER_URL = "neha://ui/desktop.html";
  *   origin: string | null,
  *   mediaTypes?: unknown,
  *   allowedOrigins: ReadonlySet<string>,
+ *   requester?: unknown,
+ *   requestingUrl?: unknown,
+ *   isMainFrame?: unknown,
+ *   uiScheme?: string,
  * }} MediaRequestDecision
  * @typedef {{
  *   permission: unknown,
@@ -63,11 +67,17 @@ const DEFAULT_LAUNCHER_URL = "neha://ui/desktop.html";
  *   origin: string | null,
  *   mediaType?: unknown,
  *   allowedOrigins: ReadonlySet<string>,
+ *   requester?: unknown,
+ *   requestingUrl?: unknown,
+ *   isMainFrame?: unknown,
+ *   uiScheme?: string,
  * }} MediaCheckDecision
  * @typedef {{
  *   permission: unknown,
  *   pageKind: unknown,
  *   requester: unknown,
+ *   requestingUrl?: unknown,
+ *   isMainFrame?: unknown,
  *   origin: string | null,
  *   rootOrigin: string | null,
  *   allowedOrigins: ReadonlySet<string>,
@@ -156,6 +166,46 @@ function isShellPage(value, uiScheme) {
 }
 
 /**
+ * Whether a URL points strictly to the bundled Quick Ask companion bar document
+ * (`<uiScheme>://ui/companion-bar.html`). Rejects orb, picker, and every other
+ * shell or external URL.
+ * @param {unknown} value
+ * @param {string | undefined} uiScheme
+ * @returns {boolean}
+ */
+function isCompanionBarUrl(value, uiScheme) {
+  if (typeof value !== "string" || typeof uiScheme !== "string" || uiScheme === "") return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === `${uiScheme}:` &&
+      parsed.hostname === "ui" &&
+      parsed.pathname === "/companion-bar.html"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Dual-check for `companion-bar` permissions: the authoritative requester must
+ * belong to the shell's own privileged scheme/host (rejecting opaque `"null"`
+ * sandboxed frames), the concrete requesting URL must name `companion-bar.html`,
+ * and subframes are rejected.
+ * @param {{ requester?: unknown, requestingUrl?: unknown, isMainFrame?: unknown, uiScheme?: string }} input
+ * @returns {boolean}
+ */
+function isTrustedCompanionBarRequest({ requester, requestingUrl, isMainFrame, uiScheme }) {
+  if (isMainFrame === false) return false;
+  return (
+    typeof uiScheme === "string" &&
+    uiScheme !== "" &&
+    isShellPage(requester, uiScheme) &&
+    isCompanionBarUrl(requestingUrl, uiScheme)
+  );
+}
+
+/**
  * Whether a media permission request asks for audio capture only. Electron's
  * `getUserMedia({ audio: true })` reports `["audio"]`; a missing, empty,
  * camera-only, or mixed list is refused.
@@ -178,35 +228,59 @@ function audioOnlyMediaTypes(mediaTypes) {
  * @param {MediaRequestDecision} input
  * @returns {boolean}
  */
-function mediaRequestAllowed({ permission, pageKind, origin, mediaTypes, allowedOrigins }) {
+function mediaRequestAllowed({
+  permission,
+  pageKind,
+  origin,
+  mediaTypes,
+  allowedOrigins,
+  requester,
+  requestingUrl,
+  isMainFrame,
+  uiScheme,
+}) {
+  if (permission !== "media" || !audioOnlyMediaTypes(mediaTypes)) return false;
+  if (pageKind === "companion-bar") {
+    return isTrustedCompanionBarRequest({ requester, requestingUrl, isMainFrame, uiScheme });
+  }
   return (
-    permission === "media" &&
     pageKind === "space" &&
     typeof origin === "string" &&
     origin !== "null" &&
-    allowedOrigins.has(origin) &&
-    audioOnlyMediaTypes(mediaTypes)
+    allowedOrigins.has(origin)
   );
 }
 
 /**
- * Whether a `media` permission check may be granted to a Space page. Electron
- * 45 passes the pending access in `details.mediaType` (`"audio"`, `"video"`,
- * or `"unknown"`), not the request's `mediaTypes` array. The check admits only
- * `"audio"` and fails closed on a missing or unknown media type, so a
- * video-only check cannot pass on its own; the request handler independently
+ * Whether a `media` permission check may be granted to a Space or Quick Ask bar
+ * page. Electron 45 passes the pending access in `details.mediaType` (`"audio"`,
+ * `"video"`, or `"unknown"`), not the request's `mediaTypes` array. The check
+ * admits only `"audio"` and fails closed on a missing or unknown media type, so
+ * a video-only check cannot pass on its own; the request handler independently
  * enforces the audio-only `mediaTypes` list for every capture request.
  * @param {MediaCheckDecision} input
  * @returns {boolean}
  */
-function mediaCheckAllowed({ permission, pageKind, origin, mediaType, allowedOrigins }) {
+function mediaCheckAllowed({
+  permission,
+  pageKind,
+  origin,
+  mediaType,
+  allowedOrigins,
+  requester,
+  requestingUrl,
+  isMainFrame,
+  uiScheme,
+}) {
+  if (permission !== "media" || mediaType !== "audio") return false;
+  if (pageKind === "companion-bar") {
+    return isTrustedCompanionBarRequest({ requester, requestingUrl, isMainFrame, uiScheme });
+  }
   return (
-    permission === "media" &&
     pageKind === "space" &&
     typeof origin === "string" &&
     origin !== "null" &&
-    allowedOrigins.has(origin) &&
-    mediaType === "audio"
+    allowedOrigins.has(origin)
   );
 }
 
@@ -233,6 +307,8 @@ function clipboardWriteAllowed({
   permission,
   pageKind,
   requester,
+  requestingUrl,
+  isMainFrame,
   origin,
   rootOrigin,
   allowedOrigins,
@@ -240,6 +316,9 @@ function clipboardWriteAllowed({
 }) {
   if (permission !== "clipboard-sanitized-write") return false;
   if (pageKind === "trusted") return isShellPage(requester, uiScheme);
+  if (pageKind === "companion-bar") {
+    return isTrustedCompanionBarRequest({ requester, requestingUrl, isMainFrame, uiScheme });
+  }
   if (typeof origin !== "string" || origin === "null") return false;
   if (pageKind === "space") return allowedOrigins.has(origin);
   if (pageKind === "root") return typeof rootOrigin === "string" && origin === rootOrigin;
@@ -726,7 +805,10 @@ function createWindows({ ctx, electron, lib }) {
       return null;
     }
     if (/** @type {{ isDestroyed?: () => boolean }} */ (contents).isDestroyed?.()) return null;
-    return viewPageKinds.get(/** @type {object} */ (contents)) ?? null;
+    const known = viewPageKinds.get(/** @type {object} */ (contents));
+    if (known) return known;
+    if (ctx.isCompanionBarPage?.(contents)) return "companion-bar";
+    return null;
   }
 
   /**
@@ -851,6 +933,8 @@ function createWindows({ ctx, electron, lib }) {
               permission,
               pageKind,
               requester: permissionRequesterValue(details),
+              requestingUrl: details?.requestingUrl,
+              isMainFrame: details?.isMainFrame,
               origin: permissionRequesterOrigin(details, selection.originKey),
               rootOrigin: permissionOrigin(ctx.rootOrigin, selection.originKey),
               allowedOrigins: spacePermissionOrigins(),
@@ -870,6 +954,10 @@ function createWindows({ ctx, electron, lib }) {
             origin: permissionRequesterOrigin(details, selection.originKey),
             mediaTypes: details?.mediaTypes,
             allowedOrigins: spacePermissionOrigins(),
+            requester: permissionRequesterValue(details),
+            requestingUrl: details?.requestingUrl,
+            isMainFrame: details?.isMainFrame,
+            uiScheme: ctx.UI_SCHEME,
           });
         } catch {
           allowed = false;
@@ -890,11 +978,20 @@ function createWindows({ ctx, electron, lib }) {
       ) => {
         try {
           const source = typeof details === "object" && details !== null ? details : {};
+          const pageKind = pageKindOf(contents);
+          const checkUrl =
+            typeof source.requestingUrl === "string" && source.requestingUrl !== ""
+              ? source.requestingUrl
+              : typeof contents?.getURL === "function"
+                ? contents.getURL()
+                : undefined;
           if (permission === "clipboard-sanitized-write") {
             return clipboardWriteAllowed({
               permission,
-              pageKind: pageKindOf(contents),
+              pageKind,
               requester: permissionRequesterValue({ ...source, requestingOrigin }),
+              requestingUrl: checkUrl,
+              isMainFrame: source.isMainFrame,
               origin: permissionRequesterOrigin(
                 { ...source, requestingOrigin },
                 selection.originKey,
@@ -906,10 +1003,14 @@ function createWindows({ ctx, electron, lib }) {
           }
           return mediaCheckAllowed({
             permission,
-            pageKind: pageKindOf(contents),
+            pageKind,
             origin: permissionRequesterOrigin({ ...source, requestingOrigin }, selection.originKey),
             mediaType: /** @type {{ mediaType?: unknown }} */ (source).mediaType,
             allowedOrigins: spacePermissionOrigins(),
+            requester: permissionRequesterValue({ ...source, requestingOrigin }),
+            requestingUrl: checkUrl,
+            isMainFrame: source.isMainFrame,
+            uiScheme: ctx.UI_SCHEME,
           });
         } catch {
           return false;
@@ -2730,6 +2831,7 @@ module.exports = Object.assign(createWindows, {
   initialLoadUrl,
   isAllowedExternalLink,
   isAllowedMailto,
+  isCompanionBarUrl,
   isInternalViewLink,
   isLoopbackHostname,
   launcherPageUrl,

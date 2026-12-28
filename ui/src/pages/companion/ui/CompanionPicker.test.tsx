@@ -144,4 +144,79 @@ describe("CompanionPicker", () => {
       device.restore();
     }
   });
+
+  it("displays selected chip counts (n/4 and full cap) and live drag dimensions", async () => {
+    const listeners = new Set<(state: CompanionState) => void>();
+    const makeChip = (id: string) => ({
+      id,
+      appName: "Chrome",
+      windowTitle: "Exam",
+      role: "region",
+      label: id,
+      url: null,
+      textPreview: "",
+      bounds: { x: 0, y: 0, width: 100, height: 80 },
+      image: null,
+    });
+    const baseState = (): CompanionState => ({
+      activeSpaceKey: "local",
+      spaceLabel: "This computer",
+      multiSpace: false,
+      spaces: [{ key: "local", label: "This computer", active: true }],
+      signedIn: true,
+      bots: [],
+      activeBotId: null,
+      reply: null,
+      voice: null,
+      picker: {
+        active: true,
+        permissions: { supported: true, accessibility: true, screenRecording: true, checked: true },
+        target: null,
+        capturing: false,
+        error: null,
+      },
+      contexts: [makeChip("c1"), makeChip("c2")],
+      settings: {
+        supported: true,
+        enabled: true,
+        orbVisible: true,
+        shortcut: null,
+        defaultShortcut: "Alt+Space",
+        effectiveShortcut: "Alt+Space",
+        shortcutRegistered: true,
+        shortcutError: null,
+      },
+      platform: "darwin",
+      locale: "en-US",
+    });
+
+    window.nehaCompanion = {
+      getState: vi.fn(async () => baseState()),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async () => ({ ok: true })),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+
+    const view = render(() => <CompanionPicker />);
+    expect(await view.findByText("2/4 selected")).toBeTruthy();
+
+    for (const fn of listeners) {
+      fn({
+        ...baseState(),
+        contexts: [makeChip("c1"), makeChip("c2"), makeChip("c3"), makeChip("c4")],
+      });
+    }
+    expect(await view.findByText("4/4 selected (next replaces oldest)")).toBeTruthy();
+
+    // Dragging renders live pixel dimensions readout.
+    const picker = view.getByRole("application");
+    fireEvent.pointerDown(picker, { button: 0, clientX: 20, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(picker, { clientX: 220, clientY: 30, pointerId: 1 });
+    expect(await view.findByText("200 × 20")).toBeTruthy();
+  });
 });

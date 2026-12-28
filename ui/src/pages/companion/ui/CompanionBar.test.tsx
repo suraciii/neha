@@ -747,4 +747,231 @@ describe("CompanionBar", () => {
     }
     await waitFor(() => expect(view.queryByText("Reply from Neha")).toBeNull());
   });
+
+  it("supports Stop + lossless Retry on error, ArrowUp recall, waiting-Bot banner, double-click reset, proactive macOS permission banner, and pasted-image preview", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () =>
+        sampleState({
+          barVisible: true,
+          bots: [
+            { id: "b1", name: "Grader", state: "idle", waiting: 0, primary: true, chatId: "c1" },
+            {
+              id: "b2",
+              name: "Planner",
+              state: "waiting",
+              waiting: 2,
+              primary: false,
+              chatId: "c2",
+            },
+          ],
+          activeBotId: "b1",
+        }),
+      ),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+
+    // Waiting-Bot banner surfaces Planner's 2 pending items and opens Planner's Chat.
+    expect(await view.findByText("Planner has 2 pending in Neha.")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Open in Neha" }));
+    expect(actions).toContainEqual({ type: "openChat", botId: "b2", chatId: "c2" });
+
+    // Double-clicking the top drag toolbar dispatches resetBarPosition.
+    const toolbar = view.getByRole("toolbar");
+    fireEvent.dblClick(toolbar);
+    expect(actions).toContainEqual({ type: "resetBarPosition" });
+
+    // Send a prompt, verify ArrowUp recalls it when input is empty, then test Stop + Retry.
+    const input = view.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.input(input, { target: { value: "Grade Q15 carefully" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(actions.some((a) => a.type === "sendMessage")).toBe(true));
+    const firstSend = actions.find((a) => a.type === "sendMessage") as Extract<
+      CompanionAction,
+      { type: "sendMessage" }
+    >;
+
+    // ArrowUp on empty draft recalls lastSentPrompt.
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(input.value).toBe("Grade Q15 carefully");
+    fireEvent.input(input, { target: { value: "" } });
+
+    // Working reply displays Stop button -> clicking Stop dispatches stopReply.
+    push(
+      sampleState({
+        barVisible: true,
+        reply: {
+          requestId: firstSend.requestId ?? "r-1",
+          botId: "b1",
+          chatId: "c1",
+          messageId: null,
+          status: "working",
+          text: "",
+          activity: "Analyzing",
+          pendingKind: null,
+          error: null,
+        },
+      }),
+    );
+    const stopBtn = await view.findByRole("button", { name: "Stop" });
+    fireEvent.click(stopBtn);
+    expect(actions).toContainEqual({ type: "stopReply", requestId: firstSend.requestId });
+
+    // Send again, transition through working -> error -> Retry re-sends with a fresh requestId.
+    fireEvent.input(input, { target: { value: "Grade Q16" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(2));
+    const secondSend = actions.filter((a) => a.type === "sendMessage")[1] as Extract<
+      CompanionAction,
+      { type: "sendMessage" }
+    >;
+
+    push(
+      sampleState({
+        barVisible: true,
+        reply: {
+          requestId: secondSend.requestId ?? "r-2",
+          botId: "b1",
+          chatId: "c1",
+          messageId: null,
+          status: "working",
+          text: "",
+          activity: null,
+          pendingKind: null,
+          error: null,
+        },
+      }),
+    );
+    push(
+      sampleState({
+        barVisible: true,
+        reply: {
+          requestId: secondSend.requestId ?? "r-2",
+          botId: "b1",
+          chatId: "c1",
+          messageId: null,
+          status: "error",
+          text: "",
+          activity: null,
+          pendingKind: null,
+          error: "Temporary network error",
+        },
+      }),
+    );
+    const retryBtn = await view.findByRole("button", { name: "Retry" });
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(3));
+    const retried = actions.filter((a) => a.type === "sendMessage")[2] as Extract<
+      CompanionAction,
+      { type: "sendMessage" }
+    >;
+    expect(retried.text).toBe("Grade Q16");
+    expect(retried.requestId).not.toBe(secondSend.requestId);
+
+    // Proactive macOS Screen Recording banner appears only once permissions.checked === true.
+    push(
+      sampleState({
+        barVisible: true,
+        platform: "darwin",
+        picker: {
+          active: true,
+          permissions: {
+            supported: true,
+            accessibility: false,
+            screenRecording: false,
+            checked: false,
+          },
+          target: null,
+          capturing: false,
+          error: null,
+        },
+      }),
+    );
+    expect(
+      view.queryByText("Screen Recording permission is needed to attach screen regions."),
+    ).toBeNull();
+
+    push(
+      sampleState({
+        barVisible: true,
+        platform: "darwin",
+        picker: {
+          active: true,
+          permissions: {
+            supported: true,
+            accessibility: false,
+            screenRecording: false,
+            checked: true,
+          },
+          target: null,
+          capturing: false,
+          error: null,
+        },
+      }),
+    );
+    expect(
+      await view.findByText("Screen Recording permission is needed to attach screen regions."),
+    ).toBeTruthy();
+
+    // Mic button remains visible even while context chips are attached (so users can dictate alongside Point and Chat).
+    push(
+      sampleState({
+        barVisible: true,
+        contexts: [
+          {
+            id: "ctx-mic",
+            appName: "Chrome",
+            windowTitle: "Paper #12",
+            role: "region",
+            label: "Paper #12",
+            url: null,
+            textPreview: "",
+            bounds: { x: 0, y: 0, width: 200, height: 140 },
+            image: null,
+          },
+        ],
+      }),
+    );
+    expect(await view.findByRole("button", { name: "Voice input" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Send" })).toBeTruthy();
+
+    // Pasting a PNG image shows an inline previewable thumbnail; SVG paste is rejected.
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "scan.png", {
+      type: "image/png",
+    });
+    const svgFile = new File(["<svg/>"], "evil.svg", { type: "image/svg+xml" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [{ type: "image/svg+xml", getAsFile: () => svgFile }],
+      },
+    });
+    expect(view.queryByRole("button", { name: "Preview evil.svg" })).toBeNull();
+
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [{ type: "image/png", getAsFile: () => pngFile }],
+      },
+    });
+    const attPreviewBtn = await view.findByRole("button", { name: "Preview scan.png" });
+    fireEvent.click(attPreviewBtn);
+    expect(await view.findByRole("img", { name: "scan.png" })).toBeTruthy();
+  });
 });

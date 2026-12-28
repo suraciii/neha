@@ -624,6 +624,7 @@ export interface ShellContext {
   handleCompanionAction?: (
     action: unknown,
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  isCompanionBarPage?: (sender: unknown) => boolean;
   isCompanionPage?: (sender: unknown) => boolean;
   openCompanionBar?: (options?: { startPicker?: boolean }) => void;
   setCompanionSettings?: (patch: unknown) => Record<string, unknown>;

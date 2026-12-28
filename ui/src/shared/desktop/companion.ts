@@ -41,6 +41,17 @@ export interface CompanionReply {
   error: string | null;
 }
 
+export type CompanionDictationStatus = "transcribing" | "done" | "error";
+
+export interface CompanionDictationResult {
+  requestId: string;
+  status: CompanionDictationStatus;
+  text: string;
+  error: string | null;
+  errorKind: string | null;
+  retryable: boolean;
+}
+
 export interface CompanionVoice {
   active: boolean;
   botId: string | null;
@@ -78,6 +89,7 @@ export interface CompanionPickerPermissions {
   supported: boolean;
   accessibility: boolean;
   screenRecording: boolean;
+  checked?: boolean;
 }
 
 export interface CompanionPickerTarget {
@@ -130,6 +142,8 @@ export interface CompanionState {
   signedIn: boolean;
   bots: CompanionBot[];
   activeBotId: string | null;
+  /** True while the Quick Ask bar window is visible on screen. */
+  barVisible?: boolean;
   /** True while the Quick Ask bar holds confirmed non-empty draft text. */
   barDrafting?: boolean;
   /** True while a Quick Ask send has been dispatched and is awaiting Space acceptance. */
@@ -139,6 +153,8 @@ export interface CompanionState {
   reply: CompanionReply | null;
   /** Up to 3 recent completed turns for the active Bot during a Pinned session. */
   history?: CompanionHistoryTurn[];
+  /** Latest in-bar voice dictation transcription result for the active Space. */
+  dictation?: CompanionDictationResult | null;
   voice: CompanionVoice | null;
   picker?: CompanionPickerState;
   contexts?: CompanionContextChip[];
@@ -158,10 +174,12 @@ export type CompanionAction =
   | { type: "toggleBarFromOrb" }
   | { type: "closeBar" }
   | { type: "setBarDrafting"; active: boolean }
+  | { type: "setBarDictating"; active: boolean }
   | { type: "setBarPinned"; pinned: boolean }
   | { type: "startBarDrag" }
   | { type: "moveBar"; dx?: number; dy?: number }
   | { type: "endBarDrag" }
+  | { type: "resetBarPosition" }
   | { type: "setPickerDragging"; active: boolean }
   | { type: "openOrbMenu" }
   | { type: "moveOrb"; dx: number; dy: number }
@@ -175,6 +193,16 @@ export type CompanionAction =
       contexts?: CompanionContextChip[];
       requestId?: string;
     }
+  | { type: "stopReply"; requestId?: string | null }
+  | {
+      type: "transcribeDictation";
+      requestId: string;
+      botId?: string;
+      audioBase64: string;
+      mimeType: string;
+      durationMs: number;
+    }
+  | { type: "cancelDictation"; requestId?: string }
   | { type: "pickerStart" }
   | { type: "pickerStop"; keepContexts?: boolean }
   | { type: "pickerCancel"; closeIfEmpty?: boolean }
@@ -201,6 +229,7 @@ export interface CompanionSnapshotPayload {
   bots: CompanionBot[];
   reply: CompanionReply | null;
   history?: CompanionHistoryTurn[];
+  dictation?: CompanionDictationResult | null;
   voice: CompanionVoice | null;
 }
 
@@ -213,6 +242,16 @@ export type CompanionCommand =
       contexts?: CompanionContextChip[];
       requestId: string;
     }
+  | { type: "stopRun"; requestId?: string | null }
+  | {
+      type: "transcribeDictation";
+      requestId: string;
+      botId: string;
+      audioBase64: string;
+      mimeType: string;
+      durationMs: number;
+    }
+  | { type: "cancelDictation"; requestId?: string }
   | { type: "clearHistory" }
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId: string }

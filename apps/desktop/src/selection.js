@@ -24,7 +24,7 @@ const LOCAL_KEY = "local";
  * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
- * @typedef {{ enabled: boolean, orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
+ * @typedef {{ enabled: boolean, orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, barPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
  * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, theme: "light" | "dark" | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
@@ -65,6 +65,7 @@ const COMPANION_DEFAULTS = Object.freeze({
   orbVisible: true,
   shortcut: null,
   orbPosition: null,
+  barPosition: null,
   lastBotBySpace: Object.freeze({}),
 });
 const COMPANION_MODIFIER_MAP = new Map([
@@ -181,6 +182,7 @@ function emptyCompanion() {
     orbVisible: COMPANION_DEFAULTS.orbVisible,
     shortcut: COMPANION_DEFAULTS.shortcut,
     orbPosition: COMPANION_DEFAULTS.orbPosition,
+    barPosition: COMPANION_DEFAULTS.barPosition,
     lastBotBySpace: {},
   };
 }
@@ -210,6 +212,17 @@ function readCompanion(raw) {
       Number.isFinite(pos.y)
     ) {
       base.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    }
+  }
+  if (obj.barPosition && typeof obj.barPosition === "object") {
+    const pos = /** @type {Record<string, unknown>} */ (obj.barPosition);
+    if (
+      typeof pos.x === "number" &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === "number" &&
+      Number.isFinite(pos.y)
+    ) {
+      base.barPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
     }
   }
   if (
@@ -243,6 +256,7 @@ function isDefaultCompanion(companion) {
     companion.orbVisible === COMPANION_DEFAULTS.orbVisible &&
     companion.shortcut === COMPANION_DEFAULTS.shortcut &&
     companion.orbPosition === null &&
+    companion.barPosition === null &&
     Object.keys(companion.lastBotBySpace ?? {}).length === 0
   );
 }
@@ -1937,6 +1951,7 @@ function serialize(model) {
     }
     if (companion.shortcut !== null) savedCompanion.shortcut = companion.shortcut;
     if (companion.orbPosition !== null) savedCompanion.orbPosition = companion.orbPosition;
+    if (companion.barPosition !== null) savedCompanion.barPosition = companion.barPosition;
     if (Object.keys(companion.lastBotBySpace).length > 0) {
       savedCompanion.lastBotBySpace = companion.lastBotBySpace;
     }
@@ -2043,7 +2058,7 @@ function setTheme(model, value) {
 /**
  * Updates desktop companion settings on the saved model.
  * @param {Model} model
- * @param {{ enabled?: unknown, orbVisible?: unknown, shortcut?: unknown, orbPosition?: unknown }} patch
+ * @param {{ enabled?: unknown, orbVisible?: unknown, shortcut?: unknown, orbPosition?: unknown, barPosition?: unknown }} patch
  * @returns {Model}
  */
 function setCompanion(model, patch) {
@@ -2054,6 +2069,7 @@ function setCompanion(model, patch) {
     orbVisible: current.orbVisible,
     shortcut: current.shortcut,
     orbPosition: current.orbPosition ? { ...current.orbPosition } : null,
+    barPosition: current.barPosition ? { ...current.barPosition } : null,
     lastBotBySpace: { ...current.lastBotBySpace },
   };
   if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
@@ -2075,6 +2091,19 @@ function setCompanion(model, patch) {
       Number.isFinite(pos.y)
     ) {
       next.orbPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    }
+  }
+  if (patch.barPosition === null) {
+    next.barPosition = null;
+  } else if (patch.barPosition && typeof patch.barPosition === "object") {
+    const pos = /** @type {Record<string, unknown>} */ (patch.barPosition);
+    if (
+      typeof pos.x === "number" &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === "number" &&
+      Number.isFinite(pos.y)
+    ) {
+      next.barPosition = { x: Math.round(pos.x), y: Math.round(pos.y) };
     }
   }
   return { ...model, companion: next };

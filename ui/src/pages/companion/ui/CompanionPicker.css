@@ -59,6 +59,12 @@
     white-space: nowrap;
   }
 
+  .companion-picker__count {
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
   .companion-picker__highlight {
     position: fixed;
     border: 2px solid var(--focus);
@@ -137,6 +143,40 @@
     pointer-events: none;
   }
 
+  .companion-picker__size {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
+    position: absolute;
+    right: var(--sp-1);
+    bottom: var(--sp-1);
+    padding: 2px var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--card-surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    box-shadow: var(--elev-card);
+    white-space: nowrap;
+  }
+
+  .companion-picker__size.is-above {
+    bottom: calc(100% + var(--sp-1));
+  }
+
+  .companion-picker__size.is-below {
+    bottom: auto;
+    top: calc(100% + var(--sp-1));
+  }
+
   @media (forced-colors: active) {
     .companion-picker__scrim-path {
       fill: none;
@@ -148,7 +188,8 @@
     }
 
     .companion-picker__hint,
-    .companion-picker__pill {
+    .companion-picker__pill,
+    .companion-picker__size {
       outline: 1px solid CanvasText;
     }
   }

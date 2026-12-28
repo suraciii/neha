@@ -13,7 +13,7 @@
     align-items: flex-start;
     width: 100vw;
     height: 100vh;
-    overflow-y: auto;
+    max-height: 100vh;
     padding: var(--sp-3);
     background: transparent;
   }
@@ -25,6 +25,18 @@
     gap: var(--gap-cluster);
     width: 100%;
     max-width: 556px;
+    max-height: calc(100vh - var(--sp-3) * 2);
+    min-height: 0;
+  }
+
+  .companion-bar__head,
+  .companion-bar__chips,
+  .companion-bar__preview,
+  .companion-bar__dictation,
+  .companion-bar__pill,
+  .companion-bar__notice,
+  .companion-bar__history {
+    flex: none;
   }
 
   .companion-bar__head {
@@ -238,7 +250,7 @@
     white-space: nowrap;
   }
 
-  .companion-bar__pill {
+  .companion-bar__dictation {
     --line: var(--card-line);
     --line-soft: var(--card-line);
     --line-strong: var(--control-line);
@@ -253,12 +265,87 @@
     align-items: center;
     gap: var(--gap-cluster);
     padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-lg);
+    background: var(--card-surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    box-shadow: var(--elev-card);
+  }
+
+  .companion-bar__dictation-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--r-pill);
+    background: var(--danger);
+    flex: none;
+  }
+
+  .companion-bar__dictation-label {
+    color: var(--ink-2);
+    flex: none;
+  }
+
+  .companion-bar__dictation-time {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
+  .companion-bar__dictation-meter {
+    position: relative;
+    flex: 1 1 auto;
+    height: 4px;
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+    overflow: hidden;
+  }
+
+  .companion-bar__dictation-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    transform-origin: left center;
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .companion-bar__dictation-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    margin-inline-start: auto;
+    flex: none;
+  }
+
+  .companion-bar__menu-avatar {
+    --dot-cutout: var(--card-surface);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .companion-bar__pill {
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
+    display: flex;
+    align-items: flex-end;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
     border-radius: var(--r-composer);
     background: var(--card-surface);
     box-shadow: var(--elev-composer);
   }
 
-  .companion-bar__pill:has(.companion-bar__input:focus) {
+  .companion-bar__pill:has(.companion-bar__input:focus),
+  .companion-bar__pill.is-drop-target {
     box-shadow: var(--elev-composer-focus);
   }
 
@@ -289,6 +376,7 @@
     font-family: var(--font-sans);
     font-size: var(--text-lg);
     line-height: var(--lh-snug);
+    overflow-y: auto;
     resize: none;
   }
 
@@ -352,6 +440,7 @@
     gap: var(--gap-cluster);
     min-height: 0;
     flex: 0 1 auto;
+    overflow: hidden;
     padding: var(--sp-3) var(--sp-4);
     border-radius: var(--r-xl);
     background: var(--card-surface);
@@ -429,11 +518,17 @@
   }
 
   .companion-bar__reply-text {
+    flex: none;
     margin: 0;
     font-size: var(--text-md);
     line-height: var(--lh-base);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .companion-bar__reply > .banner,
+  .companion-bar__reply-foot {
+    flex: none;
   }
 
   .companion-bar__reply-foot {
@@ -445,13 +540,15 @@
     .companion-bar__head,
     .companion-bar__chip,
     .companion-bar__preview,
+    .companion-bar__dictation,
     .companion-bar__history,
     .companion-bar__pill,
     .companion-bar__reply {
       outline: 1px solid CanvasText;
     }
 
-    .companion-bar__pill:has(.companion-bar__input:focus) {
+    .companion-bar__pill:has(.companion-bar__input:focus),
+    .companion-bar__pill.is-drop-target {
       outline: 2px solid Highlight;
     }
   }
