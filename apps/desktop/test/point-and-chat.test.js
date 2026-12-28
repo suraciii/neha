@@ -13,7 +13,9 @@ const {
   dipRectToNative,
   nativeRectToDip,
   normalizeHitTarget,
+  rectProbePoints,
   sanitizeContextChips,
+  shouldAttachDragText,
 } = require("../src/point-and-chat");
 
 test("coordinate helpers convert DIP <-> physical only on Windows", () => {
@@ -325,4 +327,298 @@ test("createPointAndChatController steps hierarchy, attaches chips, blocks passw
   controller.destroy();
   assert.equal(controller.isActive(), false);
   assert.equal(createdWindows[0].destroyed, true);
+});
+
+test("selectRect performs quiet 5-point password probing and attaches text only for tight blocks", async () => {
+  assert.equal(rectProbePoints({ x: 0, y: 0, width: 20, height: 20 }).length, 1);
+  assert.equal(rectProbePoints({ x: 0, y: 0, width: 200, height: 120 }).length, 5);
+
+  assert.equal(
+    shouldAttachDragText(
+      {
+        isPassword: false,
+        role: "webarea",
+        textPreview: "whole page",
+        bounds: { width: 200, height: 120 },
+      },
+      { width: 200, height: 120 },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldAttachDragText(
+      {
+        isPassword: false,
+        role: "paragraph",
+        textPreview: "Q15 formula",
+        bounds: { width: 200, height: 120 },
+      },
+      { width: 200, height: 120 },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldAttachDragText(
+      {
+        isPassword: false,
+        role: "paragraph",
+        textPreview: "much larger block than crop",
+        bounds: { width: 400, height: 120 },
+      },
+      { width: 200, height: 120 },
+    ),
+    false,
+  );
+
+  let stateChanges = 0;
+  let probeScenario = "corner-password";
+  let captureCalls = 0;
+
+  class FakeOverlayWindow {
+    constructor() {
+      this.webContents = { isDestroyed: () => false };
+    }
+    isDestroyed() {
+      return false;
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    showInactive() {}
+    hide() {}
+    destroy() {}
+    loadURL() {
+      return Promise.resolve();
+    }
+    on() {}
+  }
+
+  const fakeClient = {
+    pid: () => 4321,
+    permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+    hitTest: async ({ x, y }) => {
+      if (probeScenario === "corner-password") {
+        const isCornerPassword = x > 200 && y > 160;
+        return {
+          pid: 777,
+          app_name: "Chrome",
+          window_title: "Login",
+          role: isCornerPassword ? "securetextfield" : "group",
+          label: isCornerPassword ? "Password" : "Form",
+          url: "https://example.test/login",
+          text_preview: isCornerPassword ? "secret" : "Sign in",
+          bounds: { x: 100, y: 100, width: 160, height: 100 },
+          is_password: isCornerPassword,
+          level: 0,
+          max_level: 0,
+        };
+      }
+      if (probeScenario === "wide-container") {
+        return {
+          pid: 777,
+          app_name: "Chrome",
+          window_title: "Exam Grading",
+          role: "webarea",
+          label: "Exam Grading",
+          url: "https://grading.test/q15",
+          text_preview: "4000 chars of whole page chrome",
+          bounds: { x: 0, y: 0, width: 1400, height: 900 },
+          is_password: false,
+          level: 0,
+          max_level: 0,
+        };
+      }
+      return {
+        pid: 777,
+        app_name: "Chrome",
+        window_title: "Exam Grading",
+        role: "paragraph",
+        label: "Rubric Q15",
+        url: "https://grading.test/q15",
+        text_preview: "Kinetic energy theorem +2 points",
+        bounds: { x: 100, y: 100, width: 180, height: 100 },
+        is_password: false,
+        level: 0,
+        max_level: 0,
+      };
+    },
+    captureRegion: async () => {
+      captureCalls += 1;
+      return {
+        media_type: "image/png",
+        width: 160,
+        height: 100,
+        base64: "iVBORw0KGgo=",
+      };
+    },
+    stop: () => {},
+  };
+
+  const controller = createPointAndChatController({
+    ctx: /** @type {any} */ ({ quitting: false, log: () => {} }),
+    electron: /** @type {any} */ ({
+      app: { getAppMetrics: () => [] },
+      BrowserWindow: FakeOverlayWindow,
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+    }),
+    lib: /** @type {any} */ ({
+      path: require("node:path"),
+      process: { platform: "darwin", pid: 1000, env: {} },
+      spawn: () => {
+        throw new Error("should use injected client");
+      },
+      cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+      setTimeout,
+      clearTimeout,
+    }),
+    isSupported: () => true,
+    companionPageUrl: (file) => `neha://ui/${file}`,
+    lockCompanionNavigation: () => {},
+    onStateChange: () => {
+      stateChanges += 1;
+    },
+    onBeforeBarTop: () => {},
+    pickerClient: fakeClient,
+  });
+
+  controller.start();
+  // Let start()'s async permissions check settle before counting selectRect broadcasts.
+  await Promise.resolve();
+  await Promise.resolve();
+  const changesBefore = stateChanges;
+  const blocked = await controller.selectRect({ x: 100, y: 100, width: 160, height: 100 });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "password_protected");
+  assert.equal(captureCalls, 0);
+  assert.equal(controller.stateView().picker.target, null);
+  assert.equal(stateChanges - changesBefore, 3);
+
+  probeScenario = "wide-container";
+  const wideCrop = await controller.selectRect({ x: 100, y: 100, width: 160, height: 100 });
+  assert.equal(wideCrop.ok, true);
+  assert.equal(wideCrop.chip?.textPreview, "");
+
+  probeScenario = "tight-block";
+  const tightCrop = await controller.selectRect({ x: 120, y: 120, width: 180, height: 100 });
+  assert.equal(tightCrop.ok, true);
+  assert.equal(tightCrop.chip?.textPreview, "Kinetic energy theorem +2 points");
+  controller.destroy();
+});
+
+test("selectRect respects injected probePoint timeout and aborts cleanly on stale sessionGen", async () => {
+  let scheduledTimers = 0;
+  let clearedTimers = 0;
+  let hitMode = "hang";
+  let captureCalls = 0;
+  /** @type {Array<() => void>} */
+  const pendingTimers = [];
+  /** @type {(() => void) | null} */
+  let resolveStaleHit = null;
+
+  class FakeOverlayWindow {
+    constructor() {
+      this.webContents = { isDestroyed: () => false };
+    }
+    isDestroyed() {
+      return false;
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    showInactive() {}
+    hide() {}
+    destroy() {}
+    loadURL() {
+      return Promise.resolve();
+    }
+    on() {}
+  }
+
+  const fakeClient = {
+    pid: () => 4321,
+    permissions: async () => ({ supported: true, accessibility: true, screen_recording: true }),
+    hitTest: () => {
+      if (hitMode === "hang") {
+        return new Promise(() => {});
+      }
+      return new Promise((resolve) => {
+        resolveStaleHit = () =>
+          resolve({
+            pid: 777,
+            app_name: "Chrome",
+            window_title: "Exam",
+            role: "paragraph",
+            label: "Q15",
+            url: null,
+            text_preview: "stale",
+            bounds: { x: 10, y: 10, width: 20, height: 20 },
+            is_password: false,
+            level: 0,
+            max_level: 0,
+          });
+      });
+    },
+    captureRegion: async () => {
+      captureCalls += 1;
+      return { media_type: "image/png", width: 20, height: 20, base64: "iVBORw0KGgo=" };
+    },
+    stop: () => {},
+  };
+
+  const controller = createPointAndChatController({
+    ctx: /** @type {any} */ ({ quitting: false, log: () => {} }),
+    electron: /** @type {any} */ ({
+      app: { getAppMetrics: () => [] },
+      BrowserWindow: FakeOverlayWindow,
+      screen: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }],
+      },
+    }),
+    lib: /** @type {any} */ ({
+      path: require("node:path"),
+      process: { platform: "darwin", pid: 1000, env: {} },
+      spawn: () => {
+        throw new Error("should use injected client");
+      },
+      cliInvocation: (b, a) => ({ command: b, args: a, env: {} }),
+      setTimeout: (fn) => {
+        scheduledTimers += 1;
+        pendingTimers.push(fn);
+        return scheduledTimers;
+      },
+      clearTimeout: () => {
+        clearedTimers += 1;
+      },
+    }),
+    isSupported: () => true,
+    companionPageUrl: (file) => `neha://ui/${file}`,
+    lockCompanionNavigation: () => {},
+    onStateChange: () => {},
+    onBeforeBarTop: () => {},
+    pickerClient: fakeClient,
+  });
+
+  controller.start();
+  // Small rect (<= 32px) probes 1 point; trigger the injected timeout to prove it resolves cleanly.
+  const timedOutPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
+  await Promise.resolve();
+  assert.equal(scheduledTimers, 1);
+  pendingTimers.shift()?.();
+  const timedOut = await timedOutPromise;
+  assert.equal(timedOut.ok, true);
+  assert.equal(captureCalls, 1);
+  assert.equal(clearedTimers, 1);
+
+  // Stop the session mid-probe; resolving the stale hitTest must abort without capturing.
+  hitMode = "stale";
+  const abortedPromise = controller.selectRect({ x: 10, y: 10, width: 20, height: 20 });
+  await Promise.resolve();
+  controller.stop({ keepContexts: false });
+  resolveStaleHit?.();
+  const aborted = await abortedPromise;
+  assert.equal(aborted.ok, false);
+  assert.equal(captureCalls, 1);
+  controller.destroy();
 });

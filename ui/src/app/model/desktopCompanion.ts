@@ -15,6 +15,7 @@ import {
   type CompanionBotState,
   type CompanionCommand,
   type CompanionContextChip,
+  type CompanionHistoryTurn,
   type CompanionPendingKind,
   type CompanionReply,
   type CompanionSnapshotPayload,
@@ -26,6 +27,7 @@ import { actionLabel } from "@/shared/lib/tools";
 import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
+const MAX_COMPANION_HISTORY = 3;
 
 export interface DesktopCompanionDeps {
   commands: Commands;
@@ -77,8 +79,12 @@ export function formatCompanionContextsPrompt(
     const header = headerParts.length > 0 ? headerParts.join(" — ") : "Screen selection";
     const lines = [`[Screen context: ${header}]`];
     if (chip.url) lines.push(`URL: ${chip.url}`);
-    if (chip.textPreview.trim() !== "") {
-      lines.push(chip.textPreview.trim());
+    const normalizedText = chip.textPreview
+      .trim()
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n{2,}/g, "\n");
+    if (normalizedText !== "") {
+      lines.push(normalizedText);
     }
     blocks.push(lines.join("\n"));
   }
@@ -127,9 +133,11 @@ export interface DesktopCompanionController {
 
 export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopCompanionController {
   const [reply, setReply] = createSignal<CompanionReply | null>(null);
+  const [history, setHistory] = createSignal<CompanionHistoryTurn[]>([]);
   let trackedRunId: string | null = null;
   let trackedChatId: string | null = null;
   let trackedBotId: string | null = null;
+  let lastPromptSummary = "";
   let awaitingRunId = false;
   let pendingRunEvents: RecordEvent[] = [];
   let sendSeq = 0;
@@ -316,6 +324,36 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
 
+    const prior = reply();
+    if (
+      prior &&
+      prior.status === "done" &&
+      prior.botId === bot.id &&
+      prior.requestId &&
+      prior.text.trim() !== ""
+    ) {
+      const archived: CompanionHistoryTurn = {
+        requestId: prior.requestId,
+        botId: bot.id,
+        prompt: lastPromptSummary,
+        replyText: prior.text,
+      };
+      setHistory((prev) => {
+        const sameBot = prev.filter(
+          (item) => item.botId === bot.id && item.requestId !== archived.requestId,
+        );
+        return [...sameBot, archived].slice(-MAX_COMPANION_HISTORY);
+      });
+    } else if (prior && prior.botId !== bot.id) {
+      setHistory([]);
+    }
+
+    const chipSummary =
+      (command.contexts?.length ?? 0) > 0
+        ? command.contexts?.[0]?.label || command.contexts?.[0]?.appName || "Screen selection"
+        : "";
+    lastPromptSummary = command.text.trim() || chipSummary;
+
     trackedChatId = chat.id;
     trackedBotId = bot.id;
     trackedRunId = null;
@@ -402,6 +440,15 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       void handleSend(command);
       return;
     }
+    if (command.type === "clearHistory") {
+      setHistory([]);
+      const current = reply();
+      if (!current || current.status === "done" || current.status === "error") {
+        lastPromptSummary = "";
+        if (current) setReply(null);
+      }
+      return;
+    }
     if (command.type === "openSettings") {
       deps.openCompanionSettings();
       return;
@@ -441,7 +488,9 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       trackedBotId = null;
       awaitingRunId = false;
       pendingRunEvents = [];
+      lastPromptSummary = "";
       setReply(null);
+      setHistory([]);
     },
   );
 
@@ -476,6 +525,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           })
         : [];
       const currentReply = signedIn ? reply() : null;
+      const currentHistory = signedIn ? history() : [];
       const canDictate =
         typeof deps.commands.supportsVoiceInput === "function" &&
         deps.commands.supportsVoiceInput();
@@ -487,6 +537,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         signedIn,
         bots,
         reply: currentReply,
+        history: currentHistory,
         voice: {
           active: false,
           botId: trackedBotId,

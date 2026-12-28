@@ -22,6 +22,13 @@ export type CompanionReplyStatus =
 
 export type CompanionPendingKind = "approval" | "question" | "credential" | "control_request";
 
+export interface CompanionHistoryTurn {
+  requestId: string;
+  botId: string;
+  prompt: string;
+  replyText: string;
+}
+
 export interface CompanionReply {
   requestId: string | null;
   botId: string | null;
@@ -130,6 +137,8 @@ export interface CompanionState {
   /** True while the Quick Ask bar is pinned to stay visible across focus changes. */
   barPinned?: boolean;
   reply: CompanionReply | null;
+  /** Up to 3 recent completed turns for the active Bot during a Pinned session. */
+  history?: CompanionHistoryTurn[];
   voice: CompanionVoice | null;
   picker?: CompanionPickerState;
   contexts?: CompanionContextChip[];
@@ -191,6 +200,7 @@ export interface CompanionSnapshotPayload {
   signedIn: boolean;
   bots: CompanionBot[];
   reply: CompanionReply | null;
+  history?: CompanionHistoryTurn[];
   voice: CompanionVoice | null;
 }
 
@@ -203,6 +213,7 @@ export type CompanionCommand =
       contexts?: CompanionContextChip[];
       requestId: string;
     }
+  | { type: "clearHistory" }
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId: string }
   | { type: "startDictation"; botId: string }

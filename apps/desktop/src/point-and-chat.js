@@ -9,8 +9,22 @@ const MAX_CHIP_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_CHIP_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const PERMISSIONS_TIMEOUT_MS = 2_000;
 const HIT_TEST_TIMEOUT_MS = 900;
+const PROBE_TIMEOUT_MS = 250;
 const CAPTURE_TIMEOUT_MS = 5_000;
 const WHEEL_DRIFT_RESET_PX = 24;
+const SMALL_RECT_EDGE_PX = 32;
+const DRAG_TEXT_MAX_AREA_RATIO = 1.5;
+const CONTAINER_ROLES = new Set([
+  "window",
+  "webarea",
+  "rootwebarea",
+  "document",
+  "scrollarea",
+  "landmarkmain",
+  "pane",
+  "application",
+  "desktop",
+]);
 
 const MACOS_ACCESSIBILITY_SETTINGS_URL =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
@@ -95,6 +109,46 @@ function nativeRectToDip(rect, platform, screen) {
     });
   }
   return rect;
+}
+
+/**
+ * Returns the center plus four inset corner probe points for a drag-cropped
+ * rectangle so password fields near the edges are caught without false negatives.
+ * @param {{ x: number, y: number, width: number, height: number }} bounds
+ * @returns {Array<{ x: number, y: number }>}
+ */
+function rectProbePoints(bounds) {
+  const cx = bounds.x + bounds.width / 2;
+  const cy = bounds.y + bounds.height / 2;
+  if (bounds.width < SMALL_RECT_EDGE_PX || bounds.height < SMALL_RECT_EDGE_PX) {
+    return [{ x: cx, y: cy }];
+  }
+  const insetX = Math.max(4, bounds.width * 0.12);
+  const insetY = Math.max(4, bounds.height * 0.12);
+  return [
+    { x: cx, y: cy },
+    { x: bounds.x + insetX, y: bounds.y + insetY },
+    { x: bounds.x + bounds.width - insetX, y: bounds.y + insetY },
+    { x: bounds.x + insetX, y: bounds.y + bounds.height - insetY },
+    { x: bounds.x + bounds.width - insetX, y: bounds.y + bounds.height - insetY },
+  ];
+}
+
+/**
+ * Whether a hit-tested Accessibility element is tight enough to attach its
+ * `textPreview` to a user-dragged region without pulling in a full webpage.
+ * @param {{ isPassword?: boolean, role?: string, textPreview?: string, bounds?: { width: number, height: number } } | null | undefined} hit
+ * @param {{ width: number, height: number }} bounds
+ */
+function shouldAttachDragText(hit, bounds) {
+  if (!hit || hit.isPassword) return false;
+  if (typeof hit.textPreview !== "string" || hit.textPreview.trim() === "") return false;
+  const role = typeof hit.role === "string" ? hit.role.toLowerCase() : "";
+  if (CONTAINER_ROLES.has(role)) return false;
+  const rectArea = bounds.width * bounds.height;
+  const elemArea = (hit.bounds?.width ?? 0) * (hit.bounds?.height ?? 0);
+  if (rectArea <= 0 || elemArea <= 0) return false;
+  return elemArea <= rectArea * DRAG_TEXT_MAX_AREA_RATIO;
 }
 
 /**
@@ -441,6 +495,8 @@ function createPointAndChatController({
 }) {
   const { app, BrowserWindow, screen, shell } = electron;
   const { path, process, spawn, cliInvocation } = lib;
+  const scheduleTimeout = lib.setTimeout ?? globalThis.setTimeout;
+  const cancelTimeout = lib.clearTimeout ?? globalThis.clearTimeout;
 
   const client =
     injectedClient ??
@@ -909,6 +965,38 @@ function createPointAndChatController({
     }
   }
 
+  /**
+   * Quiet single-point Accessibility probe that neither mutates hover `target`
+   * nor broadcasts state updates, bounded to a short per-point timeout.
+   * @param {{ x: number, y: number }} point
+   */
+  async function probePoint(point) {
+    const gen = sessionGen;
+    const nativePt = dipPointToNative(point, process.platform, screen);
+    let timer = null;
+    try {
+      const timeout = new Promise((resolve) => {
+        timer = scheduleTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
+        timer?.unref?.();
+      });
+      const raw = await Promise.race([
+        client.hitTest({
+          x: nativePt.x,
+          y: nativePt.y,
+          excludePids: collectExcludePids(),
+          level: 0,
+        }),
+        timeout,
+      ]);
+      if (gen !== sessionGen || !active || !raw) return null;
+      return normalizeHitTarget(raw, process.platform, screen);
+    } catch {
+      return null;
+    } finally {
+      if (timer !== null) cancelTimeout(timer);
+    }
+  }
+
   /** @param {{ x: number, y: number, width: number, height: number }} rawBounds */
   async function selectRect(rawBounds) {
     if (!active || capturing) return { ok: false };
@@ -919,26 +1007,35 @@ function createPointAndChatController({
     capturing = true;
     onStateChange();
     try {
-      // Probe the center point to label the drag crop with the underlying app/window
-      // and to refuse capturing protected password fields.
-      const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-      const centerTarget = await runHitTest(center, 0);
-      if (gen !== sessionGen || !active) return { ok: false };
-      if (centerTarget?.isPassword) {
-        errorCode = "password_protected";
-        onStateChange();
-        return { ok: false, code: "password_protected" };
+      // Quietly probe center + inset corners to guard against password fields
+      // anywhere inside the drag box without flashing hover highlights.
+      const points = rectProbePoints(bounds);
+      let primaryTarget = null;
+      for (const pt of points) {
+        const probed = await probePoint(pt);
+        if (gen !== sessionGen || !active) return { ok: false };
+        if (probed?.isPassword) {
+          errorCode = "password_protected";
+          onStateChange();
+          return { ok: false, code: "password_protected" };
+        }
+        if (primaryTarget === null && probed !== null) {
+          primaryTarget = probed;
+        }
       }
+      const textPreview = shouldAttachDragText(primaryTarget, bounds)
+        ? (primaryTarget?.textPreview ?? "")
+        : "";
       return await captureAndAttach({
         gen,
         bounds,
         meta: {
-          appName: centerTarget?.appName ?? "",
-          windowTitle: centerTarget?.windowTitle ?? "",
+          appName: primaryTarget?.appName ?? "",
+          windowTitle: primaryTarget?.windowTitle ?? "",
           role: "region",
-          label: centerTarget?.windowTitle || centerTarget?.appName || "Screen selection",
-          url: centerTarget?.url ?? null,
-          textPreview: "",
+          label: primaryTarget?.windowTitle || primaryTarget?.appName || "Screen selection",
+          url: primaryTarget?.url ?? null,
+          textPreview,
         },
       });
     } finally {
@@ -1029,6 +1126,8 @@ module.exports = {
   dipRectToNative,
   nativeRectToDip,
   normalizeHitTarget,
+  rectProbePoints,
   sanitizeContextChips,
   sanitizeRect,
+  shouldAttachDragText,
 };

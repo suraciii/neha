@@ -467,4 +467,105 @@ describe("CompanionBar", () => {
     }
     expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(sendCountBefore);
   });
+
+  it("previews context chip thumbnails inline, unwinds preview on Escape, rejects svg images, and opens history links safely", async () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () =>
+        sampleState({
+          barPinned: true,
+          contexts: [
+            {
+              id: "ctx-preview",
+              appName: "Chrome",
+              windowTitle: "Paper #12",
+              role: "region",
+              label: "Paper #12",
+              url: null,
+              textPreview: "",
+              bounds: { x: 0, y: 0, width: 200, height: 140 },
+              image: {
+                name: "paper.png",
+                mediaType: "image/png",
+                base64: "iVBORw0KGgo=",
+                width: 200,
+                height: 140,
+              },
+            },
+            {
+              id: "ctx-svg",
+              appName: "Chrome",
+              windowTitle: "Bad SVG",
+              role: "region",
+              label: "Bad SVG",
+              url: null,
+              textPreview: "",
+              bounds: { x: 0, y: 0, width: 100, height: 100 },
+              image: {
+                name: "bad.svg",
+                mediaType: "image/svg+xml",
+                base64: "PHN2Zz48L3N2Zz4=",
+                width: 100,
+                height: 100,
+              },
+            },
+          ],
+          history: [
+            {
+              requestId: "r-prev",
+              botId: "b1",
+              prompt: "Paper #11",
+              replyText: "**Score: 10/12** — [rubric](https://example.com/rubric)",
+            },
+          ],
+          reply: {
+            requestId: "r-curr",
+            botId: "b1",
+            chatId: "c1",
+            messageId: "m2",
+            status: "done",
+            text: "**Score: 8/12**",
+            activity: null,
+            pendingKind: null,
+            error: null,
+          },
+        }),
+      ),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    // SVG image chip must not offer an inline preview button.
+    expect(view.queryByRole("button", { name: "Preview Chrome · Bad SVG" })).toBeNull();
+
+    // Open PNG chip preview, then unwind it with Escape without closing the bar.
+    const previewBtn = await view.findByRole("button", { name: "Preview Chrome · Paper #12" });
+    fireEvent.click(previewBtn);
+    expect(await view.findByRole("img", { name: "Paper #12" })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(view.queryByRole("img", { name: "Paper #12" })).toBeNull());
+    expect(actions.filter((a) => a.type === "closeBar")).toHaveLength(0);
+
+    // Re-open preview, then opening Previous replies closes preview mutually exclusively.
+    fireEvent.click(previewBtn);
+    expect(await view.findByRole("img", { name: "Paper #12" })).toBeTruthy();
+    const historyBtn = view.getByRole("button", { name: "Previous replies (1)" });
+    fireEvent.click(historyBtn);
+    await waitFor(() => expect(view.queryByRole("img", { name: "Paper #12" })).toBeNull());
+    expect(await view.findByText("Score: 10/12")).toBeTruthy();
+
+    // Clicking an https link inside a previous reply delegates to openExternal.
+    const historyLink = await view.findByRole("link", { name: "rubric" });
+    fireEvent.click(historyLink);
+    expect(actions).toContainEqual({ type: "openExternal", url: "https://example.com/rubric" });
+  });
 });

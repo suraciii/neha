@@ -101,6 +101,7 @@ import { computerCanControl } from "../../model/computer";
 import { isRequestClosed } from "../../model/credentials";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
+import { parseScreenContextMessage } from "../../model/screenContext";
 import {
   deriveSkillSaveCards,
   SKILL_SAVE_CARD_KIND,
@@ -2096,6 +2097,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const quoted = createMemo(() =>
               singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
             );
+            const screenContext = createMemo(() =>
+              !isBot() && !quoted() ? parseScreenContextMessage(message.text) : null,
+            );
+            const [screenContextOpen, setScreenContextOpen] = createSignal(false);
             const author = () => props.identity.authorName(message);
             // One controller per Message owns its copy, read-aloud, Run, and
             // quote state; the hover controls and the bubble context menu both
@@ -2104,7 +2109,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const actions = createMessageActionsController({
               get text() {
                 if (isBot()) return hasBubble() ? message.text : viewCardPlainText(message.card);
-                return hasBubble() ? message.text : undefined;
+                if (!hasBubble()) return undefined;
+                const parsed = screenContext();
+                return parsed && parsed.body !== "" ? parsed.body : message.text;
               },
               get onQuote() {
                 return source() &&
@@ -2194,7 +2201,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (shouldYieldToNativeContextMenu(event)) return;
               // Files and quoted cards embedded in a bubble keep their own
               // pointer behavior; a right-click on them is not a bubble menu.
-              if ((event.target as Element | null)?.closest(".message-files, .chat__sent-quote")) {
+              if (
+                (event.target as Element | null)?.closest(
+                  ".message-files, .chat__sent-quote, .chat__screen-context",
+                )
+              ) {
                 return;
               }
               if (
@@ -2219,7 +2230,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               if (!bubbleMenuable()) return;
               const target = event.target instanceof Element ? event.target : null;
               if (
-                target?.closest("a[href], button, .message-files, .chat__sent-quote, pre, code")
+                target?.closest(
+                  "a[href], button, .message-files, .chat__sent-quote, .chat__screen-context, pre, code",
+                )
               ) {
                 return;
               }
@@ -2515,21 +2528,81 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                   </button>
                                 )}
                               </Show>
+                              <Show when={screenContext()}>
+                                {(parsed) => {
+                                  const summaryLabel = () =>
+                                    parsed().contexts.length > 1
+                                      ? t("chat.screenContext.count", {
+                                          count: parsed().contexts.length,
+                                        })
+                                      : (parsed().contexts[0]?.header ?? "");
+                                  return (
+                                    <div class="chat__screen-context">
+                                      <button
+                                        type="button"
+                                        class="chat__screen-context-toggle"
+                                        aria-expanded={screenContextOpen() ? "true" : "false"}
+                                        onClick={() => setScreenContextOpen((open) => !open)}
+                                      >
+                                        <Icon name="pointer" size="sm" />
+                                        <span>{summaryLabel()}</span>
+                                        <Icon
+                                          name={
+                                            screenContextOpen() ? "chevron-down" : "chevron-right"
+                                          }
+                                          size="sm"
+                                        />
+                                      </button>
+                                      <Show when={screenContextOpen()}>
+                                        <div class="chat__screen-context-list">
+                                          <For each={parsed().contexts}>
+                                            {(ctx) => (
+                                              <div class="chat__screen-context-item">
+                                                <span class="chat__screen-context-header">
+                                                  {ctx.header}
+                                                </span>
+                                                <Show when={ctx.url}>
+                                                  {(url) => (
+                                                    <span class="chat__screen-context-url">
+                                                      {url()}
+                                                    </span>
+                                                  )}
+                                                </Show>
+                                                <Show when={ctx.textPreview}>
+                                                  {(preview) => (
+                                                    <p class="chat__screen-context-text">
+                                                      {preview()}
+                                                    </p>
+                                                  )}
+                                                </Show>
+                                              </div>
+                                            )}
+                                          </For>
+                                        </div>
+                                      </Show>
+                                    </div>
+                                  );
+                                }}
+                              </Show>
                               <Show
                                 when={isBot()}
                                 fallback={
-                                  <p class="chat__text">
-                                    <Show
-                                      when={groupStream()}
-                                      fallback={quoted()?.body ?? message.text}
-                                    >
-                                      <GroupMentionText
-                                        text={message.text}
-                                        bots={groupMentionBots(message)}
-                                        allBots={message.all_bots === true}
-                                      />
-                                    </Show>
-                                  </p>
+                                  <Show when={screenContext()?.body !== ""}>
+                                    <p class="chat__text">
+                                      <Show
+                                        when={groupStream()}
+                                        fallback={
+                                          screenContext()?.body ?? quoted()?.body ?? message.text
+                                        }
+                                      >
+                                        <GroupMentionText
+                                          text={screenContext()?.body ?? message.text}
+                                          bots={groupMentionBots(message)}
+                                          allBots={message.all_bots === true}
+                                        />
+                                      </Show>
+                                    </p>
+                                  </Show>
                                 }
                               >
                                 <Markdown text={shownText()} />

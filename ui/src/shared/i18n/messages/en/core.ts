@@ -1240,6 +1240,7 @@ const core = {
   "companion.bar.attachRemove": "Remove file",
   "companion.bar.capturing": "Capturing…",
   "companion.bar.close": "Close",
+  "companion.bar.contextPreview": "Preview {label}",
   "companion.bar.contextRemove": "Remove screen context",
   "companion.bar.copied": "Copied",
   "companion.bar.copy": "Copy reply",
@@ -1262,6 +1263,7 @@ const core = {
   "companion.bar.placeholder": "Ask {bot}…",
   "companion.bar.placeholderEmpty": "Pick a Bot to ask…",
   "companion.bar.placeholderWithContext": "Press Enter to send, or add a note",
+  "companion.bar.previousReplies": "Previous replies ({count})",
   "companion.bar.send": "Send",
   "companion.bar.sending": "Sending…",
   "companion.bar.spaceSwitch": "Switch Space",
@@ -1275,6 +1277,7 @@ const core = {
   "companion.picker.hint":
     "Click a block · Scroll to resize · Drag to crop · Hold Shift to pick more · Esc to exit",
   "companion.picker.protected": "Protected input",
+  "chat.screenContext.count": "{count} screen contexts",
   "task.needs": "Needs",
   "task.fromAttachment": "Follow up on attachment",
   "task.noNeeds": "No needs",
