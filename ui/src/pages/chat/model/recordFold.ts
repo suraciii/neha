@@ -75,6 +75,9 @@ function foldBoardMessageUnread(
   const data = event.data as Record<string, unknown>;
   const run = typeof data.run === "string" ? data.run : null;
   if (data.quiet === true || (run !== null && host.run.isQuiet(run))) return;
+  if (run) {
+    host.registry.noteRun(run, chat, event.author.kind === "bot" ? event.author.id : null);
+  }
   if (event.seq && event.seq !== "optimistic") {
     host.setChatState((draft) => {
       draft.latestSeqs[chat] = maxSeq(draft.latestSeqs[chat], event.seq);
@@ -675,7 +678,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     // A Bot reply names its Run, which is how the page learns which Chat a
     // Run belongs to: the events that end a Run name no Chat.
-    if (run) host.registry.noteRun(run, chat);
+    if (run) {
+      host.registry.noteRun(run, chat, event.author.kind === "bot" ? event.author.id : null);
+    }
     // A reply that carries a File names the Run that made it, so the File
     // belongs to that Run's work: only a Bot reply does. A File the User
     // uploaded is theirs, and a File another Run of the same Bot made is
@@ -816,7 +821,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       const subagentTitle =
         typeof event.data.subagent_title === "string" ? event.data.subagent_title : "";
       const subagent = typeof event.data.subagent === "string" || event.data.origin === "subagent";
+      const taskBound =
+        event.data.origin === "board_task" ||
+        ((event.data.origin === "subagent_delivery" || event.data.origin === "process_event") &&
+          typeof event.data.subagent_parent === "string" &&
+          event.data.subagent_parent !== "");
       host.registry.noteRun(run, chat, bot, event.data.subagent_title);
+      if (taskBound) host.registry.noteTaskBoundRun?.(run);
       const isGroupChat =
         host.chat.activeGroup?.id === chat || host.isGroupConversation?.(chat) === true;
       const isBoardChat = !isGroupChat && host.isBoardConversation?.(chat) === true;
@@ -1430,7 +1441,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // Run it follows, has a Chat to show the wait in.
     const owner = host.registry.chatOf(run) ?? (host.run.isFollowing(run) ? host.activeId() : null);
     if (owner === null) return;
-    host.registry.noteRun(run, owner);
+    host.registry.noteRun(run, owner, event.author.kind === "bot" ? event.author.id : null);
     if (host.isBoardConversation(owner)) {
       host.setBoardContentEvents((count) => count + 1);
     }
@@ -1514,7 +1525,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.registry.markSubagent(request.run);
     }
     const subagent = host.registry.isSubagent(request.run);
-    host.registry.noteRun(request.run, request.chat);
+    host.registry.noteRun(request.run, request.chat, request.bot);
     if (subagent) host.background.setBackgroundStatus(request.run, "waiting");
     host.background.holdChatRun(request.chat, request.run, "waiting");
     // Every credential request that waits is its own entry, wherever it runs.

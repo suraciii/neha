@@ -6,6 +6,7 @@ import type {
   ApprovalAudienceView,
   ApprovalMode,
   AutomationView,
+  BoardView,
   Bot,
   BotPicture,
   CatalogVendor,
@@ -22,6 +23,7 @@ import type {
   RecordEvent,
   ResponseMode,
   RunStatus,
+  TaskView,
   ThreadSummary,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
@@ -206,6 +208,10 @@ export interface ChatRuntimeDeps {
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
+  // Known Boards and Tasks owned by the shell's Board store, used for native
+  // notification titles, Board Task routing, and Board Task Run suppression.
+  boards?: () => BoardView[];
+  tasks?: () => TaskView[];
   // Whether a conversation (such as an archived standalone Board) is archived
   // and therefore excluded from the tab-title unread indicator.
   isArchivedConversation?: (conversation: string) => boolean;
@@ -812,16 +818,24 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const desktop = createDesktopNotifications({
     accountId: () => account()?.id ?? null,
     bots: () => chatState.bots,
+    chats: () => chatState.chats,
     groups: () => chatState.groups,
+    boards: deps.boards,
+    tasks: deps.tasks,
     users: () => chatState.users,
     chatOf: registry.chatOf,
     botOf: registry.botOf,
+    botOfChat,
     threadOf: registry.threadOf,
     isRootRun: registry.isRootRun,
     threadOfMessage: registry.threadOfMessage,
     activeConversation: visibleConversation,
     activeThread: activeThreadId,
     isSubagent: isSubagentRun,
+    isQuiet: (run) => runRuntime.isQuiet(run),
+    isTaskBoundRun: (run) =>
+      registry.isTaskBoundRun(run) ||
+      (deps.tasks?.().some((task) => task.active_run === run) ?? false),
     muted: (scope) => notifications.muted(scope),
   });
 

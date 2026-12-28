@@ -6,7 +6,12 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { validLocale } = require("./i18n");
-const { MAX_LIVE_NOTIFICATIONS, allowNotification, notificationFrom } = require("./notifications");
+const {
+  MAX_LIVE_NOTIFICATIONS,
+  allowNotification,
+  decorateSpaceTitle,
+  notificationFrom,
+} = require("./notifications");
 const nodePath = require("node:path");
 const nodeFs = require("node:fs");
 const { Readable } = require("node:stream");
@@ -1039,13 +1044,15 @@ function createIpc({ ctx, electron, lib }) {
    *
    * @param {string} key
    * @param {unknown} payload
+   * @param {{ spaceLabel?: string }} [options]
    */
-  function showSpaceNotification(key, payload) {
+  function showSpaceNotification(key, payload, options = {}) {
     if (typeof Notification !== "function" || !Notification.isSupported()) return false;
     const parsed = notificationFrom(payload);
     if (parsed === null) return false;
-    const { title, body, chat, thread, message } = parsed;
-    if (!allowNotification(notifiedAt, key, chat, title, Date.now())) return false;
+    const { title: rawTitle, body, chat, thread, message } = parsed;
+    if (!allowNotification(notifiedAt, key, chat, rawTitle, Date.now())) return false;
+    const title = options.spaceLabel ? decorateSpaceTitle(rawTitle, options.spaceLabel) : rawTitle;
     const notification = new Notification({ title, body });
     liveNotifications.add(notification);
     while (liveNotifications.size > MAX_LIVE_NOTIFICATIONS) {
@@ -1497,7 +1504,10 @@ function createIpc({ ctx, electron, lib }) {
       (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ payload) => {
         const key = ctx.keyOf(event.sender);
         if (key === null) return;
-        showSpaceNotification(key, payload);
+        const multiSpace = (ctx.spaceEntries?.()?.spaces?.length ?? ctx.spaces.size) > 1;
+        const spaceLabel =
+          multiSpace && (ctx.rootActive || key !== ctx.activeKey) ? ctx.labelFor(key) : "";
+        showSpaceNotification(key, payload, spaceLabel ? { spaceLabel } : undefined);
       },
     );
 

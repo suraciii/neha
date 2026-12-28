@@ -430,7 +430,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         answered.active_run !== null &&
         !deps.isSubagentRun(answered.active_run)
       ) {
-        deps.noteRun(answered.active_run, answered.id);
+        deps.noteRun(answered.active_run, answered.id, answered.bot);
         setWait(deps.setChatState, answered.active_run, answered.waiting ?? null);
       } else if (isGroup(answered)) {
         for (const summary of answered.active_runs) {

@@ -48,6 +48,22 @@ function notificationFrom(payload) {
   return thread !== null ? { title, body, chat, thread, message } : { title, body, chat, message };
 }
 
+/**
+ * Appends a Space label to a background Space's notification title while
+ * keeping the combined title within MAX_TITLE and avoiding duplicates.
+ * @param {string} title
+ * @param {unknown} spaceLabel
+ */
+function decorateSpaceTitle(title, spaceLabel) {
+  const cleanTitle = payloadText(title, MAX_TITLE);
+  const cleanSpace = payloadText(spaceLabel, MAX_TITLE);
+  if (cleanTitle === "" || cleanSpace === "") return cleanTitle;
+  if (cleanTitle === cleanSpace || cleanTitle.endsWith(` · ${cleanSpace}`)) {
+    return cleanTitle;
+  }
+  return payloadText(`${cleanTitle} · ${cleanSpace}`, MAX_TITLE);
+}
+
 /** Whether one Space may show this Chat's notification now, and records it. */
 /**
  * @param {Map<string, SpaceRate>} spaces
@@ -93,5 +109,6 @@ module.exports = {
   NOTIFY_BURST_WINDOW_MS,
   NOTIFY_INTERVAL_MS,
   allowNotification,
+  decorateSpaceTitle,
   notificationFrom,
 };

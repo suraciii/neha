@@ -19,10 +19,10 @@ let retiredForHostRoot = false;
 // words for its own language. The page's locale is not available here.
 const COPY = {
   en: {
-    finished: "Finished a run.",
-    failed: "A run failed.",
+    finished: "Finished.",
+    failed: "Could not finish.",
     approval: "Needs your approval.",
-    credential: "Waits for a credential.",
+    credential: "Needs a credential.",
     question: "Has a question for you.",
     control_request: "Waiting for you to take control.",
     automation_stopped: "An Automation you created stopped.",
@@ -33,12 +33,12 @@ const COPY = {
     },
   },
   zh: {
-    finished: "完成了一次运行。",
-    failed: "运行失败。",
-    approval: "等待你的审批。",
-    credential: "等待你提供凭证。",
-    question: "有一个问题要问你。",
-    control_request: "等待你控制屏幕。",
+    finished: "已完成。",
+    failed: "未能完成。",
+    approval: "需要你的审批。",
+    credential: "需要你提供凭证。",
+    question: "有问题想问你。",
+    control_request: "请求你控制屏幕。",
     automation_stopped: "你创建的自动化已停止。",
     computer_update: "有一台电脑需要更新。",
     title: {
@@ -48,13 +48,12 @@ const COPY = {
   },
 };
 
-function notificationBody(kind, title, actor) {
+function notificationBody(kind, actor) {
   const language = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
   if (kind === "message") {
-    const group = typeof title === "string" && title ? title : "Neha";
     const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
-    if (name === null) return group;
-    return language === "zh" ? `${name} 在 ${group} 提到了你` : `${name} mentioned you in ${group}`;
+    if (name === null) return language === "zh" ? "有人提到了你。" : "Someone mentioned you.";
+    return language === "zh" ? `${name} 提到了你。` : `${name} mentioned you.`;
   }
   if (kind === "computer_update") {
     const name = typeof actor === "string" && actor.trim() ? actor.trim() : null;
@@ -412,7 +411,7 @@ self.addEventListener("push", (event) => {
     (typeof payload.title === "string" && payload.title ? payload.title : "Neha");
   const url = typeof payload.url === "string" && payload.url.startsWith("/") ? payload.url : "/";
   const options = {
-    body: notificationBody(kind, title, payload.actor),
+    body: notificationBody(kind, payload.actor),
     data: { url },
     icon: "/icons/icon-192.png",
     badge: "/icons/badge-192.png",

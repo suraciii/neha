@@ -607,7 +607,7 @@ describe("the installed shell worker", () => {
       "Scout",
       expect.objectContaining({
         badge: "/icons/badge-192.png",
-        body: "Finished a run.",
+        body: "Finished.",
         data: { url: "/?chat=h1&message=m1" },
         tag: "chat-h1",
       }),
@@ -642,7 +642,7 @@ describe("the installed shell worker", () => {
     });
     expect(worker.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "等待你的审批。" }),
+      expect.objectContaining({ body: "需要你的审批。" }),
     );
 
     worker.clients.matchAll.mockResolvedValue([{ focus: worker.focus, navigate: worker.navigate }]);
@@ -665,7 +665,7 @@ describe("the installed shell worker", () => {
     expect(english.showNotification).toHaveBeenCalledWith(
       "Scout",
       expect.objectContaining({
-        body: "Waits for a credential.",
+        body: "Needs a credential.",
         data: { url: "/?chat=h1&credential=v1" },
         tag: "chat-h1",
       }),
@@ -680,7 +680,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "等待你提供凭证。" }),
+      expect.objectContaining({ body: "需要你提供凭证。" }),
     );
   });
 
@@ -706,7 +706,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "有一个问题要问你。" }),
+      expect.objectContaining({ body: "有问题想问你。" }),
     );
   });
 
@@ -736,7 +736,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Scout",
-      expect.objectContaining({ body: "等待你控制屏幕。" }),
+      expect.objectContaining({ body: "请求你控制屏幕。" }),
     );
   });
 
@@ -750,7 +750,7 @@ describe("the installed shell worker", () => {
     });
     expect(english.showNotification).toHaveBeenCalledWith(
       "Design",
-      expect.objectContaining({ body: "Ava mentioned you in Design" }),
+      expect.objectContaining({ body: "Ava mentioned you." }),
     );
 
     const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
@@ -762,7 +762,7 @@ describe("the installed shell worker", () => {
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Design",
-      expect.objectContaining({ body: "Ava 在 Design 提到了你" }),
+      expect.objectContaining({ body: "Ava 提到了你。" }),
     );
   });
 
@@ -816,16 +816,27 @@ describe("the installed shell worker", () => {
     );
   });
 
-  it("falls back to the Group name when a mention payload has no actor", async () => {
-    const worker = fakeWorker(async () => new Response("ok"));
-    await pushed(worker.handlers, {
+  it("uses a generic mention body when a mention payload has no actor", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
       kind: "message",
       title: "Design",
       url: "/?chat=g1&message=m1",
     });
-    expect(worker.showNotification).toHaveBeenCalledWith(
+    expect(english.showNotification).toHaveBeenCalledWith(
       "Design",
-      expect.objectContaining({ body: "Design" }),
+      expect.objectContaining({ body: "Someone mentioned you." }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "message",
+      title: "产品组",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "产品组",
+      expect.objectContaining({ body: "有人提到了你。" }),
     );
   });
 

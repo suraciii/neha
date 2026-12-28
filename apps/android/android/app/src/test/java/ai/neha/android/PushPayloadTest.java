@@ -24,7 +24,7 @@ public final class PushPayloadTest {
 
         assertEquals("Scout", approval.notificationTitle(false));
         assertEquals("Needs your approval.", approval.notificationBody(false));
-        assertEquals("等待你的审批。", approval.notificationBody(true));
+        assertEquals("需要你的审批。", approval.notificationBody(true));
         assertEquals(
             "https://space.example.com/chats/c1?card=a1",
             approval.targetUrl("https://space.example.com")
@@ -34,28 +34,28 @@ public final class PushPayloadTest {
     @Test
     public void formatsAllKnownNotificationKindsMatchingServiceWorker() {
         PushPayload finished = PushPayload.parse("{\"kind\":\"finished\",\"title\":\"Bot\"}");
-        assertEquals("Finished a run.", finished.notificationBody(false));
-        assertEquals("完成了一次运行。", finished.notificationBody(true));
+        assertEquals("Finished.", finished.notificationBody(false));
+        assertEquals("已完成。", finished.notificationBody(true));
 
         PushPayload failed = PushPayload.parse("{\"kind\":\"failed\",\"title\":\"Bot\"}");
-        assertEquals("A run failed.", failed.notificationBody(false));
-        assertEquals("运行失败。", failed.notificationBody(true));
+        assertEquals("Could not finish.", failed.notificationBody(false));
+        assertEquals("未能完成。", failed.notificationBody(true));
 
         PushPayload credential = PushPayload.parse("{\"kind\":\"credential\",\"title\":\"Bot\"}");
-        assertEquals("Waits for a credential.", credential.notificationBody(false));
-        assertEquals("等待你提供凭证。", credential.notificationBody(true));
+        assertEquals("Needs a credential.", credential.notificationBody(false));
+        assertEquals("需要你提供凭证。", credential.notificationBody(true));
 
         PushPayload question = PushPayload.parse("{\"kind\":\"question\",\"title\":\"Bot\"}");
         assertEquals("Has a question for you.", question.notificationBody(false));
-        assertEquals("有一个问题要问你。", question.notificationBody(true));
+        assertEquals("有问题想问你。", question.notificationBody(true));
 
         PushPayload control = PushPayload.parse("{\"kind\":\"control_request\",\"title\":\"Bot\"}");
         assertEquals("Waiting for you to take control.", control.notificationBody(false));
-        assertEquals("等待你控制屏幕。", control.notificationBody(true));
+        assertEquals("请求你控制屏幕。", control.notificationBody(true));
 
         PushPayload legacyControl = PushPayload.parse("{\"kind\":\"takeover\",\"title\":\"Bot\"}");
         assertEquals("Waiting for you to take control.", legacyControl.notificationBody(false));
-        assertEquals("等待你控制屏幕。", legacyControl.notificationBody(true));
+        assertEquals("请求你控制屏幕。", legacyControl.notificationBody(true));
 
         PushPayload stopped = PushPayload.parse("{\"kind\":\"automation_stopped\",\"title\":\"Ignored\"}");
         assertEquals("Automation stopped", stopped.notificationTitle(false));
@@ -86,14 +86,14 @@ public final class PushPayloadTest {
             "{\"kind\":\"message\",\"title\":\"产品组\",\"url\":\"/groups/g1\",\"actor\":\"陈澄\"}"
         );
         assertEquals("产品组", mention.notificationTitle(true));
-        assertEquals("陈澄 mentioned you in 产品组", mention.notificationBody(false));
-        assertEquals("陈澄 在 产品组 提到了你", mention.notificationBody(true));
+        assertEquals("陈澄 mentioned you.", mention.notificationBody(false));
+        assertEquals("陈澄 提到了你。", mention.notificationBody(true));
 
         PushPayload mentionNoActor = PushPayload.parse(
             "{\"kind\":\"message\",\"title\":\"Design\",\"actor\":\"   \"}"
         );
-        assertEquals("Design", mentionNoActor.notificationBody(false));
-        assertEquals("Design", mentionNoActor.notificationBody(true));
+        assertEquals("Someone mentioned you.", mentionNoActor.notificationBody(false));
+        assertEquals("有人提到了你。", mentionNoActor.notificationBody(true));
 
         PushPayload unknown = PushPayload.parse("{\"kind\":\"custom\",\"title\":\"\"}");
         assertEquals("Neha", unknown.notificationTitle(false));
