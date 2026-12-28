@@ -109,7 +109,7 @@ pub(super) struct Billing {
 
 impl Billing {
     /// Writes the speech row once, when the Provider accepted the sentence.
-    async fn record(&mut self) {
+    pub(super) async fn record(&mut self) {
         if self.recorded {
             return;
         }
@@ -251,7 +251,7 @@ async fn forward(
 }
 
 /// Streams one sentence through the OpenAI-compatible speech endpoint.
-async fn speak_http(
+pub(super) async fn speak_http(
     synthesis: &Synthesis,
     billing: &mut Billing,
     epoch_rx: &mut watch::Receiver<u64>,
@@ -353,6 +353,7 @@ async fn speak_cosyvoice(
                 forward(synthesis, epoch_rx, bytes).await?;
             }
             TtsEvent::Audio(_) => {}
+            TtsEvent::SentenceStarted { .. } | TtsEvent::SentenceEnded { .. } => {}
             TtsEvent::Finished => return Ok(()),
             TtsEvent::Error(error) => return Err(TtsFailure::Upstream(error)),
             TtsEvent::Closed => break,
