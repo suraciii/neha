@@ -123,8 +123,10 @@ struct Replay {
     queued: BTreeMap<Id, QueuedRun>,
     /// The acting User of each Automation's latest prompt-bearing event.
     prompt_authors: BTreeMap<Id, Id>,
-    /// Schedule Automations as of the current replay position, maintained
-    /// from `AutomationAdded`/`Updated`/`Removed`.
+    /// Schedule Automations as of the current replay position. Existing
+    /// `standing_works` rows seed the current canonical state, so a long-lived
+    /// Schedule whose `AutomationAdded` event was pruned still matches; retained
+    /// `AutomationAdded`/`Updated`/`Removed` events overlay as they replay.
     automations: BTreeMap<Id, AutomationFacts>,
 }
 
@@ -158,6 +160,7 @@ struct AutomationFacts {
 async fn replay_facts(exec: &mut DbExec<'_>) -> Result<Replay, SqlError> {
     let mut replay = Replay {
         parents: load_run_parents(exec).await?,
+        automations: load_standing_work_automations(exec).await?,
         ..Replay::default()
     };
     let kinds: Vec<_> = [
@@ -197,6 +200,42 @@ async fn replay_facts(exec: &mut DbExec<'_>) -> Result<Replay, SqlError> {
         }
     }
     Ok(replay)
+}
+
+async fn load_standing_work_automations(
+    exec: &mut DbExec<'_>,
+) -> Result<BTreeMap<Id, AutomationFacts>, SqlError> {
+    let mut q = exec.sql();
+    q.push("SELECT work_id, bot_id, conversation_id, trigger_json FROM standing_works")
+        .where_space_only();
+    let mut automations = BTreeMap::new();
+    for row in exec.fetch_all(q).await? {
+        let work = row
+            .get_str("work_id")?
+            .parse::<Id>()
+            .map_err(|_| SqlError::Corrupt("an Automation id is not an id".to_owned()))?;
+        let bot = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| SqlError::Corrupt("an Automation Bot is not an id".to_owned()))?;
+        let conversation = row
+            .get_str("conversation_id")?
+            .parse::<Id>()
+            .map_err(|_| SqlError::Corrupt("an Automation Conversation is not an id".to_owned()))?;
+        let trigger: AutomationTrigger = serde_json::from_str(&row.get_str("trigger_json")?)
+            .map_err(|error| {
+                SqlError::Corrupt(format!("an Automation trigger is invalid: {error}"))
+            })?;
+        automations.insert(
+            work,
+            AutomationFacts {
+                bot,
+                conversation,
+                is_schedule: matches!(trigger, AutomationTrigger::Schedule(_)),
+            },
+        );
+    }
+    Ok(automations)
 }
 
 async fn load_run_parents(exec: &mut DbExec<'_>) -> Result<BTreeMap<Id, ParentRun>, SqlError> {

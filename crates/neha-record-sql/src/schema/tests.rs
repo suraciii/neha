@@ -539,17 +539,19 @@ async fn insert_standing_work_fact_row(
     chat: Id,
     creator: Id,
     prompt_author: Option<Id>,
+    trigger_json: &str,
 ) {
     sqlx::query(
         "INSERT INTO standing_works \
          (work_id, bot_id, conversation_id, creator_id, name, trigger_json, prompt, \
           prompt_author_id, time_zone, paused, done, failures, seq, trigger_generation) \
-         VALUES (?, ?, ?, ?, 'test', '{}', 'prompt', ?, 'UTC', 0, 0, 0, 0, 0)",
+         VALUES (?, ?, ?, ?, 'test', ?, 'prompt', ?, 'UTC', 0, 0, 0, 0, 0)",
     )
     .bind(work.to_string())
     .bind(bot.to_string())
     .bind(chat.to_string())
     .bind(creator.to_string())
+    .bind(trigger_json)
     .bind(prompt_author.map(|id| id.to_string()))
     .execute(&mut *connection)
     .await
@@ -1728,6 +1730,9 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let work2 = Id::new();
     let work3 = Id::new();
     let watch_work = Id::new();
+    let pruned_work = Id::new();
+    let watch_seed_work = Id::new();
+    let removed_work = Id::new();
     let run1 = Id::new();
     let run2 = Id::new();
     let run3 = Id::new();
@@ -1738,6 +1743,10 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let run8 = Id::new();
     let run9 = Id::new();
     let run10 = Id::new();
+    let run_sched = Id::new();
+    let run_child = Id::new();
+    let run_watch_seed = Id::new();
+    let run_removed = Id::new();
     let old_parent = Id::new();
     let pruned_run = Id::new();
     let steer = Id::new();
@@ -1747,6 +1756,8 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
     let schedule = json!({"kind": "schedule", "at": due});
     let watch = json!({"kind": "watch", "command": "echo ok", "every_seconds": 300});
+    let schedule_json = serde_json::to_string(&schedule).unwrap();
+    let watch_json = serde_json::to_string(&watch).unwrap();
     let run_queued = |run: Id,
                       origin: &str,
                       quiet: bool,
@@ -2077,6 +2088,98 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
         json!({"run": deleted_run, "message": deleted_steer}),
     )
     .await;
+    insert_event(
+        &mut connection,
+        31,
+        at(31),
+        EventKind::AutomationRemoved,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"work": removed_work}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        32,
+        at(32),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run_sched,
+            "automation",
+            false,
+            Some(pruned_work),
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        33,
+        at(33),
+        EventKind::RunFinished,
+        Author::Bot(bot),
+        Some(owner),
+        json!({"run": run_sched, "status": "succeeded"}),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        34,
+        at(34),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run_child,
+            "subagent_delivery",
+            false,
+            None,
+            Some(run_sched),
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        35,
+        at(35),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run_watch_seed,
+            "automation",
+            false,
+            Some(watch_seed_work),
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
+    insert_event(
+        &mut connection,
+        36,
+        at(36),
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        Some(owner),
+        run_queued(
+            run_removed,
+            "automation",
+            false,
+            Some(removed_work),
+            None,
+            None,
+            None,
+        ),
+    )
+    .await;
     sqlx::query(
         "INSERT INTO meta (key, value) VALUES ('projection_seq', '100') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2088,10 +2191,66 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     insert_task_fact_row(&mut connection, clean_task, group, root, owner).await;
     insert_task_fact_row(&mut connection, tainted_task, group, root, owner).await;
     insert_task_fact_row(&mut connection, pruned_task, group, root, owner).await;
-    insert_standing_work_fact_row(&mut connection, work, bot, chat, owner, None).await;
-    insert_standing_work_fact_row(&mut connection, work2, bot, chat, owner, None).await;
-    insert_standing_work_fact_row(&mut connection, work3, bot, chat, owner, Some(keep_author))
-        .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        work,
+        bot,
+        chat,
+        owner,
+        None,
+        &schedule_json,
+    )
+    .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        work2,
+        bot,
+        chat,
+        owner,
+        None,
+        &schedule_json,
+    )
+    .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        work3,
+        bot,
+        chat,
+        owner,
+        Some(keep_author),
+        &watch_json,
+    )
+    .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        pruned_work,
+        bot,
+        chat,
+        owner,
+        None,
+        &schedule_json,
+    )
+    .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        watch_seed_work,
+        bot,
+        chat,
+        owner,
+        None,
+        &watch_json,
+    )
+    .await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        removed_work,
+        bot,
+        chat,
+        owner,
+        None,
+        &schedule_json,
+    )
+    .await;
     for (run, origin, quiet, automation, parent, status, seq, usage_seq, finished_at) in [
         (
             run1,
@@ -2225,6 +2384,50 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
             98,
             None,
         ),
+        (
+            run_sched,
+            "automation",
+            false,
+            Some(pruned_work),
+            None,
+            "succeeded",
+            32,
+            33,
+            None,
+        ),
+        (
+            run_child,
+            "subagent_delivery",
+            false,
+            None,
+            Some(run_sched),
+            "running",
+            34,
+            0,
+            None,
+        ),
+        (
+            run_watch_seed,
+            "automation",
+            false,
+            Some(watch_seed_work),
+            None,
+            "running",
+            35,
+            0,
+            None,
+        ),
+        (
+            run_removed,
+            "automation",
+            false,
+            Some(removed_work),
+            None,
+            "running",
+            36,
+            0,
+            None,
+        ),
     ] {
         insert_run_fact_row(
             &mut connection,
@@ -2273,6 +2476,9 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
         (work, Some(owner.to_string())),
         (work2, Some(other.to_string())),
         (work3, Some(keep_author.to_string())),
+        (pruned_work, None),
+        (watch_seed_work, None),
+        (removed_work, None),
     ] {
         let actual: Option<String> =
             sqlx::query_scalar("SELECT prompt_author_id FROM standing_works WHERE work_id = ?")
@@ -2306,6 +2512,21 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
         (run10, (Some(at(25)), None, Some(work.to_string()), None)),
         (old_parent, (None, None, None, None)),
         (pruned_run, (None, None, None, None)),
+        (
+            run_sched,
+            (
+                Some(at(32)),
+                None,
+                Some(pruned_work.to_string()),
+                Some(at(33)),
+            ),
+        ),
+        (
+            run_child,
+            (Some(at(34)), None, Some(pruned_work.to_string()), None),
+        ),
+        (run_watch_seed, (Some(at(35)), None, None, None)),
+        (run_removed, (Some(at(36)), None, None, None)),
     ] {
         let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
             "SELECT queued_at, locale, origin_automation_id, finished_at \
@@ -2336,17 +2557,19 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
         .await
         .unwrap();
     run_event_fact_backfills(&mut connection).await;
-    let inherited: Option<String> =
-        sqlx::query_scalar("SELECT origin_automation_id FROM runs WHERE run_id = ?")
-            .bind(run3.to_string())
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(
-        inherited,
-        Some(work.to_string()),
-        "cold Subagent delivery lineage survives event pruning"
-    );
+    for (run, expected) in [(run3, work), (run_child, pruned_work)] {
+        let inherited: Option<String> =
+            sqlx::query_scalar("SELECT origin_automation_id FROM runs WHERE run_id = ?")
+                .bind(run.to_string())
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(
+            inherited,
+            Some(expected.to_string()),
+            "cold Subagent delivery lineage survives event pruning"
+        );
+    }
     let surviving_steers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_steers")
         .fetch_one(&mut connection)
         .await
@@ -2373,6 +2596,7 @@ async fn event_fact_backfill_is_idempotent_and_preserves_existing_values() {
     let steer = Id::new();
     let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
     let schedule = json!({"kind": "schedule", "at": due});
+    let schedule_json = serde_json::to_string(&schedule).unwrap();
 
     insert_event(
         &mut connection,
@@ -2469,7 +2693,16 @@ async fn event_fact_backfill_is_idempotent_and_preserves_existing_values() {
     )
     .await;
     insert_task_fact_row(&mut connection, task, group, root, owner).await;
-    insert_standing_work_fact_row(&mut connection, work, bot, chat, owner, None).await;
+    insert_standing_work_fact_row(
+        &mut connection,
+        work,
+        bot,
+        chat,
+        owner,
+        None,
+        &schedule_json,
+    )
+    .await;
     insert_run_fact_row(
         &mut connection,
         run,

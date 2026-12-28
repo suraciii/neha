@@ -1433,16 +1433,27 @@ mod tests {
     }
 
     struct EventFactsSeed {
+        bot: Id,
+        chat: Id,
         clean_task: Id,
         tainted_task: Id,
         origin_message: Id,
         work: Id,
+        pruned_work: Id,
+        watch_work: Id,
         run1: Id,
         run2: Id,
+        run3: Id,
+        run4: Id,
+        run5: Id,
         steer: Id,
         run1_queued_at: i64,
         run1_finished_at: i64,
         run2_queued_at: i64,
+        run3_queued_at: i64,
+        run3_finished_at: i64,
+        run4_queued_at: i64,
+        run5_queued_at: i64,
         steer_seq: i64,
     }
 
@@ -1462,8 +1473,13 @@ mod tests {
         let clean_task = Id::new();
         let tainted_task = Id::new();
         let work = Id::new();
+        let pruned_work = Id::new();
+        let watch_work = Id::new();
         let run1 = Id::new();
         let run2 = Id::new();
+        let run3 = Id::new();
+        let run4 = Id::new();
+        let run5 = Id::new();
         let command1 = Id::new();
         let command2 = Id::new();
         let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
@@ -1597,6 +1613,54 @@ mod tests {
                 }),
             )
             .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run3,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": root,
+                    "origin": "automation",
+                    "automation": pruned_work,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": run3, "status": "succeeded"}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run4,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": root,
+                    "origin": "subagent_delivery",
+                    "subagent_parent": run3,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run5,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": root,
+                    "origin": "automation",
+                    "automation": watch_work,
+                }),
+            )
+            .acting(owner),
         ];
         let appended = store
             .append(neha_space::AppendRequest::new(
@@ -1616,18 +1680,33 @@ mod tests {
         let run1_queued = event(EventKind::RunQueued, "run", run1);
         let run1_finished = event(EventKind::RunFinished, "run", run1);
         let run2_queued = event(EventKind::RunQueued, "run", run2);
+        let run3_queued = event(EventKind::RunQueued, "run", run3);
+        let run3_finished = event(EventKind::RunFinished, "run", run3);
+        let run4_queued = event(EventKind::RunQueued, "run", run4);
+        let run5_queued = event(EventKind::RunQueued, "run", run5);
         let steer_event = event(EventKind::RunSteered, "message", steer);
         let facts = EventFactsSeed {
+            bot,
+            chat,
             clean_task,
             tainted_task,
             origin_message: group_root,
             work,
+            pruned_work,
+            watch_work,
             run1,
             run2,
+            run3,
+            run4,
+            run5,
             steer,
             run1_queued_at: run1_queued.at.as_microseconds(),
             run1_finished_at: run1_finished.at.as_microseconds(),
             run2_queued_at: run2_queued.at.as_microseconds(),
+            run3_queued_at: run3_queued.at.as_microseconds(),
+            run3_finished_at: run3_finished.at.as_microseconds(),
+            run4_queued_at: run4_queued.at.as_microseconds(),
+            run5_queued_at: run5_queued.at.as_microseconds(),
             steer_seq: steer_event.seq.as_i64(),
         };
         store.close().await.unwrap();
@@ -5337,6 +5416,34 @@ mod tests {
             materialize_sqlite_projections(&seed.root, seed.space).await;
             let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
             let mut source = open_sqlite_rw(&database).await;
+            let schedule_trigger = serde_json::to_string(
+                &json!({"kind": "schedule", "at": Timestamp::from_microseconds(4_102_444_800_000_000).unwrap()}),
+            )
+            .unwrap();
+            let watch_trigger = serde_json::to_string(
+                &json!({"kind": "watch", "command": "echo ok", "every_seconds": 300}),
+            )
+            .unwrap();
+            for (work, trigger) in [
+                (facts.pruned_work, schedule_trigger.as_str()),
+                (facts.watch_work, watch_trigger.as_str()),
+            ] {
+                sqlx::query(
+                    "INSERT INTO standing_works \
+                     (work_id, bot_id, conversation_id, creator_id, name, trigger_json, \
+                      prompt, prompt_author_id, time_zone, paused, done, failures, seq, \
+                      trigger_generation) \
+                     VALUES (?, ?, ?, ?, 'seeded', ?, 'prompt', NULL, 'UTC', 0, 0, 0, 0, 0)",
+                )
+                .bind(work.to_string())
+                .bind(facts.bot.to_string())
+                .bind(facts.chat.to_string())
+                .bind(seed.account.to_string())
+                .bind(trigger)
+                .execute(&mut source)
+                .await
+                .unwrap();
+            }
             let mut rewind = vec![
                 "DROP TABLE run_steers",
                 "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -5419,6 +5526,31 @@ mod tests {
                     ),
                     "schema 75/76 cold subagent lineage",
                 ),
+                (
+                    facts.run3,
+                    (
+                        Some(facts.run3_queued_at),
+                        None,
+                        Some(facts.pruned_work.to_string()),
+                        Some(facts.run3_finished_at),
+                    ),
+                    "schema 75/76 Schedule seeded from standing_works",
+                ),
+                (
+                    facts.run4,
+                    (
+                        Some(facts.run4_queued_at),
+                        None,
+                        Some(facts.pruned_work.to_string()),
+                        None,
+                    ),
+                    "schema 75/76 child inherits the seeded Schedule",
+                ),
+                (
+                    facts.run5,
+                    (Some(facts.run5_queued_at), None, None, None),
+                    "schema 75/76 Watcher standing_works row grants no lineage",
+                ),
             ] {
                 let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) =
                     sqlx::query_as(
@@ -5432,20 +5564,25 @@ mod tests {
                     .unwrap();
                 assert_eq!(actual, expected, "schema {version} {message}");
             }
-            let author: Option<String> = sqlx::query_scalar(
-                "SELECT prompt_author_id FROM standing_works \
-                 WHERE space_id = $1 AND work_id = $2",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(facts.work.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(
-                author,
-                Some(seed.account.to_string()),
-                "schema {version} Automation prompt author"
-            );
+            for (work, expected) in [
+                (facts.work, Some(seed.account.to_string())),
+                (facts.pruned_work, None),
+                (facts.watch_work, None),
+            ] {
+                let author: Option<String> = sqlx::query_scalar(
+                    "SELECT prompt_author_id FROM standing_works \
+                     WHERE space_id = $1 AND work_id = $2",
+                )
+                .bind(*seed.space.as_uuid())
+                .bind(work.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+                assert_eq!(
+                    author, expected,
+                    "schema {version} Automation prompt author stays fail-closed"
+                );
+            }
             let steers: Vec<(String, String, i64)> = sqlx::query_as(
                 "SELECT run_id, message_id, seq FROM run_steers \
                  WHERE space_id = $1 ORDER BY run_id, message_id",
@@ -5469,20 +5606,22 @@ mod tests {
             run_migration(&seed.root, &target, false, true)
                 .await
                 .unwrap();
-            let descendant: Option<String> = sqlx::query_scalar(
-                "SELECT origin_automation_id FROM runs \
-                 WHERE space_id = $1 AND run_id = $2",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(facts.run2.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(
-                descendant,
-                Some(facts.work.to_string()),
-                "schema {version} resume keeps the derived Schedule lineage"
-            );
+            for (run, expected) in [(facts.run2, facts.work), (facts.run4, facts.pruned_work)] {
+                let descendant: Option<String> = sqlx::query_scalar(
+                    "SELECT origin_automation_id FROM runs \
+                     WHERE space_id = $1 AND run_id = $2",
+                )
+                .bind(*seed.space.as_uuid())
+                .bind(run.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+                assert_eq!(
+                    descendant,
+                    Some(expected.to_string()),
+                    "schema {version} resume keeps the derived Schedule lineage"
+                );
+            }
             let steer_count: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM run_steers WHERE space_id = $1")
                     .bind(*seed.space.as_uuid())

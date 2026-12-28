@@ -2208,15 +2208,18 @@ def test_event_table_reads_only_in_allowlisted_modules() -> None:
             event_read_allowlist=frozenset({
                 allowed,
                 "crates/neha-record/src/store/reader/mod.rs",
+                "crates/neha-space/src/billing.rs",
             }),
         )
         joined = "\n".join(problems)
-        assert len(problems) == 1, problems
+        assert len(problems) == 2, problems
         assert (
             "crates/neha-space/src/store.rs:1: production code must not read events" in problems[0]
         ), joined
+        assert (
+            "crates/neha-space/src/billing.rs: EVENT_READ_ALLOWLIST entry is stale" in joined
+        ), joined
         assert "crates/neha-record" not in joined, joined
-        assert "billing.rs" not in joined, joined
 
 
 def main() -> int:

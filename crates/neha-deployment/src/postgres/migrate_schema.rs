@@ -2777,13 +2777,24 @@ mod tests {
         let task_tainted = Id::new();
         let work = Id::new();
         let work2 = Id::new();
+        let pruned_work = Id::new();
+        let watch_work = Id::new();
         let run1 = Id::new();
         let run2 = Id::new();
+        let run3 = Id::new();
+        let run4 = Id::new();
+        let run5 = Id::new();
         let steer = Id::new();
         let deleted_run = Id::new();
         let deleted_steer = Id::new();
         let sentinel_author = Id::new();
         let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        let schedule_trigger =
+            serde_json::to_string(&json!({"kind": "schedule", "at": due})).unwrap();
+        let watch_trigger = serde_json::to_string(
+            &json!({"kind": "watch", "command": "echo ok", "every_seconds": 300}),
+        )
+        .unwrap();
         sqlx::query(
             "INSERT INTO host_spaces \
              (id, address, name, owner_account_id, status, created_at) \
@@ -2897,6 +2908,54 @@ mod tests {
                         Author::User(owner),
                         json!({"run": deleted_run, "message": deleted_steer}),
                     ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run3,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "origin": "automation",
+                            "automation": pruned_work,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run3, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run4,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "origin": "subagent_delivery",
+                            "subagent_parent": run3,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run5,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "origin": "automation",
+                            "automation": watch_work,
+                        }),
+                    )
+                    .acting(owner),
                 ],
             ))
             .await
@@ -2911,6 +2970,10 @@ mod tests {
         let run1_queued = event(EventKind::RunQueued, "run", run1);
         let run2_queued = event(EventKind::RunQueued, "run", run2);
         let run1_finished = event(EventKind::RunFinished, "run", run1);
+        let run3_queued = event(EventKind::RunQueued, "run", run3);
+        let run3_finished = event(EventKind::RunFinished, "run", run3);
+        let run4_queued = event(EventKind::RunQueued, "run", run4);
+        let run5_queued = event(EventKind::RunQueued, "run", run5);
         let steer_event = event(EventKind::RunSteered, "message", steer);
         let last_seq = appended.events.last().unwrap().seq.as_i64();
         drop(store);
@@ -2935,15 +2998,22 @@ mod tests {
                 .await
                 .unwrap();
             }
-            for (standing, prompt_author) in
-                [(work, None), (work2, Some(sentinel_author.to_string()))]
-            {
+            for (standing, prompt_author, trigger) in [
+                (work, None, schedule_trigger.as_str()),
+                (
+                    work2,
+                    Some(sentinel_author.to_string()),
+                    schedule_trigger.as_str(),
+                ),
+                (pruned_work, None, schedule_trigger.as_str()),
+                (watch_work, None, watch_trigger.as_str()),
+            ] {
                 sqlx::query(
                     "INSERT INTO standing_works \
                      (space_id, work_id, bot_id, conversation_id, creator_id, name, \
                       trigger_json, prompt, prompt_author_id, time_zone, paused, done, \
                       failures, seq, trigger_generation) \
-                     VALUES ($1, $2, $3, $4, $5, 'test', '{}', 'prompt', $6, 'UTC', \
+                     VALUES ($1, $2, $3, $4, $5, 'test', $6, 'prompt', $7, 'UTC', \
                              0, 0, 0, 0, 0)",
                 )
                 .bind(*space.as_uuid())
@@ -2951,15 +3021,17 @@ mod tests {
                 .bind(bot.to_string())
                 .bind(chat.to_string())
                 .bind(owner.to_string())
+                .bind(trigger)
                 .bind(prompt_author)
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
             }
-            for (run, origin, parent, status, seq, usage_seq) in [
+            for (run, origin, automation_work, parent, status, seq, usage_seq) in [
                 (
                     run1,
                     "automation",
+                    Some(work),
                     None,
                     "succeeded",
                     run1_queued.seq.as_i64(),
@@ -2968,9 +3040,37 @@ mod tests {
                 (
                     run2,
                     "subagent",
+                    None,
                     Some(run1),
                     "running",
                     run2_queued.seq.as_i64(),
+                    0,
+                ),
+                (
+                    run3,
+                    "automation",
+                    Some(pruned_work),
+                    None,
+                    "succeeded",
+                    run3_queued.seq.as_i64(),
+                    run3_finished.seq.as_i64(),
+                ),
+                (
+                    run4,
+                    "subagent_delivery",
+                    None,
+                    Some(run3),
+                    "running",
+                    run4_queued.seq.as_i64(),
+                    0,
+                ),
+                (
+                    run5,
+                    "automation",
+                    Some(watch_work),
+                    None,
+                    "running",
+                    run5_queued.seq.as_i64(),
                     0,
                 ),
             ] {
@@ -2990,7 +3090,7 @@ mod tests {
                 .bind(bot.to_string())
                 .bind(owner.to_string())
                 .bind(origin)
-                .bind((run == run1).then(|| work.to_string()))
+                .bind(automation_work.map(|work| work.to_string()))
                 .bind(parent.map(|parent| parent.to_string()))
                 .bind(status)
                 .bind(seq)
@@ -3095,6 +3195,31 @@ mod tests {
                 ),
                 "run2 inherits the Schedule lineage from its parent Run",
             ),
+            (
+                run3,
+                (
+                    Some(run3_queued.at.as_microseconds()),
+                    None,
+                    Some(pruned_work.to_string()),
+                    Some(run3_finished.at.as_microseconds()),
+                ),
+                "run3 matches the Schedule seeded from standing_works after its AutomationAdded was pruned",
+            ),
+            (
+                run4,
+                (
+                    Some(run4_queued.at.as_microseconds()),
+                    None,
+                    Some(pruned_work.to_string()),
+                    None,
+                ),
+                "run4 inherits the seeded Schedule lineage through its parent Run",
+            ),
+            (
+                run5,
+                (Some(run5_queued.at.as_microseconds()), None, None, None),
+                "a Watcher standing_works row must not grant Schedule lineage",
+            ),
         ] {
             let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) =
                 sqlx::query_as(
@@ -3119,6 +3244,8 @@ mod tests {
         let mut expected_authors = vec![
             (work.to_string(), Some(owner.to_string())),
             (work2.to_string(), Some(sentinel_author.to_string())),
+            (pruned_work.to_string(), None),
+            (watch_work.to_string(), None),
         ];
         expected_authors.sort();
         assert_eq!(authors, expected_authors);

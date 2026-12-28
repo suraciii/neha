@@ -307,7 +307,6 @@ INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
 # fallbacks still needed while a pre-77 Pod may serve. A new event read stays
 # out of every other module: materialize the fact in its canonical table.
 EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
-    "crates/neha-bot/src/run/queue.rs",
     "crates/neha-record-sql/src/postgres/schema/security.rs",
     "crates/neha-record-sql/src/projection/event_facts.rs",
     "crates/neha-record-sql/src/projection/memory_tombstones.rs",
@@ -2206,6 +2205,7 @@ def check_event_table_reads(
     """Reject production reads of the `events` table outside their owning modules."""
     problems: list[str] = []
     cache = _cache or _ScanCache()
+    seen: set[str] = set()
     for src_dir in sorted((root / "crates").glob("*/src")):
         if not src_dir.is_dir():
             continue
@@ -2214,22 +2214,32 @@ def check_event_table_reads(
             if is_test_path(path, src_dir, test_only):
                 continue
             rel = path.relative_to(root).as_posix()
-            if rel in allowlist:
-                continue
             raw = cache.raw_text(path)
             # SQL lives in string literals, so keep their contents and blank
             # only comments plus test-only cfg items and files.
             cleaned = strip_comments_and_strings(raw, preserve_strings=True)
             cleaned, _ = strip_cfg_test_items(cleaned)
             starts = _line_starts(cleaned)
+            matched = False
             for label, pattern in EVENT_READ_PATTERNS:
                 for match in pattern.finditer(cleaned):
+                    matched = True
+                    if rel in allowlist:
+                        break
                     problems.append(
                         f"{rel}:{_line_of(starts, match.start())}: production code must not "
                         f"{label} (`{match.group(0)}`); materialize the fact in its canonical "
                         "projection table or add the owning module to EVENT_READ_ALLOWLIST"
                     )
                     break
+            if matched:
+                seen.add(rel)
+    for rel in sorted(allowlist):
+        if (root / rel).is_file() and rel not in seen:
+            problems.append(
+                f"{rel}: EVENT_READ_ALLOWLIST entry is stale: the module no longer reads "
+                "`events`; remove it from the allowlist"
+            )
     return problems
 
 
