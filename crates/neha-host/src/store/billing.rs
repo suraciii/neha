@@ -699,13 +699,13 @@ impl HostStore {
             .map_err(|e| HostError::Invalid(e.to_string()))?;
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
-        if !matches!(default_update, HostDefaultModelUpdate::Keep) {
+        let has_default_config = if !matches!(default_update, HostDefaultModelUpdate::Keep) {
             // Lock `host_deployment_config('default')` BEFORE `host_models` to
             // match `write_deployment_config` and `delete_host_model`, avoiding
             // PostgreSQL ABBA deadlocks. On a fresh database where `'default'`
             // does not yet exist, a `Set(_)` seeds the row with DO NOTHING so a
             // concurrent uncommitted insert blocks here; if `UPDATE host_models`
-            // matches 0 rows, returning early drops `tx` and rolls back the seed.
+            // matches 0 rows, we roll back explicitly before returning.
             if matches!(default_update, HostDefaultModelUpdate::Set(_)) {
                 let mut q = exec.sql();
                 q.push(
@@ -719,8 +719,10 @@ impl HostStore {
             let mut q = exec.sql();
             q.push("SELECT 1 FROM host_deployment_config WHERE config_key = 'default'")
                 .for_update();
-            let _ = exec.fetch_optional(q).await?;
-        }
+            exec.fetch_optional(q).await?.is_some()
+        } else {
+            false
+        };
         let mut q = exec.sql();
         q.push("UPDATE host_models SET display_name = ")
             .bind(model.display_name.as_deref())
@@ -744,6 +746,7 @@ impl HostStore {
             .bind(model.id);
         let updated = exec.execute(q).await?;
         if updated == 0 {
+            tx.rollback().await?;
             return Ok(false);
         }
         match default_update {
@@ -766,7 +769,7 @@ impl HostStore {
                 );
                 exec.execute(q).await?;
             }
-            HostDefaultModelUpdate::ClearIf(id) => {
+            HostDefaultModelUpdate::ClearIf(id) if has_default_config => {
                 let mut q = exec.sql();
                 q.push("UPDATE host_deployment_config SET default_model_id = NULL, updated_at = ")
                     .bind(model.updated_at)
@@ -774,6 +777,7 @@ impl HostStore {
                     .bind(id);
                 exec.execute(q).await?;
             }
+            HostDefaultModelUpdate::ClearIf(_) => {}
         }
         tx.commit().await?;
         Ok(true)

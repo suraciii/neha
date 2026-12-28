@@ -1187,3 +1187,56 @@ fn memory_tombstone_backfill_merges_seeded_rows_and_skips_pruned_adds() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].removed_seq, 12);
 }
+
+#[test]
+fn memory_tombstone_backfill_skips_orphaned_removal_after_group_delete() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let memory = Id::new();
+
+    let mut replay = crate::projection::MemoryTombstoneBackfill::default();
+    for ev in [
+        acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                memory,
+                bot,
+                "rule",
+                "group",
+                Some(group),
+                owner,
+                false,
+                owner,
+                "deleted group rule",
+                &[],
+            ),
+            1,
+        ),
+        event(
+            EventKind::GroupDeleted,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "deleted_by": owner,
+                "members": [owner],
+                "was_public": false,
+            }),
+            2,
+        ),
+        event(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            serde_json::json!({"memory": memory}),
+            3,
+        ),
+    ] {
+        replay.apply(&ev).unwrap();
+    }
+    assert!(
+        replay.into_rows().is_empty(),
+        "an orphaned MemoryRemoved after GroupDeleted must leave no backfilled tombstone"
+    );
+}
