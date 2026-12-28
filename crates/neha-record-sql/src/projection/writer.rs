@@ -47,45 +47,7 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Returns whether a batch's projection mutations touch
-/// `bot_workspace_dir_reservations`.
-pub(crate) fn mutates_workspace_dir_reservations(mutations: &[ProjectionMutation]) -> bool {
-    mutations.iter().any(|mutation| {
-        matches!(
-            mutation,
-            ProjectionMutation::BotWorkspaceDirReservationUpsert { .. }
-                | ProjectionMutation::BotWorkspaceDirComputerDelete { .. }
-        )
-    })
-}
-
-/// Returns whether this transaction must maintain the retired legacy
-/// `meta.used_bot_workspace_dirs*` bridge for N-1 (schema 69) readers.
-///
-/// SQLite migrates synchronously and never runs a mixed-version writer, so
-/// only PostgreSQL can be mid-rollout. Reading `min_reader_version` in the
-/// caller's transaction keeps the gate exact across `--contract`.
-pub(crate) async fn workspace_dir_bridge_active(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
-    match exec.dialect() {
-        Dialect::Sqlite => Ok(false),
-        #[cfg(feature = "postgres")]
-        Dialect::Postgres => {
-            let mut q = exec.sql();
-            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
-            Ok(exec.fetch_i64(q).await?
-                < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION)
-        }
-    }
-}
-
 /// Writes the projection trust marker.
-///
-/// While a PostgreSQL Space is still serving N-1 readers
-/// (`neha_schema.min_reader_version < 70`), the same multi-row upsert also
-/// advances `workspace_dir_table_seq` and the legacy folder-map completeness
-/// cursor, so routine commits never trigger false `open()` reconciliation
-/// while N-1 readers keep their completeness watermark. Once `--contract`
-/// flips the gate to 70, those two legacy keys are no longer written.
 pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
     let seq_text = seq.as_i64().to_string();
@@ -114,19 +76,8 @@ pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreEr
             .bind(space_id)
             .push("::uuid, 'max_authority_kind_version', ")
             .bind(authority_text.as_str())
-            .push("::text), (")
-            .bind(space_id)
-            .push("::uuid, 'workspace_dir_table_seq', ")
-            .bind(seq_text.as_str())
-            .push("::text), (")
-            .bind(space_id)
-            .push("::uuid, 'used_bot_workspace_dirs_complete_seq', ")
-            .bind(seq_text.as_str())
             .push(
                 "::text)) AS v(space_id, key, value) \
-                  WHERE v.key IN ('projection_seq', 'hot_state_manifest_version', \
-                                  'max_authority_kind_version') \
-                     OR EXISTS (SELECT 1 FROM neha_schema WHERE min_reader_version < 70) \
                   ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
             );
             exec.execute(q).await?;
@@ -1373,12 +1324,16 @@ async fn delete_one(
             exec.execute(q).await?;
         }
         ProjectionMutation::MemoryBotDelete { bot_id } => {
-            let mut q = exec.sql();
-            q.push("DELETE FROM memories WHERE ")
-                .where_space()
-                .push("bot_id = ")
-                .bind(*bot_id);
-            exec.execute(q).await?;
+            for table in ["memories", "memory_tombstones"] {
+                let mut q = exec.sql();
+                q.push("DELETE FROM ")
+                    .push(table)
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(*bot_id);
+                exec.execute(q).await?;
+            }
         }
         ProjectionMutation::VaultRequestBotDelete { bot_id } => {
             let mut q = exec.sql();
@@ -1571,13 +1526,31 @@ async fn delete_one(
             exec.execute(pins).await?;
             delete_by_primary_key(exec, mutation).await?;
         }
-        ProjectionMutation::BoardDelete(board_id) => {
-            let mut pins = exec.sql();
-            pins.push("DELETE FROM library_pins WHERE ")
+        ProjectionMutation::ChatDelete(id)
+        | ProjectionMutation::GroupDelete(id)
+        | ProjectionMutation::BoardDelete(id) => {
+            if matches!(mutation, ProjectionMutation::BoardDelete(_)) {
+                let mut pins = exec.sql();
+                pins.push("DELETE FROM library_pins WHERE ")
+                    .where_space()
+                    .push("scope_id = ")
+                    .bind(*id);
+                exec.execute(pins).await?;
+            }
+            let mut marks = exec.sql();
+            marks
+                .push("DELETE FROM read_watermarks WHERE ")
+                .where_space()
+                .push("conversation_id = ")
+                .bind(*id);
+            exec.execute(marks).await?;
+            let mut removed = exec.sql();
+            removed
+                .push("DELETE FROM memory_tombstones WHERE ")
                 .where_space()
                 .push("scope_id = ")
-                .bind(*board_id);
-            exec.execute(pins).await?;
+                .bind(*id);
+            exec.execute(removed).await?;
             delete_by_primary_key(exec, mutation).await?;
         }
         ProjectionMutation::BotDelete(bot_id) => {
@@ -1617,6 +1590,13 @@ async fn delete_one(
                 .push("user_id = ")
                 .bind(*user_id);
             exec.execute(read_watermarks).await?;
+            let mut removed = exec.sql();
+            removed
+                .push("DELETE FROM memory_tombstones WHERE ")
+                .where_space()
+                .push("acting_user_id = ")
+                .bind(*user_id);
+            exec.execute(removed).await?;
             delete_by_primary_key(exec, mutation).await?;
         }
         _ => {

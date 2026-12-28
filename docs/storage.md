@@ -89,6 +89,7 @@ A Space uses these object layouts in both a local `blobs` directory and its S3 p
 | `plugins/<digest>.tar.gz` | An installed Plugin's archive | Never overwritten or deleted, including when the Plugin is removed. |
 | `derived/vision/` | A rebuildable normalized Vision image | Rebuilt in place; may be evicted without touching the record. |
 | `derived/page-preview/<requester-id>-<sha256>.png` | One requester's rendered Page preview | First writer wins; scoped to the requester and Page version content, never shared between members. |
+| `derived/thumbs/<sha256>-<tier>.thumb` | A rebuildable display thumbnail for an uploaded raster image | Cached after the first view and rebuilt on demand; old thumbnails are evicted by the Space's maintenance. |
 | `public-pages/<token-hash>.html` | A published public snapshot of the current Page version, named by the SHA-256 of its public token | A named object, at most 2 MiB. Enabling or saving the Page replaces it; revoking or deleting the Page removes it. |
 | `public-templates/<token-hash>.json` | A published public Bot template snapshot, named by the SHA-256 of its public token | A named object, at most 2 MiB. Updating the published template replaces it; revoking or deleting removes it. |
 | `bot-templates/<digest>.json` | A Bot template file, named by the SHA-256 of its bytes | One copy per content, at most 2 MiB; never overwritten. |
@@ -350,7 +351,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public;
 
 Then rerun `neha deployment migrate-schema --expand`. When the extensions are unavailable or cannot be created, Neha logs one warning and skips the three trigram indexes; search returns the same results without the index acceleration, and the next expand installs them once the extensions exist.
 
-The current Space schema adds tenant-scoped lookup indexes for pinned Library entries, background processes, Bot-scoped approvals and compactions, paired direct-access peers, and per-Bot usage history; Local SQLite Spaces add the matching indexes through the in-place schema migration. For PostgreSQL rolling upgrades this migration is index-only and forward-compatible: readers from the previous release ignore the extra indexes and keep serving, while the new build refuses to start until `neha deployment migrate-schema --expand` has installed them. A Local SQLite Space upgrades in place when the new build opens it; an older local build refuses the upgraded file as too new.
+For a PostgreSQL rolling upgrade, run `neha deployment migrate-schema --expand` before starting the new build. This installs the Space lookup indexes and the `memory_tombstones` table while the previous release can still serve requests. When the previous writers have drained, `--contract` reconciles Memory deletions from retained events before switching reads to the new table. A Local SQLite Space upgrades in place when the new build opens it; an older local build refuses the upgraded file as too new.
 
 The DBA must also pre-create the `neha_migrate_reader` role before the first schema initialization. Use `deploy/k8s/catalog-reader.sql` as the SQL source. The role is `LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`; it owns no Neha table and receives only schema `USAGE` and `SELECT` on the Space catalog tables. Neha adds a permissive `SELECT` policy for this role on those tables. Direct runtime queries still see zero rows without a Space scope. `migrate-db` connects through `NEHA_PG_CATALOG_DATABASE_URL` to enumerate target Space ids, including ids absent from the source.
 
@@ -488,7 +489,7 @@ For a whole deployment, use `neha deployment backup` and `neha deployment restor
 
 Copy the Space home while the Space is stopped, so the record and the objects agree.
 
-The Space never overwrites content-addressed File or installed Plugin objects. It deletes an archived working directory object after a successful restore or failed archive generation, when its Computer is reset or deleted, and every object under a Space prefix when the Space is purged. Rebuildable derived objects and published public snapshots may be replaced in place; a later backup copies their current bytes.
+The Space never overwrites content-addressed File or installed Plugin objects. It deletes an archived working directory object after a successful restore or failed archive generation, when its Computer is reset or deleted, and every object under a Space prefix when the Space is purged. Rebuildable derived objects and published public snapshots may be replaced in place or evicted; old thumbnails are pruned by the Space's maintenance, and a later backup copies their current bytes.
 
 Never delete an object from the prefix by hand. The Space reads each recorded File, each installed Plugin, and each live working directory archive from it.
 
@@ -516,6 +517,8 @@ Each live Space runs bounded background maintenance so event logs and command re
 
 - **Event retention (`NEHA_EVENT_RETENTION_DAYS`)**: defaults to `7` days (valid range `0` through `3650`; set `0` to disable pruning). When enabled, Neha retains both the configured window and at least the latest `20,000` events, pruning older records in bounded batches. Reconnecting clients whose cursor has been pruned resync automatically from a fresh snapshot.
 - **Command receipt TTL (7 days)**: settled idempotency receipts older than 7 days are pruned in bounded batches while active Runs and in-flight claims are always preserved.
+
+When a User removes a Memory, the Space keeps its text separately so compaction can avoid recreating it after event retention runs. Adding the same text again in that scope clears the deletion. Group and Board deletions apply across members; private deletions stay separate. On upgrade, Neha cannot recover a removed entry whose original text was already pruned from the old record.
 
 ## Verify database integrity offline
 

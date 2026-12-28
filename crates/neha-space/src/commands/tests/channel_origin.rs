@@ -1,5 +1,5 @@
 //! A Message's external channel attribution is decided by the Session, not by
-//! Wire input, and only written once the PostgreSQL reader floor allows it.
+//! Wire input.
 
 use super::super::*;
 use super::test_support::*;
@@ -319,19 +319,14 @@ async fn a_channel_answer_carries_the_attribution_and_a_native_answer_does_not()
     assert!(native[0].version < 6);
 }
 
-/// A PostgreSQL Space whose reader floor is still one behind the schema keeps
-/// the attribution out of the event so an N-1 Pod never decodes a field it
-/// refuses.
+/// A PostgreSQL Space records the channel attribution the Session names.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_channel_attribution_waits_for_the_reader_floor() {
+async fn postgres_channel_message_records_the_session_channel() {
     let Some(url) = crate::test_support::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::test_support::postgres::test_pool(&url)
-        .await
-        .unwrap();
-    let admin = crate::test_support::postgres::test_admin_pool(&url, &schema)
         .await
         .unwrap();
     let control = crate::test_support::postgres::control_pool_from(&pool)
@@ -404,38 +399,7 @@ async fn postgres_channel_attribution_waits_for_the_reader_floor() {
     .await
     .unwrap();
 
-    // The rollout has expanded but not contracted: the reader floor is 71.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 71")
-        .execute(&admin)
-        .await
-        .unwrap();
     let context = server.command_context();
-    let outcome = execute(
-        &context,
-        &owner_account,
-        &session_with_channel(Some(MessageSourceChannel::Weixin)),
-        Id::new(),
-        send(chat),
-    )
-    .await
-    .expect("the channel Message is accepted");
-    let messages = added(&outcome.events, owner.id);
-    assert_eq!(messages.len(), 1);
-    assert!(
-        messages[0].data.get("source_channel").is_none(),
-        "the attribution waits for the reader floor"
-    );
-    assert!(
-        messages[0].version < 6,
-        "an event without the attribution keeps the older version"
-    );
-
-    // Once the floor reaches the schema that added the column, the same
-    // Session writes it.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
-        .execute(&admin)
-        .await
-        .unwrap();
     let outcome = execute(
         &context,
         &owner_account,
@@ -452,7 +416,6 @@ async fn postgres_channel_attribution_waits_for_the_reader_floor() {
 
     drop(context);
     drop(server);
-    admin.close().await;
     pool.close().await;
     neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await

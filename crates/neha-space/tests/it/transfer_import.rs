@@ -380,6 +380,18 @@ async fn fixture() -> Fixture {
         }),
     );
     fixture.push_row(
+        "memory_tombstones",
+        json!({
+            "bot_id": ids.bot_owner.to_string(),
+            "scope": "owner",
+            "scope_id": "",
+            "acting_user_id": ids.owner.to_string(),
+            "match_hash": sha256_hex(b"remember harbor"),
+            "text": "remember harbor",
+            "removed_seq": 17_i64,
+        }),
+    );
+    fixture.push_row(
         "vault_entries",
         json!({
             "entry_id": ids.vault_entry.to_string(),
@@ -1340,6 +1352,26 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             12_i64,
             1_700_000_000_000_003_i64,
         )]
+    );
+    let tombstones: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq \
+         FROM memory_tombstones",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        tombstones,
+        vec![(
+            fixture.ids.bot_owner.to_string(),
+            "owner".to_owned(),
+            String::new(),
+            fixture.ids.owner.to_string(),
+            sha256_hex(b"remember harbor"),
+            "remember harbor".to_owned(),
+            17_i64,
+        )],
+        "memory tombstones travel with the archive while events stay stripped"
     );
     for stripped in ["channel_delivered_cards", "channel_missed_notices"] {
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -2467,6 +2499,28 @@ mod postgres {
                 ),
             ],
             "import writes live Bot owners and historical tombstones into the schema 70 table"
+        );
+        let tombstones: Vec<(String, String, String, String, String, String, i64)> =
+            sqlx::query_as(
+                "SELECT bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq \
+                 FROM memory_tombstones WHERE space_id = $1::uuid",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            tombstones,
+            vec![(
+                fixture.ids.bot_owner.to_string(),
+                "owner".to_owned(),
+                String::new(),
+                fixture.ids.owner.to_string(),
+                sha256_hex(b"remember harbor"),
+                "remember harbor".to_owned(),
+                17_i64,
+            )],
+            "memory tombstones travel with the archive while events stay stripped"
         );
         assert!(!meta.contains_key("last_seq"));
         assert!(!meta.contains_key("rebuild_cursor"));

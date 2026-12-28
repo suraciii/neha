@@ -100,26 +100,27 @@ where
             entry.superseded_by = Some(data.memory);
         }
     }
-    cold.insert_memory(
-        data.memory,
-        MemoryView {
-            memory: data.memory,
-            bot: data.bot,
-            kind: data.kind,
-            scope: data.scope,
-            scope_id: data.scope_id,
-            author: data.author,
-            author_bot: data.author_bot,
-            acting: data.acting,
-            source: data.source,
-            source_kind: data.source_kind,
-            text: data.text,
-            at: event.at,
-            seq: event.seq,
-            superseded: false,
-            superseded_by: None,
-        },
-    );
+    let entry = MemoryView {
+        memory: data.memory,
+        bot: data.bot,
+        kind: data.kind,
+        scope: data.scope,
+        scope_id: data.scope_id,
+        author: data.author,
+        author_bot: data.author_bot,
+        acting: data.acting,
+        source: data.source,
+        source_kind: data.source_kind,
+        text: data.text,
+        at: event.at,
+        seq: event.seq,
+        superseded: false,
+        superseded_by: None,
+    };
+    // A write clears only the tombstone of the text it adds: other removed
+    // texts stay tombstones for compaction.
+    cold.clear_memory_tombstone(&entry);
+    cold.insert_memory(data.memory, entry);
     Ok(())
 }
 
@@ -170,6 +171,11 @@ where
                 return Err("only an entry its remover may clear".to_owned());
             }
         }
+    }
+    // A User's removal is the intent compaction must keep honoring after the
+    // event is pruned; a Bot clearing its own note leaves no tombstone.
+    if matches!(event.author, Author::User(_)) {
+        cold.tombstone_memory(&entry, event.seq);
     }
     cold.remove_memory(&data.memory);
     Ok(())

@@ -4,7 +4,7 @@ use sqlx::PgConnection;
 
 use crate::schema::{
     SchemaError, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
 };
 
 use super::ddl::SPACE_TABLES;
@@ -263,13 +263,15 @@ pub async fn table_version(
 /// visible to `current_user` in `current_schema()`.
 ///
 /// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, schema
-/// 65 `bot_template_links`, schema 69 usage-total tables, and schema 70
-/// reservation table, plus the schema 71 coding-conversation columns, are gated
-/// separately by [`v63_schema_present`], [`v64_schema_present`],
-/// [`v65_schema_present`], [`v69_schema_present`], [`v70_schema_present`], and
-/// [`v71_schema_present`]; schema 66 columns are gated by [`v66_schema_present`]
-/// so unexpanded N-1/N-2 databases report the exact rollout requirement;
-/// schema 67 lookup indexes are enforced by [`clean_space_indexes_valid`].
+/// 65 `bot_template_links`, schema 69 usage-total tables, schema 70
+/// reservation table, schema 74 read-watermark table, and schema 76
+/// memory-tombstone table, plus the schema 71 coding-conversation columns, are
+/// gated separately by [`v63_schema_present`], [`v64_schema_present`],
+/// [`v65_schema_present`], [`v69_schema_present`], [`v70_schema_present`],
+/// [`v74_schema_present`], and [`v76_schema_present`]; schema 66 columns are
+/// gated by [`v66_schema_present`] so unexpanded N-1/N-2 databases report the
+/// exact rollout requirement; schema 67 lookup indexes are enforced by
+/// [`clean_space_indexes_valid`].
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let mut required: Vec<&str> = SPACE_TABLES
         .iter()
@@ -281,6 +283,7 @@ pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool,
                 && !V69_TABLES.contains(table)
                 && !V70_TABLES.contains(table)
                 && !V74_TABLES.contains(table)
+                && !V76_TABLES.contains(table)
         })
         .collect();
     required.push("cluster_nodes");

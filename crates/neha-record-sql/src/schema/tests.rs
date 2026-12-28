@@ -1,10 +1,10 @@
 use super::{
-    BASELINE_V69_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    BASELINE_V69_STATEMENTS, MIGRATIONS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, build_schema_version, migrate,
-    parse_schema_build_label, schema_build_label, verify_current_reader,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, build_schema_version,
+    migrate, parse_schema_build_label, schema_build_label, verify_current_reader,
 };
 use std::collections::BTreeSet;
 
@@ -92,6 +92,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
         .chain(V69_TABLES)
         .chain(V70_TABLES)
         .chain(V74_TABLES)
+        .chain(V76_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
@@ -109,6 +110,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert!(index_exists(&mut connection, "p2p_peers_computer").await);
     assert!(index_exists(&mut connection, "bot_template_links_token").await);
     assert!(index_exists(&mut connection, "runs_started_at").await);
+    assert!(index_exists(&mut connection, "memory_tombstones_scope_seq").await);
     for index in [
         "approvals_bot",
         "compactions_bot",
@@ -790,6 +792,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         ("labs_overrides", "DROP TABLE labs_overrides"),
         ("read_watermarks", "DROP TABLE read_watermarks"),
         (
+            "memory_tombstones_scope_seq",
+            "DROP INDEX memory_tombstones_scope_seq",
+        ),
+        (
             "read_watermarks.manual_unread",
             "ALTER TABLE read_watermarks DROP COLUMN manual_unread",
         ),
@@ -969,6 +975,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
+    sqlx::query("DROP TABLE memory_tombstones")
+        .execute(&mut opened)
+        .await
+        .unwrap();
     for column in [
         "origin_run_id",
         "externally_tainted",
@@ -1048,6 +1058,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         !table_exists(&mut opened, "bot_workspace_dir_reservations").await,
         "the rolled-back upgrade must not keep the additive schema 70 table"
     );
+    assert!(
+        !table_exists(&mut opened, "memory_tombstones").await,
+        "the rolled-back upgrade must not keep the additive schema 76 table"
+    );
     let process_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('background_processes')")
             .fetch_all(&mut opened)
@@ -1077,6 +1091,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         "bot_usage_totals",
         "bot_usage_cost_totals",
         "bot_workspace_dir_reservations",
+        "memory_tombstones",
     ] {
         let mut opened = connection().await;
         migrate(&mut opened).await.unwrap();
@@ -1094,10 +1109,10 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Every static index in the folded schema 67 baseline and the additive
-    // schema 68/69 steps must be in the required catalog (and no stale entry
-    // may remain), so adding an index to the baseline DDL without extending the
-    // catalog fails this test.
+    // Every static index in the folded schema 69 baseline and the additive
+    // migration steps must be in the required catalog (and no stale entry may
+    // remain), so adding an index to the fresh or upgrade DDL without extending
+    // the catalog fails this test.
     let actual_indexes: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, tbl_name FROM sqlite_master \
          WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' \
@@ -1106,7 +1121,11 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
     .fetch_all(&mut connection)
     .await
     .unwrap();
-    let baseline_statements = BASELINE_V69_STATEMENTS.iter().copied();
+    let baseline_statements = BASELINE_V69_STATEMENTS.iter().copied().chain(
+        MIGRATIONS
+            .iter()
+            .flat_map(|statements| statements.iter().copied()),
+    );
     let mut baseline_indexes = BTreeSet::new();
     for statement in baseline_statements {
         let lower = statement.to_ascii_lowercase();
@@ -1269,6 +1288,33 @@ async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() 
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     verify_current_reader(&mut connection).await.unwrap();
     assert_background_conversation_shape(&mut connection).await;
+}
+
+#[tokio::test]
+async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Simulate a schema-75 database prior to the schema 76 tombstone table.
+    sqlx::query("DROP TABLE memory_tombstones")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 75")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '75' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(!table_exists(&mut connection, "memory_tombstones").await);
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "memory_tombstones").await);
+    assert!(index_exists(&mut connection, "memory_tombstones_scope_seq").await);
 }
 
 #[tokio::test]

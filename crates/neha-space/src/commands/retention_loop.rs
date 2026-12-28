@@ -1,5 +1,5 @@
 //! Periodic bounded retention for historical `events` rows, 7-day `commands`
-//! idempotency receipts, and expired 24-hour temporary Bot chat links.
+//! idempotency receipts, expired temporary Bot chat links, and thumbnail caches.
 //!
 //! Runs inside each live Space runtime (standalone and clustered) with an
 //! initial offset + deterministic jitter so Space cold-wake bursts and
@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neha::time::Timestamp;
+use neha_blob::blobs::DerivedKind;
 use neha_record::store::{ProjectedStore, StoreError};
 use tokio::sync::broadcast;
 
@@ -24,6 +25,18 @@ const INITIAL_DELAY: Duration = Duration::from_secs(60);
 
 /// Deterministic per-Space jitter ceiling added to [`INITIAL_DELAY`].
 const INITIAL_JITTER_SECS: u64 = 30;
+
+/// How often one live Space prunes old rebuildable thumbnails. This stays at
+/// least a full day so S3 LIST/DELETE traffic per Space is strictly bounded.
+const DERIVED_THUMB_PRUNE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How old a derived thumbnail must be before maintenance may evict it. A
+/// rebuildable display cache keeps a month so abandoned thumbnails are
+/// reclaimed without making actively viewed images rebuild every day.
+const DERIVED_THUMB_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The most derived thumbnails one maintenance pass deletes.
+const DERIVED_THUMB_PRUNE_MAX: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RetentionTick {
@@ -132,6 +145,8 @@ pub(crate) fn spawn(
             RETENTION_INTERVAL,
         );
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_derived_prune: Option<tokio::time::Instant> = None;
+        let mut thumb_cursor: Option<String> = None;
         loop {
             tokio::select! {
                 biased;
@@ -143,6 +158,48 @@ pub(crate) fn spawn(
                     let now = plane.expiry.clock().now();
                     if run_once(plane.as_ref(), policy, now).await == RetentionTick::Stop {
                         break;
+                    }
+                    if plane.is_closed() {
+                        break;
+                    }
+                    let prune_due = last_derived_prune
+                        .is_none_or(|last| last.elapsed() >= DERIVED_THUMB_PRUNE_INTERVAL);
+                    if prune_due {
+                        last_derived_prune = Some(tokio::time::Instant::now());
+                        let max_age_micros = i64::try_from(DERIVED_THUMB_MAX_AGE.as_micros())
+                            .unwrap_or(i64::MAX);
+                        let cutoff_micros = now.as_microseconds().saturating_sub(max_age_micros);
+                        // Thumbnails are keyed by File digest, not File id, and an
+                        // active Space never deletes File bytes, so old cache
+                        // objects are evicted here and Space purge removes the rest.
+                        match plane
+                            .blobs
+                            .prune_derived_older_than(
+                                DerivedKind::ImageThumb,
+                                cutoff_micros,
+                                DERIVED_THUMB_PRUNE_MAX,
+                                &mut thumb_cursor,
+                            )
+                            .await
+                        {
+                            Ok(deleted) => {
+                                if deleted > 0 {
+                                    tracing::info!(
+                                        target: "neha::blob",
+                                        event = "derived.thumbnails_pruned",
+                                        deleted,
+                                        max_objects = DERIVED_THUMB_PRUNE_MAX,
+                                        "pruned old rebuildable derived thumbnails"
+                                    );
+                                }
+                            }
+                            Err(error) => tracing::warn!(
+                                target: "neha::blob",
+                                event = "derived.thumbnail_prune_failed",
+                                error_kind = error.kind(),
+                                "derived thumbnail cache prune failed; will retry on the next maintenance interval"
+                            ),
+                        }
                     }
                 }
             }

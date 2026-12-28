@@ -16,7 +16,7 @@ use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
     OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
     V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA,
-    V75_SCHEMA,
+    V75_SCHEMA, V76_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -134,12 +134,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
+        || !v76_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -166,6 +167,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
+    ensure_v76_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -209,6 +211,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
+    ensure_v76_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -241,6 +244,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
     ensure_v75_schema(connection).await?;
+    ensure_v76_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -382,7 +386,7 @@ pub async fn current_space_schema_converged_in_tx(
         return Ok(false);
     }
 
-    // 2. Additive rollout probes v63..v71.
+    // 2. Additive rollout probes v63..v76.
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
@@ -396,6 +400,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
         || !v75_schema_present(connection).await?
+        || !v76_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -1028,4 +1033,62 @@ pub async fn v75_schema_present(connection: &mut PgConnection) -> Result<bool, S
     )
     .await?
         == 2)
+}
+
+/// Creates the additive schema 76 `memory_tombstones` projection table and its
+/// scope lookup index without changing the physical baseline version.
+pub(crate) async fn ensure_v76_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V76_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 76 `memory_tombstones` projection table carries
+/// every column and its valid scope lookup index is present and accessible to
+/// the active role.
+pub async fn v76_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &crate::schema::V76_TABLES).await?
+        != crate::schema::V76_TABLES.len()
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "memory_tombstones",
+        &[
+            "space_id",
+            "bot_id",
+            "scope",
+            "scope_id",
+            "acting_user_id",
+            "match_hash",
+            "text",
+            "removed_seq",
+        ],
+    )
+    .await?
+        != 8
+    {
+        return Ok(false);
+    }
+    let valid_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'memory_tombstones_scope_seq' \
+           AND i.indisvalid",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_index == 1)
 }

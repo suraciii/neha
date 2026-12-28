@@ -16,6 +16,13 @@ pub type MultipartUploads =
 pub struct FakeStore {
     /// The stored objects, keyed by object key after the bucket.
     pub objects: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// When set, the next direct object `PUT` stores these bytes instead of
+    /// the request body, standing in for a concurrent conflicting writer.
+    pub put_stored_bytes: Arc<Mutex<Option<Vec<u8>>>>,
+    /// How many `ListObjectsV2` requests reached the fake.
+    pub list_requests: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many object entries the fake returned across list responses.
+    pub list_entries: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether every `DELETE` answers `500`.
     pub fail_delete: Arc<std::sync::atomic::AtomicBool>,
     /// Whether every `CopyObject` answers `500`.
@@ -131,6 +138,21 @@ impl FakeStore {
             .lock()
             .unwrap()
             .insert(key.to_owned(), value.map(str::to_owned));
+    }
+
+    /// Stores `bytes` instead of the next direct object `PUT` body.
+    pub fn set_put_stored_bytes(&self, bytes: &[u8]) {
+        *self.put_stored_bytes.lock().unwrap() = Some(bytes.to_vec());
+    }
+
+    /// Returns how many `ListObjectsV2` requests reached the fake.
+    pub fn list_requests(&self) -> usize {
+        self.list_requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns how many object entries the fake returned across list responses.
+    pub fn list_entries(&self) -> usize {
+        self.list_entries.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns the stored length of one object, if it exists.
@@ -369,20 +391,43 @@ async fn fake_s3_handler(
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
     if method == Method::GET && query.contains("list-type=2") {
-        let prefix = query
-            .split('&')
-            .find_map(|pair| pair.strip_prefix("prefix="))
-            .map(percent_decode)
-            .unwrap_or_default();
+        store
+            .list_requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let prefix = query_parameter("prefix").unwrap_or_default();
+        let max_keys = query_parameter("max-keys")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1000);
+        let continuation = query_parameter("continuation-token").unwrap_or_default();
+        let start_after = query_parameter("start-after").unwrap_or_default();
+        let marker = if continuation.is_empty() {
+            start_after
+        } else {
+            continuation
+        };
         let mut entries: Vec<(String, usize)> = store
             .objects
             .lock()
             .unwrap()
             .iter()
-            .filter(|(key, _)| key.starts_with(&prefix))
+            .filter(|(key, _)| key.starts_with(&prefix) && key.as_str() > marker.as_str())
             .map(|(key, bytes)| (key.clone(), bytes.len()))
             .collect();
         entries.sort();
+        let truncated = entries.len() > max_keys;
+        entries.truncate(max_keys);
+        store
+            .list_entries
+            .fetch_add(entries.len(), std::sync::atomic::Ordering::SeqCst);
+        let next = if truncated {
+            entries
+                .last()
+                .map(|(key, _)| format!("<NextContinuationToken>{key}</NextContinuationToken>"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let overrides = store.last_modified.lock().unwrap().clone();
         let mut contents = String::new();
         for (key, size) in &entries {
@@ -400,7 +445,7 @@ async fn fake_s3_handler(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
              <Name>{bucket}</Name><Prefix>{prefix}</Prefix><KeyCount>{}</KeyCount>\
-             <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>",
+             <MaxKeys>{max_keys}</MaxKeys><IsTruncated>{truncated}</IsTruncated>{next}{contents}</ListBucketResult>",
             entries.len()
         );
         return response(
@@ -491,7 +536,13 @@ async fn fake_s3_handler(
             if if_none_match && objects.contains_key(&key) {
                 return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
             }
-            objects.insert(key, body.to_vec());
+            let stored = store
+                .put_stored_bytes
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| body.to_vec());
+            objects.insert(key, stored);
         }
         return response(
             StatusCode::OK,

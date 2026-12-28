@@ -3,6 +3,37 @@
 use super::*;
 use neha::memory::MemoryScope;
 
+/// Builds the batch's Memory tombstone mutations over the state and cold rows
+/// at `base_seq`, without applying the batch.
+fn tombstone_mutations_at(
+    state: &ReplayState,
+    base_seq: i64,
+    events: Vec<Event>,
+) -> Vec<crate::projection::ProjectionMutation> {
+    let base = state.hot().clone();
+    let wakeup = crate::state::WakeupState::from_state(&base, state.cold()).unwrap();
+    crate::commit::CommitPlan::build_with_snapshot(
+        &base,
+        Seq::from_i64(base_seq).unwrap(),
+        events,
+        &wakeup,
+        Timestamp::UNIX_EPOCH,
+        Some(state.cold_snapshot()),
+    )
+    .unwrap()
+    .projection_mutations()
+    .iter()
+    .filter(|mutation| {
+        matches!(
+            mutation,
+            crate::projection::ProjectionMutation::MemoryTombstoneUpsert(_)
+                | crate::projection::ProjectionMutation::MemoryTombstoneDelete { .. }
+        )
+    })
+    .cloned()
+    .collect()
+}
+
 /// A ReplayState over the Hot fixture, with a complete cold projection.
 fn replay_bot_state(seq: i64) -> (ReplayState, Id, Id, Id) {
     bot_state(seq)
@@ -950,4 +981,157 @@ fn removing_a_user_hides_their_private_memory_and_keeps_group_memory() {
             11,
         ))
         .unwrap();
+}
+
+#[test]
+fn memory_tombstones_coalesce_by_record_position() {
+    let (mut state, owner, bot, _chat) = replay_bot_state(1);
+    let add = |memory: Id, text: &str, seq: i64| {
+        acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                memory,
+                bot,
+                "rule",
+                "owner",
+                None,
+                owner,
+                false,
+                owner,
+                text,
+                &[],
+            ),
+            seq,
+        )
+    };
+    let remove = |memory: Id, seq: i64| {
+        acted_event(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            owner,
+            serde_json::json!({"memory": memory}),
+            seq,
+        )
+    };
+    let memory = Id::new();
+    state.apply(&add(memory, "alpha", 4)).unwrap();
+
+    // Removing then re-adding in one batch emits only the final delete.
+    let mutations = tombstone_mutations_at(
+        &state,
+        4,
+        vec![remove(memory, 5), add(Id::new(), " ALPHA ", 6)],
+    );
+    assert!(matches!(
+        mutations.as_slice(),
+        [crate::projection::ProjectionMutation::MemoryTombstoneDelete { .. }]
+    ));
+
+    // Adding then removing in one batch keeps the removal's sequence.
+    let added = Id::new();
+    let mutations =
+        tombstone_mutations_at(&state, 4, vec![add(added, "beta", 5), remove(added, 6)]);
+    assert!(matches!(
+        mutations.as_slice(),
+        [crate::projection::ProjectionMutation::MemoryTombstoneUpsert(row)]
+            if row.removed_seq == 6
+    ));
+
+    // A later permanent Bot deletion drops the earlier tombstone write.
+    let delete_bot = event(
+        EventKind::BotDeleted,
+        Author::User(owner),
+        serde_json::json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        6,
+    );
+    assert!(tombstone_mutations_at(&state, 4, vec![remove(memory, 5), delete_bot]).is_empty());
+}
+
+#[test]
+fn memory_tombstone_backfill_merges_seeded_rows_and_skips_pruned_adds() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let text = "Keep the deploy notes current.";
+    let backfill = |seeded: Option<crate::projection::MemoryTombstoneRow>, events: &[Event]| {
+        let mut replay = crate::projection::MemoryTombstoneBackfill::default();
+        if let Some(row) = seeded {
+            replay.seed(row);
+        }
+        for event in events {
+            replay.apply(event).unwrap();
+        }
+        replay.into_rows()
+    };
+    let add = |memory: Id, seq: i64| {
+        acted_event(
+            EventKind::MemoryAdded,
+            Author::Bot(bot),
+            owner,
+            memory_added(
+                memory,
+                bot,
+                "rule",
+                "owner",
+                None,
+                owner,
+                false,
+                owner,
+                text,
+                &[],
+            ),
+            seq,
+        )
+    };
+    let remove = |memory: Id, seq: i64| {
+        event(
+            EventKind::MemoryRemoved,
+            Author::User(owner),
+            serde_json::json!({"memory": memory}),
+            seq,
+        )
+    };
+
+    // A removal whose add was pruned is skipped; a re-add clears the row.
+    let removed = Id::new();
+    let rows = backfill(
+        None,
+        &[remove(Id::new(), 1), add(removed, 2), remove(removed, 3)],
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].removed_seq, 3);
+    let readded = Id::new();
+    assert!(
+        backfill(
+            None,
+            &[add(readded, 1), remove(readded, 2), add(Id::new(), 3)]
+        )
+        .is_empty()
+    );
+
+    // Seeded rows merge by record position: an older add or removal leaves the
+    // newer tombstone, a newer add clears it, a newer removal replaces it, and
+    // replaying one removal at its own sequence is idempotent.
+    let seeded = crate::projection::MemoryTombstoneRow::new(
+        bot,
+        MemoryScope::Owner,
+        None,
+        owner,
+        text,
+        Seq::from_i64(10).unwrap(),
+    )
+    .unwrap();
+    let older = Id::new();
+    let rows = backfill(Some(seeded.clone()), &[add(older, 5), remove(older, 8)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].removed_seq, 10);
+    assert!(backfill(Some(seeded.clone()), &[add(Id::new(), 11)]).is_empty());
+    let newer = Id::new();
+    let rows = backfill(Some(seeded), &[add(newer, 5), remove(newer, 12)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].removed_seq, 12);
+    let rows = backfill(Some(rows[0].clone()), &[add(newer, 5), remove(newer, 12)]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].removed_seq, 12);
 }

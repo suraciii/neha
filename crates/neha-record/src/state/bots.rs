@@ -448,6 +448,7 @@ where
         }
     }
     cold.retain_memories(|_, memory| memory.bot != data.bot);
+    cold.retire_memory_tombstones(MemoryTombstoneRetire::Bot(data.bot));
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);
     state.retain_first_use_allowed(|(bot, _, _)| *bot != data.bot);

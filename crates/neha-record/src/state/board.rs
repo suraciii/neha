@@ -9,8 +9,8 @@ use neha::record::{
 use std::collections::HashSet;
 
 use super::{
-    BoardView, CanvasView, ColdAccess, GroupMemberView, HasGrants, Lookup, StateAccess, TaskView,
-    optional, present, required,
+    BoardView, CanvasView, ColdAccess, GroupMemberView, HasGrants, Lookup, MemoryTombstoneRetire,
+    StateAccess, TaskView, optional, present, required,
 };
 
 /// Whether every dependency of one Task is complete.
@@ -645,6 +645,7 @@ where
         *scope != (NotificationScope::Board { board: data.board })
     });
     state.remove_board(&data.board);
+    cold.retire_memory_tombstones(MemoryTombstoneRetire::Board(data.board));
     state.update_groups_where(
         |_, group| group.board_id == Some(data.board),
         |_, group| group.board_id = None,

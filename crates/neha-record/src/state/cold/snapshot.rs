@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use neha::id::Id;
+use neha::memory::MemoryScope;
 use neha::seq::Seq;
 
 use crate::state::overlay::{Change, GroupThreadsDelta, MapDelta, SetDelta};
@@ -18,12 +19,130 @@ pub struct BotWorkspaceDirReservationWrite {
     pub owner: Option<Id>,
     pub preserve_existing: bool,
 }
+
 use crate::state::{
     ApprovalView, AutomationFireView, CompactionView, FileView, MemoryView, MessageView, PageAcl,
     PageRecord, QuestionView, RunScope, RunView, TaskView, ThreadView, VaultRequestView,
 };
 
 use super::log::{FileLog, HistoryDelta, MessageLog};
+
+/// Identifies one Memory tombstone row by its canonical match key.
+///
+/// Shared containers (Group and Board) leave `acting_user_id` empty, so a
+/// removal by one member and a re-add by another meet on the same row. Private
+/// scopes keep the acting User, isolating each User's tombstones.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MemoryTombstoneKey {
+    /// The Bot whose memory held the removed entry.
+    pub bot: Id,
+    /// The removed entry's scope.
+    pub scope: MemoryScope,
+    /// The Chat, Group, or Board identifier; empty when the scope has none.
+    pub scope_id: String,
+    /// The acting User for a private scope; empty for a shared container.
+    pub acting_user_id: String,
+    /// The removed entry's normalized match text.
+    pub normalized_text: String,
+}
+
+impl MemoryTombstoneKey {
+    /// Builds the canonical tombstone key of one Memory entry.
+    ///
+    /// Returns `None` when the entry's text normalizes to nothing: an empty
+    /// match key names no tombstone.
+    #[must_use]
+    pub fn new(
+        bot: Id,
+        scope: MemoryScope,
+        scope_id: Option<Id>,
+        acting: Id,
+        text: &str,
+    ) -> Option<Self> {
+        let normalized_text = neha::memory::normalize_memory_match_key(text);
+        if normalized_text.is_empty() {
+            return None;
+        }
+        Some(Self {
+            bot,
+            scope,
+            scope_id: scope_id.map(|id| id.to_string()).unwrap_or_default(),
+            acting_user_id: scope
+                .tombstone_actor(acting)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            normalized_text,
+        })
+    }
+
+    /// Builds the canonical tombstone key from one stored Memory view.
+    #[must_use]
+    pub fn from_entry(entry: &MemoryView) -> Option<Self> {
+        Self::new(
+            entry.bot,
+            entry.scope,
+            entry.scope_id,
+            entry.acting,
+            &entry.text,
+        )
+    }
+}
+
+/// One batch's final Memory tombstone change for one match key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MemoryTombstoneChange {
+    /// The tombstone row is written or replaced with the text captured before
+    /// a User's removal and that removal's record position.
+    Upsert { text: String, removed_seq: Seq },
+    /// The tombstone row is removed because a Memory write re-added its text.
+    Delete,
+}
+
+/// A permanent deletion that removes the Memory tombstones of one entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryTombstoneRetire {
+    /// Every tombstone of one deleted Bot.
+    Bot(Id),
+    /// Every private tombstone whose acting User is the removed User.
+    User(Id),
+    /// Every tombstone of one deleted Group.
+    Group(Id),
+    /// Every tombstone of one deleted standalone Board.
+    Board(Id),
+}
+
+impl MemoryTombstoneRetire {
+    /// Returns whether this deletion removes a tombstone with these stored
+    /// scope columns.
+    #[must_use]
+    pub fn covers(self, bot_id: &str, scope: &str, scope_id: &str, acting_user_id: &str) -> bool {
+        match self {
+            Self::Bot(bot) => stored_id_matches(bot_id, bot),
+            Self::User(user) => stored_id_matches(acting_user_id, user),
+            Self::Group(group) => {
+                scope == MemoryScope::Group.as_str() && stored_id_matches(scope_id, group)
+            }
+            Self::Board(board) => {
+                scope == MemoryScope::Board.as_str() && stored_id_matches(scope_id, board)
+            }
+        }
+    }
+
+    /// Returns whether this deletion removes the tombstone named by `key`.
+    #[must_use]
+    pub fn matches(self, key: &MemoryTombstoneKey) -> bool {
+        self.covers(
+            &key.bot.to_string(),
+            key.scope.as_str(),
+            &key.scope_id,
+            &key.acting_user_id,
+        )
+    }
+}
+
+fn stored_id_matches(stored: &str, id: Id) -> bool {
+    stored.parse::<Id>().is_ok_and(|stored| stored == id)
+}
 
 /// The cold snapshot one commit batch reads from the projection.
 ///
@@ -116,6 +235,10 @@ impl ColdSnapshot {
 pub struct ColdDelta {
     /// Final changes to Memory entries.
     pub memories: MapDelta<Id, MemoryView>,
+    /// The final Memory tombstone rows this batch writes or removes, keyed by
+    /// their canonical match key. A permanent deletion recorded after a write
+    /// drops that write here: the deletion's SQL cascade removes the row.
+    pub memory_tombstones: BTreeMap<MemoryTombstoneKey, MemoryTombstoneChange>,
     /// Final changes to Vault requests.
     pub vault_requests: MapDelta<Id, VaultRequestView>,
     /// Final membership changes to Vault uses.
@@ -153,6 +276,7 @@ impl ColdDelta {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.memories.changes.is_empty()
+            && self.memory_tombstones.is_empty()
             && self.vault_requests.changes.is_empty()
             && self.vault_uses.changes.is_empty()
             && self.approvals.changes.is_empty()
@@ -173,6 +297,8 @@ impl ColdDelta {
 
     /// Applies this delta to a materialized cold snapshot.
     pub fn apply_to(&self, snapshot: &mut ColdSnapshot) {
+        // Memory tombstones are projection rows the planner writes, not cold
+        // snapshot state; applying a delta leaves them alone.
         apply_map_delta(&self.memories, &mut snapshot.memories);
         apply_map_delta(&self.vault_requests, &mut snapshot.vault_requests);
         self.vault_uses.apply_to(&mut snapshot.vault_uses);

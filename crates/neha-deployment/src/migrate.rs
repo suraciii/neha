@@ -1019,6 +1019,7 @@ mod tests {
     use uuid::Uuid;
 
     const PASSWORD: &str = "correct horse battery staple";
+    const BACKFILLED_MEMORY_TEXT: &str = "remember the harbor code";
 
     #[test]
     fn a_source_with_a_rate_but_no_marker_keeps_its_rate_authoritative() {
@@ -1171,6 +1172,46 @@ mod tests {
         checkpoint.close().await.unwrap();
     }
 
+    async fn assert_backfilled_memory_tombstone(
+        target: &TestTarget,
+        space: Id,
+        owner: Id,
+        bot: Id,
+        removed_seq: i64,
+        text: &str,
+    ) {
+        let expected = neha_record::projection::MemoryTombstoneRow::new(
+            bot,
+            neha::memory::MemoryScope::Owner,
+            None,
+            owner,
+            text,
+            Seq::from_i64(removed_seq).unwrap(),
+        )
+        .expect("removed memory text has a tombstone");
+        let rows: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT bot_id, scope, scope_id, acting_user_id, match_hash, text, removed_seq \
+             FROM memory_tombstones WHERE space_id = $1::uuid",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                expected.bot_id,
+                expected.scope,
+                expected.scope_id,
+                expected.acting_user_id,
+                expected.match_hash,
+                expected.text,
+                expected.removed_seq,
+            )],
+            "a schema 74 source backfills its stored Memory removal intent"
+        );
+    }
+
     async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
         let home = Home::open(&seed.root).unwrap();
         let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
@@ -1193,6 +1234,7 @@ mod tests {
         let group_message = Id::new();
         let task = Id::new();
         let work = Id::new();
+        let memory = Id::new();
         let scheduled = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
         let run_data = json!({
             "run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":root,
@@ -1339,6 +1381,30 @@ mod tests {
                 Author::Bot(bot),
                 json!({"run":run,"status":"succeeded","error":null,"usage":null,"reply":null}),
             ).acting(owner),
+            EventDraft::new(
+                EventKind::MemoryAdded,
+                Author::Bot(bot),
+                json!({
+                    "memory": memory,
+                    "bot": bot,
+                    "kind": "rule",
+                    "scope": "owner",
+                    "scope_id": null,
+                    "author": owner,
+                    "author_bot": false,
+                    "acting": owner,
+                    "source": root,
+                    "source_kind": "message",
+                    "text": BACKFILLED_MEMORY_TEXT,
+                    "replaces": [],
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::MemoryRemoved,
+                Author::User(owner),
+                json!({"memory": memory}),
+            ),
         ];
         let appended = store
             .append(neha_space::AppendRequest::new(
@@ -3805,7 +3871,7 @@ mod tests {
 
         let usage_dir = tempfile::tempdir().unwrap();
         let usage_seed = seed_space(&usage_dir.path().join("home"), Id::new()).await;
-        append_rich_migration_corpus(&usage_seed).await;
+        let memory_removed_seq = append_rich_migration_corpus(&usage_seed).await;
         materialize_sqlite_projections(&usage_seed.root, usage_seed.space).await;
         {
             let home = Home::open(&usage_seed.root).unwrap();
@@ -3848,11 +3914,11 @@ mod tests {
             store.close().await.unwrap();
             let mut db = open_sqlite_rw(&home.db_path()).await;
             for statement in [
-                "DROP TABLE read_watermarks",
+                "DROP TABLE memory_tombstones",
                 "ALTER TABLE background_processes DROP COLUMN origin_run_id",
                 "ALTER TABLE background_processes DROP COLUMN externally_tainted",
-                "PRAGMA user_version = 73",
-                "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
+                "PRAGMA user_version = 74",
+                "UPDATE meta SET value = '74' WHERE key = 'min_reader_version'",
             ] {
                 sqlx::query(statement).execute(&mut db).await.unwrap();
             }
@@ -3917,6 +3983,15 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(total, (3, 4), "a clean retry copies the exact totals");
+            assert_backfilled_memory_tombstone(
+                &target,
+                usage_seed.space,
+                usage_seed.account,
+                bot,
+                memory_removed_seq,
+                BACKFILLED_MEMORY_TEXT,
+            )
+            .await;
         }
         target.cleanup().await;
     }
@@ -4629,7 +4704,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-        append_rich_migration_corpus(&seed).await;
+        let memory_removed_seq = append_rich_migration_corpus(&seed).await;
         materialize_sqlite_projections(&seed.root, seed.space).await;
 
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
@@ -4674,14 +4749,14 @@ mod tests {
             (bot, started_at.expect("started Run records started_at"))
         };
 
-        // Rewind the certified SQLite source cleanly to schema 73 (without the
-        // additive schema 74 read_watermarks table or schema 75
-        // background_processes columns) while keeping its trust markers
-        // certified and seeding auxiliary rows so migration copies everything
-        // directly without rebuilding projections.
+        // Rewind the certified SQLite source cleanly to schema 74 (without the
+        // additive schema 75 background_processes columns or schema 76
+        // memory_tombstones table) while keeping its trust markers certified
+        // and seeding auxiliary rows so migration copies everything directly
+        // without rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
-            "DROP TABLE read_watermarks",
+            "DROP TABLE memory_tombstones",
             "ALTER TABLE background_processes DROP COLUMN origin_run_id",
             "ALTER TABLE background_processes DROP COLUMN externally_tainted",
         ] {
@@ -4716,11 +4791,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 73")
+        sqlx::query("PRAGMA user_version = 74")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '73' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '74' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
@@ -4787,6 +4862,19 @@ mod tests {
             .await
             .unwrap();
         assert!(run_count > 0, "v70 runs must copy into v72 runs");
+        assert!(
+            migrated.contains("memory_tombstones: 0 -> 1"),
+            "a schema 74 source backfills memory_tombstones: {migrated}"
+        );
+        assert_backfilled_memory_tombstone(
+            &target,
+            seed.space,
+            seed.account,
+            bot,
+            memory_removed_seq,
+            BACKFILLED_MEMORY_TEXT,
+        )
+        .await;
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
@@ -4797,6 +4885,15 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(resumed_contracted_runs, run_count);
+        assert_backfilled_memory_tombstone(
+            &target,
+            seed.space,
+            seed.account,
+            bot,
+            memory_removed_seq,
+            BACKFILLED_MEMORY_TEXT,
+        )
+        .await;
 
         let watermarks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM digest_watermarks \
@@ -4870,6 +4967,15 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(expanded_msgs, msg_count);
+        assert_backfilled_memory_tombstone(
+            &target,
+            seed.space,
+            seed.account,
+            bot,
+            memory_removed_seq,
+            BACKFILLED_MEMORY_TEXT,
+        )
+        .await;
         run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();

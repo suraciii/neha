@@ -11,6 +11,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::id::Id;
+
 /// The largest `rule` text one scope of one Bot keeps, in Unicode characters.
 pub const MAX_RULE_CHARS: usize = 4_000;
 /// The largest `note` text one scope of one Bot keeps, in Unicode characters.
@@ -71,7 +73,7 @@ impl FromStr for MemoryKind {
 }
 
 /// Where a memory entry applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryScope {
@@ -94,6 +96,19 @@ impl MemoryScope {
             Self::User => "user",
             Self::Group => "group",
             Self::Board => "board",
+        }
+    }
+
+    /// Returns the User whose private memory tombstones this scope isolates.
+    ///
+    /// Owner and User entries belong to one User's scope, so their tombstones
+    /// keep the acting User. Group and Board entries belong to a shared
+    /// container, so every member's removal and re-add share one tombstone.
+    #[must_use]
+    pub fn tombstone_actor(self, acting: Id) -> Option<Id> {
+        match self {
+            Self::Owner | Self::User => Some(acting),
+            Self::Group | Self::Board => None,
         }
     }
 }
@@ -179,6 +194,8 @@ pub struct UnknownMemorySourceKind(pub String);
 mod tests {
     use std::str::FromStr;
 
+    use crate::id::Id;
+
     use super::{MemoryKind, MemoryScope, MemorySourceKind};
 
     #[test]
@@ -220,5 +237,14 @@ mod tests {
         assert!(MemoryKind::from_str("fact").is_err());
         assert!(MemoryScope::from_str("global").is_err());
         assert!(MemorySourceKind::from_str("chat").is_err());
+    }
+
+    #[test]
+    fn tombstone_actors_isolate_private_scopes_and_share_containers() {
+        let acting = Id::new();
+        assert_eq!(MemoryScope::Owner.tombstone_actor(acting), Some(acting));
+        assert_eq!(MemoryScope::User.tombstone_actor(acting), Some(acting));
+        assert_eq!(MemoryScope::Group.tombstone_actor(acting), None);
+        assert_eq!(MemoryScope::Board.tombstone_actor(acting), None);
     }
 }

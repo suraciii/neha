@@ -41,6 +41,7 @@ pub(super) use ddl::{
     V42_SCHEMA, V44_SCHEMA, V45_SCHEMA, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
     V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA,
     V68_SCHEMA, V69_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA,
+    V76_SCHEMA,
 };
 pub use ddl::{
     BOT_USAGE_COST_TOTALS_BACKFILL_DELETE, BOT_USAGE_COST_TOTALS_BACKFILL_INSERT,
@@ -86,8 +87,8 @@ pub use upgrades::{
     upgrade_space_tables_in_tx, v63_schema_present, v64_schema_present, v65_schema_present,
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
-    v74_schema_present, v75_schema_present, verify_existing_space_objects_in_tx,
-    verify_space_baseline_objects_in_tx,
+    v74_schema_present, v75_schema_present, v76_schema_present,
+    verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
 };
 
 // `postgres/mod.rs` reaches `initialize_connection` through this preserved
@@ -101,7 +102,8 @@ pub(super) use upgrades::initialize_connection;
 pub(super) use upgrades::{
     ensure_v62_schema, ensure_v63_schema, ensure_v64_schema, ensure_v65_schema, ensure_v66_schema,
     ensure_v68_schema, ensure_v69_schema, ensure_v70_schema, ensure_v71_schema, ensure_v72_schema,
-    ensure_v73_schema, ensure_v74_schema, ensure_v75_schema, initialize_convergence,
+    ensure_v73_schema, ensure_v74_schema, ensure_v75_schema, ensure_v76_schema,
+    initialize_convergence,
 };
 
 // The schema tests build `SchemaError::Database` through `super::SchemaError`.

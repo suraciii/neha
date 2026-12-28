@@ -11,7 +11,10 @@ use neha::record::{
     GroupMemberRemoved, GroupPrincipal, GroupRole, GroupUpdated,
 };
 
-use super::{CanvasView, ChatStatus, GroupMemberView, GroupView, HasGrants, State, StateAccess};
+use super::{
+    CanvasView, ChatStatus, GroupMemberView, GroupView, HasGrants, MemoryTombstoneRetire, State,
+    StateAccess,
+};
 
 impl State {
     /// Returns the role a User holds in a Group.
@@ -585,6 +588,7 @@ where
         *scope != neha::record::NotificationScope::Group { group: data.group }
     });
     cold.remove_group_threads(data.group);
+    cold.retire_memory_tombstones(MemoryTombstoneRetire::Group(data.group));
     state.remove_chat_runs(&data.group);
     state.update_automation_where(
         |_, work| work.conversation == data.group,

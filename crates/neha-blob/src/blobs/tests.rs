@@ -107,6 +107,12 @@ fn local_blobs(dir: &tempfile::TempDir) -> (PathBuf, Blobs) {
     (root, blobs)
 }
 
+fn set_mtime(path: &Path, seconds: u64) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
 type ChunkResult = Result<Bytes, std::io::Error>;
 
 fn stream_of(parts: Vec<ChunkResult>) -> impl futures_util::Stream<Item = ChunkResult> + Send {
@@ -295,6 +301,25 @@ fn s3_plugin_archives_round_trip_and_reuse_their_named_object() {
             test_s3::objects(&storage).await,
             [(format!("plugins/{ABC}.tar.gz"), 7)]
         );
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_plugin_archive_write_verifies_the_stored_object() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("plugin-verify").await;
+        store.set_put_stored_bytes(b"archive from a concurrent writer");
+
+        assert!(matches!(
+            blobs.put_plugin_archive(ABC, b"archive").await,
+            Err(BlobsError::ObjectConflict)
+        ));
+        assert_eq!(
+            blobs.get_plugin_archive(ABC).await.unwrap(),
+            b"archive from a concurrent writer"
+        );
+        assert_eq!(store.put_attempts(), 1);
     });
 }
 
@@ -1263,6 +1288,78 @@ async fn a_derived_object_can_be_written_without_replacing_the_first_writer() {
 }
 
 #[tokio::test]
+async fn derived_thumbnails_prune_by_mtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, blobs) = local_blobs(&dir);
+    let cutoff_secs = 1_700_000_000_u64;
+    let cutoff_micros = i64::try_from(cutoff_secs * 1_000_000).unwrap();
+    for name in ["old-md.thumb", "old-sm.thumb"] {
+        blobs
+            .put_derived(DerivedKind::ImageThumb, name, Bytes::from_static(b"thumb"))
+            .await
+            .unwrap();
+        set_mtime(
+            &root.join("derived").join("thumbs").join(name),
+            cutoff_secs - 1,
+        );
+    }
+    blobs
+        .put_derived(
+            DerivedKind::ImageThumb,
+            "fresh-md.thumb",
+            Bytes::from_static(b"thumb"),
+        )
+        .await
+        .unwrap();
+    set_mtime(
+        &root.join("derived").join("thumbs").join("fresh-md.thumb"),
+        cutoff_secs + 1,
+    );
+    blobs
+        .put_derived(
+            DerivedKind::Vision,
+            "old.jpg",
+            Bytes::from_static(b"vision"),
+        )
+        .await
+        .unwrap();
+    set_mtime(
+        &root.join("derived").join("vision").join("old.jpg"),
+        cutoff_secs - 1,
+    );
+
+    let mut cursor: Option<String> = None;
+    assert_eq!(
+        blobs
+            .prune_derived_older_than(DerivedKind::ImageThumb, cutoff_micros, 16, &mut cursor)
+            .await
+            .unwrap(),
+        2
+    );
+    for name in ["old-md.thumb", "old-sm.thumb"] {
+        assert!(
+            !blobs
+                .derived_exists(DerivedKind::ImageThumb, name)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        blobs
+            .derived_exists(DerivedKind::ImageThumb, "fresh-md.thumb")
+            .await
+            .unwrap()
+    );
+    assert!(
+        blobs
+            .derived_exists(DerivedKind::Vision, "old.jpg")
+            .await
+            .unwrap()
+    );
+    assert!(cursor.is_none(), "a completed pass clears its cursor");
+}
+
+#[tokio::test]
 async fn derived_names_reject_path_escape_and_out_of_shape_names() {
     let dir = tempfile::tempdir().unwrap();
     let (_root, blobs) = local_blobs(&dir);
@@ -1725,6 +1822,64 @@ fn s3_ranges_and_derived_objects_round_trip() {
                 .await,
             Err(BlobsError::InvalidDerivedName)
         ));
+    });
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn s3_derived_thumbnail_pruning_resumes_across_bounded_pages() {
+    test_s3::block_on(async {
+        let (_dir, blobs, _s3, store) = fake_s3_blobs("thumb-prune").await;
+        let cutoff_micros = 1_700_000_000_000_000_i64;
+        for name in ["a-md.thumb", "b-md.thumb", "c-md.thumb", "d-md.thumb"] {
+            blobs
+                .put_derived(DerivedKind::ImageThumb, name, Bytes::from_static(b"thumb"))
+                .await
+                .unwrap();
+        }
+        for name in ["a-md.thumb", "b-md.thumb"] {
+            store.set_last_modified(
+                &format!("thumb-prune/derived/thumbs/{name}"),
+                Some("2030-01-01T00:00:00.000Z"),
+            );
+        }
+
+        let mut cursor: Option<String> = None;
+        // The first bounded page is fresh and deletes nothing, but its cursor
+        // lets the next page reach the old thumbnails beyond it.
+        let lists = store.list_requests();
+        let listed = store.list_entries();
+        assert_eq!(
+            blobs
+                .prune_derived_older_than(DerivedKind::ImageThumb, cutoff_micros, 2, &mut cursor)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(store.list_requests() - lists, 1);
+        assert_eq!(store.list_entries() - listed, 2);
+        assert_eq!(store.delete_attempts(), 0);
+        assert!(cursor.is_some());
+
+        let lists = store.list_requests();
+        let listed = store.list_entries();
+        assert_eq!(
+            blobs
+                .prune_derived_older_than(DerivedKind::ImageThumb, cutoff_micros, 2, &mut cursor)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(store.list_requests() - lists, 1);
+        assert_eq!(store.list_entries() - listed, 2);
+        assert_eq!(store.delete_attempts(), 2);
+        let objects = store.objects.lock().unwrap();
+        for name in ["a-md.thumb", "b-md.thumb"] {
+            assert!(objects.contains_key(&format!("thumb-prune/derived/thumbs/{name}")));
+        }
+        for name in ["c-md.thumb", "d-md.thumb"] {
+            assert!(!objects.contains_key(&format!("thumb-prune/derived/thumbs/{name}")));
+        }
     });
 }
 

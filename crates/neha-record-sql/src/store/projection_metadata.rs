@@ -1405,11 +1405,14 @@ pub async fn read_projection_metadata(
     let legacy_workspace_dirs_source = sqlite_version.is_some_and(|version| {
         version < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION
     });
+    let legacy_memory_source = sqlite_version
+        .is_some_and(|version| version < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION);
     if let Some(missing) = ProjectionTable::missing_core(|name| {
         tables.contains(name)
             || (legacy_source && name == ProjectionTable::BotTemplateLinks.name())
             || (legacy_usage_source && matches!(name, "bot_usage_totals" | "bot_usage_cost_totals"))
             || (legacy_workspace_dirs_source && name == "bot_workspace_dir_reservations")
+            || (legacy_memory_source && name == ProjectionTable::MemoryTombstones.name())
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
@@ -1590,11 +1593,6 @@ pub async fn finalize_rebuild_in_tx(
         .await?;
     }
     rebuild_usage_totals_in_tx(exec).await?;
-    if writer::workspace_dir_bridge_active(exec).await? {
-        crate::schema::rewrite_legacy_workspace_dir_meta(exec, &last_seq.as_i64().to_string())
-            .await
-            .map_err(|error| corrupt(error.to_string()))?;
-    }
     writer::write_marker(exec, last_seq).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())

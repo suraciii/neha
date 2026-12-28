@@ -870,21 +870,10 @@ async fn execute_inner(
     let (account, fingerprint) = admission::admit(context, account, command_id, &command).await?;
     let account = &account;
     // The only authority for a Message's external channel attribution is the
-    // Session the inbound channel authenticated, never Wire input. The backend
-    // gate keeps an N-1 reader from decoding a field it refuses during a
-    // rolling upgrade; the attribution waits for `--contract`.
-    let source_channel = match session.channel_kind {
-        Some(kind)
-            if context
-                .store
-                .message_source_channel_writable()
-                .await
-                .map_err(store_error)? =>
-        {
-            Some(kind)
-        }
-        _ => None,
-    };
+    // Session the inbound channel authenticated, never Wire input. Every
+    // online reader understands the schema 72 `MessageAdded` attribution, so
+    // the Session's channel is recorded directly.
+    let source_channel = session.channel_kind;
     let ui_interaction = ui_interaction_kind(&command);
 
     let outcome = match command {

@@ -155,6 +155,7 @@ pub enum ReadRequest {
     },
     ReadWatermarks {
         user: Id,
+        conversation: Option<Id>,
     },
     LatestNonSelfMessages {
         user: Id,

@@ -3971,14 +3971,11 @@ async fn pg_workspace_rows(
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_message_source_channel_round_trips_and_the_write_gate_tracks_min_reader() {
+async fn postgres_message_source_channel_round_trips() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -4095,31 +4092,9 @@ async fn postgres_message_source_channel_round_trips_and_the_write_gate_tracks_m
         .unwrap();
     assert_eq!(channel_of(&messages, weixin), None);
 
-    // The write gate follows min_reader_version: a Schema-72 writer keeps the
-    // attribution out of the event until `--contract` advances the reader
-    // floor, so no N-1 Pod decodes a field it refuses.
-    assert!(
-        record.message_source_channel_writable().await.unwrap(),
-        "a contracted schema 72 database accepts the attribution"
-    );
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 71")
-        .execute(&admin)
-        .await
-        .unwrap();
-    assert!(
-        !record.message_source_channel_writable().await.unwrap(),
-        "the gate closes while the reader floor is 71"
-    );
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
-        .execute(&admin)
-        .await
-        .unwrap();
-    assert!(record.message_source_channel_writable().await.unwrap());
-
     drop(projected);
     let record = Arc::try_unwrap(record).ok().expect("single record handle");
     record.close().await.unwrap();
-    admin.close().await;
     pool.close().await;
     crate::postgres::drop_test_schema(&url, &schema)
         .await

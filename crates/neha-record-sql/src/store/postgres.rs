@@ -1079,17 +1079,6 @@ impl PostgresStore {
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
-            if crate::projection::writer::mutates_workspace_dir_reservations(
-                plan.projection_mutations(),
-            ) && crate::projection::writer::workspace_dir_bridge_active(&mut tx.exec()).await?
-            {
-                crate::schema::rewrite_legacy_workspace_dir_meta(
-                    &mut tx.exec(),
-                    &cursor.as_i64().to_string(),
-                )
-                .await
-                .map_err(|error| corrupt(error.to_string()))?;
-            }
             crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
@@ -1107,13 +1096,6 @@ impl PostgresStore {
 
         let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         if marked_seq < last {
-            if crate::projection::writer::workspace_dir_bridge_active(&mut tx.exec()).await? {
-                crate::schema::rewrite_legacy_workspace_dir_meta(
-                    &mut tx.exec(),
-                    &last.as_i64().to_string(),
-                )
-                .await?;
-            }
             crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
         }
         let now = Timestamp::now();
@@ -2061,20 +2043,6 @@ impl RecordBackend for PostgresStore {
     }
 }
 
-async fn read_workspace_dir_seq_pair(
-    conn: &mut sqlx::PgConnection,
-    space_uuid: uuid::Uuid,
-) -> Result<(Option<String>, Option<String>), sqlx::Error> {
-    sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        "SELECT \
-           (SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'), \
-           (SELECT value FROM meta WHERE space_id = $1 AND key = 'workspace_dir_table_seq')",
-    )
-    .bind(space_uuid)
-    .fetch_one(conn)
-    .await
-}
-
 async fn initialize_metadata(
     pool: &PgPool,
     space_id: Id,
@@ -2109,32 +2077,6 @@ async fn initialize_metadata(
     let global_minimum: i64 = sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
         .fetch_one(tx.conn_mut())
         .await?;
-    // A schema 70 Pod opening a Space that an N-1 Pod wrote during Expand
-    // reconciles the reservation table from the legacy meta markers + bots
-    // once, strictly while `min_reader_version < 70` and the table marker
-    // lags the projection cursor. After `--contract` (or on a fresh Schema 70
-    // Space) the table is authoritative and no legacy meta is consulted.
-    if global_minimum < neha::schema::BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
-        let (projection_seq, table_seq) =
-            read_workspace_dir_seq_pair(tx.conn_mut(), space_uuid).await?;
-        if projection_seq != table_seq {
-            let _: Option<i64> = sqlx::query_scalar(
-                "SELECT last_seq FROM space_cursors WHERE space_id = $1 FOR UPDATE",
-            )
-            .bind(space_uuid)
-            .fetch_optional(tx.conn_mut())
-            .await?;
-            let (projection_seq, table_seq) =
-                read_workspace_dir_seq_pair(tx.conn_mut(), space_uuid).await?;
-            if projection_seq != table_seq {
-                let mut exec = crate::db::DbExec::Postgres {
-                    conn: tx.conn_mut(),
-                    space_id: Some(*space_id.as_uuid()),
-                };
-                crate::schema::backfill_workspace_dir_reservations(&mut exec).await?;
-            }
-        }
-    }
     let supported = crate::schema::build_schema_version();
     let minimum: Option<String> = sqlx::query_scalar(
         "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",

@@ -583,14 +583,6 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn message_source_channel_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.read_op(move |mut exec| Box::pin(async move { crate::store::message_source_channel_writable(&mut exec).await }))
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             self.read_op(move |mut exec| Box::pin(async move { crate::store::unified_group_task_writable(&mut exec).await }))
