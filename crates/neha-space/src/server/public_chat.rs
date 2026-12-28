@@ -40,7 +40,7 @@ use neha_record::billing::{RunUsageMeter, provider_label};
 use neha_record::state::{BotView, ModelView, ProviderView};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::commands::bot_temp_chat_link::{
     PublicTempChatPointer, TEMP_CHAT_MAX_MESSAGE_CHARS, TEMP_CHAT_MAX_MESSAGES,
@@ -370,11 +370,10 @@ async fn serve_messages(
         }
     }
 
-    // Keep the Space active through both response delivery and usage settlement.
+    // Hold the turn permit until the spawned LLM turn and usage settlement finish.
     let Ok(permit) = Arc::clone(&server.temp_chat_turns).try_acquire_owned() else {
         return rate_limited_response();
     };
-    let active_guard = Arc::new(permit);
 
     let resolved = match resolve_temp_chat_model(&server, &active.bot).await {
         Ok(target) => target,
@@ -458,10 +457,9 @@ async fn serve_messages(
     let task_abort = abort_tx.clone();
     let model_client = Arc::clone(&server.plane.model);
     let space_closed = Arc::clone(&server.plane.closed);
-    let task_active_guard = Arc::clone(&active_guard);
 
     tokio::spawn(async move {
-        let _active_guard = task_active_guard;
+        let _permit = permit;
         let streamed_any = Arc::new(AtomicBool::new(false));
         let delta_tx = tx.clone();
         let delta_flag = Arc::clone(&streamed_any);
@@ -573,11 +571,7 @@ async fn serve_messages(
         }
     });
 
-    let stream = TempChatSseStream {
-        rx,
-        abort_tx,
-        _active_guard: active_guard,
-    };
+    let stream = TempChatSseStream { rx, abort_tx };
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     let out = response.headers_mut();
@@ -594,7 +588,6 @@ async fn serve_messages(
 struct TempChatSseStream {
     rx: mpsc::Receiver<Bytes>,
     abort_tx: watch::Sender<bool>,
-    _active_guard: Arc<OwnedSemaphorePermit>,
 }
 
 impl Stream for TempChatSseStream {
@@ -1666,6 +1659,88 @@ mod tests {
         (format!("http://{addr}/v1"), handle)
     }
 
+    struct GatedMockOpenAiServer {
+        base_url: String,
+        handle: tokio::task::JoinHandle<()>,
+        arrived: Arc<std::sync::atomic::AtomicUsize>,
+        arrived_notify: Arc<tokio::sync::Notify>,
+        released: Arc<AtomicBool>,
+        release_notify: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatedMockOpenAiServer {
+        async fn start(captured: Arc<std::sync::Mutex<Option<serde_json::Value>>>) -> Self {
+            use axum::routing::post;
+            let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let arrived_notify = Arc::new(tokio::sync::Notify::new());
+            let released = Arc::new(AtomicBool::new(false));
+            let release_notify = Arc::new(tokio::sync::Notify::new());
+            let app = axum::Router::new().route(
+                "/v1/chat/completions",
+                post({
+                    let arrived = Arc::clone(&arrived);
+                    let arrived_notify = Arc::clone(&arrived_notify);
+                    let released = Arc::clone(&released);
+                    let release_notify = Arc::clone(&release_notify);
+                    move |axum::Json(body): axum::Json<serde_json::Value>| {
+                        let captured = Arc::clone(&captured);
+                        let arrived = Arc::clone(&arrived);
+                        let arrived_notify = Arc::clone(&arrived_notify);
+                        let released = Arc::clone(&released);
+                        let release_notify = Arc::clone(&release_notify);
+                        async move {
+                            *captured.lock().unwrap() = Some(body);
+                            arrived.fetch_add(1, Ordering::SeqCst);
+                            arrived_notify.notify_waiters();
+                            loop {
+                                let notified = release_notify.notified();
+                                if released.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                notified.await;
+                            }
+                            let sse = concat!(
+                                "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n",
+                                "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"visitor!\"}}]}\n\n",
+                                "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4}}\n\n",
+                                "data: [DONE]\n\n"
+                            );
+                            ([("content-type", "text/event-stream")], sse)
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Self {
+                base_url: format!("http://{addr}/v1"),
+                handle,
+                arrived,
+                arrived_notify,
+                released,
+                release_notify,
+            }
+        }
+
+        async fn wait_for_arrivals(&self, expected: usize) {
+            loop {
+                let notified = self.arrived_notify.notified();
+                if self.arrived.load(Ordering::SeqCst) >= expected {
+                    break;
+                }
+                notified.await;
+            }
+        }
+
+        fn release(&self) {
+            self.released.store(true, Ordering::SeqCst);
+            self.release_notify.notify_waiters();
+        }
+    }
+
     async fn setup_temp_chat_server(
         base_url: &str,
     ) -> (tempfile::TempDir, crate::OpeningSpace, Account, Id, String) {
@@ -2113,13 +2188,13 @@ mod tests {
     #[tokio::test]
     async fn temp_chat_used_messages_survives_reopen_and_active_stream_blocks_passivation() {
         let captured = Arc::new(std::sync::Mutex::new(None));
-        let (base_url, mock_handle) = start_mock_openai_server(Arc::clone(&captured)).await;
-        let (dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&base_url).await;
+        let mock = GatedMockOpenAiServer::start(Arc::clone(&captured)).await;
+        let (dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&mock.base_url).await;
         let server = opened.server().clone();
         let app = server.router();
 
-        // Start a POST /c/<token>/messages stream and hold its response open
-        // without draining the body yet: passivation_due MUST return false.
+        // Start a POST /c/<token>/messages turn and pause the mock LLM while
+        // the turn is genuinely in-flight: passivation_due MUST return false.
         let post_req = with_peer(
             Request::builder()
                 .method("POST")
@@ -2134,18 +2209,36 @@ mod tests {
         );
         let resp = app.clone().oneshot(post_req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+        mock.wait_for_arrivals(1).await;
+        assert_eq!(
+            server.temp_chat_turns.available_permits(),
+            TEMP_CHAT_MAX_CONCURRENT_TURNS - 1
+        );
         assert!(
             !server.passivation_due(std::time::Duration::ZERO),
-            "active temp-chat SSE stream must block Cluster passivation"
+            "in-flight temp-chat LLM turn must block Cluster passivation"
         );
 
-        // Passivation resumes after the response and usage settlement finish.
-        let sse = body_string(resp).await;
-        assert!(sse.contains("\"used_messages\":1"), "{sse}");
+        // Once the LLM turn and usage settlement finish, the permit is released
+        // and passivation resumes even BEFORE the visitor drains `resp`.
+        mock.release();
+        let _all_permits = server
+            .temp_chat_turns
+            .acquire_many(u32::try_from(TEMP_CHAT_MAX_CONCURRENT_TURNS).unwrap())
+            .await
+            .unwrap();
+        drop(_all_permits);
+        assert_eq!(
+            server.temp_chat_turns.available_permits(),
+            TEMP_CHAT_MAX_CONCURRENT_TURNS
+        );
         assert!(
             server.passivation_due(std::time::Duration::ZERO),
-            "passivation resumes after temp-chat SSE stream drops"
+            "passivation must resume once the LLM turn finishes even before the client drains the SSE body"
         );
+
+        let sse = body_string(resp).await;
+        assert!(sse.contains("\"used_messages\":1"), "{sse}");
 
         // Close and reopen the Space from the same home directory: persisted
         // `used_messages` survives the reopen and increments to 2 on the next turn.
@@ -2190,7 +2283,7 @@ mod tests {
             "used_messages must persist across Space reopen: {sse2}"
         );
 
-        mock_handle.abort();
+        mock.handle.abort();
     }
 
     #[tokio::test]
@@ -2513,17 +2606,19 @@ mod tests {
     async fn dropping_the_temp_chat_stream_cancels_the_turn_and_releases_its_permit() {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
         let permit = Arc::clone(&semaphore).try_acquire_owned().unwrap();
-        let (abort_tx, abort_rx) = watch::channel(false);
+        let (abort_tx, mut abort_rx) = watch::channel(false);
+        let abort_check = abort_rx.clone();
         let (_tx, rx) = mpsc::channel::<Bytes>(1);
-        let stream = TempChatSseStream {
-            rx,
-            abort_tx,
-            _active_guard: Arc::new(permit),
-        };
+        let turn = tokio::spawn(async move {
+            let _permit = permit;
+            let _ = abort_rx.wait_for(|aborted| *aborted).await;
+        });
+        let stream = TempChatSseStream { rx, abort_tx };
         assert_eq!(semaphore.available_permits(), 0);
         drop(stream);
+        turn.await.unwrap();
         assert!(
-            *abort_rx.borrow(),
+            *abort_check.borrow(),
             "dropping the response must cancel the in-flight turn"
         );
         assert_eq!(semaphore.available_permits(), 1);
@@ -2545,8 +2640,8 @@ mod tests {
     #[tokio::test]
     async fn temp_chat_concurrency_cap_rejects_and_releases_turns() {
         let captured = Arc::new(std::sync::Mutex::new(None));
-        let (base_url, mock_handle) = start_mock_openai_server(Arc::clone(&captured)).await;
-        let (_dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&base_url).await;
+        let mock = GatedMockOpenAiServer::start(Arc::clone(&captured)).await;
+        let (_dir, opened, _owner, bot_id, token) = setup_temp_chat_server(&mock.base_url).await;
         let server = opened.server().clone();
         let app = server.router();
 
@@ -2573,6 +2668,9 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             held.push(response);
         }
+        mock.wait_for_arrivals(TEMP_CHAT_MAX_CONCURRENT_TURNS).await;
+        assert_eq!(server.temp_chat_turns.available_permits(), 0);
+
         let rejected = app
             .clone()
             .oneshot(turn_request([198, 51, 100, 200]))
@@ -2591,14 +2689,24 @@ mod tests {
             "a turn rejected by the concurrency cap must not burn the message fuse"
         );
 
-        for response in held {
-            let sse = body_string(response).await;
-            assert!(sse.contains("\"done\":true"), "{sse}");
-        }
+        // Releasing the mock LLM lets all 8 turn tasks finish and return their
+        // permits even before the caller drains `held`.
+        mock.release();
+        let _all_permits = server
+            .temp_chat_turns
+            .acquire_many(u32::try_from(TEMP_CHAT_MAX_CONCURRENT_TURNS).unwrap())
+            .await
+            .unwrap();
+        drop(_all_permits);
         assert_eq!(
             server.temp_chat_turns.available_permits(),
             TEMP_CHAT_MAX_CONCURRENT_TURNS
         );
+
+        for response in held {
+            let sse = body_string(response).await;
+            assert!(sse.contains("\"done\":true"), "{sse}");
+        }
 
         let replacement = app
             .clone()
@@ -2609,6 +2717,6 @@ mod tests {
         let sse = body_string(replacement).await;
         assert!(sse.contains("\"done\":true"), "{sse}");
 
-        mock_handle.abort();
+        mock.handle.abort();
     }
 }

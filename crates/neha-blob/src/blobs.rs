@@ -287,11 +287,14 @@ impl Blobs {
     ///
     /// A Package digest names its file map, not the archive bytes, so this is a
     /// named object rather than a content-addressed File. The key is
-    /// `plugins/<digest>.tar.gz` on both backends. An existing object is never
-    /// replaced: an identical archive is reused, and different bytes under the
-    /// same package digest are a conflict. Both backends read the object back
-    /// after writing, so a concurrent conflicting upload fails closed with
-    /// [`BlobsError::ObjectConflict`].
+    /// `plugins/<digest>.tar.gz` on both backends. An identical archive is
+    /// reused, and different bytes under the same package digest fail closed
+    /// with [`BlobsError::ObjectConflict`]. The local backend publishes via a
+    /// hard link so an existing object is atomically never replaced; the remote
+    /// S3 backend checks existence with `stat`, then performs an unconditional
+    /// PUT followed by a post-write read-back so an already-present object is
+    /// never replaced and a conflicting concurrent upload race fails closed
+    /// with [`BlobsError::ObjectConflict`].
     pub async fn put_plugin_archive(&self, digest: &str, bytes: &[u8]) -> Result<(), BlobsError> {
         check_plugin_archive_size(bytes.len() as u64)?;
         let key = keys::plugin_key(digest)?;

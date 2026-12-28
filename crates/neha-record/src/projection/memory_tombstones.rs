@@ -92,8 +92,6 @@ impl MemoryTombstoneBackfill {
                 }
             }
             EventData::BotDeleted(deleted) => {
-                let bot_id = deleted.bot.to_string();
-                self.entries.retain(|_, row| row.bot_id != bot_id);
                 self.retire(MemoryTombstoneRetire::Bot(deleted.bot));
             }
             EventData::UserRemoved(removed) => {
@@ -117,6 +115,9 @@ impl MemoryTombstoneBackfill {
     }
 
     fn retire(&mut self, retire: MemoryTombstoneRetire) {
+        self.entries.retain(|_, row| {
+            !retire.covers(&row.bot_id, &row.scope, &row.scope_id, &row.acting_user_id)
+        });
         self.tombstones.retain(|_, row| {
             !retire.covers(&row.bot_id, &row.scope, &row.scope_id, &row.acting_user_id)
         });

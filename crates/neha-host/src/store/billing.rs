@@ -699,6 +699,30 @@ impl HostStore {
             .map_err(|e| HostError::Invalid(e.to_string()))?;
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
+        let has_default_config = if !matches!(default_update, HostDefaultModelUpdate::Keep) {
+            // Lock `host_deployment_config('default')` BEFORE `host_models` to
+            // match `write_deployment_config` and `delete_host_model`, avoiding
+            // PostgreSQL ABBA deadlocks. On a fresh database where `'default'`
+            // does not yet exist, a `Set(_)` seeds the row with DO NOTHING so a
+            // concurrent uncommitted insert blocks here; if `UPDATE host_models`
+            // matches 0 rows, we roll back explicitly before returning.
+            if matches!(default_update, HostDefaultModelUpdate::Set(_)) {
+                let mut q = exec.sql();
+                q.push(
+                    "INSERT INTO host_deployment_config \
+                     (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                      updated_at) \
+                     VALUES ('default', 0, 0, 0) ON CONFLICT (config_key) DO NOTHING",
+                );
+                exec.execute(q).await?;
+            }
+            let mut q = exec.sql();
+            q.push("SELECT 1 FROM host_deployment_config WHERE config_key = 'default'")
+                .for_update();
+            exec.fetch_optional(q).await?.is_some()
+        } else {
+            false
+        };
         let mut q = exec.sql();
         q.push("UPDATE host_models SET display_name = ")
             .bind(model.display_name.as_deref())
@@ -721,41 +745,42 @@ impl HostStore {
             .push(" WHERE id = ")
             .bind(model.id);
         let updated = exec.execute(q).await?;
-        if updated > 0 {
-            match default_update {
-                HostDefaultModelUpdate::Keep => {}
-                HostDefaultModelUpdate::Set(id) => {
-                    let mut q = exec.sql();
-                    q.push(
-                        "INSERT INTO host_deployment_config \
-                         (config_key, managed_models_paused, default_initial_credit_micro_usd, \
-                          default_model_id, updated_at) \
-                         VALUES ('default', 0, 0, ",
-                    )
-                    .bind(id)
-                    .push(", ")
-                    .bind(model.updated_at)
-                    .push(
-                        ") ON CONFLICT (config_key) DO UPDATE SET \
-                            default_model_id = EXCLUDED.default_model_id, \
-                            updated_at = EXCLUDED.updated_at",
-                    );
-                    exec.execute(q).await?;
-                }
-                HostDefaultModelUpdate::ClearIf(id) => {
-                    let mut q = exec.sql();
-                    q.push(
-                        "UPDATE host_deployment_config SET default_model_id = NULL, updated_at = ",
-                    )
+        if updated == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        match default_update {
+            HostDefaultModelUpdate::Keep => {}
+            HostDefaultModelUpdate::Set(id) => {
+                let mut q = exec.sql();
+                q.push(
+                    "INSERT INTO host_deployment_config \
+                     (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                      default_model_id, updated_at) \
+                     VALUES ('default', 0, 0, ",
+                )
+                .bind(id)
+                .push(", ")
+                .bind(model.updated_at)
+                .push(
+                    ") ON CONFLICT (config_key) DO UPDATE SET \
+                        default_model_id = EXCLUDED.default_model_id, \
+                        updated_at = EXCLUDED.updated_at",
+                );
+                exec.execute(q).await?;
+            }
+            HostDefaultModelUpdate::ClearIf(id) if has_default_config => {
+                let mut q = exec.sql();
+                q.push("UPDATE host_deployment_config SET default_model_id = NULL, updated_at = ")
                     .bind(model.updated_at)
                     .push(" WHERE config_key = 'default' AND default_model_id = ")
                     .bind(id);
-                    exec.execute(q).await?;
-                }
+                exec.execute(q).await?;
             }
+            HostDefaultModelUpdate::ClearIf(_) => {}
         }
         tx.commit().await?;
-        Ok(updated > 0)
+        Ok(true)
     }
 
     pub async fn account_credit(
@@ -1995,5 +2020,53 @@ mod tests {
             Err(HostError::DeploymentProviderNotFound)
         ));
         assert!(store.list_host_models(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_host_model_missing_row_rolls_back_default_config_seed() {
+        use super::{HostDefaultModelUpdate, HostModelRecord};
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+
+        let missing = HostModelRecord {
+            id: Id::new(),
+            provider_id: Id::new(),
+            name: "missing-model".to_owned(),
+            display_name: None,
+            context_limit: 128_000,
+            max_output: 8_192,
+            reads_images: false,
+            tools: true,
+            thinking: None,
+            pricing: None,
+            published: true,
+            created_at: 1,
+            updated_at: 2,
+        };
+
+        let updated = store
+            .update_host_model(&missing, HostDefaultModelUpdate::Set(missing.id))
+            .await
+            .unwrap();
+        assert!(!updated, "updating a nonexistent Model must return false");
+
+        let pool = match &store.pool {
+            crate::store::StorePool::Sqlite(pool) => pool,
+            #[cfg(feature = "postgres")]
+            crate::store::StorePool::Postgres { .. } => unreachable!("SQLite test store"),
+        };
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            count, 0,
+            "missing-Model update must roll back the pre-lock config seed row"
+        );
     }
 }
