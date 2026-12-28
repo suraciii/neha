@@ -1188,20 +1188,36 @@ pub async fn write_response_stream(
         // Stage an explicit ordinary destination beside it and replace it only
         // after the download finishes. Special files (devices, FIFOs, and
         // symlinks) keep their direct write.
-        let ordinary = match tokio::fs::symlink_metadata(&path).await {
-            Ok(metadata) => metadata.is_file(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        let existing = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
             }
         };
-        if ordinary {
-            let (file, temporary) =
-                tempfile::NamedTempFile::new_in(parent.unwrap_or(Path::new(".")))
-                    .with_context(|| {
-                        format!("cannot create a temporary file beside {}", path.display())
-                    })?
-                    .into_parts();
+        if existing.as_ref().is_none_or(|metadata| metadata.is_file()) {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".neha-download-");
+            // A fresh download follows File::create's umask. An existing one
+            // keeps its access bits, including +x, but not setuid/setgid.
+            #[cfg(unix)]
+            if existing.is_none() {
+                use std::os::unix::fs::PermissionsExt as _;
+                builder.permissions(fs::Permissions::from_mode(0o666));
+            }
+            let (file, temporary) = builder
+                .tempfile_in(parent.unwrap_or(Path::new(".")))
+                .with_context(|| {
+                    format!("cannot create a temporary file beside {}", path.display())
+                })?
+                .into_parts();
+            #[cfg(unix)]
+            if let Some(metadata) = existing {
+                use std::os::unix::fs::PermissionsExt as _;
+                file.set_permissions(fs::Permissions::from_mode(
+                    metadata.permissions().mode() & 0o777,
+                ))?;
+            }
             (tokio::fs::File::from_std(file), Some(temporary))
         } else {
             let file = tokio::fs::File::create(&path)
@@ -1520,6 +1536,8 @@ mod tests {
 
     #[tokio::test]
     async fn write_response_stream_streams_to_file_stdout_and_cleans_up_on_truncation() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt as _;
         use std::path::Path;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1592,6 +1610,8 @@ mod tests {
         //    replaced only by a complete one; a symlink still writes through to
         //    its target.
         std::fs::write(&dest, b"old").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o775)).unwrap();
         let (url, task) = serve_raw_http(truncated).await;
         let response = reqwest::get(&url).await.unwrap();
         super::write_response_stream(response, Some("report.txt"), Some(&dest), None)
@@ -1615,6 +1635,10 @@ mod tests {
 
         #[cfg(unix)]
         {
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o775
+            );
             let target = dir.path().join("target.txt");
             std::fs::write(&target, b"old").unwrap();
             let link = dir.path().join("link.txt");
