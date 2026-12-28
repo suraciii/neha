@@ -6349,6 +6349,232 @@ async fn read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user
     );
 }
 
+/// Ordinary thread read watermarks are capped at the 2,000 highest-seq marks
+/// while unconditionally keeping the baseline, conversation-level marks, and
+/// manually-unread threads; permanent deletes cascade watermarks while
+/// reversible Group/Board archiving preserves them.
+async fn read_watermarks_cap_ordinary_threads_and_cascade_permanent_deletes<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let bot_chat = Id::new();
+    let group = Id::new();
+    let board = Id::new();
+    let manual_thread = Id::new();
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-wm-cap:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/wm-cap",
+                        "name": "Box",
+                        "sharing": "exclusive",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": bot_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": bot_chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Ops",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "owner": owner,
+                        "name": "Roadmap",
+                        "standalone": true,
+                        "claimants": [],
+                        "tags": [],
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let projected = neha_record::store::ProjectedStore::open(fixture.store.backend())
+        .await
+        .unwrap();
+    let reader = fixture.store.reader();
+
+    // Seed baseline + conversation marks + 1 old manually-unread thread + 2,005
+    // ordinary threads.
+    let ts = |us| neha::time::Timestamp::from_microseconds(us).unwrap();
+    let seq = |n| Seq::from_i64(n).unwrap();
+    fixture
+        .store
+        .ensure_read_baseline(owner, seq(5), ts(100))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .set_read_watermark(owner, bot_chat, None, seq(20), ts(101))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .set_read_watermark(owner, group, None, seq(30), ts(102))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .set_read_watermark(owner, board, None, seq(40), ts(103))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .set_manual_unread(owner, group, Some(manual_thread), true, ts(104))
+        .await
+        .unwrap();
+
+    let mut ordinary = Vec::with_capacity(2_005);
+    for idx in 0..2_005_i64 {
+        ordinary.push((Id::new(), seq(100 + idx)));
+    }
+    fixture
+        .store
+        .set_read_watermarks_batch(owner, group, ordinary.clone(), ts(200))
+        .await
+        .unwrap();
+
+    let marks = reader.read_watermarks(owner).await.unwrap();
+    // 1 baseline + 3 conversation marks + 1 manual_unread thread + 2,000 capped ordinary threads.
+    assert_eq!(marks.len(), 2_005);
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.conversation.is_none() && m.thread.is_none())
+    );
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.conversation == Some(bot_chat) && m.thread.is_none())
+    );
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.conversation == Some(group) && m.thread.is_none())
+    );
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.conversation == Some(board) && m.thread.is_none())
+    );
+    assert!(marks.iter().any(|m| {
+        m.conversation == Some(group) && m.thread == Some(manual_thread) && m.manual_unread
+    }));
+    // The 5 lowest-seq ordinary threads are dropped; the 2,000 highest remain.
+    for (dropped_thread, _) in &ordinary[..5] {
+        assert!(!marks.iter().any(|m| m.thread == Some(*dropped_thread)));
+    }
+    for (kept_thread, _) in &ordinary[5..] {
+        assert!(marks.iter().any(|m| m.thread == Some(*kept_thread)));
+    }
+
+    // Reversible Group/Board archiving preserves their read_watermarks.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-wm-cap:archive",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupArchived,
+                    Author::User(owner),
+                    json!({"group": group, "archived": true}),
+                ),
+                EventDraft::new(
+                    EventKind::BoardArchived,
+                    Author::User(owner),
+                    json!({"board": board, "archived": true}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let after_archive = reader.read_watermarks(owner).await.unwrap();
+    assert!(
+        after_archive
+            .iter()
+            .any(|m| m.conversation == Some(group) && m.thread.is_none()),
+        "GroupArchived must preserve read_watermarks"
+    );
+    assert!(
+        after_archive
+            .iter()
+            .any(|m| m.conversation == Some(board) && m.thread.is_none()),
+        "BoardArchived must preserve read_watermarks"
+    );
+
+    // Permanent deletions cascade read_watermarks for their conversations only.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "read-wm-cap:delete",
+            vec![
+                EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupDeleted,
+                    Author::User(owner),
+                    json!({"group": group, "deleted_by": owner, "members": [owner], "was_public": false}),
+                ),
+                EventDraft::new(
+                    EventKind::BoardDeleted,
+                    Author::User(owner),
+                    json!({"board": board, "owner": owner, "members": [owner], "was_public": false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let after_delete = reader.read_watermarks(owner).await.unwrap();
+    assert_eq!(
+        after_delete.len(),
+        1,
+        "BotDeleted/GroupDeleted/BoardDeleted clear conversation watermarks while keeping the baseline: {after_delete:?}"
+    );
+    assert!(after_delete[0].conversation.is_none() && after_delete[0].thread.is_none());
+}
+
 /// Batched read-state projection reads keep SQLite/PostgreSQL parity, find
 /// mentions buried past >200 newer non-mention messages, skip `skill_save`
 /// fallback cards, report bounded `participated_threads` with `complete`, and
@@ -15146,6 +15372,7 @@ macro_rules! contract_tests {
             contract_case!(
                 read_watermarks_round_trip_baseline_forward_only_manual_unread_and_user_removal
             );
+            contract_case!(read_watermarks_cap_ordinary_threads_and_cascade_permanent_deletes);
             contract_case!(
                 read_state_batched_queries_signals_past_200_participated_threads_and_threads_by_ids
             );

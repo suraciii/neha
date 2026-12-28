@@ -819,7 +819,9 @@ async fn delete_push_relay_channels_where(
     Ok(removed)
 }
 
-/// Deletes the acknowledged `(message_id, channel_id)` pairs in one statement.
+/// Deletes the acknowledged `(message_id, channel_id)` pairs inside the
+/// caller's write transaction (one `UNNEST` statement on PostgreSQL, or
+/// 450-pair `VALUES` chunks on SQLite).
 async fn delete_acked_messages(
     exec: &mut DbExec<'_>,
     pairs: &[(&str, &str)],
@@ -846,21 +848,29 @@ async fn delete_acked_messages(
         .await?;
         return Ok(usize::try_from(result.rows_affected()).unwrap_or(usize::MAX));
     }
-    let mut q = exec.sql();
-    q.non_persistent();
-    q.push("DELETE FROM push_relay_messages WHERE (id, channel_id) IN (VALUES ");
-    for (index, (message_id, channel_id)) in pairs.iter().enumerate() {
-        if index > 0 {
-            q.push(", ");
+    // Chunk SQLite multi-row VALUES pairs to stay well below SQLite's bind
+    // variable ceiling for any direct Rust caller.
+    const SQLITE_ACK_PAIR_CHUNK: usize = 450;
+    let mut deleted = 0usize;
+    for chunk in pairs.chunks(SQLITE_ACK_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent();
+        q.push("DELETE FROM push_relay_messages WHERE (id, channel_id) IN (VALUES ");
+        for (index, (message_id, channel_id)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(")
+                .bind(*message_id)
+                .push(", ")
+                .bind(*channel_id)
+                .push(")");
         }
-        q.push("(")
-            .bind(*message_id)
-            .push(", ")
-            .bind(*channel_id)
-            .push(")");
+        q.push(")");
+        deleted =
+            deleted.saturating_add(usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX));
     }
-    q.push(")");
-    Ok(usize::try_from(exec.execute(q).await?).unwrap_or(usize::MAX))
+    Ok(deleted)
 }
 
 /// Deletes Push Relay channels bound to any of the named root Host Sessions.

@@ -1015,6 +1015,9 @@ mod tests {
         assert!(WIDGET_SANDBOX_PAGE.contains("onThemeChange"));
         assert!(!WIDGET_SANDBOX_PAGE.contains("documentElement.scrollHeight"));
         assert!(!WIDGET_SANDBOX_PAGE.contains("ro.observe(document.documentElement)"));
+        assert!(!WIDGET_SANDBOX_PAGE.contains(r#"parentWindow.postMessage(message, "*")"#));
+        assert!(WIDGET_SANDBOX_PAGE.contains(r#"parentOrigin === "null""#));
+        assert!(WIDGET_SANDBOX_PAGE.contains("event.origin !== parentOrigin"));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".html\""));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".svg\""));
     }

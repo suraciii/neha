@@ -45,7 +45,7 @@ export const BUNDLE_BOUNDARY_RULES = {
     ["generated command runtime", pathRules.generatedCommands],
     ["HTTP client", pathRules.http],
   ],
-  console: sharedForgotten,
+  console: [...sharedForgotten, ["Markdown renderer", pathRules.markdown]],
 };
 
 function normalise(id) {

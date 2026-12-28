@@ -435,6 +435,41 @@ async fn push_relay_maintenance_lock_is_singleton_and_independent_of_host_mainte
         .unwrap()
         .expect("Push Relay maintenance must not block Host maintenance");
     drop(host_lock);
+
+    // Holding the outer Push Relay maintenance lease must not self-contend
+    // with the inner Push Relay GC lock on a separate pooled connection.
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let account = host
+        .create_local_account("push-gc-user", "Push GC", "hash", false, 1)
+        .await
+        .unwrap();
+    let session = host
+        .create_session(account.id, "browser", "Phone", &[7_u8; 32])
+        .await
+        .unwrap();
+    let neha_host::control_plane::push_relay::CreatePushRelayChannel::Created {
+        channel_id, ..
+    } = host
+        .create_push_relay_channel(account.id, Some(session.id), None, now)
+        .await
+        .unwrap()
+    else {
+        panic!("expected Push Relay channel creation");
+    };
+    host.enqueue_push_relay_message(&channel_id, b"expired-ciphertext", "aes128gcm", 1, now)
+        .await
+        .unwrap();
+    host.expire_push_relay_channel_for_test(&channel_id, 1)
+        .await
+        .unwrap();
+    let (removed_channels, removed_messages) =
+        host.maintain_push_relay(now + 2_000_000).await.unwrap();
+    assert_eq!(
+        (removed_channels, removed_messages),
+        (1, 1),
+        "maintain_push_relay must actually collect stale channels and expired messages while holding PushRelayMaintenance"
+    );
+
     drop(push_lock);
     let mut reacquired = None;
     for _ in 0..200 {

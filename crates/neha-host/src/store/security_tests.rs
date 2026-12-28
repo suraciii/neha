@@ -1126,7 +1126,7 @@ pub async fn push_relay_contract(store: &HostStore) {
     if let Some(control_pool) = store.control_pool() {
         let mut held = control_pool.begin().await.expect("GC lock transaction");
         let locked: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_xact_lock(734_220_113, \
+            "SELECT pg_try_advisory_xact_lock(734_220_114, \
              hashtext(COALESCE(current_schema(), '')))",
         )
         .fetch_one(&mut *held)

@@ -75,7 +75,7 @@ pub enum LockKey<'a> {
     HostSpaceDirectory(&'a str),
     /// Serializes Deployment plugin settings and OAuth client mutations (`734_220_112`).
     HostPlugins,
-    /// Elects one Host Pod per schema to run the Push Relay GC sweep (`734_220_113`, non-blocking).
+    /// Elects one Host Pod per schema to run the Push Relay GC sweep (`734_220_114`, non-blocking).
     HostPushRelayGc,
 }
 
@@ -1348,7 +1348,7 @@ fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
         }
         LockKey::HostPlugins => ("734_220_112", None),
         LockKey::HostPushRelayGc => (
-            "734_220_113, hashtext(COALESCE(current_schema(), ''))",
+            "734_220_114, hashtext(COALESCE(current_schema(), ''))",
             None,
         ),
     }
@@ -1495,5 +1495,58 @@ mod tests {
         );
         assert_eq!(select.values.len(), 3);
         assert!(select.persistent);
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn postgres_lock_keys_are_distinct() {
+        use std::collections::BTreeSet;
+
+        let all = [
+            LockKey::HostDeviceLogin,
+            LockKey::HostOperatorClaim,
+            LockKey::HostMaintenance,
+            LockKey::PushRelayMaintenance,
+            LockKey::HostSpaceTransfer("sample"),
+            LockKey::SpaceOwnerCreate("sample"),
+            LockKey::SpacePairing("sample"),
+            LockKey::HostEmail("sample"),
+            LockKey::HostCapacity,
+            LockKey::HostSpaceDirectory("sample"),
+            LockKey::HostPlugins,
+            LockKey::HostPushRelayGc,
+        ];
+        // Exhaustiveness anchor: adding a new LockKey variant fails to compile
+        // until it is also included in `all` above.
+        for key in &all {
+            match key {
+                LockKey::HostDeviceLogin
+                | LockKey::HostOperatorClaim
+                | LockKey::HostMaintenance
+                | LockKey::PushRelayMaintenance
+                | LockKey::HostSpaceTransfer(_)
+                | LockKey::SpaceOwnerCreate(_)
+                | LockKey::SpacePairing(_)
+                | LockKey::HostEmail(_)
+                | LockKey::HostCapacity
+                | LockKey::HostSpaceDirectory(_)
+                | LockKey::HostPlugins
+                | LockKey::HostPushRelayGc => {}
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for key in all {
+            let sig = pg_lock_args(key);
+            // Note: HostEmail and HostSpaceDirectory share `hashtextextended($1, 0)`
+            // over disjoint key domains (emails vs UUID space ids); every static
+            // numeric/namespace key must be strictly unique.
+            if matches!(key, LockKey::HostSpaceDirectory(_)) {
+                continue;
+            }
+            assert!(
+                seen.insert(sig.clone()),
+                "duplicate PostgreSQL advisory lock key for {key:?}: {sig:?}"
+            );
+        }
     }
 }

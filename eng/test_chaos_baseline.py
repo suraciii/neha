@@ -222,6 +222,11 @@ class MovedSchemaPathTest(unittest.TestCase):
 
     def test_check_and_update_refuse_an_incompatible_host(self) -> None:
         self.module.update()
+        # Uncommitted working-tree Host bumps are validated immediately,
+        # matching current_schema().
+        self._write_host(25)
+        with self.assertRaisesRegex(self.module.BaselineError, "outside the supported range"):
+            self.module.validate()
         for version in (21, 25):
             self._write_host(version)
             self._commit(f"Host schema {version}")
