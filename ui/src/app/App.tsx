@@ -648,6 +648,8 @@ export default function App() {
     // keep their normal preview, unread, File, and live Card handling.
     isBoardConversation: (conversation) =>
       board() === conversation || allBoards().some((known) => known.board === conversation),
+    boards: allBoards,
+    tasks: boards.tasks,
     isArchivedConversation: (conversation) =>
       allBoards().some((known) => known.board === conversation && known.archived === true),
     // A Group or Board the acting User alone belongs to shares a Chat's trust;

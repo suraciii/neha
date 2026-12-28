@@ -2151,12 +2151,23 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     finished.author = Author::Bot(bot);
     let notice = super::finished(&finished, &state, &projections_from_state(&state)).unwrap();
     assert_eq!(notice.account, owner);
-    assert_eq!(notice.title, "Scout");
+    assert_eq!(notice.title, "Scout · Team");
     assert!(matches!(notice.scope, NotificationScope::Group { group: id } if id == group));
     assert_eq!(
         notice.url,
         format!("/?chat={group}&thread={thread}&message={reply}")
     );
+
+    // Identical Bot and Group names deduplicate to one segment.
+    let mut same_name_state = state.clone();
+    same_name_state.groups.get_mut(&group).unwrap().name = "Scout".to_owned();
+    let dedup_notice = super::finished(
+        &finished,
+        &same_name_state,
+        &projections_from_state(&same_name_state),
+    )
+    .unwrap();
+    assert_eq!(dedup_notice.title, "Scout");
 
     let mut wrong_actor = finished.clone();
     wrong_actor.acting = Some(Id::new());
@@ -2718,6 +2729,10 @@ async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() 
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].scope, NotificationScope::Board { board });
+    assert_eq!(
+        notices[0].title,
+        format!("{} · {}", state.bots[&bot].name, state.boards[&board].name)
+    );
     assert_eq!(notices[0].kind, "finished");
     assert!(notices[0].url.contains(&format!("chat={board}")));
 

@@ -139,7 +139,7 @@ describe("desktop notifications", () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith({
       title: "Scout",
-      body: "Scout finished.",
+      body: "Finished.",
       chat: "h1",
       message: "m-card",
     });
@@ -199,7 +199,7 @@ describe("desktop notifications", () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith({
       title: "Scout",
-      body: "Scout finished.",
+      body: "Finished.",
       chat: "h1",
       message: "m-reply-1",
     });
@@ -228,7 +228,7 @@ describe("desktop notifications", () => {
     desktop.notify(runFinished({ run: "r-128", status: "succeeded", reply: null }));
     expect(notify).toHaveBeenCalledWith({
       title: "Scout",
-      body: "Scout finished.",
+      body: "Finished.",
       chat: "h1",
       message: "m-card-128",
     });
@@ -249,7 +249,7 @@ describe("desktop notifications", () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith({
       title: "Scout",
-      body: "Scout is waiting for you.",
+      body: "Waiting for you to take control.",
       chat: "h1",
       message: null,
     });
@@ -303,7 +303,7 @@ describe("desktop notifications", () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith({
       title: "Launch",
-      body: "Grace mentioned you in Launch.",
+      body: "Grace mentioned you.",
       chat: "g1",
       thread: "t1",
       message: "m1",
@@ -347,7 +347,7 @@ describe("desktop notifications", () => {
     expect(notify).toHaveBeenCalledOnce();
   });
 
-  it("notifies on owned Task completion/failure and stopped Automations", () => {
+  it("notifies on owned Task completion/failure (real wire payload) and stopped Automations", () => {
     const notify = vi.fn();
     installDesktopNotify(notify);
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -361,14 +361,17 @@ describe("desktop notifications", () => {
           created: "2026-01-01T00:00:00Z",
         } as unknown as import("@/shared/api").Bot,
       ],
+      boards: () => [{ board: "bd1", name: "Release" }],
+      tasks: () => [{ task: "k1", group: "bd1", thread: "tk1", root_message: "tk1", owner: "u1" }],
       chatOf: (run) => (run === "r1" ? "bd1" : undefined),
-      botOf: (run) => (run === "r1" ? "b1" : undefined),
+      botOf: () => undefined,
       threadOf: (run) => (run === "r1" ? "tk1" : undefined),
       isSubagent: () => false,
+      isTaskBoundRun: (run) => run === "r1",
       muted: () => false,
     });
 
-    // Real wire shape of neha.task.state_changed carries task/state/run/bot (no group/thread).
+    // Real terminal neha.task.state_changed omits run/bot/group/thread; author names the Bot.
     desktop.notify({
       seq: "12",
       at: "2026-01-01T00:02:00Z",
@@ -378,8 +381,51 @@ describe("desktop notifications", () => {
       data: {
         task: "k1",
         state: "completed",
-        run: "r1",
-        bot: "b1",
+        by: "b1",
+      },
+    } as unknown as RecordEvent);
+
+    // The BoardTask's own neha.run.finished must not double-notify.
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: "m-task-reply" }));
+
+    // A newly created Task cached from live neha.task.created resolves even before tasks() reloads.
+    desktop.notify({
+      seq: "12b",
+      at: "2026-01-01T00:02:30Z",
+      kind: "neha.task.created",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: {
+        task: "k2",
+        group: "bd1",
+        root_message: "tk2",
+        owner: "u1",
+      },
+    } as unknown as RecordEvent);
+    desktop.notify({
+      seq: "12c",
+      at: "2026-01-01T00:02:35Z",
+      kind: "neha.task.state_changed",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        task: "k2",
+        state: "failed",
+        by: "b1",
+      },
+    } as unknown as RecordEvent);
+
+    // User-authored terminal transitions must stay silent even if acting matches.
+    desktop.notify({
+      seq: "12d",
+      at: "2026-01-01T00:02:40Z",
+      kind: "neha.task.state_changed",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: {
+        task: "k2",
+        state: "completed",
+        by: "u1",
       },
     } as unknown as RecordEvent);
 
@@ -397,19 +443,202 @@ describe("desktop notifications", () => {
       },
     } as unknown as RecordEvent);
 
-    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(3);
     expect(notify).toHaveBeenNthCalledWith(1, {
-      title: "Scout",
-      body: "Scout finished.",
+      title: "Scout · Release",
+      body: "Finished.",
       chat: "bd1",
       thread: "tk1",
       message: null,
     });
     expect(notify).toHaveBeenNthCalledWith(2, {
+      title: "Scout · Release",
+      body: "Could not finish.",
+      chat: "bd1",
+      thread: "tk2",
+      message: null,
+    });
+    expect(notify).toHaveBeenNthCalledWith(3, {
       title: "Automation stopped",
       body: "An Automation you created stopped.",
       chat: "h1",
       message: null,
     });
+  });
+
+  it("resolves Bot identity from event.author and botOfChat, honors Bot Mute, and never renders Member", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const mutedBots = new Set<string>(["b-muted"]);
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [],
+      chats: () => [
+        { id: "h1", bot: "b1", bot_name: "Scout" },
+        { id: "h-muted", bot: "b-muted", bot_name: "Noisy" },
+      ],
+      groups: () => [
+        {
+          id: "g1",
+          name: "Launch",
+          owner: "u1",
+          created: "2026-01-01T00:00:00Z",
+          members: [],
+          status: "idle",
+          active_runs: [],
+          deleted_bots: [{ bot: "b-del", name: "ArchiveBot" }],
+        } as unknown as import("@/shared/api").Group,
+      ],
+      boards: () => [{ board: "bd1", name: "Release" }],
+      users: () => [],
+      chatOf: (run) =>
+        run === "r-muted"
+          ? "h-muted"
+          : run === "r-del"
+            ? "g1"
+            : run === "r-unknown-group"
+              ? "g1"
+              : run === "r-unknown-private" || run === "r-unknown-failed"
+                ? "h-unknown"
+                : "h1",
+      botOf: () => undefined,
+      botOfChat: (chat) => (chat === "h-muted" ? "b-muted" : chat === "h1" ? "b1" : null),
+      isSubagent: () => false,
+      muted: (scope) => scope.kind === "bot" && mutedBots.has(scope.bot),
+    });
+
+    // Missing botOf(run) must still apply the private Chat's Bot mute.
+    desktop.notify({
+      ...runFinished({ run: "r-muted", status: "succeeded", reply: "m-muted" }),
+      author: { kind: "bot", id: "b-muted" },
+    } as RecordEvent);
+    expect(notify).not.toHaveBeenCalled();
+
+    // Missing bots() entry falls back to chat.bot_name.
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: "m1" }));
+    // Deleted Group Bot falls back to raw deleted.name paired with the Group name.
+    desktop.notify({
+      ...runFinished({ run: "r-del", status: "succeeded", reply: "m-del" }),
+      author: { kind: "bot", id: "b-del" },
+    } as RecordEvent);
+    // Unresolved Group Bot falls back to the Group name without "Member".
+    desktop.notify({
+      ...runFinished({ run: "r-unknown-group", status: "succeeded", reply: "m-ug" }),
+      author: { kind: "bot", id: "b-other" },
+    } as RecordEvent);
+    // Unresolved private Chat falls back cleanly to Neha + symmetric subjectless copy.
+    desktop.notify({
+      ...runFinished({ run: "r-unknown-private", status: "succeeded", reply: "m-up" }),
+      author: { kind: "bot", id: "b-other" },
+    } as RecordEvent);
+    desktop.notify({
+      ...runFinished({ run: "r-unknown-failed", status: "failed", reply: null }),
+      author: { kind: "bot", id: "b-other" },
+    } as RecordEvent);
+    // Unknown mention author in a Board uses Board name + "Someone mentioned you.".
+    desktop.notify({
+      seq: "20",
+      at: "2026-01-01T00:00:00Z",
+      kind: "neha.message.added",
+      author: { kind: "user", id: "u-unknown" },
+      acting: "u-unknown",
+      data: {
+        chat: "bd1",
+        message: "m-bd",
+        text: "@u1 ping",
+        mentions: ["u1"],
+      },
+    } as unknown as RecordEvent);
+
+    expect(notify.mock.calls.map(([arg]) => ({ title: arg.title, body: arg.body }))).toEqual([
+      { title: "Scout", body: "Finished." },
+      { title: "ArchiveBot · Launch", body: "Finished." },
+      { title: "Launch", body: "Finished." },
+      { title: "Neha", body: "Work finished." },
+      { title: "Neha", body: "Work could not finish." },
+      { title: "Release", body: "Someone mentioned you." },
+    ]);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain("Member");
+  });
+
+  it("distinguishes approval, question, credential, and control waits and handles unknown-Bot fallbacks", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [{ id: "b1", owner: "u1", name: "Scout" } as unknown as Bot],
+      groups: () => [
+        {
+          id: "g1",
+          name: "Launch",
+          owner: "u1",
+          created: "2026-01-01T00:00:00Z",
+          members: [],
+          status: "idle",
+          active_runs: [],
+        },
+      ],
+      chatOf: () => "g1",
+      botOf: () => undefined,
+      isSubagent: () => false,
+      muted: () => false,
+    });
+
+    desktop.notify({
+      seq: "30",
+      at: "2026-01-01T00:00:00Z",
+      kind: "neha.approval.requested",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: { approval: "a1", chat: "g1", acting: "u1", bot: "b1", run: "r1" },
+    } as unknown as RecordEvent);
+    desktop.notify({
+      seq: "31",
+      at: "2026-01-01T00:00:00Z",
+      kind: "neha.question.requested",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: { question: "q1", chat: "h1", acting: "u1", bot: "b1", run: "r1" },
+    } as unknown as RecordEvent);
+    desktop.notify({
+      seq: "32",
+      at: "2026-01-01T00:00:00Z",
+      kind: "neha.vault.requested",
+      author: { kind: "bot", id: "b-other" },
+      acting: "u1",
+      data: { request: "v1", chat: "g1", acting: "u1", bot: "b-other", run: "r2" },
+    } as unknown as RecordEvent);
+    desktop.notify({
+      ...runWaiting({ run: "r3", request: "c1" }),
+      author: { kind: "bot", id: "b-other" },
+    } as RecordEvent);
+
+    expect(notify.mock.calls.map(([arg]) => ({ title: arg.title, body: arg.body }))).toEqual([
+      { title: "Scout · Launch", body: "Needs your approval." },
+      { title: "Scout", body: "Has a question for you." },
+      { title: "Launch", body: "Credential requested." },
+      { title: "Launch", body: "Screen control requested." },
+    ]);
+  });
+
+  it("suppresses failed Subagent and quiet runs on neha.run.finished", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [{ id: "b1", owner: "u1", name: "Scout" } as unknown as Bot],
+      chatOf: () => "h1",
+      botOf: () => "b1",
+      isSubagent: (run) => run === "r-sub",
+      isQuiet: (run) => run === "r-quiet",
+      muted: () => false,
+    });
+
+    desktop.notify(runFinished({ run: "r-sub", status: "failed", reply: null }));
+    desktop.notify(runFinished({ run: "r-quiet", status: "failed", reply: null }));
+    expect(notify).not.toHaveBeenCalled();
   });
 });

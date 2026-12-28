@@ -421,15 +421,15 @@ function buildEnglishMessages(appName) {
     linkOpenFailedDetail: (/** @type {string} */ origin, /** @type {string} */ reason) =>
       reason ? `${origin}: ${reason}` : `Nothing answered at ${origin}.`,
     monitorWaitApproval: (/** @type {string} */ bot) =>
-      bot ? `${bot} needs your approval` : "Approval needed",
+      bot ? `${bot} needs your approval.` : "Approval needed.",
     monitorWaitQuestion: (/** @type {string} */ bot) =>
-      bot ? `${bot} has a question` : "Question waiting",
+      bot ? `${bot} has a question for you.` : "Question waiting.",
     monitorWaitVault: (/** @type {string} */ bot) =>
-      bot ? `${bot} requested a credential` : "Credential requested",
+      bot ? `${bot} needs a credential.` : "Credential requested.",
     monitorWaitControlRequest: (/** @type {string} */ bot) =>
-      bot ? `${bot} requested screen control` : "Screen control requested",
+      bot ? `${bot} is waiting for you to take control.` : "Screen control requested.",
     monitorWaitDefault: (/** @type {string} */ bot) =>
-      bot ? `${bot} is waiting for you` : "Waiting for you",
+      bot ? `${bot} is waiting for you.` : "Waiting for you.",
   });
 }
 
@@ -577,15 +577,15 @@ function buildChineseMessages(appName) {
     linkOpenFailedDetail: (/** @type {string} */ origin, /** @type {string} */ reason) =>
       reason ? `${origin}：${reason}` : `${origin} 没有响应。`,
     monitorWaitApproval: (/** @type {string} */ bot) =>
-      bot ? `${bot} 需要你的审批` : "有待处理审批",
+      bot ? `${bot} 需要你的审批。` : "有待处理的审批。",
     monitorWaitQuestion: (/** @type {string} */ bot) =>
-      bot ? `${bot} 有问题等你回答` : "有待回答问题",
+      bot ? `${bot} 有问题想问你。` : "有待回答的问题。",
     monitorWaitVault: (/** @type {string} */ bot) =>
-      bot ? `${bot} 请求提供凭证` : "有待处理凭证请求",
+      bot ? `${bot} 需要你提供凭证。` : "有待处理的凭证请求。",
     monitorWaitControlRequest: (/** @type {string} */ bot) =>
-      bot ? `${bot} 请求控制屏幕` : "有待处理的屏幕控制请求",
+      bot ? `${bot} 请求你控制屏幕。` : "有待处理的屏幕控制请求。",
     monitorWaitDefault: (/** @type {string} */ bot) =>
-      bot ? `${bot} 正在等你回复` : "有待处理事项",
+      bot ? `${bot} 正在等你。` : "有待处理的事项。",
   });
 }
 

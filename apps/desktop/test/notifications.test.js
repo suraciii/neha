@@ -8,6 +8,7 @@ const {
   NOTIFY_BURST_WINDOW_MS,
   NOTIFY_INTERVAL_MS,
   allowNotification,
+  decorateSpaceTitle,
   notificationFrom,
 } = require("../src/notifications");
 
@@ -122,4 +123,13 @@ test("the rate table drops expired entries and stays bounded", () => {
   assert.equal(keyCount(), 1, "the earlier key expired");
   assert.equal(times.size, 1, "Spaces with expired keys and bursts are removed");
   assert.equal(MAX_LIVE_NOTIFICATIONS, 32);
+});
+
+test("decorateSpaceTitle appends a background Space label without duplicating or exceeding the limit", () => {
+  assert.equal(decorateSpaceTitle("Scout", "Team Space"), "Scout · Team Space");
+  assert.equal(decorateSpaceTitle("Scout · Launch", "Team Space"), "Scout · Launch · Team Space");
+  assert.equal(decorateSpaceTitle("Team Space", "Team Space"), "Team Space");
+  assert.equal(decorateSpaceTitle("Scout · Team Space", "Team Space"), "Scout · Team Space");
+  assert.equal(decorateSpaceTitle("Scout", ""), "Scout");
+  assert.equal(decorateSpaceTitle("a".repeat(115), "Team Space").length, 120);
 });

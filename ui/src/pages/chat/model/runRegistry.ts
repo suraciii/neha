@@ -7,6 +7,8 @@ import { createSignal } from "solid-js";
 
 export interface RunRegistry {
   noteRun(run: string, chat: string, bot?: string | null, title?: unknown): void;
+  noteTaskBoundRun(run: string): void;
+  isTaskBoundRun(run: string | null | undefined): boolean;
   isSubagent(run: string | null | undefined): boolean;
   noteSubagent(run: string, chat: string, title?: unknown, bot?: string | null): void;
   markSubagent(run: string): void;
@@ -54,6 +56,7 @@ export function createRunRegistry(): RunRegistry {
   const runBots = new Map<string, string>();
   const runTitles = new Map<string, string>();
   const subagentRuns = new Set<string>();
+  const taskBoundRuns = new Set<string>();
   const seeded = new Set<string>();
   const [threadVersion, setThreadVersion] = createSignal(0);
   const bumpThreads = () => setThreadVersion((version) => version + 1);
@@ -64,6 +67,10 @@ export function createRunRegistry(): RunRegistry {
       if (bot) runBots.set(run, bot);
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
     },
+    noteTaskBoundRun: (run) => {
+      taskBoundRuns.add(run);
+    },
+    isTaskBoundRun: (run) => run !== null && run !== undefined && taskBoundRuns.has(run),
     isSubagent: (run) => run !== null && run !== undefined && subagentRuns.has(run),
     noteSubagent: (run, chat, title, bot) => {
       subagentRuns.add(run);
@@ -135,6 +142,7 @@ export function createRunRegistry(): RunRegistry {
     hasChat: (run) => runChats.has(run),
     forgetRun: (run) => {
       subagentRuns.delete(run);
+      taskBoundRuns.delete(run);
       runChats.delete(run);
       runTitles.delete(run);
       runThreadChats.delete(run);
@@ -172,6 +180,7 @@ export function createRunRegistry(): RunRegistry {
         if (conversation === chat) {
           runChats.delete(run);
           subagentRuns.delete(run);
+          taskBoundRuns.delete(run);
           runTitles.delete(run);
           runThreadChats.delete(run);
           const hadThread = runThreads.delete(run);
@@ -207,6 +216,7 @@ export function createRunRegistry(): RunRegistry {
       runBots.clear();
       runTitles.clear();
       subagentRuns.clear();
+      taskBoundRuns.clear();
       seeded.clear();
       if (hadThreads) bumpThreads();
     },

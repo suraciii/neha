@@ -243,7 +243,7 @@ test("evicted Space inherits waiting count, baselines seen IDs without duplicate
     key,
     payload: {
       title: "Space 1",
-      body: "Pilot has a question",
+      body: "Pilot has a question for you.",
       chat: "chat-2",
       message: null,
     },

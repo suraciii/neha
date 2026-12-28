@@ -107,7 +107,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
     for (const chat of chats) {
       const run = chat.active_run;
       if (!run || deps.isSettled(run)) continue;
-      deps.noteRun(run, chat.id);
+      deps.noteRun(run, chat.id, chat.bot);
       // The Space's answer about a screen wait is the authority for a Chat
       // the page has not read: it names the Run and why it waits, and a Run
       // it no longer says waits keeps none.

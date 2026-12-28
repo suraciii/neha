@@ -1786,6 +1786,34 @@ fn notice_scope(container: ContainerKind, conversation: Id, bot: Id) -> Notifica
     }
 }
 
+/// Builds the content-free Notification title for a Bot event, pairing the Bot
+/// name with its Group or Board name when the work happened in a shared container.
+fn bot_notice_title(
+    state: &State,
+    container: ContainerKind,
+    conversation: Id,
+    bot_name: &str,
+) -> String {
+    let bot = bot_name.trim();
+    let container_name = match container {
+        ContainerKind::Chat => None,
+        ContainerKind::Group => state
+            .groups
+            .get(&conversation)
+            .map(|group| group.name.trim()),
+        ContainerKind::Board => state
+            .boards
+            .get(&conversation)
+            .map(|board| board.name.trim()),
+    }
+    .filter(|name| !name.is_empty());
+    match container_name {
+        Some(name) if !bot.is_empty() && name != bot => format!("{bot} · {name}"),
+        Some(name) if bot.is_empty() => name.to_owned(),
+        _ => bot.to_owned(),
+    }
+}
+
 fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: RunFinished = serde_json::from_value(event.data.clone()).ok()?;
     let (run, source) = run_route(projections, data.run)?;
@@ -1882,7 +1910,12 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if container == ContainerKind::Chat {
         state.can_use_bot(run.bot, account)?;
     }
-    let title = projections.bot_names.get(&run.bot)?.clone();
+    let title = bot_notice_title(
+        state,
+        container,
+        run.chat,
+        projections.bot_names.get(&run.bot)?,
+    );
     if let Some(reply) = reply {
         let message = projections.messages.get(&reply)?;
         if message.chat != run.chat {
@@ -1934,7 +1967,12 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
     if event.acting != Some(task.owner) || !state.reads_conversation(task.group, task.owner) {
         return None;
     }
-    let title = projections.bot_names.get(&bot)?.clone();
+    let title = bot_notice_title(
+        state,
+        container,
+        task.group,
+        projections.bot_names.get(&bot)?,
+    );
     Some(Notice {
         account: task.owner,
         actor: None,
@@ -2025,7 +2063,7 @@ fn waiting_notice(
         thread,
         scope: notice_scope(container, chat, bot),
         attention: crate::presence::NoticeKind::Waiting,
-        title: title.to_owned(),
+        title: bot_notice_title(state, container, chat, title),
         kind,
         url: match thread {
             Some(thread) => format!("/?chat={chat}&thread={thread}&{target}"),

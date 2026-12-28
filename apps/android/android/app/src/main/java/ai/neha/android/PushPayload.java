@@ -171,22 +171,22 @@ final class PushPayload {
     /** Localized body-free notification text, matching {@code ui/public/sw.js}. */
     String notificationBody(boolean chinese) {
         if ("finished".equals(kind)) {
-            return chinese ? "完成了一次运行。" : "Finished a run.";
+            return chinese ? "已完成。" : "Finished.";
         }
         if ("failed".equals(kind)) {
-            return chinese ? "运行失败。" : "A run failed.";
+            return chinese ? "未能完成。" : "Could not finish.";
         }
         if ("approval".equals(kind)) {
-            return chinese ? "等待你的审批。" : "Needs your approval.";
+            return chinese ? "需要你的审批。" : "Needs your approval.";
         }
         if ("credential".equals(kind)) {
-            return chinese ? "等待你提供凭证。" : "Waits for a credential.";
+            return chinese ? "需要你提供凭证。" : "Needs a credential.";
         }
         if ("question".equals(kind)) {
-            return chinese ? "有一个问题要问你。" : "Has a question for you.";
+            return chinese ? "有问题想问你。" : "Has a question for you.";
         }
         if ("control_request".equals(kind) || "takeover".equals(kind)) {
-            return chinese ? "等待你控制屏幕。" : "Waiting for you to take control.";
+            return chinese ? "请求你控制屏幕。" : "Waiting for you to take control.";
         }
         if ("automation_stopped".equals(kind)) {
             return chinese ? "你创建的自动化已停止。" : "An Automation you created stopped.";
@@ -198,9 +198,10 @@ final class PushPayload {
             return chinese ? actor + " 需要更新 Neha。" : actor + " needs a Neha update.";
         }
         if ("message".equals(kind)) {
-            String group = title != null && !title.isEmpty() ? title : "Neha";
-            if (actor == null) return group;
-            return chinese ? actor + " 在 " + group + " 提到了你" : actor + " mentioned you in " + group;
+            if (actor == null) {
+                return chinese ? "有人提到了你。" : "Someone mentioned you.";
+            }
+            return chinese ? actor + " 提到了你。" : actor + " mentioned you.";
         }
         return "";
     }

@@ -49,7 +49,7 @@ public final class WebPushCryptoTest {
         assertNotNull(approval);
         assertEquals("Scout", approval.notificationTitle(false));
         assertEquals("Needs your approval.", approval.notificationBody(false));
-        assertEquals("等待你的审批。", approval.notificationBody(true));
+        assertEquals("需要你的审批。", approval.notificationBody(true));
 
         byte[] mentionBytes = WebPushCrypto.decrypt(
             WebPushCrypto.decodeBase64Url(RUST_VECTOR_ZH_MENTION),
@@ -64,7 +64,7 @@ public final class WebPushCryptoTest {
         );
         PushPayload mention = PushPayload.parse(mentionJson);
         assertNotNull(mention);
-        assertEquals("\u9648\u6f84 \u5728 \u4ea7\u54c1\u7ec4 \u63d0\u5230\u4e86\u4f60", mention.notificationBody(true));
+        assertEquals("\u9648\u6f84 \u63d0\u5230\u4e86\u4f60\u3002", mention.notificationBody(true));
     }
 
     @Test

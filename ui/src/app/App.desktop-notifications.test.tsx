@@ -171,7 +171,7 @@ describe("desktop notifications", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith({
         title: "Quill",
-        body: "Quill could not finish.",
+        body: "Could not finish.",
         chat: "h2",
         message: null,
       }),
@@ -261,7 +261,7 @@ describe("desktop notifications", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith({
         title: "Quill",
-        body: "Quill finished.",
+        body: "Finished.",
         chat: "h2",
         message: "mr2",
       }),
@@ -299,7 +299,7 @@ describe("desktop notifications", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith({
         title: "Quill",
-        body: "Quill is waiting for you.",
+        body: "Waiting for you to take control.",
         chat: "h2",
         message: null,
       }),
@@ -334,11 +334,86 @@ describe("desktop notifications", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith({
         title: "Quill",
-        body: "Quill is waiting for you.",
+        body: "Waiting for you to take control.",
         chat: "h2",
         message: null,
       }),
     );
+  });
+
+  it("names the Bot when a calibrated private Chat active_run finishes without run.queued", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    unmutedSpace();
+    space.chats = [space.chat, { ...space.otherChat, status: "working", active_run: "r-cal" }];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record(
+      "neha.run.finished",
+      {
+        run: "r-cal",
+        status: "succeeded",
+        reply: "mr-cal",
+        usage: {
+          uncached_input: 0,
+          cache_read: 0,
+          cache_write: 0,
+          output: 1,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
+        error: null,
+      },
+      { kind: "bot", id: "b2" },
+    );
+
+    await waitFor(() =>
+      expect(notify).toHaveBeenCalledWith({
+        title: "Quill",
+        body: "Finished.",
+        chat: "h2",
+        message: "mr-cal",
+      }),
+    );
+  });
+
+  it("honors Bot Mute when a calibrated private Chat active_run finishes without run.queued", async () => {
+    const notify = vi.fn();
+    desktop(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    space.storedNotificationMutes = [{ scope: { kind: "bot", bot: "b2" }, muted: true }];
+    space.chats = [
+      space.chat,
+      { ...space.otherChat, status: "working", active_run: "r-cal-muted" },
+    ];
+    space.extraBots = [space.otherBot];
+    await openChat();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+
+    record(
+      "neha.run.finished",
+      {
+        run: "r-cal-muted",
+        status: "succeeded",
+        reply: "mr-cal-muted",
+        usage: {
+          uncached_input: 0,
+          cache_read: 0,
+          cache_write: 0,
+          output: 1,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
+        error: null,
+      },
+      { kind: "bot", id: "b2" },
+    );
+
+    await Promise.resolve();
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("ignores control waits, answered takeover requests, and another User's waits", async () => {
