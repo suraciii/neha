@@ -726,4 +726,324 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("clears pendingKind on resume/reply/message/finish and prevents terminal or foreign-run waiting events from reopening waiting", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    let runSeq = 0;
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn(async (name: string) => {
+        if (name === "message_send") {
+          runSeq += 1;
+          return { message: `m-${runSeq}`, targets: [{ run: `run-${runSeq}` }] };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      relay.send?.({ type: "send", botId: "b1", text: "Check", requestId: "cmp-p1" });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+
+      // Approval from a different run in the same chat is ignored.
+      controller.onRecordEvent({
+        seq: 1,
+        kind: "neha.approval.requested",
+        at: 1,
+        data: { chat: "c1", run: "run-other" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("working");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // Matching approval enters waiting, then action.started clears pendingKind.
+      controller.onRecordEvent({
+        seq: 2,
+        kind: "neha.approval.requested",
+        at: 2,
+        data: { chat: "c1", run: "run-1" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("waiting");
+      expect(received.at(-1)?.reply?.pendingKind).toBe("approval");
+
+      controller.onRecordEvent({
+        seq: 3,
+        kind: "neha.action.started",
+        at: 3,
+        data: { run: "run-1", tool: "shell", arguments: { command: "ls" } },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("working");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // Question enters waiting, then run.reply clears pendingKind.
+      controller.onRecordEvent({
+        seq: 4,
+        kind: "neha.question.requested",
+        at: 4,
+        data: { chat: "c1", run: "run-1" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.pendingKind).toBe("question");
+
+      controller.onRecordEvent({
+        seq: 5,
+        kind: "neha.run.reply",
+        at: 5,
+        data: { run: "run-1", content: "Streaming answer" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("streaming");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // Control request enters waiting, then message.added clears pendingKind and marks done.
+      controller.onRecordEvent({
+        seq: 6,
+        kind: "neha.run.waiting",
+        at: 6,
+        data: { run: "run-1", reason: "control_request" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("waiting");
+      expect(received.at(-1)?.reply?.pendingKind).toBe("control_request");
+
+      controller.onRecordEvent({
+        seq: 7,
+        kind: "neha.message.added",
+        at: 7,
+        data: { chat: "c1", run: "run-1", message: "msg-1", text: "Final answer" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("done");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // Late waiting events after terminal done never reopen waiting.
+      controller.onRecordEvent({
+        seq: 8,
+        kind: "neha.run.waiting",
+        at: 8,
+        data: { run: "run-1", reason: "control_request" },
+      } as never);
+      controller.onRecordEvent({
+        seq: 9,
+        kind: "neha.vault.requested",
+        at: 9,
+        data: { chat: "c1", run: "run-1" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("done");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // run.finished (cancelled & failed) clears pendingKind and guards terminal error.
+      relay.send?.({ type: "send", botId: "b1", text: "Check 2", requestId: "cmp-p2" });
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.onRecordEvent({
+        seq: 10,
+        kind: "neha.run.reply",
+        at: 10,
+        data: { run: "run-2", content: "Partial" },
+      } as never);
+      controller.onRecordEvent({
+        seq: 11,
+        kind: "neha.approval.requested",
+        at: 11,
+        data: { chat: "c1", run: "run-2" },
+      } as never);
+      controller.onRecordEvent({
+        seq: 12,
+        kind: "neha.run.finished",
+        at: 12,
+        data: { run: "run-2", status: "cancelled" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("done");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      relay.send?.({ type: "send", botId: "b1", text: "Check 3", requestId: "cmp-p3" });
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.onRecordEvent({
+        seq: 13,
+        kind: "neha.vault.requested",
+        at: 13,
+        data: { chat: "c1", run: "run-3" },
+      } as never);
+      controller.onRecordEvent({
+        seq: 14,
+        kind: "neha.run.finished",
+        at: 14,
+        data: { run: "run-3", status: "failed", error: "Provider error" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("error");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      controller.onRecordEvent({
+        seq: 15,
+        kind: "neha.approval.requested",
+        at: 15,
+        data: { chat: "c1", run: "run-3" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("error");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("recovers cleanly when run_stop rejects or stopRun arrives with no tracked runId", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    let nextSendResult: unknown = { message: "m-1", targets: [{ run: "run-fail-stop" }] };
+    let rejectStop!: (err: unknown) => void;
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn((name: string) => {
+        if (name === "message_send") return Promise.resolve(nextSendResult);
+        if (name === "run_stop") {
+          return new Promise((_resolve, reject) => {
+            rejectStop = reject;
+          });
+        }
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      // 1. run_stop rejection transitions non-terminal reply to error so Stop cannot stay stuck.
+      relay.send?.({ type: "send", botId: "b1", text: "Stop me", requestId: "cmp-err-stop" });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      relay.send?.({ type: "stopRun", requestId: "cmp-err-stop" });
+      rejectStop(new Error("Space offline"));
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("error");
+      expect(received.at(-1)?.reply?.error).toBe("Space offline");
+      expect(received.at(-1)?.reply?.pendingKind).toBeNull();
+
+      // 2. message_send returning no runId leaves reply working -> stopRun clears it to null.
+      nextSendResult = { message: "m-2", targets: [] };
+      relay.send?.({ type: "send", botId: "b1", text: "No run id", requestId: "cmp-no-run" });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      relay.send?.({ type: "stopRun", requestId: "cmp-no-run" });
+      flush();
+      expect(received.at(-1)?.reply).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
 });

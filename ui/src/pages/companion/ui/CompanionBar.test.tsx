@@ -974,4 +974,129 @@ describe("CompanionBar", () => {
     fireEvent.click(attPreviewBtn);
     expect(await view.findByRole("img", { name: "scan.png" })).toBeTruthy();
   });
+
+  it("recovers Stop button on IPC failure/request change, guards IME on Enter/Escape/ArrowUp, and deduplicates resizeBar until reshow", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+    let stopMode: "fail" | "reject" | "ok" = "fail";
+
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () =>
+        sampleState({
+          barVisible: true,
+          reply: {
+            requestId: "r-1",
+            botId: "b1",
+            chatId: "c1",
+            messageId: null,
+            status: "working",
+            text: "",
+            activity: "Working",
+            pendingKind: null,
+            error: null,
+          },
+        }),
+      ),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        if (action.type === "stopReply") {
+          if (stopMode === "fail") return { ok: false };
+          if (stopMode === "reject") throw new Error("IPC failed");
+        }
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const stopBtn = (await view.findByRole("button", { name: "Stop" })) as HTMLButtonElement;
+
+    // 1. Stop button re-enables when stopReply returns { ok: false }.
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(stopBtn.disabled).toBe(false));
+
+    // 2. Stop button re-enables when stopReply rejects.
+    stopMode = "reject";
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(stopBtn.disabled).toBe(false));
+
+    // 3. Stop button resets when a new reply requestId arrives even while still working.
+    stopMode = "ok";
+    fireEvent.click(stopBtn);
+    await waitFor(() => expect(stopBtn.disabled).toBe(true));
+    push(
+      sampleState({
+        barVisible: true,
+        reply: {
+          requestId: "r-2",
+          botId: "b1",
+          chatId: "c1",
+          messageId: null,
+          status: "working",
+          text: "",
+          activity: "Next",
+          pendingKind: null,
+          error: null,
+        },
+      }),
+    );
+    await waitFor(() => expect(stopBtn.disabled).toBe(false));
+
+    // 4. IME composition (keyCode 229 & compositionStart) guards Enter, Escape, and ArrowUp.
+    const input = view.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.input(input, { target: { value: "Previous prompt" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(1));
+    push(sampleState({ barVisible: true, barSubmitting: false, reply: null }));
+    flush();
+
+    // ArrowUp with keyCode 229 does not recall prompt.
+    fireEvent.keyDown(input, { key: "ArrowUp", keyCode: 229 });
+    expect(input.value).toBe("");
+
+    // Enter with keyCode 229 does not submit.
+    fireEvent.input(input, { target: { value: "nihao" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(1);
+
+    // Enter & Escape during compositionStart do not submit or close the bar.
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(1);
+    expect(actions.filter((a) => a.type === "closeBar")).toHaveLength(0);
+    fireEvent.compositionEnd(input, { target: { value: "你好" } });
+
+    // Escape with keyCode 229 does not close the bar.
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(actions.filter((a) => a.type === "closeBar")).toHaveLength(0);
+
+    // After composition ends, normal Enter submits.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(2));
+
+    // 5. resizeBar is deduplicated when unchanged, and re-emits after hide/reshow.
+    const resizeCountBefore = actions.filter((a) => a.type === "resizeBar").length;
+    push(sampleState({ barVisible: true, reply: null }));
+    await Promise.resolve();
+    expect(actions.filter((a) => a.type === "resizeBar")).toHaveLength(resizeCountBefore);
+
+    push(sampleState({ barVisible: false, reply: null }));
+    push(sampleState({ barVisible: true, reply: null }));
+    await waitFor(() =>
+      expect(actions.filter((a) => a.type === "resizeBar").length).toBeGreaterThan(
+        resizeCountBefore,
+      ),
+    );
+  });
 });

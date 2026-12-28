@@ -49,6 +49,7 @@ const PENDING_LABEL_KEYS: Record<CompanionPendingKind, MessageKey> = {
 const ALLOWED_RASTER_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_DICTATION_AUDIO_BYTES = 8 * 1024 * 1024;
+const MAX_DICTATION_MS = 5 * 60_000;
 const ATTACHMENT_PREVIEW_ID = "__attachment__";
 
 function readFileAsBase64(file: File): Promise<CompanionAttachment | null> {
@@ -193,6 +194,8 @@ export default function CompanionBar() {
   );
   let lastReportedDrafting = false;
   let lastReportedDictating = false;
+  let lastSyncedHeight = 0;
+  let composingNow = false;
   let cleanupBarDrag: (() => void) | null = null;
   let dragDepth = 0;
   let dictationGen = 0;
@@ -249,6 +252,7 @@ export default function CompanionBar() {
     setLastSentPrompt("");
     setFailedRetryPayload(null);
     setStopping(false);
+    lastSyncedHeight = 0;
     dragDepth = 0;
     setDropActive(false);
   }
@@ -287,6 +291,9 @@ export default function CompanionBar() {
   onCleanup(() => {
     cleanupBarDrag?.();
     cleanupBarDrag = null;
+    dictationGen += 1;
+    activeDictationId = null;
+    retainedAudioTake = null;
     clearDictationTimer();
     const rec = dictationRecorder;
     dictationRecorder = null;
@@ -378,6 +385,8 @@ export default function CompanionBar() {
       );
       measured = Math.max(measured, Math.ceil(anchorBottom + 6 + menuHeight + 16));
     }
+    if (measured === lastSyncedHeight) return;
+    lastSyncedHeight = measured;
     void bridge.act({ type: "resizeBar", height: measured });
   }
 
@@ -387,25 +396,34 @@ export default function CompanionBar() {
       if (!activeBridge) return;
       let active = true;
       let receivedPush = false;
+      let prevState: CompanionState | null = null;
       void activeBridge.getState().then((initial) => {
-        if (active && !receivedPush && initial) setState(initial);
+        if (active && !receivedPush && initial) {
+          prevState = initial;
+          setState(initial);
+        }
       });
       const stop = activeBridge.onState((next) => {
         if (!active) return;
         receivedPush = true;
-        const prev = state();
+        const prev = prevState;
+        prevState = next;
         setState(next);
         const spaceChanged = prev?.activeSpaceKey !== next.activeSpaceKey;
         if (spaceChanged || !next.signedIn) {
           resetHiddenSession();
         } else if (prev?.barVisible === true && next.barVisible === false) {
           resetHiddenSession();
+        } else if (prev?.barVisible !== true && next.barVisible === true) {
+          lastSyncedHeight = 0;
+          syncWindowHeight();
         }
         if (spaceChanged || (!next.barSubmitting && next.reply?.status !== "sending")) {
           setSending(false);
         }
         if (
           !next.reply ||
+          next.reply.requestId !== prev?.reply?.requestId ||
           next.reply.status === "done" ||
           next.reply.status === "error" ||
           next.reply.status === "waiting"
@@ -441,6 +459,7 @@ export default function CompanionBar() {
                 // Ignore selection errors in non-focused environments.
               }
             }
+            void activeBridge.act({ type: "cancelDictation", requestId: dict.requestId });
           } else if (dict.status === "error") {
             activeDictationId = null;
             setDictationPhase("idle");
@@ -456,6 +475,7 @@ export default function CompanionBar() {
               kind,
               retryable: dict.retryable && retainedAudioTake !== null,
             });
+            void activeBridge.act({ type: "cancelDictation", requestId: dict.requestId });
           }
         }
       });
@@ -465,6 +485,9 @@ export default function CompanionBar() {
       };
     },
   );
+
+  const isImeEvent = (event: KeyboardEvent) =>
+    composingNow || composing() || event.isComposing || event.keyCode === 229;
 
   onSettled(() => {
     const stopTheme = watchSystemTheme();
@@ -477,7 +500,7 @@ export default function CompanionBar() {
       }
     };
     const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || isImeEvent(event)) return;
       event.preventDefault();
       if (closeShortcutLayer()) return;
       if (menuOpen()) {
@@ -897,7 +920,9 @@ export default function CompanionBar() {
     clearDictationTimer();
     dictationTimer = setInterval(() => {
       if (gen !== dictationGen || dictationPhase() !== "recording") return;
-      setDictationElapsedMs(Math.max(0, Date.now() - dictationStartedAt));
+      const elapsed = Math.max(0, Date.now() - dictationStartedAt);
+      setDictationElapsedMs(elapsed);
+      if (elapsed >= MAX_DICTATION_MS) void finishInBarDictation();
     }, 100);
   }
 
@@ -979,6 +1004,7 @@ export default function CompanionBar() {
   async function sendPayload(payload: Omit<RetrySendPayload, "requestId">) {
     if (!bridge || sending()) return;
     if (payload.text === "" && !payload.attachment && payload.contexts.length === 0) return;
+    if (dictationPhase() !== "idle") cancelDictation({ notifyMain: true });
     const requestId = `cmp-${Date.now()}-${++dictationSeq}`;
     setSending(true);
     setStopping(false);
@@ -1055,12 +1081,17 @@ export default function CompanionBar() {
     });
   }
 
-  function handleStopReply() {
+  async function handleStopReply() {
     const current = visibleReply();
     if (!bridge || !current || stopping()) return;
     setStopping(true);
     setFailedRetryPayload(null);
-    void bridge.act({ type: "stopReply", requestId: current.requestId });
+    try {
+      const res = await bridge.act({ type: "stopReply", requestId: current.requestId });
+      if (!res?.ok) setStopping(false);
+    } catch {
+      setStopping(false);
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -1077,8 +1108,7 @@ export default function CompanionBar() {
       !event.shiftKey &&
       !menuOpen() &&
       !spaceMenuOpen() &&
-      !composing() &&
-      !event.isComposing &&
+      !isImeEvent(event) &&
       draft() === "" &&
       lastSentPrompt() !== ""
     ) {
@@ -1096,7 +1126,7 @@ export default function CompanionBar() {
       }
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !isImeEvent(event)) {
       event.preventDefault();
       if (pickerState()?.capturing === true) {
         setPendingAutoSubmitIds(new Set(contexts().map((chip) => chip.id)));
@@ -1416,13 +1446,13 @@ export default function CompanionBar() {
         </Show>
 
         <Show when={dictationPhase() !== "idle"}>
-          <div class="companion-bar__dictation" role="status" aria-live="polite">
+          <div class="companion-bar__dictation">
             <Show
               when={dictationPhase() === "recording"}
               fallback={
                 <>
                   <Spinner size="sm" />
-                  <span class="companion-bar__dictation-label">
+                  <span class="companion-bar__dictation-label" role="status" aria-live="polite">
                     {dictationPhase() === "starting"
                       ? t("companion.bar.dictateRecording")
                       : t("companion.bar.dictateTranscribing")}
@@ -1431,10 +1461,10 @@ export default function CompanionBar() {
               }
             >
               <span class="companion-bar__dictation-dot" aria-hidden="true" />
-              <span class="companion-bar__dictation-label">
+              <span class="companion-bar__dictation-label" role="status" aria-live="polite">
                 {t("companion.bar.dictateRecording")}
               </span>
-              <span class="companion-bar__dictation-time">
+              <span class="companion-bar__dictation-time" aria-hidden="true">
                 {formatDictationElapsed(dictationElapsedMs())}
               </span>
               <span class="companion-bar__dictation-meter" aria-hidden="true">
@@ -1496,9 +1526,11 @@ export default function CompanionBar() {
             disabled={bots().length === 0}
             onCompositionStart={() => {
               setPendingAutoSubmitIds(null);
+              composingNow = true;
               setComposing(true);
             }}
             onCompositionEnd={(event) => {
+              composingNow = false;
               setComposing(false);
               setFailedRetryPayload(null);
               setDraft(event.currentTarget.value);
@@ -1803,7 +1835,7 @@ export default function CompanionBar() {
                       icon="stop"
                       label={t("companion.bar.stop")}
                       disabled={stopping()}
-                      onClick={handleStopReply}
+                      onClick={() => void handleStopReply()}
                     />
                   </Show>
                   <Show when={reply().text.trim() !== ""}>

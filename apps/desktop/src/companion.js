@@ -796,14 +796,8 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   function cursorWorkArea() {
-    if (
-      screen &&
-      typeof screen.getCursorScreenPoint === "function" &&
-      typeof screen.getDisplayNearestPoint === "function"
-    ) {
-      return (
-        screen.getDisplayNearestPoint(screen.getCursorScreenPoint())?.workArea ?? primaryWorkArea()
-      );
+    if (screen && typeof screen.getCursorScreenPoint === "function") {
+      return displayWorkAreaFor(screen.getCursorScreenPoint());
     }
     return primaryWorkArea();
   }
@@ -811,7 +805,11 @@ function createCompanionShell({ ctx, electron, lib }) {
   /** @param {{ x: number, y: number } | null | undefined} point */
   function displayWorkAreaFor(point) {
     if (point && screen && typeof screen.getDisplayNearestPoint === "function") {
-      return screen.getDisplayNearestPoint(point)?.workArea ?? primaryWorkArea();
+      try {
+        return screen.getDisplayNearestPoint(point)?.workArea ?? primaryWorkArea();
+      } catch {
+        return primaryWorkArea();
+      }
     }
     return primaryWorkArea();
   }
@@ -1602,10 +1600,9 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (type === "sendMessage") {
       const text = typeof action.text === "string" ? action.text.slice(0, MAX_MESSAGE_CHARS) : "";
       const attachment = sanitizeAttachment(action.attachment);
-      const contexts =
-        Array.isArray(action.contexts) && action.contexts.length > 0
-          ? sanitizeContextChips(action.contexts)
-          : picker.stateView().contexts;
+      const contexts = Array.isArray(action.contexts)
+        ? sanitizeContextChips(action.contexts)
+        : picker.stateView().contexts;
       if (text.trim() === "" && !attachment && contexts.length === 0) return { ok: false };
       const state = companionStateView();
       const botId = boundedId(action.botId) || state.activeBotId;
@@ -1830,7 +1827,14 @@ function createCompanionShell({ ctx, electron, lib }) {
           barHeight,
           preferred: preferredBarPosition,
         });
-        barWindow.setBounds(nextBounds);
+        if (
+          nextBounds.x !== current.x ||
+          nextBounds.y !== current.y ||
+          nextBounds.width !== current.width ||
+          nextBounds.height !== current.height
+        ) {
+          barWindow.setBounds(nextBounds);
+        }
       }
       return { ok: true };
     }

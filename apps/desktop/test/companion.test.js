@@ -1514,3 +1514,251 @@ test("companion bar intercepts OS close, tears down on unexpected closed/crash, 
     shell.destroyCompanion();
   }
 });
+
+test("screen point bounds, display lookup fallback, resizeBar dedup, and explicit empty contexts on sendMessage", async () => {
+  // 1. selection.readCompanion and setCompanion reject extreme coordinates (> 1_000_000).
+  const loaded = selection.readCompanion({
+    enabled: true,
+    orbPosition: { x: 2_000_000, y: 100 },
+    barPosition: { x: 50, y: -1_500_000 },
+  });
+  assert.equal(loaded.orbPosition, null);
+  assert.equal(loaded.barPosition, null);
+
+  let model = selection.withLocal(selection.emptyModel(), { localComputer: true });
+  model = selection.setCompanion(model, {
+    enabled: true,
+    orbPosition: { x: 400, y: 300 },
+    barPosition: { x: 500, y: 200 },
+  });
+  assert.deepEqual(model.companion.orbPosition, { x: 400, y: 300 });
+  assert.deepEqual(model.companion.barPosition, { x: 500, y: 200 });
+  const rejected = selection.setCompanion(model, {
+    orbPosition: { x: 1_000_001, y: 0 },
+    barPosition: { x: 0, y: -1_000_001 },
+  });
+  assert.deepEqual(rejected.companion.orbPosition, { x: 400, y: 300 });
+  assert.deepEqual(rejected.companion.barPosition, { x: 500, y: 200 });
+
+  // 2. displayWorkAreaFor falls back to primaryWorkArea on throw, resizeBar skips identical setBounds,
+  // and sendMessage preserves explicit contexts: [] instead of falling back to picker contexts.
+  const workArea = { x: 0, y: 0, width: 1440, height: 900 };
+  const dispatched = [];
+  const windows = [];
+  let throwDisplayLookup = true;
+
+  class BoundsTrackWindow {
+    constructor(opts) {
+      this.bounds = { x: opts.x ?? 0, y: opts.y ?? 0, width: opts.width, height: opts.height };
+      this.visible = false;
+      this.setBoundsCalls = 0;
+      this.webContents = {
+        isDestroyed: () => false,
+        setWindowOpenHandler() {},
+        on() {},
+        send() {},
+      };
+      windows.push(this);
+    }
+    isDestroyed() {
+      return false;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    show() {
+      this.visible = true;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    focus() {}
+    moveTop() {}
+    destroy() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setContentProtection() {}
+    getBounds() {
+      return { ...this.bounds };
+    }
+    setBounds(next) {
+      this.setBoundsCalls += 1;
+      this.bounds = { ...next };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    on() {}
+  }
+
+  const { EventEmitter } = require("node:events");
+  const fakeSpawn = () => {
+    const proc = new EventEmitter();
+    proc.pid = 4242;
+    proc.killed = false;
+    proc.exitCode = null;
+    proc.signalCode = null;
+    proc.stdout = new EventEmitter();
+    proc.stdout.setEncoding = () => {};
+    proc.stderr = new EventEmitter();
+    proc.stdin = new EventEmitter();
+    proc.stdin.destroyed = false;
+    proc.stdin.write = (line) => {
+      const req = JSON.parse(String(line).trim());
+      let result = null;
+      if (req.cmd === "permissions") {
+        result = { supported: true, accessibility: true, screen_recording: true };
+      } else if (req.cmd === "hit_test") {
+        result = {
+          pid: 99,
+          app_name: "Chrome",
+          window_title: "Paper",
+          role: "article",
+          label: "Problem 1",
+          text_preview: "Solve x",
+          bounds: { x: 20, y: 20, width: 100, height: 80 },
+          is_password: false,
+          level: 0,
+          max_level: 0,
+        };
+      } else if (req.cmd === "capture_region") {
+        result = { media_type: "image/png", base64: "iVBORw0KGgo=", width: 100, height: 80 };
+      }
+      queueMicrotask(() => {
+        proc.stdout.emit("data", `${JSON.stringify({ id: req.id, ok: true, result })}\n`);
+      });
+      return true;
+    };
+    proc.kill = () => {
+      proc.killed = true;
+    };
+    return proc;
+  };
+
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "__launcher__",
+    activeKey: selection.LOCAL_KEY,
+    model,
+    spaces: new Map([
+      [
+        selection.LOCAL_KEY,
+        {
+          view: {
+            webContents: {
+              isDestroyed: () => false,
+              send(channel, payload) {
+                if (channel === CHANNELS.companionCommand) dispatched.push(payload);
+              },
+            },
+          },
+        },
+      ],
+    ]),
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    binaryPath: () => "/fake/neha",
+    writeModel(next) {
+      this.model = next;
+    },
+    showSpace: async () => {},
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: BoundsTrackWindow,
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister: () => {} },
+      screen: {
+        getPrimaryDisplay: () => ({ id: 1, bounds: workArea, workArea }),
+        getAllDisplays: () => [{ id: 1, bounds: workArea, workArea }],
+        getCursorScreenPoint: () => ({ x: 500, y: 200 }),
+        getDisplayNearestPoint: () => {
+          if (throwDisplayLookup) throw new Error("invalid screen point");
+          return { id: 1, bounds: workArea, workArea };
+        },
+      },
+      shell: { openExternal: async () => {} },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+      spawn: fakeSpawn,
+      cliInvocation: (binary, args) => ({ command: binary, args, env: {} }),
+    },
+  });
+
+  try {
+    shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+      signedIn: true,
+      bots: [{ id: "b1", name: "Grader", primary: true }],
+    });
+
+    // openCompanionBar succeeds even if screen.getDisplayNearestPoint throws.
+    shell.openCompanionBar();
+    const barWin = windows[0];
+    assert.equal(barWin.visible, true);
+    throwDisplayLookup = false;
+
+    // resizeBar updates bounds once and skips identical subsequent resizeBar calls.
+    barWin.setBoundsCalls = 0;
+    shell.handleCompanionAction({ type: "resizeBar", height: 220 });
+    assert.equal(barWin.setBoundsCalls, 1);
+    shell.handleCompanionAction({ type: "resizeBar", height: 220 });
+    assert.equal(barWin.setBoundsCalls, 1);
+    shell.handleCompanionAction({ type: "resizeBar", height: 260 });
+    assert.equal(barWin.setBoundsCalls, 2);
+
+    // Populate a live picker context chip, then verify explicit contexts: [] preserves empty array
+    // instead of leaking the picker context, whereas omitting contexts falls back to picker contexts.
+    shell.handleCompanionAction({ type: "pickerStart" });
+    const captured = await shell.handleCompanionAction({
+      type: "pickerSelectRect",
+      bounds: { x: 20, y: 20, width: 100, height: 80 },
+    });
+    assert.equal(captured.ok, true);
+    assert.equal(shell.companionStateView().contexts.length, 1);
+
+    const resEmpty = shell.handleCompanionAction({
+      type: "sendMessage",
+      botId: "b1",
+      text: "Retry text-only",
+      contexts: [],
+      requestId: "req-empty-ctx",
+    });
+    assert.equal(resEmpty.ok, true);
+    assert.deepEqual(dispatched.find((cmd) => cmd.requestId === "req-empty-ctx")?.contexts, []);
+
+    shell.handleCompanionAction({ type: "pickerStart" });
+    const capturedAgain = await shell.handleCompanionAction({
+      type: "pickerSelectRect",
+      bounds: { x: 20, y: 20, width: 100, height: 80 },
+    });
+    assert.equal(capturedAgain.ok, true);
+    assert.equal(shell.companionStateView().contexts.length, 1);
+
+    const resOmitted = shell.handleCompanionAction({
+      type: "sendMessage",
+      botId: "b1",
+      text: "Use picker context",
+      requestId: "req-fallback-ctx",
+    });
+    assert.equal(resOmitted.ok, true);
+    assert.equal(
+      dispatched.find((cmd) => cmd.requestId === "req-fallback-ctx")?.contexts.length,
+      1,
+    );
+  } finally {
+    shell.destroyCompanion();
+  }
+});
