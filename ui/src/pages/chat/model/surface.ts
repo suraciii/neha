@@ -181,6 +181,10 @@ export interface ChatShellPorts {
     clearTemplateSharePrompt: () => void;
     // Opens the Chat of a Bot created from a template in a Card's drawer.
     onTemplateImported: (result: BotTemplateImportResult) => Promise<void> | void;
+    // Records recommended plugin names skipped when importing a Bot from a template.
+    onTemplateSkippedPlugins?: (bot: string, plugins: readonly string[]) => void;
+    // Recommended plugin names skipped when a Bot was imported from a template.
+    skippedTemplatePluginsOf?: (bot: string) => readonly string[] | undefined;
   };
 }
 

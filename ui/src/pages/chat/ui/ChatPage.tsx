@@ -920,6 +920,12 @@ export default function ChatPage(props: ChatPageProps) {
                 onPreviewProvider={onPreviewProvider}
                 onTestProvider={onTestProvider}
                 bot={bot()}
+                skippedTemplatePlugins={(() => {
+                  const current = bot();
+                  return current
+                    ? props.shell.navigate.skippedTemplatePluginsOf?.(current.id)
+                    : undefined;
+                })()}
                 chat={openChat()}
                 group={group()}
                 bots={chat.bots}
@@ -1269,6 +1275,9 @@ export default function ChatPage(props: ChatPageProps) {
               cardStatus={open().status}
               onPublished={() => props.shell.templateLinks.refresh(open().bot)}
               onClose={() => setTemplateDrawer(null)}
+              onSkippedPlugins={(botId, skipped) =>
+                props.shell.navigate.onTemplateSkippedPlugins?.(botId, skipped)
+              }
               onImported={(result) => {
                 setTemplateDrawer(null);
                 void props.shell.navigate.onTemplateImported(result);

@@ -92,7 +92,11 @@ function serveTemplateFiles(
       }
       if (method === "GET" && path.startsWith("/api/bot-template/files/")) {
         const file = decodeURIComponent(path.slice("/api/bot-template/files/".length));
-        const bytes = files[file];
+        const bytes =
+          files[file] ??
+          (space.templateFiles[file] !== undefined
+            ? new TextEncoder().encode(space.templateFiles[file])
+            : undefined);
         if (bytes !== undefined) return new Response(bytes as unknown as BodyInit, { status: 200 });
       }
       return new Response("not found", { status: 404 });

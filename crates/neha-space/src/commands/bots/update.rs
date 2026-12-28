@@ -165,6 +165,120 @@ pub(crate) async fn bot_sharing(
     })
 }
 
+/// Grants one invited User access to a Bot as an accepted Space invitation's
+/// landing, without narrowing or widening existing access for anyone else.
+///
+/// Re-checks ownership, Primary Bot, Personal Model, and existing access under
+/// the global lock order (`roles` -> `approvals` -> `admit` -> `gate`) so a
+/// concurrent delete, unshare, or Personal Model switch fails closed cleanly.
+pub(crate) async fn bot_grant_landing(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot_id: Id,
+    invitee: Id,
+) -> Result<Outcome, ApiError> {
+    let _roles = context.locks.roles().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let _decisions = context.locks.approvals().await;
+    let _admit = context.runs.admit(bot_id).await;
+    let _gate = context.runs.gate(bot_id).await;
+    let (next_access, result) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.users.contains_key(&account.id) || !state.users.contains_key(&invitee) {
+            return Err(ApiError::not_found("no such User"));
+        }
+        let bot = state
+            .owned_bot(bot_id, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        if bot.owner == invitee {
+            return Ok(Outcome {
+                committed: None,
+                result: json!({"bot": bot_id, "user": account.id}),
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        if state.primary_bot(account.id) == Some(bot_id) || state.manages_space(bot_id, account.id)
+        {
+            return Err(ApiError::forbidden("Primary Bot cannot be shared"));
+        }
+        if crate::model::personal::uses(&state, bot) {
+            return Err(ApiError::invalid_argument(
+                "this Bot uses a Personal Model and cannot be shared; switch it to a Space or Deployment Model first",
+            ));
+        }
+        let next_access = match &bot.access {
+            BotAccess::Everyone => {
+                return Ok(Outcome {
+                    committed: None,
+                    result: json!({"bot": bot_id, "user": account.id}),
+                    queued: Vec::new(),
+                    events: Vec::new(),
+                });
+            }
+            BotAccess::Named { users } if users.contains(&invitee) => {
+                return Ok(Outcome {
+                    committed: None,
+                    result: json!({"bot": bot_id, "user": account.id}),
+                    queued: Vec::new(),
+                    events: Vec::new(),
+                });
+            }
+            BotAccess::Named { users } => {
+                let mut next = users.clone();
+                next.push(invitee);
+                checked_bot_access(&state, bot.owner, BotAccess::Named { users: next })?
+            }
+            BotAccess::OwnerOnly => checked_bot_access(
+                &state,
+                bot.owner,
+                BotAccess::Named {
+                    users: vec![invitee],
+                },
+            )?,
+        };
+        let result = json!({
+            "bot": bot_id,
+            "access": next_access,
+            "user": account.id,
+        });
+        (next_access, result)
+    };
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let drafts = vec![EventDraft::new(
+        EventKind::BotAccessChanged,
+        Author::User(account.id),
+        json!({"bot": bot_id, "access": next_access}),
+    )];
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
 pub(crate) async fn bot_update(
     context: &CommandContext<'_>,
     account: &Account,

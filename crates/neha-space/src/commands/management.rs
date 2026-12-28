@@ -2162,9 +2162,9 @@ async fn serve_create_invite(
     let landing_title = match (&arguments.landing_kind, arguments.landing_id) {
         (None, None) => None,
         (Some(kind), Some(landing_id)) => {
-            if !matches!(kind.as_str(), "board" | "group") {
+            if !matches!(kind.as_str(), "board" | "group" | "bot") {
                 return Err(ApiError::invalid_argument(
-                    "an invitation landing kind is board or group",
+                    "an invitation landing kind is board, group, or bot",
                 ));
             }
             let state = plane

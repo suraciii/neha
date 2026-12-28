@@ -151,7 +151,7 @@ fn normalize_invitation_landing(
 ) -> Result<(Option<&str>, Option<Id>), HostError> {
     match (landing_kind, landing_id) {
         (None, None) => Ok((None, None)),
-        (Some(kind @ ("board" | "group")), Some(id)) => Ok((Some(kind), Some(id))),
+        (Some(kind @ ("board" | "group" | "bot")), Some(id)) => Ok((Some(kind), Some(id))),
         _ => Err(HostError::Invitation(
             "the invitation landing target is invalid",
         )),

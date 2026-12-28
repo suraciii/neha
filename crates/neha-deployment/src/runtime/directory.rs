@@ -175,14 +175,14 @@ impl Hosting {
         Ok((space, account))
     }
 
-    /// Reads the readable title of one Board or Group landing target.
+    /// Reads the readable title of one Board, Group, or Bot landing target.
     pub(super) async fn landing_title(
         &self,
         space_id: Id,
         kind: &str,
         landing_id: Id,
     ) -> Option<String> {
-        if !matches!(kind, "board" | "group") {
+        if !matches!(kind, "board" | "group" | "bot") {
             return None;
         }
         self.cp
@@ -202,7 +202,7 @@ impl Hosting {
         landing_id: Option<Id>,
     ) -> (Option<String>, Option<Id>, Option<String>) {
         match (landing_kind, landing_id) {
-            (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group") => {
+            (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group" | "bot") => {
                 match self.landing_title(space_id, &kind, id).await {
                     Some(title) => (Some(kind), Some(id), Some(title)),
                     None => (None, None, None),
@@ -1002,16 +1002,16 @@ fn parse_space(space_id: &str) -> Result<Id, SpaceDirectoryError> {
         .map_err(|_| SpaceDirectoryError::not_found("no such Space"))
 }
 
-/// Validates that a landing target is either absent or a Board/Group pair.
+/// Validates that a landing target is either absent or a Board/Group/Bot pair.
 fn validate_landing_pair(
     landing_kind: Option<&str>,
     landing_id: Option<Id>,
 ) -> Result<(Option<&str>, Option<Id>), SpaceDirectoryError> {
     match (landing_kind, landing_id) {
         (None, None) => Ok((None, None)),
-        (Some(kind @ ("board" | "group")), Some(id)) => Ok((Some(kind), Some(id))),
+        (Some(kind @ ("board" | "group" | "bot")), Some(id)) => Ok((Some(kind), Some(id))),
         _ => Err(SpaceDirectoryError::invalid(
-            "the landing target must be a Board or Group pair",
+            "the landing target must be a Board, Group, or Bot pair",
         )),
     }
 }

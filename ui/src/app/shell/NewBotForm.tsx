@@ -72,6 +72,7 @@ export default function NewBotForm(props: {
     computer?: string,
     plugins?: string[],
   ) => Promise<string | null>;
+  onTemplatePreview?: (preview: import("@/pages/chat").BotTemplatePreviewResult) => void;
   // Closes the form without returning focus to the New Bot button and opens
   // Settings → Computers in its Add flow.
   onOpenComputers?: () => void;
@@ -555,6 +556,7 @@ export default function NewBotForm(props: {
           computers={props.computers}
           commands={props.commands}
           onCreateFromTemplate={props.onCreateFromTemplate}
+          onTemplatePreview={props.onTemplatePreview}
           onBack={leaveSubpage}
           onCreated={props.onCreated}
         />

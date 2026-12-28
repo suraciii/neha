@@ -1690,12 +1690,12 @@ kind: string,
  */
 recipient?: string,
 /**
- * The kind of container a link invitation lands its recipient in
- * (`board` or `group`), when it names one.
+ * The kind of target a link invitation lands its recipient on
+ * (`board`, `group`, or `bot`), when it names one.
  */
 landing_kind?: string,
 /**
- * The container a link invitation lands its recipient in, when it names one.
+ * The Board, Group, or Bot a link invitation lands its recipient on, when it names one.
  */
 landing_id?: string,
 /**

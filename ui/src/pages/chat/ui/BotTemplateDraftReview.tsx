@@ -45,6 +45,7 @@ import "./BotTemplateDraftReview.css";
 
 export interface BotTemplateDraftReviewProps {
   bot: string;
+  botName?: string;
   commands: Commands;
   template: BotTemplate | null;
   warnings: TemplateSecretHit[];
@@ -57,6 +58,10 @@ export interface BotTemplateDraftReviewProps {
   // The stored digest this review edits. The shared link status compares it
   // with the live snapshot to tell Published, Publish, and Update link apart.
   file?: string;
+  // True when this preview came from an immediate raw snapshot rather than a
+  // Bot-curated draft, so an optional polish action is offered.
+  fromRaw?: boolean;
+  onPrepare?: () => void;
   // Whether this deployment serves public template links. A Local or
   // non-serving Space keeps only the offline save action.
   publicPagesEnabled?: boolean;
@@ -85,6 +90,7 @@ function BlockedDraft(props: { warnings: TemplateSecretHit[] }) {
 
 function DraftCopyReview(props: {
   bot: string;
+  botName?: string;
   commands: Commands;
   source: BotTemplate;
   initialWarnings: TemplateSecretHit[];
@@ -93,6 +99,8 @@ function DraftCopyReview(props: {
   onBusyChange?: (busy: boolean) => void;
   onSaved?: (fileName: string) => void;
   file?: string;
+  fromRaw?: boolean;
+  onPrepare?: () => void;
   publicPagesEnabled?: boolean;
   templateLink?: BotTemplateStatusResult | null;
   onPublished?: () => Promise<void> | void;
@@ -421,6 +429,18 @@ function DraftCopyReview(props: {
             />
           </div>
         </Disclosure>
+        <Show when={props.fromRaw && props.onPrepare !== undefined}>
+          <div class="bot-share-copy__polish">
+            <Button
+              variant="link"
+              disabled={working()}
+              data-bot-copy-prepare
+              onClick={() => props.onPrepare?.()}
+            >
+              {t("bot.sendCopy.polish", { name: props.botName?.trim() || shownName() })}
+            </Button>
+          </div>
+        </Show>
         <p class="bot-share-copy__privacy">
           <Icon name="lock" size="sm" />
           <span>{t("bot.sendCopy.private")}</span>
@@ -507,6 +527,7 @@ export default function BotTemplateDraftReview(props: BotTemplateDraftReviewProp
       {(source) => (
         <DraftCopyReview
           bot={props.bot}
+          botName={props.botName}
           commands={props.commands}
           source={source()}
           initialWarnings={props.warnings}
@@ -515,6 +536,8 @@ export default function BotTemplateDraftReview(props: BotTemplateDraftReviewProp
           onBusyChange={props.onBusyChange}
           onSaved={props.onSaved}
           file={props.file}
+          fromRaw={props.fromRaw}
+          onPrepare={props.onPrepare}
           publicPagesEnabled={props.publicPagesEnabled}
           templateLink={props.templateLink}
           onPublished={props.onPublished}

@@ -1355,10 +1355,12 @@ pub fn space_management_summary(
         Management::CreateInvitation(arguments) => {
             let target = match (arguments.landing_kind.as_deref(), arguments.landing_id) {
                 (Some(kind), Some(_)) => match named {
-                    Some(name) => {
-                        let kind = if kind == "board" { "Board" } else { "Group" };
-                        format!(" into {kind} {name:?}")
-                    }
+                    Some(name) => match kind {
+                        "board" => format!(" into Board {name:?}"),
+                        "group" => format!(" into Group {name:?}"),
+                        "bot" => format!(" to use Bot {name:?}"),
+                        _ => format!(" into {kind} {name:?}"),
+                    },
                     None => format!(" with a {kind} landing"),
                 },
                 _ => String::new(),

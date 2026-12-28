@@ -63,6 +63,7 @@ import {
   AutomationsPage,
   attentionId,
   BotPanel,
+  type BotTemplatePreviewResult,
   ChatPage,
   type ChatPageDeps,
   type ChatShellPorts,
@@ -77,6 +78,7 @@ import {
   RunDetailsView,
   requestPageOpen,
   setDraft,
+  unavailableTemplatePluginNames,
 } from "@/pages/chat";
 import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -422,6 +424,15 @@ export default function App() {
     bot: string;
     chat: string;
   } | null>(null);
+  const [importedSkippedPlugins, setImportedSkippedPlugins] = createSignal<
+    Record<string, readonly string[]>
+  >({});
+  let pendingNewBotTemplatePreview: BotTemplatePreviewResult | null = null;
+
+  function recordImportedSkippedPlugins(botId: string, skipped?: readonly string[]): void {
+    if (!skipped || skipped.length === 0) return;
+    setImportedSkippedPlugins((current) => ({ ...current, [botId]: skipped }));
+  }
   // The Group whose settings sheet is open, read once when the row menu opens
   // it so the sheet's fields start from that Group.
   const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
@@ -1713,7 +1724,17 @@ export default function App() {
         clearGroupMembersRequest,
         templateSharePrompt: templateShareRequest,
         clearTemplateSharePrompt: () => setTemplateShareRequest(null),
-        onTemplateImported: (result) => chatRuntime.openImportedBot(result),
+        onTemplateImported: (result) => {
+          if (result.skipped_plugins && result.skipped_plugins.length > 0) {
+            recordImportedSkippedPlugins(
+              result.bot,
+              importedSkippedPlugins()[result.bot] ?? result.skipped_plugins,
+            );
+          }
+          return chatRuntime.openImportedBot(result);
+        },
+        onTemplateSkippedPlugins: (botId, skipped) => recordImportedSkippedPlugins(botId, skipped),
+        skippedTemplatePluginsOf: (bot) => importedSkippedPlugins()[bot],
       },
     };
   };
@@ -1878,9 +1899,30 @@ export default function App() {
                             )
                           }
                           commands={commands}
-                          onCreateFromTemplate={(file, name, computer, plugins) =>
-                            chatRuntime.importBotTemplate({ file, name, computer, plugins })
-                          }
+                          onTemplatePreview={(preview) => {
+                            pendingNewBotTemplatePreview = preview;
+                          }}
+                          onCreateFromTemplate={async (file, name, computer, plugins) => {
+                            const preview = pendingNewBotTemplatePreview;
+                            pendingNewBotTemplatePreview = null;
+                            try {
+                              return await chatRuntime.importBotTemplate(
+                                { file, name, computer, plugins },
+                                (result) => {
+                                  const skipped =
+                                    preview !== null
+                                      ? unavailableTemplatePluginNames(
+                                          preview,
+                                          result.skipped_plugins ?? [],
+                                        )
+                                      : (result.skipped_plugins ?? []);
+                                  recordImportedSkippedPlugins(result.bot, skipped);
+                                },
+                              );
+                            } finally {
+                              pendingNewBotTemplatePreview = null;
+                            }
+                          }}
                           onDetails={(bot) => void openBotDetails(bot)}
                           onDelete={requestDelete}
                           onChat={(chat, waiting) => {

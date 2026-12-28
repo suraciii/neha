@@ -677,7 +677,7 @@ const SETTINGS_AUTH_OK: &str = "/settings/general?auth=ok";
 /// Validates one landing query value and returns its normalized redirect form.
 fn landing_query(value: Option<&str>) -> Option<String> {
     let (kind, id) = value?.split_once(':')?;
-    if !matches!(kind, "board" | "group") {
+    if !matches!(kind, "board" | "group" | "bot") {
         return None;
     }
     let id: Id = id.parse().ok()?;

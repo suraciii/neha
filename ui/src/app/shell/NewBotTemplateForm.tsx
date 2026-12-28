@@ -48,6 +48,7 @@ export interface NewBotTemplateFormProps {
     computer?: string,
     plugins?: string[],
   ) => Promise<string | null>;
+  onTemplatePreview?: (preview: BotTemplatePreviewResult) => void;
   // Returns to the blank New Bot form without adopting anything here.
   onBack: () => void;
   // The Bot exists and its Chat is opening; the caller closes this surface.
@@ -388,11 +389,13 @@ export default function NewBotTemplateForm(props: NewBotTemplateFormProps) {
     setTemplateError(null);
     setSending(true);
     const chosen = templateComputer();
+    const chosenPlugins = selectedTemplatePluginIds(current.preview, selectedPlugins());
+    props.onTemplatePreview?.(current.preview);
     const said = await props.onCreateFromTemplate?.(
       current.digest,
       templateName().trim(),
       chosen === "" ? undefined : chosen,
-      selectedTemplatePluginIds(current.preview, selectedPlugins()),
+      chosenPlugins,
     );
     setSending(false);
     if (said === null || said === undefined) {

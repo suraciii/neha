@@ -18,7 +18,7 @@ export interface InvitationCardReference {
   created_by: string;
   max_uses: number;
   expires_at: number;
-  landing_kind?: "board" | "group";
+  landing_kind?: "board" | "group" | "bot";
   landing_id?: string;
   landing_title?: string;
   label?: string;
@@ -95,9 +95,9 @@ export function invitationCardReference(card: Card): InvitationCardReference | n
   const hasKind = landingKind !== undefined;
   const hasId = landingId !== undefined;
   if (hasKind !== hasId) return null;
-  let landing: { kind: "board" | "group"; id: string } | undefined;
+  let landing: { kind: "board" | "group" | "bot"; id: string } | undefined;
   if (hasKind) {
-    if (landingKind !== "board" && landingKind !== "group") return null;
+    if (landingKind !== "board" && landingKind !== "group" && landingKind !== "bot") return null;
     if (!isEntityId(landingId)) return null;
     landing = { kind: landingKind, id: landingId };
   }

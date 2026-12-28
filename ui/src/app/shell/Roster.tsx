@@ -231,6 +231,7 @@ interface RosterProps {
     computer?: string,
     plugins?: string[],
   ) => Promise<string | null>;
+  onTemplatePreview?: (preview: import("@/pages/chat").BotTemplatePreviewResult) => void;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
   onGroup?: (group: Group, waiting?: AttentionEntry) => void;
@@ -1253,6 +1254,7 @@ export default function Roster(props: RosterProps) {
                     props.onCreateBot(name, computer, picture, instructions, description)
                   }
                   onCreateFromTemplate={props.onCreateFromTemplate}
+                  onTemplatePreview={props.onTemplatePreview}
                   onOpenComputers={
                     props.onOpenComputers
                       ? () => {

@@ -77,6 +77,7 @@ fn invitation_landing(invitation: Option<InvitationEntry<'_>>) -> Option<(&'stat
     let kind = match entry.landing_kind? {
         "board" => "board",
         "group" => "group",
+        "bot" => "bot",
         _ => return None,
     };
     Some((kind, entry.landing_id?))

@@ -1,17 +1,20 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import type {
-  Account,
-  Bot,
-  BotAccess,
-  BotTemplateStatusResult,
-  Commands,
-  Computer,
-  Model,
-  Provider,
-  User,
+import {
+  type Account,
+  api,
+  type Bot,
+  type BotAccess,
+  type BotTemplateStatusResult,
+  type Commands,
+  type Computer,
+  type Model,
+  type Provider,
+  type User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
+import { createCopyFeedback } from "@/shared/lib/interaction";
+import { freshRequestId } from "@/shared/lib/primitives";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -24,7 +27,13 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { computerIsOwnMachine } from "../../model/computer";
 import { refusedAccessMessage, specificAccessError } from "./accessError";
 import BotShareCopy from "./BotShareCopy";
-import { cloneAccess, nameableUsers, personalModelInUse, sameAccess } from "./shareAccess";
+import {
+  cloneAccess,
+  isPersonalModel,
+  nameableUsers,
+  personalModelInUse,
+  sameAccess,
+} from "./shareAccess";
 import "./BotShare.css";
 
 type Mode = "use" | "copy";
@@ -57,6 +66,9 @@ export interface BotShareProps {
   onPrepareCopy: () => void;
   onOpenMemory: () => void;
   onSwitchModel: () => void;
+  // Switches the Bot to the Space or Deployment default Model in place so a
+  // Personal Model conflict resolves without leaving the Share sheet.
+  onUseDefaultModel?: () => Promise<boolean> | boolean;
   // Whether this deployment serves public template links. A Local or
   // non-serving Space keeps only the offline copy action.
   publicPagesEnabled?: boolean;
@@ -87,11 +99,21 @@ export default function BotShare(props: BotShareProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal(false);
   const [copyBusy, setCopyBusy] = createSignal(false);
+  const [switchingModel, setSwitchingModel] = createSignal(false);
+  const [switchModelError, setSwitchModelError] = createSignal<string | null>(null);
+  const [inviting, setInviting] = createSignal(false);
+  const [inviteError, setInviteError] = createSignal<string | null>(null);
+  const inviteCopy = createCopyFeedback();
+  let pendingInviteUrl: string | null = null;
   const [confirm, setConfirm] = createSignal<"everyone" | "private" | null>(null);
 
   let request = 0;
+  let modelRequest = 0;
+  let inviteRequest = 0;
   onCleanup(() => {
     request += 1;
+    modelRequest += 1;
+    inviteRequest += 1;
   });
 
   const canUseTogether = () => !props.soloLocal;
@@ -156,8 +178,8 @@ export default function BotShare(props: BotShareProps) {
     return draft.kind === "named" && draft.users.length > 0;
   }
 
-  const saving = () => props.busy || pending();
-  const editingBlocked = () => props.busy || pending() || copyBusy();
+  const saving = () => props.busy || pending() || switchingModel();
+  const editingBlocked = () => props.busy || pending() || switchingModel() || copyBusy();
 
   // The face row keeps one stable order for the whole sheet visit: the
   // people the Bot already had named come first, then the Space's Members.
@@ -318,7 +340,14 @@ export default function BotShare(props: BotShareProps) {
       if (id === shownBot) return;
       shownBot = id;
       request += 1;
+      modelRequest += 1;
+      inviteRequest += 1;
       setPending(false);
+      setSwitchingModel(false);
+      setSwitchModelError(null);
+      setInviting(false);
+      setInviteError(null);
+      pendingInviteUrl = null;
       setError(null);
       setConfirm(null);
       setDirectoryOpen(false);
@@ -346,15 +375,78 @@ export default function BotShare(props: BotShareProps) {
     },
   );
 
+  const botUsesPersonalModel = () => personalModelInUse(props.bot, props.models, props.providers);
   const personalModelConflict = () =>
-    willShare() && personalModelInUse(props.bot, props.models, props.providers);
+    botUsesPersonalModel() &&
+    (willShare() || (!props.soloLocal && props.account.is_admin && nameable().length === 0));
+  const sharedDefaultModel = () =>
+    props.models.find((model) => model.is_default && !isPersonalModel(model, props.providers)) ??
+    null;
+  const hasSharedModel = () =>
+    props.models.some((model) => !isPersonalModel(model, props.providers));
+  const canInviteOutside = () =>
+    !props.soloLocal && props.account.is_admin && !botUsesPersonalModel();
   const sharingRisk = () => computerIsOwnMachine(props.computer) && willShare();
   const sharedMemoryCount = () => props.bot.owner_memory_count ?? 0;
   const canSave = () =>
     !saving() &&
     accessChanged() &&
-    !personalModelConflict() &&
+    !(willShare() && botUsesPersonalModel()) &&
     !(draftAccess().kind === "named" && pickedIds().length === 0);
+
+  async function useDefaultModelInPlace() {
+    if (!props.onUseDefaultModel || switchingModel() || pending() || props.busy) return;
+    const botId = props.bot.id;
+    const current = ++modelRequest;
+    setSwitchingModel(true);
+    setSwitchModelError(null);
+    try {
+      const ok = await props.onUseDefaultModel();
+      if (current !== modelRequest || props.bot.id !== botId) return;
+      if (!ok) setSwitchModelError(t("bot.share.switchModelFailed"));
+    } catch {
+      if (current !== modelRequest || props.bot.id !== botId) return;
+      setSwitchModelError(t("bot.share.switchModelFailed"));
+    } finally {
+      if (current === modelRequest) setSwitchingModel(false);
+    }
+  }
+
+  async function copyOutsideInvite() {
+    if (inviting() || !canInviteOutside()) return;
+    const botId = props.bot.id;
+    const current = ++inviteRequest;
+    setInviting(true);
+    setInviteError(null);
+    try {
+      if (pendingInviteUrl === null) {
+        const label = Array.from(props.bot.name.trim()).slice(0, 64).join("");
+        const answer = await api.createSpaceInvitation(label, freshRequestId(), 1, undefined, {
+          kind: "bot",
+          id: botId,
+        });
+        if (current !== inviteRequest || props.bot.id !== botId) return;
+        const url = typeof answer?.url === "string" ? answer.url.trim() : "";
+        if (url === "") {
+          setInviteError(t("settings.invite.createFailed"));
+          return;
+        }
+        pendingInviteUrl = url;
+      }
+      const outcome = await inviteCopy.copy(pendingInviteUrl);
+      if (current !== inviteRequest || props.bot.id !== botId) return;
+      if (outcome === "failed") {
+        setInviteError(t("settings.invite.copyFailed"));
+        return;
+      }
+      pendingInviteUrl = null;
+    } catch {
+      if (current !== inviteRequest || props.bot.id !== botId) return;
+      setInviteError(t("settings.invite.createFailed"));
+    } finally {
+      if (current === inviteRequest) setInviting(false);
+    }
+  }
 
   function saveLabel(): string {
     if (saving()) return t("bot.access.saving");
@@ -494,7 +586,11 @@ export default function BotShare(props: BotShareProps) {
   );
   const emptyRoster = () => (
     <>
-      <p class="bot-share__empty">{t("bot.access.named.empty")}</p>
+      <p class="bot-share__empty">
+        {!props.account.is_admin && props.canSendCopy
+          ? t("bot.share.inviteNonAdminNote")
+          : t("bot.access.named.empty")}
+      </p>
       <Show when={held().kind === "everyone" || scope() === "everyone"}>{everyoneRow()}</Show>
     </>
   );
@@ -508,7 +604,7 @@ export default function BotShare(props: BotShareProps) {
         class="bot-share"
         data-bot-share-sheet
         rawBody
-        busy={saving() || copyBusy()}
+        busy={saving() || inviting() || copyBusy()}
         headerStart={
           <Show when={directoryOpen()}>
             <IconButton
@@ -642,6 +738,36 @@ export default function BotShare(props: BotShareProps) {
               </div>
             </Show>
 
+            <Show when={canInviteOutside()}>
+              <div class="bot-share__invite" data-bot-share-invite>
+                <p class="bot-share__invite-note">
+                  {t("bot.share.inviteNote", { name: props.bot.name })}
+                </p>
+                <Button
+                  variant="quiet"
+                  icon={inviteCopy.state() === "copied" ? "check" : "copy"}
+                  loading={inviting()}
+                  disabled={editingBlocked() || inviting()}
+                  data-bot-share-invite-link
+                  onClick={() => void copyOutsideInvite()}
+                >
+                  {inviteCopy.state() === "copied"
+                    ? t("settings.people.copied")
+                    : t("bot.share.inviteOutside")}
+                </Button>
+                <Show when={inviteError()}>
+                  {(message) => (
+                    <p class="field__error bot-share__error" role="alert">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
+                <span class="sr-only" role="status" aria-live="polite">
+                  {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
+                </span>
+              </div>
+            </Show>
+
             <Show when={sharingRisk()}>
               <div class="bot-settings__risk bot-share__warning" role="note" data-sharing-risk-note>
                 <p class="bot-section__note">
@@ -649,6 +775,9 @@ export default function BotShare(props: BotShareProps) {
                 </p>
                 <Show when={props.computer?.kind === "local"}>
                   <p class="bot-section__note">{t("bot.access.collaboration")}</p>
+                </Show>
+                <Show when={props.canSendCopy}>
+                  <p class="bot-section__note">{t("bot.share.preferCopyForComputer")}</p>
                 </Show>
               </div>
             </Show>
@@ -659,9 +788,55 @@ export default function BotShare(props: BotShareProps) {
                 data-personal-model-note
               >
                 <p class="bot-section__note">{t("bot.access.personalModelWarning")}</p>
-                <Button variant="link" onClick={() => props.onSwitchModel()}>
-                  {t("bot.share.switchModel")}
-                </Button>
+                <Show when={!hasSharedModel()}>
+                  <p class="bot-section__note">{t("bot.share.personalModelNoShared")}</p>
+                </Show>
+                <div class="bot-share__warning-actions">
+                  <Show
+                    when={sharedDefaultModel() !== null && props.onUseDefaultModel !== undefined}
+                  >
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      loading={switchingModel()}
+                      disabled={editingBlocked()}
+                      data-bot-share-use-default-model
+                      onClick={() => void useDefaultModelInPlace()}
+                    >
+                      {switchingModel()
+                        ? t("bot.share.switchingModel")
+                        : t("bot.share.useDefaultModel", {
+                            model:
+                              sharedDefaultModel()?.display_name ||
+                              sharedDefaultModel()?.name ||
+                              "",
+                          })}
+                    </Button>
+                  </Show>
+                  <Button
+                    variant="link"
+                    disabled={editingBlocked()}
+                    onClick={() => props.onSwitchModel()}
+                  >
+                    {t("bot.share.switchModel")}
+                  </Button>
+                  <Show when={!hasSharedModel() && props.canSendCopy}>
+                    <Button
+                      variant="link"
+                      disabled={editingBlocked()}
+                      onClick={() => chooseMode("copy")}
+                    >
+                      {t("bot.share.mode.copy")}
+                    </Button>
+                  </Show>
+                </div>
+                <Show when={switchModelError()}>
+                  {(message) => (
+                    <p class="field__error bot-share__error" role="alert">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
               </div>
             </Show>
           </div>

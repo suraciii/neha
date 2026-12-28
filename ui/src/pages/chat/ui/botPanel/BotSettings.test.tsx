@@ -51,6 +51,7 @@ interface Options {
   computers?: Computer[];
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
+  onModel?: (model: string | null, thinking: string | null) => Promise<boolean>;
   onRequestDelete?: () => void;
   onAccess?: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onOpenComputerSettings?: (computer: string) => void;
@@ -163,7 +164,7 @@ function renderPanel(options: Options = {}) {
       onTemplateLinkChanged={options.onTemplateLinkChanged}
       channelsEnabled={options.channelsEnabled}
       onOpenChannels={options.onOpenChannels}
-      onModel={answer}
+      onModel={options.onModel ?? answer}
       onGrantAdd={() => {}}
       onGrantRemove={() => {}}
       onReadGrantAdd={() => {}}
@@ -2248,6 +2249,87 @@ describe("sharing a Bot", () => {
     await waitFor(() => expect(document.querySelector("[data-bot-share-sheet]")).toBeNull());
     expect(panel(locked.view).getAttribute("data-bot-section")).toBe("info");
     expect(locked.view.container.querySelector(".bot-model__trigger")).toBeTruthy();
+  });
+
+  it("copies an outside-Space Bot invitation link and switches a Personal Model in place", async () => {
+    const createInvite = vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
+      url: "https://space.example/join/bot-token",
+      invitation: {} as never,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personalModel: Model = {
+      ...base,
+      id: "m-personal",
+      name: "personal-fast",
+      display_name: "Personal Fast",
+      scope: "personal",
+      is_default: false,
+    };
+    const sharedDefault: Model = {
+      ...base,
+      id: "m-space",
+      name: "space-default",
+      display_name: "Space Default",
+      scope: "space",
+      is_default: true,
+    };
+
+    const [shownBot, setShownBot] = createSignal<Bot>({
+      ...space.bot,
+      model: "m-personal",
+      uses_personal_model: true,
+    });
+    const view = renderPanel({
+      users: spaceUsers(member("u2", "Grace")),
+      getBot: shownBot,
+      models: [personalModel, sharedDefault],
+      onModel: async (model) => {
+        setShownBot((current) => ({
+          ...current,
+          model,
+          uses_personal_model: model === "m-personal",
+        }));
+        return true;
+      },
+    });
+    openShare(view);
+    // Personal Model blocks outside invite until switched.
+    expect(shareSheet().querySelector("[data-bot-share-invite-link]")).toBeNull();
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    await waitFor(() =>
+      expect(shareSheet().querySelector("[data-bot-share-use-default-model]")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        shareSheet().querySelector<HTMLButtonElement>(
+          "[data-bot-share-use-default-model]",
+        ) as HTMLButtonElement,
+      ),
+    );
+    // Stays in the Share sheet, clears the warning, and unlocks the invite link.
+    await waitFor(() =>
+      expect(shareSheet().querySelector("[data-personal-model-note]")).toBeNull(),
+    );
+    await waitFor(() => expect(shareSaveButton().disabled).toBe(false));
+    const inviteButton = shareSheet().querySelector<HTMLButtonElement>(
+      "[data-bot-share-invite-link]",
+    );
+    expect(inviteButton).toBeTruthy();
+    flush(() => fireEvent.click(inviteButton as HTMLButtonElement));
+    await waitFor(() => expect(createInvite).toHaveBeenCalledTimes(1));
+    expect(createInvite.mock.calls[0]?.[4]).toEqual({ kind: "bot", id: "b1" });
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://space.example/join/bot-token"),
+    );
+    createInvite.mockRestore();
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("keeps the Group response mode on the home, saving and rolling back independently", async () => {

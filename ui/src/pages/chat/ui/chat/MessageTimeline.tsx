@@ -153,6 +153,7 @@ type MessageTimelineProps = Pick<
   | "groups"
   | "boards"
   | "bot"
+  | "skippedTemplatePlugins"
   | "chat"
   | "mobile"
   | "group"
@@ -367,6 +368,11 @@ function TimelineTooltipButton(props: {
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
+  const sharedBotOwnerName = createMemo(() => {
+    const owner = props.bot?.owner;
+    if (!owner || owner === props.account.id) return "";
+    return props.users.find((known) => known.id === owner)?.display_name?.trim() ?? "";
+  });
   const [retryingRun, setRetryingRun] = createSignal(false);
   // The newest draft Bot template Card in the stream is the active one; every
   // earlier draft Card in the same Chat reads as Replaced. Import Cards never
@@ -1752,6 +1758,37 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </h2>
                     <Show when={props.conversationLoaded && props.bot && !props.group}>
                       <p class="chat__empty-greeting">{t("chat.empty.greeting")}</p>
+                    </Show>
+                    <Show
+                      when={
+                        props.conversationLoaded &&
+                        props.bot &&
+                        !props.group &&
+                        props.bot.owner !== props.account.id
+                      }
+                    >
+                      <p class="chat__empty-note" data-shared-bot-privacy>
+                        <Icon name="lock" size="sm" />
+                        <span>
+                          {sharedBotOwnerName() !== ""
+                            ? t("chat.empty.sharedBy", { owner: sharedBotOwnerName() })
+                            : t("chat.empty.sharedPrivate")}
+                        </span>
+                      </p>
+                    </Show>
+                    <Show
+                      when={
+                        props.conversationLoaded &&
+                        props.bot &&
+                        !props.group &&
+                        (props.skippedTemplatePlugins?.length ?? 0) > 0
+                      }
+                    >
+                      <p class="chat__empty-note" data-imported-skipped-plugins>
+                        {t("chat.empty.skippedPlugins", {
+                          plugins: (props.skippedTemplatePlugins ?? []).join(", "),
+                        })}
+                      </p>
                     </Show>
                     <Show
                       when={

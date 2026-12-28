@@ -273,6 +273,31 @@ export async function botTemplatesCommand(
       if (primaryBot(ctx, known)) {
         throw refuseCommand("forbidden", "the Primary Bot cannot be shared as a template");
       }
+      if (asked.raw === true) {
+        const digest = `f${asked.bot
+          .replace(/[^0-9a-f]/gi, "")
+          .padEnd(63, "0")
+          .slice(0, 63)}`;
+        const rawTemplate = {
+          format: "neha-bot-template",
+          version: 1,
+          name: known.name,
+          description: known.description ?? "",
+          instructions: known.instructions ?? "",
+        };
+        const text = JSON.stringify(rawTemplate);
+        space.templateFiles[digest] = text;
+        space.templateExports.push({ bot: asked.bot, file: digest });
+        const base =
+          known.name.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "bot-template";
+        return {
+          file: digest,
+          file_name: `${base}.neha-bot`,
+          name: known.name,
+          size: text.length,
+          warnings: [],
+        } satisfies CommandResultMap["bot_template_export"];
+      }
       if (asked.file === undefined) {
         throw refuseCommand(
           "not_found",

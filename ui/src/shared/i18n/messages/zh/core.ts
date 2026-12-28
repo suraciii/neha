@@ -107,6 +107,8 @@ const core: Record<CoreKey, string> = {
   "auth.spaceInvite.landing.boardUntitled": "看板",
   "auth.spaceInvite.landing.group": "群组“{title}”",
   "auth.spaceInvite.landing.groupUntitled": "群组",
+  "auth.spaceInvite.landing.bot": "Bot“{title}”",
+  "auth.spaceInvite.landing.botUntitled": "Bot",
   "auth.spaceInvite.lookupFailed": "无法读取邀请，请重试。",
   "auth.spaceInvite.lookupLoading": "正在读取邀请…",
   "auth.spaceInvite.nameTaken": "这个名称已在此 Space 中使用，请登录后换一个。",

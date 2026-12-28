@@ -103,7 +103,7 @@ page/dialog, submits nothing, needs no Approval; two per reply.
 
 `space_info` reports `deployment_mode` and `solo_local`. `space_create_invitation`
 works in a Hosted Space only; a Local Space takes `neha invitation create
-[--board|--group <id>]`. In `solo_local`, no invites, human members, public
+[--board|--group|--bot <id>]`. In `solo_local`, no invites, human members, public
 Groups/Boards, or `settings:members`/`board:share`; suggest self-hosted or
 Hosted to collaborate.
 

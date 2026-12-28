@@ -1459,6 +1459,23 @@
     line-height: 1.45;
   }
 
+  .chat__empty-note {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-detail);
+    max-width: 44ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  .chat__empty-note .icon {
+    flex: none;
+  }
+
   .chat__suggestions {
     display: flex;
     flex-direction: column;

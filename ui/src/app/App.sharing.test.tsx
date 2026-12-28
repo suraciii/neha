@@ -376,6 +376,7 @@ describe("who may use a Bot", () => {
     await waitFor(() => expect(element(view, "[data-bot-copy-prepare]")).toBeTruthy());
     expect(space.frames.filter((frame) => frame.name === "bot_template_export")).toEqual([
       { name: "bot_template_export", args: { bot: "b1", raw: false } },
+      { name: "bot_template_export", args: { bot: "b1", raw: true } },
     ]);
     expect(space.sent).toEqual([]);
     click(view, "[data-bot-copy-prepare]");

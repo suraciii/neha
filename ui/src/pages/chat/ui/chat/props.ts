@@ -127,6 +127,8 @@ export interface ChatViewProps {
   onClearThreadRequest?: () => void;
   attentionEntries?: readonly AttentionEntry[];
   bot: Bot | null;
+  // Recommended plugin names skipped when this Bot was imported from a template.
+  skippedTemplatePlugins?: readonly string[];
   // The open Chat's carried identity and availability. A revoked Chat has no
   // usable Bot in `bot`, but keeps the name and picture it must render.
   chat?: Chat | null;

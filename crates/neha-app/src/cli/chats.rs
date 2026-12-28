@@ -2001,6 +2001,7 @@ fn invitation_hint(invitation: &InvitationCardReference, show: &dyn Fn(&str) -> 
             let kind = match kind.as_str() {
                 "board" => "Board".to_owned(),
                 "group" => "Group".to_owned(),
+                "bot" => "Bot".to_owned(),
                 other => show(other),
             };
             format!("for {kind} \"{}\"", show(title))

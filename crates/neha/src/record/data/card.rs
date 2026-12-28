@@ -89,10 +89,10 @@ pub struct InvitationCardReference {
     pub max_uses: u32,
     /// When the invitation stops being valid, in Unix microseconds.
     pub expires_at: i64,
-    /// The landing target's kind (`board` or `group`), when it names one.
+    /// The landing target's kind (`board`, `group`, or `bot`), when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_kind: Option<String>,
-    /// The Board or Group the invitation lands its recipient in.
+    /// The Board, Group, or Bot the invitation lands its recipient on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_id: Option<Id>,
     /// The readable title of the landing target.
@@ -121,9 +121,9 @@ impl InvitationCardReference {
                 }
             }
             (Some(kind), Some(_)) => {
-                if !matches!(kind.as_str(), "board" | "group") {
+                if !matches!(kind.as_str(), "board" | "group" | "bot") {
                     return Err(EventDataError::Data(
-                        "an invitation Card's landing kind is board or group".to_owned(),
+                        "an invitation Card's landing kind is board, group, or bot".to_owned(),
                     ));
                 }
                 if let Some(title) = &self.landing_title {
