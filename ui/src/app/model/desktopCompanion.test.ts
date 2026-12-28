@@ -49,6 +49,23 @@ describe("formatCompanionContextsPrompt", () => {
       ].join("\n"),
     );
   });
+
+  it("collapses blank lines inside textPreview so double-newline stays an unambiguous delimiter", () => {
+    const formatted = formatCompanionContextsPrompt("Check math", [
+      {
+        id: "ctx-2",
+        appName: "Chrome",
+        windowTitle: "Exam",
+        role: "paragraph",
+        label: "Q15",
+        url: null,
+        textPreview: "Line 1\n\n\nLine 2",
+        bounds: { x: 0, y: 0, width: 100, height: 50 },
+        image: null,
+      },
+    ]);
+    expect(formatted).toBe("[Screen context: Chrome — Exam — Q15]\nLine 1\nLine 2\n\nCheck math");
+  });
 });
 
 describe("installDesktopCompanion IPC snapshot cloning", () => {

@@ -22,6 +22,9 @@ const BAR_SUBMITTING_TIMEOUT_MS = 10_000;
 const ORB_BLUR_GUARD_MS = 200;
 
 const MAX_SNAPSHOT_BOTS = 64;
+const MAX_HISTORY_TURNS = 3;
+const MAX_HISTORY_PROMPT_CHARS = 240;
+const MAX_HISTORY_REPLY_CHARS = 4_000;
 const MAX_MESSAGE_CHARS = 32_000;
 const MAX_REPLY_CHARS = 32_000;
 const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -169,7 +172,7 @@ function sanitizePicture(raw) {
  */
 function sanitizeCompanionSnapshot(raw) {
   if (!raw || typeof raw !== "object") {
-    return { signedIn: false, bots: [], reply: null, voice: null };
+    return { signedIn: false, bots: [], reply: null, history: [], voice: null };
   }
   const src = /** @type {Record<string, unknown>} */ (raw);
   const signedIn = src.signedIn === true;
@@ -232,6 +235,34 @@ function sanitizeCompanionSnapshot(raw) {
     }
   }
 
+  /** @type {Array<{ requestId: string, botId: string, prompt: string, replyText: string }>} */
+  const history = [];
+  if (Array.isArray(src.history)) {
+    for (const item of src.history.slice(-MAX_HISTORY_TURNS)) {
+      if (!item || typeof item !== "object") continue;
+      const h = /** @type {Record<string, unknown>} */ (item);
+      if (
+        typeof h.requestId !== "string" ||
+        h.requestId.trim() === "" ||
+        h.requestId.length > 128 ||
+        typeof h.botId !== "string" ||
+        h.botId.trim() === "" ||
+        h.botId.length > 128 ||
+        typeof h.replyText !== "string" ||
+        h.replyText.trim() === ""
+      ) {
+        continue;
+      }
+      history.push({
+        requestId: h.requestId.trim(),
+        botId: h.botId.trim(),
+        prompt:
+          typeof h.prompt === "string" ? h.prompt.trim().slice(0, MAX_HISTORY_PROMPT_CHARS) : "",
+        replyText: h.replyText.slice(0, MAX_HISTORY_REPLY_CHARS),
+      });
+    }
+  }
+
   let voice = null;
   if (src.voice && typeof src.voice === "object") {
     const v = /** @type {Record<string, unknown>} */ (src.voice);
@@ -245,7 +276,7 @@ function sanitizeCompanionSnapshot(raw) {
     };
   }
 
-  return { signedIn, bots, reply, voice };
+  return { signedIn, bots, reply, history, voice };
 }
 
 /**
@@ -446,6 +477,7 @@ function createCompanionShell({ ctx, electron, lib }) {
         signedIn: false,
         bots: [],
         reply: null,
+        history: [],
         voice: null,
       }
     );
@@ -544,6 +576,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       signedIn: false,
       bots: [],
       reply: null,
+      history: [],
       voice: null,
     };
     const config = companionConfig();
@@ -569,6 +602,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       barSubmitting: barSubmitting !== null,
       barPinned,
       reply: visibleReplyFor(snapshot),
+      history: (snapshot.history ?? []).filter((turn) => turn.botId === activeBotId),
       voice: snapshot.voice,
       ...picker.stateView(),
       settings: companionSettingsView(),
@@ -978,8 +1012,12 @@ function createCompanionShell({ ctx, electron, lib }) {
       dismissedReplyRequestId = reply.requestId ?? "__dismissed__";
     }
     const changed = barDrafting || barPinned;
+    const wasPinned = barPinned;
     barDrafting = false;
     barPinned = false;
+    if (!wasPinned || options?.fromBlur !== true) {
+      dispatchToActiveSpace({ type: "clearHistory" });
+    }
     if (options?.fromBlur === true) {
       lastBlurDismissAt = Date.now();
     }
@@ -1514,6 +1552,7 @@ function createCompanionShell({ ctx, electron, lib }) {
       setBarDodging(false);
       clearBarSubmitting();
       dismissedReplyRequestId = null;
+      dispatchToActiveSpace({ type: "clearHistory" });
       picker.clearContexts();
       void ctx
         .showSpace(key)

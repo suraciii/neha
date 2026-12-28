@@ -69,6 +69,8 @@ export default function CompanionBar() {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = createSignal(false);
   const [sending, setSending] = createSignal(false);
+  const [previewChipId, setPreviewChipId] = createSignal<string | null>(null);
+  const [historyOpen, setHistoryOpen] = createSignal(false);
   const [pendingAutoSubmitIds, setPendingAutoSubmitIds] = createSignal<ReadonlySet<string> | null>(
     null,
   );
@@ -236,8 +238,23 @@ export default function CompanionBar() {
 
   const bots = createMemo(() => state()?.bots ?? []);
   const contexts = createMemo(() => state()?.contexts ?? []);
+  const history = createMemo(() => state()?.history ?? []);
   const pickerState = createMemo(() => state()?.picker ?? null);
   const isPinned = createMemo(() => state()?.barPinned === true);
+  const previewChip = createMemo(() => {
+    const id = previewChipId();
+    if (!id) return null;
+    const match = contexts().find((chip) => chip.id === id) ?? null;
+    if (!match?.image) return null;
+    if (
+      match.image.mediaType !== "image/png" &&
+      match.image.mediaType !== "image/jpeg" &&
+      match.image.mediaType !== "image/webp"
+    ) {
+      return null;
+    }
+    return match;
+  });
   const activeBot = createMemo(() => {
     const list = bots();
     if (list.length === 0) return null;
@@ -314,10 +331,23 @@ export default function CompanionBar() {
   );
 
   createEffect(
+    () => ({
+      pinned: isPinned(),
+      hasHistory: history().length > 0,
+    }),
+    ({ pinned, hasHistory }) => {
+      if (!pinned || !hasHistory) setHistoryOpen(false);
+    },
+  );
+
+  createEffect(
     () =>
       [
         attachment(),
         contexts().length,
+        previewChip()?.id ?? null,
+        history().length,
+        historyOpen(),
         pickerState()?.capturing === true,
         pickerNotice(),
         menuOpen(),
@@ -534,39 +564,59 @@ export default function CompanionBar() {
         >
           <div class="companion-bar__chips">
             <For each={contexts()}>
-              {(chip) => (
-                <span class="companion-bar__chip">
-                  <Show
-                    when={
-                      chip.image &&
-                      (chip.image.mediaType === "image/png" ||
-                        chip.image.mediaType === "image/jpeg" ||
-                        chip.image.mediaType === "image/webp")
-                        ? chip.image
-                        : null
-                    }
-                    fallback={<Icon name="pointer" size="sm" />}
-                  >
-                    {(img) => (
-                      <img
-                        class="companion-bar__thumb"
-                        src={`data:${img().mediaType};base64,${img().base64}`}
-                        alt=""
-                      />
-                    )}
-                  </Show>
-                  <span class="companion-bar__chip-name">
-                    {chip.appName && chip.label && chip.label !== chip.appName
-                      ? `${chip.appName} · ${chip.label}`
-                      : chip.label || chip.windowTitle || chip.appName}
+              {(chip) => {
+                const safeImage = () =>
+                  chip.image &&
+                  (chip.image.mediaType === "image/png" ||
+                    chip.image.mediaType === "image/jpeg" ||
+                    chip.image.mediaType === "image/webp")
+                    ? chip.image
+                    : null;
+                const chipLabel = () =>
+                  chip.appName && chip.label && chip.label !== chip.appName
+                    ? `${chip.appName} · ${chip.label}`
+                    : chip.label || chip.windowTitle || chip.appName;
+                return (
+                  <span class="companion-bar__chip">
+                    <Show
+                      when={safeImage()}
+                      fallback={
+                        <>
+                          <Icon name="pointer" size="sm" />
+                          <span class="companion-bar__chip-name">{chipLabel()}</span>
+                        </>
+                      }
+                    >
+                      {(img) => (
+                        <button
+                          type="button"
+                          class="companion-bar__chip-preview-btn"
+                          aria-label={t("companion.bar.contextPreview", { label: chipLabel() })}
+                          aria-expanded={previewChipId() === chip.id ? "true" : "false"}
+                          onClick={() =>
+                            setPreviewChipId((current) => (current === chip.id ? null : chip.id))
+                          }
+                        >
+                          <img
+                            class="companion-bar__thumb"
+                            src={`data:${img().mediaType};base64,${img().base64}`}
+                            alt=""
+                          />
+                          <span class="companion-bar__chip-name">{chipLabel()}</span>
+                        </button>
+                      )}
+                    </Show>
+                    <IconButton
+                      icon="x"
+                      label={t("companion.bar.contextRemove")}
+                      onClick={() => {
+                        if (previewChipId() === chip.id) setPreviewChipId(null);
+                        void bridge?.act({ type: "pickerRemoveContext", id: chip.id });
+                      }}
+                    />
                   </span>
-                  <IconButton
-                    icon="x"
-                    label={t("companion.bar.contextRemove")}
-                    onClick={() => void bridge?.act({ type: "pickerRemoveContext", id: chip.id })}
-                  />
-                </span>
-              )}
+                );
+              }}
             </For>
             <Show when={pickerState()?.capturing === true}>
               <span class="companion-bar__chip">
@@ -588,6 +638,34 @@ export default function CompanionBar() {
               )}
             </Show>
           </div>
+        </Show>
+
+        <Show when={previewChip()}>
+          {(chip) => (
+            <div class="companion-bar__preview">
+              <div class="companion-bar__preview-head">
+                <span class="companion-bar__chip-name">
+                  {chip().appName && chip().label && chip().label !== chip().appName
+                    ? `${chip().appName} · ${chip().label}`
+                    : chip().label || chip().windowTitle || chip().appName}
+                </span>
+                <IconButton
+                  icon="x"
+                  label={t("companion.bar.close")}
+                  onClick={() => setPreviewChipId(null)}
+                />
+              </div>
+              <Show when={chip().image}>
+                {(img) => (
+                  <img
+                    class="companion-bar__preview-img"
+                    src={`data:${img().mediaType};base64,${img().base64}`}
+                    alt={chip().label || chip().appName || ""}
+                  />
+                )}
+              </Show>
+            </div>
+          )}
         </Show>
 
         <div class="companion-bar__pill">
@@ -777,6 +855,36 @@ export default function CompanionBar() {
               </Button>
             </div>
           </div>
+        </Show>
+
+        <Show when={isPinned() && history().length > 0}>
+          <section class="companion-bar__history">
+            <button
+              type="button"
+              class="companion-bar__history-toggle"
+              aria-expanded={historyOpen() ? "true" : "false"}
+              onClick={() => setHistoryOpen((open) => !open)}
+            >
+              <Icon name={historyOpen() ? "chevron-down" : "chevron-right"} size="sm" />
+              <span>{t("companion.bar.previousReplies", { count: history().length })}</span>
+            </button>
+            <Show when={historyOpen()}>
+              <div class="companion-bar__history-list">
+                <For each={history()}>
+                  {(turn) => (
+                    <article class="companion-bar__history-item">
+                      <Show when={turn.prompt}>
+                        <div class="companion-bar__history-prompt">{turn.prompt}</div>
+                      </Show>
+                      <div class="companion-bar__reply-body companion-bar__history-reply">
+                        <Markdown text={turn.replyText} headingBase={4} />
+                      </div>
+                    </article>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </section>
         </Show>
 
         <Show when={visibleReply()}>

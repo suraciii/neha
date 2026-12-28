@@ -467,4 +467,67 @@ describe("CompanionBar", () => {
     }
     expect(actions.filter((a) => a.type === "sendMessage")).toHaveLength(sendCountBefore);
   });
+
+  it("previews context chip thumbnails inline and toggles previous replies when pinned", async () => {
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () =>
+        sampleState({
+          barPinned: true,
+          contexts: [
+            {
+              id: "ctx-preview",
+              appName: "Chrome",
+              windowTitle: "Paper #12",
+              role: "region",
+              label: "Paper #12",
+              url: null,
+              textPreview: "",
+              bounds: { x: 0, y: 0, width: 200, height: 140 },
+              image: {
+                name: "paper.png",
+                mediaType: "image/png",
+                base64: "iVBORw0KGgo=",
+                width: 200,
+                height: 140,
+              },
+            },
+          ],
+          history: [
+            {
+              requestId: "r-prev",
+              botId: "b1",
+              prompt: "Paper #11",
+              replyText: "**Score: 10/12**",
+            },
+          ],
+          reply: {
+            requestId: "r-curr",
+            botId: "b1",
+            chatId: "c1",
+            messageId: "m2",
+            status: "done",
+            text: "**Score: 8/12**",
+            activity: null,
+            pendingKind: null,
+            error: null,
+          },
+        }),
+      ),
+      onState: () => () => {},
+      act: vi.fn(async () => ({ ok: true })),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const previewBtn = await view.findByRole("button", { name: "Preview Chrome · Paper #12" });
+    fireEvent.click(previewBtn);
+    expect(await view.findByRole("img", { name: "Paper #12" })).toBeTruthy();
+
+    const historyBtn = view.getByRole("button", { name: "Previous replies (1)" });
+    fireEvent.click(historyBtn);
+    expect(await view.findByText("Score: 10/12")).toBeTruthy();
+  });
 });
