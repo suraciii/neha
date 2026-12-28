@@ -1100,4 +1100,333 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("stops an in-flight send awaiting chat_open without touching the currently visible reply", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    let resolveChatOpen!: (value: unknown) => void;
+    const commandCalls: Array<[string, unknown]> = [];
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn((name: string, args: unknown) => {
+        commandCalls.push([name, args]);
+        if (name === "message_send") {
+          return Promise.resolve({ message: "m-0", targets: [{ run: "run-0" }] });
+        }
+        if (name === "chat_open") {
+          return new Promise((resolve) => {
+            resolveChatOpen = resolve;
+          });
+        }
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+        { id: "b2", name: "Planner", primary: false, chat: null },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      // cmp-0 is active in reply() with trackedRunId = "run-0".
+      relay.send?.({ type: "send", botId: "b1", text: "First", requestId: "cmp-0" });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-0");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      // cmp-1 starts for b2 and pauses awaiting chat_open before painting reply().
+      relay.send?.({ type: "send", botId: "b2", text: "Second", requestId: "cmp-1" });
+      await Promise.resolve();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-0");
+
+      // Stopping cmp-1 marks cmp-1 stopped without cancelling cmp-0's run or reply.
+      relay.send?.({ type: "stopRun", requestId: "cmp-1" });
+      flush();
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([]);
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-0");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      // Resolving chat_open for cmp-1 does not send a message or touch cmp-0.
+      resolveChatOpen({ chat: { id: "c2", bot: "b2" } });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(commandCalls.filter(([name]) => name === "message_send")).toHaveLength(1);
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([]);
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-0");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("routes stopRun by requestId when a newer send is awaiting chat_open so the newer send is not aborted", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    const sendResolvers: Array<(value: unknown) => void> = [];
+    let resolveChatOpen!: (value: unknown) => void;
+    const commandCalls: Array<[string, unknown]> = [];
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn((name: string, args: unknown) => {
+        commandCalls.push([name, args]);
+        if (name === "message_send") {
+          return new Promise((resolve) => {
+            sendResolvers.push(resolve);
+          });
+        }
+        if (name === "chat_open") {
+          return new Promise((resolve) => {
+            resolveChatOpen = resolve;
+          });
+        }
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+        { id: "b2", name: "Planner", primary: false, chat: null },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      // cmp-1 paints reply() and awaits message_send.
+      relay.send?.({ type: "send", botId: "b1", text: "First", requestId: "cmp-1" });
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-1");
+
+      // cmp-2 starts for b2 and awaits chat_open (overwriting activeSend while reply() is still cmp-1).
+      relay.send?.({ type: "send", botId: "b2", text: "Second", requestId: "cmp-2" });
+      await Promise.resolve();
+
+      // Stopping cmp-1 targets cmp-1 only and leaves cmp-2 alive.
+      relay.send?.({ type: "stopRun", requestId: "cmp-1" });
+      flush();
+      expect(received.at(-1)?.reply).toBeNull();
+
+      // cmp-1's late receipt stops its own run.
+      sendResolvers[0]?.({ message: "m-1", targets: [{ run: "run-1" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([
+        ["run_stop", { run: "run-1" }],
+      ]);
+
+      // cmp-2 finishes chat_open and sends normally.
+      resolveChatOpen({ chat: { id: "c2", bot: "b2" } });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
+      expect(received.at(-1)?.reply?.status).toBe("sending");
+
+      sendResolvers[1]?.({ message: "m-2", targets: [{ run: "run-2" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([
+        ["run_stop", { run: "run-1" }],
+      ]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("stops an older in-flight send without cancelling a newer send already painted in reply()", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    const sendResolvers: Array<(value: unknown) => void> = [];
+    const commandCalls: Array<[string, unknown]> = [];
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn((name: string, args: unknown) => {
+        commandCalls.push([name, args]);
+        if (name === "message_send") {
+          return new Promise((resolve) => {
+            sendResolvers.push(resolve);
+          });
+        }
+        return Promise.resolve({});
+      }),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      // cmp-1 is awaiting message_send.
+      relay.send?.({ type: "send", botId: "b1", text: "First", requestId: "cmp-1" });
+      await Promise.resolve();
+      // cmp-2 paints reply() and gets its own run-2 while cmp-1 is still awaiting message_send.
+      relay.send?.({ type: "send", botId: "b1", text: "Second", requestId: "cmp-2" });
+      await Promise.resolve();
+      sendResolvers[1]?.({ message: "m-2", targets: [{ run: "run-2" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      // stopRun for cmp-1 marks cmp-1 stopped without cancelling cmp-2's tracked run.
+      relay.send?.({ type: "stopRun", requestId: "cmp-1" });
+      flush();
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([]);
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+
+      // When cmp-1's late receipt lands, only run-1 is stopped.
+      sendResolvers[0]?.({ message: "m-1", targets: [{ run: "run-1" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(commandCalls.filter(([name]) => name === "run_stop")).toEqual([
+        ["run_stop", { run: "run-1" }],
+      ]);
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
+      expect(received.at(-1)?.reply?.status).toBe("working");
+    } finally {
+      dispose();
+    }
+  });
 });
