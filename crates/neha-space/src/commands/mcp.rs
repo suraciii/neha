@@ -387,9 +387,16 @@ pub(super) async fn mcp_preview_url(
         .await?;
     }
     let _ = account;
-    let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
-        .await
-        .map_err(super::plugins::discovery_error)?;
+    let details = crate::discovery::read_remote_mcp_details(
+        &url,
+        &context.config.policy.security,
+        crate::discovery::DiscoveryOptions {
+            allowed_domains: &deployment.allowed_mcp_domains,
+            fetch_icon: false,
+        },
+    )
+    .await
+    .map_err(super::plugins::discovery_error)?;
     let name = requested_name.unwrap_or(details.name);
     let tool_count = details.tools.len();
     let tools = super::plugins::preview_url_tools(&details.tools);

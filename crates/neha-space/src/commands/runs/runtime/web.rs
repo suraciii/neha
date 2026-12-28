@@ -98,6 +98,55 @@ impl RedactingRuntime<'_> {
         Arc::new(meter)
     }
 
+    /// Builds a [`neha::redact::SecretSetBuilder`] seeded with the Run token
+    /// and every readable Vault value for this Run, failing closed if any
+    /// Vault entry cannot be read.
+    async fn web_secret_builder(
+        &self,
+        tool: &str,
+        not_sent_detail: &str,
+    ) -> Result<neha::redact::SecretSetBuilder, String> {
+        let selection = self.vault_selection().await?;
+        if let Some(unreadable) = selection.unreadable.first() {
+            return Err(format!(
+                "{tool} refused: the Vault entry \"{}\" cannot be read, so {not_sent_detail}",
+                unreadable.name
+            ));
+        }
+        let mut builder = neha::redact::SecretSet::builder();
+        if let Some(token) = self.secret.as_deref() {
+            builder.add_secret(token);
+        }
+        for value in &selection.values {
+            builder.add_secret(value.as_str());
+        }
+        Ok(builder)
+    }
+
+    /// Checks that a `web_search` query carries no Vault secret, run token, or
+    /// provider API key (raw or percent-encoded) and returns the merged
+    /// [`neha::redact::SecretSet`] for response and error redaction.
+    async fn web_search_secrets(
+        &self,
+        query: &str,
+        api_key: &str,
+    ) -> Result<neha::redact::SecretSet, ActionResult> {
+        let mut builder = self
+            .web_secret_builder("web_search", "no query was searched")
+            .await
+            .map_err(ActionResult::failed)?;
+        builder.add_secret(api_key);
+        let secrets = builder.build();
+        let decoded = percent_decode(query);
+        if secrets.contains_in_text(query) || secrets.contains_in_text(&decoded) {
+            return Err(ActionResult::failed(
+                "web_search refused: the query carries a Vault secret, so it was not searched"
+                    .to_owned(),
+            ));
+        }
+        Ok(secrets)
+    }
+
     /// Executes one `web_search` call through the Run's active search supply.
     pub(crate) async fn web_search_call(&self, query: &str) -> ActionResult {
         let (Some(plane), Some(context)) = (self.plane, &self.search_model) else {
@@ -137,6 +186,13 @@ impl RedactingRuntime<'_> {
             let Ok(protocol) = neha_bot::run::provider_protocol(&context.provider) else {
                 return ActionResult::failed("unsupported Model Provider protocol");
             };
+            let secrets = match self
+                .web_search_secrets(query, context.api_key.as_str())
+                .await
+            {
+                Ok(secrets) => secrets,
+                Err(refusal) => return refusal,
+            };
             let request = DeepSeekAuxRequest {
                 provider: &context.provider.id.to_string(),
                 scope,
@@ -153,13 +209,17 @@ impl RedactingRuntime<'_> {
                     max_output_tokens: web::MAX_AUX_OUTPUT_TOKENS,
                     ..CallEstimate::default()
                 },
-                context.api_key.as_str(),
+                &secrets,
                 web::deepseek_aux_search(&plane.model, request),
             )
             .await;
         }
         let Some(resolved) = tools.dedicated else {
             return ActionResult::failed("the selected web search service is unavailable");
+        };
+        let secrets = match self.web_search_secrets(query, &resolved.api_key).await {
+            Ok(secrets) => secrets,
+            Err(refusal) => return refusal,
         };
         // A provider in its cooldown window is not called again: an explicit
         // backend is never silently replaced, so the call fails clearly and
@@ -180,7 +240,7 @@ impl RedactingRuntime<'_> {
                 web_search_requests: 1,
                 ..CallEstimate::default()
             },
-            &resolved.api_key,
+            &secrets,
             web::search(
                 &plane.model,
                 backend,
@@ -239,11 +299,23 @@ impl RedactingRuntime<'_> {
                         );
                     }
                 };
-                let deployment = delegated
-                    .catalog(space_id, subject)
-                    .await
-                    .ok()
-                    .map(|catalog| catalog.web_search);
+                let deployment = match delegated.catalog(space_id, subject).await {
+                    Ok(catalog) => Some(catalog.web_search),
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.catalog_lookup_failed",
+                            %space_id,
+                            user_id = %self.acting,
+                            error = %error,
+                            "failing closed because delegated catalog could not be loaded for web_fetch"
+                        );
+                        return ActionResult::failed(
+                            "web_fetch failed: cannot verify Deployment web search settings right now; try again shortly"
+                                .to_owned(),
+                        );
+                    }
+                };
                 match settings(deployment.as_ref()) {
                     Ok((config, _)) => config.mode,
                     Err(error) => return ActionResult::failed(error.to_owned()),
@@ -257,24 +329,13 @@ impl RedactingRuntime<'_> {
         // A URL that carries a secret from the Run's Vault must never leave the
         // Space. Match both the spelling the Model wrote and its percent-decoded
         // form so an encoded copy cannot slip past.
-        let selection = match self.vault_selection().await {
-            Ok(selection) => selection,
+        let secret_set = match self
+            .web_secret_builder("web_fetch", "no URL was fetched")
+            .await
+        {
+            Ok(builder) => builder.build(),
             Err(error) => return ActionResult::failed(error),
         };
-        if let Some(unreadable) = selection.unreadable.first() {
-            return ActionResult::failed(format!(
-                "web_fetch refused: the Vault entry \"{}\" cannot be read, so no URL was fetched",
-                unreadable.name
-            ));
-        }
-        let mut builder = neha::redact::SecretSet::builder();
-        if let Some(token) = self.secret.as_deref() {
-            builder.add_secret(token);
-        }
-        for value in &selection.values {
-            builder.add_secret(value.as_str());
-        }
-        let secret_set = builder.build();
         let decoded = percent_decode(&target.url);
         if secret_set.contains_in_text(&target.url) || secret_set.contains_in_text(&decoded) {
             return ActionResult::failed(
@@ -325,7 +386,7 @@ impl RedactingRuntime<'_> {
 async fn metered_search(
     meter: &RunUsageMeter,
     estimate: CallEstimate,
-    api_key: &str,
+    secrets: &neha::redact::SecretSet,
     search: impl Future<Output = Result<WebSearchResult, WebError>>,
 ) -> ActionResult {
     let _guard = match meter.begin_attempt(estimate).await {
@@ -338,12 +399,9 @@ async fn metered_search(
                 web_search_requests: found.billable_requests,
                 ..Usage::default()
             });
-            let secrets = neha::redact::SecretSet::single(api_key);
             let text = web_search_payload(&found.results, |value| secrets.scrub_text(value));
             let result = if secrets.contains_unredacted_in_text(&text) {
-                ActionResult::failed(
-                    "web_search refused: the Provider response exposed its API key",
-                )
+                ActionResult::failed("web_search refused: the Provider response exposed a secret")
             } else {
                 ActionResult::succeeded(neha::computer::truncate(text))
             };
@@ -357,7 +415,7 @@ async fn metered_search(
             let detail = if meter.scope() == ProviderScope::Deployment {
                 DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE.to_owned()
             } else {
-                error.to_string()
+                secrets.scrub_text(&error.to_string())
             };
             (
                 ActionResult::failed(format!("web_search failed: {detail}")),

@@ -1268,9 +1268,27 @@ impl Recorder for RunRecorder<'_, '_> {
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
         // A public web search is a read-only Space tool: it runs on no Computer
-        // and asks nobody. Its result still taints the Run when the action
-        // finishes.
+        // and asks nobody, except that a query carrying a Vault secret (or one
+        // that cannot be checked against the Vault) is refused before any
+        // ActionStarted event is recorded. Its result still taints the Run when
+        // the action finishes.
         if call.server.is_none() && call.tool == neha::tool::WEB_SEARCH {
+            if let Some(query) = call.arguments.get("query").and_then(Value::as_str) {
+                let refusal = match web_fetch_url_secret(self.reasoning_redactor, query).await {
+                    WebUrlSecret::Clean => None,
+                    WebUrlSecret::Found => Some(
+                        "the web_search query carries a Vault secret, so it was not searched"
+                            .to_owned(),
+                    ),
+                    WebUrlSecret::Unverified => Some(
+                        "the Space could not verify the web_search query against its Vault, so it was not searched"
+                            .to_owned(),
+                    ),
+                };
+                if let Some(reason) = refusal {
+                    return Ok(neha_loop::Authorization::Refuse(reason));
+                }
+            }
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1473,6 +1491,7 @@ impl Recorder for RunRecorder<'_, '_> {
                         self.log.bot,
                         self.log.chat,
                         thread,
+                        self.log.acting,
                         std::slice::from_ref(&tool.model_name),
                     );
                 }
@@ -2869,12 +2888,14 @@ impl Recorder for RunRecorder<'_, '_> {
                     self.log.bot,
                     self.log.chat,
                     thread,
+                    self.log.acting,
                     &builtin_names,
                 );
                 runtime.tool_windows.record_recent_mcp(
                     self.log.bot,
                     self.log.chat,
                     thread,
+                    self.log.acting,
                     &deferred_mcp_names,
                 );
             }
@@ -3082,7 +3103,7 @@ impl Recorder for RunRecorder<'_, '_> {
             .map(|runtime| {
                 runtime
                     .tool_windows
-                    .recent_deferred_mcp_for(bot, chat, thread)
+                    .recent_deferred_mcp_for(bot, chat, thread, self.log.acting)
             })
             .unwrap_or_default();
         if let Ok(state) = self.log.state().read() {
@@ -3091,6 +3112,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 bot,
                 chat,
                 thread,
+                self.log.acting,
                 Some(self.log.run),
                 Some(compaction_seq.unwrap_or(up_to_seq)),
             ) {

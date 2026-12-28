@@ -357,7 +357,7 @@ async fn restore_window_builtins_for_resume(
         .map(|guard| {
             guard
                 .tool_windows
-                .loaded_builtins_for(run.bot, run.chat, run.thread_id)
+                .loaded_builtins_for(run.bot, run.chat, run.thread_id, run.acting)
         })
         .unwrap_or_default();
     let cutoff = store
@@ -373,6 +373,7 @@ async fn restore_window_builtins_for_resume(
         run.bot,
         run.chat,
         run.thread_id,
+        run.acting,
         run.id,
         cutoff,
         &cached_builtins,

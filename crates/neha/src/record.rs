@@ -150,7 +150,7 @@ pub use view_card::{
     MAX_VIEW_CARD_TEXT_CHARS, MAX_VIEW_CARD_TITLE_CHARS, MAX_VIEW_CARD_URL_CHARS,
     MAX_VIEW_CARD_VALUE_CHARS, MIN_VIEW_CARD_ROW_ITEMS, MIN_VIEW_CARD_TABS, VIEW_CARD_KIND,
     ViewCardAction, ViewCardBadgeTone, ViewCardInput, ViewCardMeterTone, ViewCardNode, ViewCardTab,
-    ViewCardTone, validate_external_url,
+    ViewCardTone, clean_display_text, is_bidi_or_zero_width, validate_external_url,
 };
 
 #[path = "record/data/widget_card.rs"]

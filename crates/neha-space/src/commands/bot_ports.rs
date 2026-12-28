@@ -1744,11 +1744,21 @@ impl CommandPlane {
             Some((space_id, delegated)) => {
                 let subject = self.web_search_subject(space_id, acting).await?;
                 let deployment = if needs_catalog {
-                    delegated
+                    let catalog = delegated
                         .catalog(space_id, subject.clone())
                         .await
-                        .ok()
-                        .map(|catalog| catalog.web_search)
+                        .map_err(|error| {
+                            tracing::warn!(
+                                target: "neha::billing",
+                                event = "billing.catalog_lookup_failed",
+                                %space_id,
+                                user_id = %acting,
+                                error = %error,
+                                "cannot load delegated catalog for web search"
+                            );
+                            "web_search failed: cannot verify Deployment web search settings right now; try again shortly"
+                        })?;
+                    Some(catalog.web_search)
                 } else {
                     None
                 };
