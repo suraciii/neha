@@ -136,6 +136,7 @@ export type {
 import type {
   ApprovalAudienceView,
   ApprovalExceptionView,
+  ApprovalReviewContext,
   AutomationFireView,
   AutomationView,
   BoardView,
@@ -315,6 +316,7 @@ export type {
   ApprovalAudienceView,
   ApprovalExceptionView,
   ApprovalMode,
+  ApprovalReviewContext,
   ApprovalScope,
   Author,
   AutomationFireView,
@@ -809,6 +811,9 @@ export interface Approval {
   grant_folder?: string | null;
   // The sentence Auto review gave for asking, when it raised the card.
   review_reason?: string | null;
+  // Why a Review card asked for confirmation, derived from the Run's origin
+  // and external taint.
+  review_context?: ApprovalReviewContext | null;
   // Auto review was chosen but no review Model was usable, so the card asks
   // the User directly. Absent on records written before the field existed.
   review_unavailable?: boolean;

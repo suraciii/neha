@@ -2894,20 +2894,22 @@ async fn a_transfer_from_an_unused_ask_first_local_consents_its_source() {
         paired_computer_with_token(&mut socket, &running, &machine_token_n(73)).await;
     let mut device = connect_computer(&running, &machine, local).await;
     wait_online(&mut socket, local).await;
-    let created = command(&mut socket, Id::new(), add_bot("Bob", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let owner: Id = serde_json::from_value(created["bot"]["owner"].clone()).unwrap();
-    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let hosted: Id = serde_json::from_value(created["computer"]["id"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ComputerGrantAdd {
-            computer: local,
-            bot,
-        },
-    )
-    .await;
+    // Pairing auto-grants the Primary Bot (v1 grant) without settling first-use
+    // consent, so its first transfer from the unused AskFirst Local Computer
+    // still raises FirstUseLocal naming the source.
+    let (bot, owner, chat, hosted) = {
+        let state = running.test_fields().state.read().unwrap();
+        let owner = *state.users.keys().next().expect("admin user");
+        let bot = state.primary_bot(owner).expect("primary bot");
+        let bot_view = state.bots.get(&bot).expect("primary bot view");
+        let chat = state
+            .chats
+            .values()
+            .find(|chat| chat.owner == owner && chat.bot == bot)
+            .expect("primary bot chat")
+            .id;
+        (bot, owner, chat, bot_view.computer)
+    };
     let (base, provider_task) = scripted_provider(vec![
         tool(
             "transfer_file",

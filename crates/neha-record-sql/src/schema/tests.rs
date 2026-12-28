@@ -327,10 +327,16 @@ async fn assert_bot_workspace_dir_reservation_shape(connection: &mut SqliteConne
     );
 }
 
-/// Schema 71 adds the three nullable coding-conversation columns.
+/// Schema 71 adds the three nullable coding-conversation columns, and Schema 75
+/// adds `origin_run_id` (nullable TEXT) and `externally_tainted` (INTEGER NOT NULL DEFAULT 0).
 async fn assert_background_conversation_shape(connection: &mut SqliteConnection) {
     let columns = table_columns(connection, "background_processes").await;
-    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+    for column in [
+        "origin_run_id",
+        "agent_tool",
+        "agent_session_id",
+        "conversation_snapshot",
+    ] {
         assert!(
             columns
                 .iter()
@@ -341,6 +347,15 @@ async fn assert_background_conversation_shape(connection: &mut SqliteConnection)
             "background_processes.{column} must be a nullable TEXT column: {columns:?}"
         );
     }
+    assert!(
+        columns.iter().any(
+            |(name, data_type, not_null, default, _)| name == "externally_tainted"
+                && data_type == "INTEGER"
+                && *not_null == 1
+                && default.as_deref() == Some("0")
+        ),
+        "background_processes.externally_tainted must be an INTEGER NOT NULL DEFAULT 0 column: {columns:?}"
+    );
 }
 
 async fn insert_bot_with_folder(
@@ -521,7 +536,13 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
         .execute(&mut connection)
         .await
         .unwrap();
-    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+    for column in [
+        "origin_run_id",
+        "externally_tainted",
+        "agent_tool",
+        "agent_session_id",
+        "conversation_snapshot",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE background_processes DROP COLUMN {column}"
         )))
@@ -634,7 +655,13 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
         .execute(&mut connection)
         .await
         .unwrap();
-    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+    for column in [
+        "origin_run_id",
+        "externally_tainted",
+        "agent_tool",
+        "agent_session_id",
+        "conversation_snapshot",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE background_processes DROP COLUMN {column}"
         )))
@@ -765,6 +792,14 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         (
             "read_watermarks.manual_unread",
             "ALTER TABLE read_watermarks DROP COLUMN manual_unread",
+        ),
+        (
+            "background_processes.origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+        ),
+        (
+            "background_processes.externally_tainted",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
         ),
         (
             "library_pins.pinned_at",
@@ -934,7 +969,13 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
-    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+    for column in [
+        "origin_run_id",
+        "externally_tainted",
+        "agent_tool",
+        "agent_session_id",
+        "conversation_snapshot",
+    ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE background_processes DROP COLUMN {column}"
         )))
@@ -1012,7 +1053,13 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             .fetch_all(&mut opened)
             .await
             .unwrap();
-    for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
+    for column in [
+        "origin_run_id",
+        "externally_tainted",
+        "agent_tool",
+        "agent_session_id",
+        "conversation_snapshot",
+    ] {
         assert!(
             !process_columns.iter().any(|name| name == column),
             "the rolled-back upgrade must not keep the additive schema 71 column {column}"
@@ -1166,8 +1213,16 @@ async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
 async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    // Simulate a schema-73 database prior to `read_watermarks`.
+    // Simulate a schema-73 database prior to `read_watermarks` and `origin_run_id`.
     sqlx::query("DROP TABLE read_watermarks")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE background_processes DROP COLUMN externally_tainted")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -1184,6 +1239,36 @@ async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
     verify_current_reader(&mut connection).await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Simulate a schema-74 database prior to `background_processes.origin_run_id`
+    // and `background_processes.externally_tainted`.
+    sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE background_processes DROP COLUMN externally_tainted")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 74")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '74' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert_background_conversation_shape(&mut connection).await;
 }
 
 #[tokio::test]

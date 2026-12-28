@@ -312,6 +312,23 @@ pub(crate) async fn unified_group_task_writable(
     }
 }
 
+/// Returns whether v2 `ComputerGrantAdded` / `ComputerGrantRemoved` events
+/// (settling/clearing Local first-use consent) may be written now.
+pub(crate) async fn local_grant_consent_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        #[cfg(feature = "postgres")]
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await?
+                >= neha::schema::BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION)
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

@@ -939,6 +939,8 @@ fn background_row() -> BackgroundProcessRow {
         chat_id: Id::new(),
         thread_id: None,
         origin_message_id: Id::new(),
+        origin_run_id: None,
+        externally_tainted: false,
         acting_user_id: Id::new(),
         owner_key: "owner".to_owned(),
         label: "Codex build".to_owned(),
@@ -1835,6 +1837,382 @@ async fn chained_process_wakes_propagate_evicted_external_taint_and_keep_clean_c
     assert!(!subagent_p1.origin_attended);
     assert_eq!(
         state.local_trust_tier(&subagent_p1),
+        LocalTrustTier::UnattendedExternal
+    );
+}
+
+#[tokio::test]
+async fn origin_run_id_isolates_clean_process_wakes_from_unrelated_anchor_taint() {
+    use neha::record::RunOrigin;
+    use neha_bot::process_events::owner_key;
+    use neha_bot::run::process_wake::{EndStage, WakeKind, enqueue};
+    use neha_record::state::LocalTrustTier;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let anchor_msg = Id::new();
+    let clean_start_run = Id::new();
+    let tainted_sibling_wake = Id::new();
+    let tainted_self_wake = Id::new();
+    let tainted_parent_run = Id::new();
+    let clean_child_of_tainted_parent = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "origin-run-isolation-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Neha Dev",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": anchor_msg, "chat": chat, "text": "Run DSH"}),
+                ),
+                // Clean User Run that started our DSH sessions.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_start_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                        "origin": RunOrigin::User,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_start_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_start_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                // An unrelated sibling process's wake on the same anchor read external content.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_sibling_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                        "origin": RunOrigin::ProcessEvent,
+                        "external_taint": true,
+                        "input": "[background process sibling-other]\nwatch fired",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_sibling_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_sibling_wake,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                // A prior wake of `dsh-self-tainted` itself read external content.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_self_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                        "origin": RunOrigin::ProcessEvent,
+                        "external_taint": true,
+                        "input": "[background process dsh-self-tainted]\nwatch fired",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_self_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_self_wake,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                // A clean Subagent child whose parent Run was externally tainted:
+                // causal ancestor walk via `subagent_parent` must fail closed.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_parent_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                        "origin": RunOrigin::User,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_parent_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_parent_run,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_child_of_tainted_parent,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                        "origin": RunOrigin::Subagent,
+                        "subagent": Id::new(),
+                        "subagent_parent": tainted_parent_run,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_child_of_tainted_parent,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": anchor_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_child_of_tainted_parent,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let ended = || WakeKind::Ended {
+        exit_code: Some(0),
+        signal: None,
+        stop_reason: None,
+        snapshot: Some("done\n"),
+        stage: EndStage::Confirmed,
+    };
+
+    for (session, origin_run_id, externally_tainted) in [
+        ("dsh-clean", Some(clean_start_run), false),
+        ("dsh-self-tainted", Some(clean_start_run), false),
+        ("dsh-from-tainted", Some(tainted_sibling_wake), false),
+        ("dsh-write-tainted", Some(clean_start_run), true),
+        ("dsh-missing-origin", Some(Id::new()), false),
+        (
+            "dsh-from-tainted-subagent-parent",
+            Some(clean_child_of_tainted_parent),
+            false,
+        ),
+    ] {
+        let mut row = background_row();
+        row.session_id = session.to_owned();
+        row.computer_id = computer;
+        row.bot_id = bot;
+        row.chat_id = chat;
+        row.acting_user_id = owner;
+        row.owner_key = owner_key(chat, None, owner);
+        row.origin_message_id = anchor_msg;
+        row.origin_run_id = origin_run_id;
+        row.externally_tainted = externally_tainted;
+        space
+            .plane
+            .store
+            .insert_background_process(row)
+            .await
+            .unwrap();
+        assert_eq!(
+            enqueue(space.deps().plane.as_ref(), computer, session, ended())
+                .await
+                .queued_bot(),
+            Some(bot),
+            "{session} wake must enqueue"
+        );
+    }
+
+    let state = space.state.read().unwrap();
+    let wake_for = |session: &str| {
+        state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run.input.as_deref().is_some_and(|input| {
+                        input.contains(&format!("[background process {session}]"))
+                            && input.contains("ended")
+                    })
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("missing exit wake for {session}"))
+    };
+
+    // 1. Clean DSH process started by clean_start_run stays clean despite tainted sibling wakes.
+    let clean = wake_for("dsh-clean");
+    assert_eq!(clean.external_taint, Some(false));
+    assert!(clean.origin_attended);
+    assert_eq!(state.local_trust_tier(&clean), LocalTrustTier::OwnerWatched);
+
+    // 2. Prior tainted wake of the same session still taints its subsequent wakes.
+    let self_tainted = wake_for("dsh-self-tainted");
+    assert_eq!(self_tainted.external_taint, Some(true));
+    assert!(!self_tainted.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&self_tainted),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 3. Process started by a tainted Run still fails closed.
+    let from_tainted = wake_for("dsh-from-tainted");
+    assert_eq!(from_tainted.external_taint, Some(true));
+    assert!(!from_tainted.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&from_tainted),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 4. Clean process written into by an externally tainted Run (`externally_tainted = true`)
+    // fails closed even when `origin_run_id` is clean (prevents process_write taint laundering).
+    let write_tainted = wake_for("dsh-write-tainted");
+    assert_eq!(write_tainted.external_taint, Some(true));
+    assert!(!write_tainted.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&write_tainted),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 5. Missing `origin_run_id` row fails closed.
+    let missing_origin = wake_for("dsh-missing-origin");
+    assert_eq!(missing_origin.external_taint, Some(true));
+    assert!(!missing_origin.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&missing_origin),
+        LocalTrustTier::UnattendedExternal
+    );
+
+    // 6. Clean Subagent child whose `subagent_parent` was externally tainted fails closed.
+    let from_tainted_parent = wake_for("dsh-from-tainted-subagent-parent");
+    assert_eq!(from_tainted_parent.external_taint, Some(true));
+    assert!(!from_tainted_parent.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&from_tainted_parent),
         LocalTrustTier::UnattendedExternal
     );
 }

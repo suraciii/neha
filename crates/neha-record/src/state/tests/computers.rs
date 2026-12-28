@@ -724,6 +724,147 @@ fn a_policy_change_forgets_the_consents_it_no_longer_covers() {
 }
 
 #[test]
+fn granting_a_local_computer_settles_first_use_and_revoking_clears_it() {
+    let owner = Id::new();
+    let home = Id::new();
+    let local = Id::new();
+    let ssh = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+
+    for (computer, kind, workspace, seq) in [
+        (home, "hosted", "/tmp/home", 1),
+        (local, "local", "/tmp/pluto", 2),
+    ] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": kind,
+                    "workspace": workspace,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv",
+                "ssh": ssh_settings(false),
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Neha Dev",
+                "computer": home,
+                "chat": Id::new(),
+            }),
+            4,
+        ))
+        .unwrap();
+
+    // Historical / pairing v1 ComputerGrantAdded keeps v1 semantics (no automatic
+    // first-use consent), preserving replay/hydration parity and pairing AskFirst.
+    state
+        .apply(&event(
+            EventKind::ComputerGrantAdded,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "bot": bot}),
+            5,
+        ))
+        .unwrap();
+    assert!(!state.first_use_allowed(bot, owner, local));
+
+    // Revoke v1 and re-grant via explicit v2 owner grant: settles first-use consent.
+    let mut revoke_v2 = event(
+        EventKind::ComputerGrantRemoved,
+        Author::User(owner),
+        serde_json::json!({"computer": local, "bot": bot}),
+        6,
+    );
+    revoke_v2.version = 2;
+    state.apply(&revoke_v2).unwrap();
+
+    let mut grant_v2 = event(
+        EventKind::ComputerGrantAdded,
+        Author::User(owner),
+        serde_json::json!({"computer": local, "bot": bot}),
+        7,
+    );
+    grant_v2.version = 2;
+    state.apply(&grant_v2).unwrap();
+    assert!(state.first_use_allowed(bot, owner, local));
+
+    // Granting an SSH Computer at v2 never sets Local first-use consent.
+    let mut ssh_grant_v2 = event(
+        EventKind::ComputerGrantAdded,
+        Author::User(owner),
+        serde_json::json!({"computer": ssh, "bot": bot}),
+        8,
+    );
+    ssh_grant_v2.version = 2;
+    state.apply(&ssh_grant_v2).unwrap();
+    assert!(!state.first_use_allowed(bot, owner, ssh));
+
+    // Explicitly resetting the Local Computer to AskFirst still clears first-use consent.
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "policy": "ask_first"}),
+            9,
+        ))
+        .unwrap();
+    assert!(!state.first_use_allowed(bot, owner, local));
+
+    // Re-granting after v2 revocation restores consent; v2 revocation clears it.
+    let mut revoke2 = event(
+        EventKind::ComputerGrantRemoved,
+        Author::User(owner),
+        serde_json::json!({"computer": local, "bot": bot}),
+        10,
+    );
+    revoke2.version = 2;
+    state.apply(&revoke2).unwrap();
+
+    let mut grant2 = event(
+        EventKind::ComputerGrantAdded,
+        Author::User(owner),
+        serde_json::json!({"computer": local, "bot": bot}),
+        11,
+    );
+    grant2.version = 2;
+    state.apply(&grant2).unwrap();
+    assert!(state.first_use_allowed(bot, owner, local));
+
+    let mut revoke3 = event(
+        EventKind::ComputerGrantRemoved,
+        Author::User(owner),
+        serde_json::json!({"computer": local, "bot": bot}),
+        12,
+    );
+    revoke3.version = 2;
+    state.apply(&revoke3).unwrap();
+    assert!(!state.first_use_allowed(bot, owner, local));
+}
+
+#[test]
 fn a_legacy_paused_policy_record_loads_as_ask_every() {
     let owner = Id::new();
     let local = Id::new();

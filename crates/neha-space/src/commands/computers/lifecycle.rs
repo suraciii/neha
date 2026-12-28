@@ -247,11 +247,19 @@ async fn computer_grant(
     } else {
         EventKind::ComputerGrantRemoved
     };
-    let draft = EventDraft::new(
+    let mut draft = EventDraft::new(
         kind,
         Author::User(account.id),
         json!({"computer": computer, "bot": bot}),
     );
+    if context
+        .store
+        .local_grant_consent_writable()
+        .await
+        .map_err(store_error)?
+    {
+        draft = draft.at_version(2);
+    }
     let appended = append(
         context.store,
         command_id,
@@ -1239,6 +1247,8 @@ mod tests {
             chat_id: chat,
             thread_id: None,
             origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: acting,
             owner_key: "owner".to_owned(),
             label: String::new(),

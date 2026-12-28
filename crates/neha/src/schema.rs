@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 74;
+pub const SCHEMA_VERSION: i64 = 75;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -128,6 +128,14 @@ pub const UNIFIED_GROUP_TASK_SCHEMA_VERSION: i64 = 73;
 /// table on this version.
 pub const READ_WATERMARKS_SCHEMA_VERSION: i64 = 74;
 
+/// Space schema version that added the `background_processes.origin_run_id`
+/// column.
+///
+/// The column is nullable and additive so a schema 74 reader keeps its
+/// explicit column lists during a rolling rollout and a legacy row reads as
+/// `None` (falling back to session-filtered anchor-message lineage).
+pub const BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION: i64 = 75;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -141,6 +149,7 @@ const _: () = assert!(CODING_CONVERSATION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(UNIFIED_GROUP_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(READ_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

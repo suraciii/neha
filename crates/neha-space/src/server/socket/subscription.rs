@@ -1593,6 +1593,18 @@ mod tests {
                         .map(|title| (*run, title.clone()))
                 })
                 .collect(),
+            run_review_contexts: state
+                .runs
+                .iter()
+                .filter_map(|(run, view)| {
+                    let external = neha_record::state::taint::run_external_tainted_hot(state, *run);
+                    neha_record::state::approvals::review_context_for_run_with_taint(
+                        view.origin,
+                        external,
+                    )
+                    .map(|ctx| (*run, ctx))
+                })
+                .collect(),
             run_threads: state
                 .runs
                 .iter()

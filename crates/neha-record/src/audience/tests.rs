@@ -1376,6 +1376,67 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
 }
 
 #[test]
+fn live_group_review_approval_carries_mid_run_external_review_context() {
+    let mut fixture = fixture();
+    let run = fixture
+        .state
+        .runs
+        .get_mut(&fixture.group_run)
+        .expect("group run");
+    run.origin = neha::record::RunOrigin::User;
+    run.external_taint = None;
+    run.actions.push(crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "web_fetch".to_owned(),
+        arguments: json!({"url": "https://example.com"}),
+        server: None,
+        computer: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: "page body".to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    });
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "action": Id::new(),
+            "tool": "shell",
+            "arguments": {"command": "echo hi"},
+            "summary": "shell: echo hi",
+            "reason": "review",
+            "cautions": [],
+            "acting": fixture.member,
+        }),
+    );
+    requested.acting = Some(fixture.member);
+
+    let view = Visibility::for_events(
+        &AudienceContext::Live {
+            state: &fixture.state,
+            routing: None,
+        },
+        fixture.admin,
+        std::slice::from_ref(&requested),
+    );
+    let projected = viewer_event(fixture.admin, &requested, &view)
+        .expect("Group member receives Review Approval with review_context");
+    assert_eq!(projected.data["review_context"], json!("external_content"));
+}
+
+#[test]
 fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
     let fixture = fixture();
     let mut requested = event(

@@ -195,6 +195,8 @@ async fn revoking_a_grant_stops_the_bots_background_processes_on_that_computer()
         chat_id: Id::new(),
         thread_id: None,
         origin_message_id: Id::new(),
+        origin_run_id: None,
+        externally_tainted: false,
         acting_user_id: owner.id,
         owner_key: "owner".to_owned(),
         label: String::new(),

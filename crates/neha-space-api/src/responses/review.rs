@@ -1,4 +1,6 @@
-use crate::state::{ApprovalAudienceView, QuestionView, RuleView, RunWaitView};
+use crate::state::{
+    ApprovalAudienceView, ApprovalReviewContext, QuestionView, RuleView, RunWaitView,
+};
 use neha::id::Id;
 use neha::record::{ApprovalReason, QuestionDecision, RuleEffect, RunStatus, TaskState};
 use neha::seq::Seq;
@@ -407,6 +409,11 @@ pub struct ApprovalCardFull {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub review_reason: Option<String>,
+    /// Why a `Review` card asked for confirmation, derived from the Run's
+    /// origin and external taint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub review_context: Option<ApprovalReviewContext>,
     /// Whether Auto review was selected but no review Model was available, so
     /// the card fell back to the User's confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

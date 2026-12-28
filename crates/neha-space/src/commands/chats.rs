@@ -2378,6 +2378,8 @@ mod tests {
             chat_id: chat,
             thread_id: None,
             origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
             acting_user_id: acting,
             owner_key: "owner".to_owned(),
             label: String::new(),

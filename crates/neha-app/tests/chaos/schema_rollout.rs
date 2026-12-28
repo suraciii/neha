@@ -1,8 +1,8 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha::schema::{
-    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
+    READ_WATERMARKS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
@@ -27,10 +27,9 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 73 baseline (eng/chaos-baseline.lock), which writes Host schema 21. It is one
-// Space release and one Host release behind this build's Space schema 74 / Host
-// schema 22.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+// 74 baseline (eng/chaos-baseline.lock), which writes Host schema 22. It is one
+// Space release behind this build's Space schema 75 / Host schema 22.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -203,6 +202,16 @@ impl Rollout {
             sqlx::query("DROP TABLE IF EXISTS read_watermarks")
                 .execute(&admin)
                 .await?;
+        }
+        if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
+                .execute(&admin)
+                .await?;
+            sqlx::query(
+                "ALTER TABLE background_processes DROP COLUMN IF EXISTS externally_tainted",
+            )
+            .execute(&admin)
+            .await?;
         }
         if space_version < CODING_CONVERSATION_SCHEMA_VERSION {
             for column in ["agent_tool", "agent_session_id", "conversation_snapshot"] {
@@ -558,6 +567,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v74_schema_present(&mut connection).await?)
     }
 
+    async fn v75_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v75_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -701,20 +715,24 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the unexpanded old-binary schema 73 fixture already has the schema 73 task title and group archived columns"
     );
     assert!(
-        !rollout.v74_objects_present().await?,
-        "the unexpanded old-binary fixture must not have the schema 74 read_watermarks table"
+        rollout.v74_objects_present().await?,
+        "the unexpanded old-binary schema 74 fixture already has the schema 74 read_watermarks table"
+    );
+    assert!(
+        !rollout.v75_objects_present().await?,
+        "the unexpanded old-binary fixture must not have the schema 75 background_processes.origin_run_id column"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
-        "the unexpanded old-binary Host 21 fixture already has the Host 20 Account-credit objects"
+        "the unexpanded old-binary Host 22 fixture already has the Host 20 Account-credit objects"
     );
     assert!(
         rollout.host_v21_objects_present().await?,
-        "the unexpanded old-binary Host 21 fixture already has the Host 21 Push Relay objects"
+        "the unexpanded old-binary Host 22 fixture already has the Host 21 Push Relay objects"
     );
     assert!(
-        !rollout.host_v22_objects_present().await?,
-        "the unexpanded old-binary Host 21 fixture must not have the Host 22 catalog_credits_per_usd column"
+        rollout.host_v22_objects_present().await?,
+        "the unexpanded old-binary Host 22 fixture already has the Host 22 catalog_credits_per_usd column"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -800,6 +818,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.v74_objects_present().await?,
         "expand must install the schema 74 read_watermarks table"
+    );
+    assert!(
+        rollout.v75_objects_present().await?,
+        "expand must install the schema 75 background_processes.origin_run_id column"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
@@ -956,12 +978,16 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported schema 72 fixture already has the schema 72 message source column before expand"
     );
     assert!(
-        !rollout.v73_objects_present().await?,
-        "the oldest supported fixture must not have the schema 73 task title or group archived columns before expand"
+        rollout.v73_objects_present().await?,
+        "the oldest supported schema 73 fixture already has the schema 73 task title and group archived columns before expand"
     );
     assert!(
         !rollout.v74_objects_present().await?,
         "the oldest supported fixture must not have the schema 74 read_watermarks table before expand"
+    );
+    assert!(
+        !rollout.v75_objects_present().await?,
+        "the oldest supported fixture must not have the schema 75 background_processes.origin_run_id column before expand"
     );
     // The pinned N-1 binary is schema 71, one release ahead of this oldest
     // supported schema 70 fixture. It must refuse until expand installs the
@@ -1033,6 +1059,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v74_objects_present().await?,
         "expand must install the schema 74 read_watermarks table on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v75_objects_present().await?,
+        "expand must install the schema 75 background_processes.origin_run_id column on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1202,6 +1232,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.v74_objects_present().await?,
         "contract must keep the schema 74 read_watermarks table"
+    );
+    assert!(
+        rollout.v75_objects_present().await?,
+        "contract must keep the schema 75 background_processes.origin_run_id column"
     );
     assert!(
         rollout.host_v20_objects_present().await?,

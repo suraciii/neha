@@ -1748,6 +1748,11 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// Why a `Review` card asked for confirmation, derived from the Run's
+    /// origin and external taint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_context: Option<ApprovalReviewContext>,
     /// Whether Auto review was selected but no review Model was available, so
     /// the card fell back to the User's confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1773,6 +1778,26 @@ pub struct ApprovalView {
     pub handoff: bool,
     /// The cursor of `approval.requested`.
     pub seq: Seq,
+}
+
+/// Why a `Review` approval card asked for confirmation, derived from the Run's
+/// origin and external taint so clients show an honest reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "state.ts")]
+pub enum ApprovalReviewContext {
+    /// A background process wake (`ProcessEvent`) without known external taint.
+    ProcessWake,
+    /// A background process wake whose upstream lineage referenced external content.
+    ProcessWakeExternal,
+    /// An Automation Run without known external taint.
+    Automation,
+    /// An Automation Run that referenced external content.
+    AutomationExternal,
+    /// A Subagent or Subagent delivery Run.
+    Subagent,
+    /// An owner Run that referenced external content.
+    ExternalContent,
 }
 
 /// The Approval fields a Group member may read without answering it.
@@ -1831,6 +1856,11 @@ pub struct ApprovalAudienceView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub review_reason: Option<String>,
+    /// Why a `Review` card asked for confirmation, derived from the Run's
+    /// origin and external taint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_context: Option<ApprovalReviewContext>,
     /// Whether Auto review was selected but no review Model was available, so
     /// the card fell back to the User's confirmation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

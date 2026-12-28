@@ -289,6 +289,7 @@ describe("ComputerTab Computer kinds", () => {
     // The granted SSH Computer names its kind and its own state, and takes no
     // folder or full-access rows the Space would refuse.
     expect(section?.textContent).toContain("SSH · Unreachable");
+    expect(section?.textContent).toContain(t("settings.computers.policy.askEvery"));
     expect(section?.textContent).not.toContain("Read & write folders");
     // An SSH Computer the Bot does not hold yet is a candidate; a Hosted
     // Computer never is.

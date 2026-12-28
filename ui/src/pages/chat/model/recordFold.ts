@@ -812,6 +812,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (event.kind === "neha.run.queued") {
+    if (run) {
+      host.registry.noteRunContext?.(run, event.data.origin, event.data.external_taint);
+    }
     if (event.data.quiet === true) {
       if (run) host.run.noteQuiet(run);
       return;
@@ -1001,6 +1004,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.activity.forgetActionIntent(run, action);
     const tool = toolOf(event.data);
     const server = serverOf(event.data);
+    if (
+      server !== null ||
+      tool === "web_search" ||
+      tool === "web_fetch" ||
+      tool === "library_read"
+    ) {
+      host.registry.markExternalTaint?.(run);
+    }
     const output = typeof event.data.output === "string" ? event.data.output : null;
     const error = typeof event.data.error === "string" ? event.data.error : null;
     const image = typeof event.data.image === "string" ? event.data.image : null;
@@ -1306,6 +1317,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     const title = host.registry.titleOf(approval.run);
     if (title) approval.subagent_title = title;
+    if (approval.reason === "review" && !approval.review_context) {
+      const reviewContext = host.registry.reviewContextOf?.(approval.run);
+      if (reviewContext) approval.review_context = reviewContext;
+    }
     host.registry.noteRun(approval.run, approval.chat, approval.bot);
     host.background.setBackgroundStatus(approval.run, "waiting");
     // A quiet Watcher check still shows an Approval the User must answer, but

@@ -1294,7 +1294,7 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 15] = [
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 17] = [
     ("bots", "starter_prompts_json"),
     ("commands", "created_at"),
     ("messages", "files_json"),
@@ -1305,6 +1305,8 @@ const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 15] = [
     ("runs", "usage_web_search_requests"),
     ("usage_records", "web_search_requests"),
     ("computers", "update_policy"),
+    ("background_processes", "origin_run_id"),
+    ("background_processes", "externally_tainted"),
     ("background_processes", "agent_tool"),
     ("background_processes", "agent_session_id"),
     ("background_processes", "conversation_snapshot"),
@@ -1585,6 +1587,7 @@ pub async fn verify_target_space_objects(
         || !postgres::v72_schema_present(connection).await?
         || !postgres::v73_schema_present(connection).await?
         || !postgres::v74_schema_present(connection).await?
+        || !postgres::v75_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
@@ -3446,13 +3449,14 @@ mod tests {
         store.close().await.unwrap();
 
         let db_path = dir.path().join("db").join(DATABASE_FILE);
-        // 1. Schema 68, 69, 70, and 71 sources are older than the supported
-        //    source floor (schema 72) and must be refused.
+        // 1. Schema 68, 69, 70, 71, and 72 sources are older than the supported
+        //    source floor (schema 73) and must be refused.
         for (version, expected) in [
             (68_i64, "schema version 68"),
             (69_i64, "schema version 69"),
             (70_i64, "schema version 70"),
             (71_i64, "schema version 71"),
+            (72_i64, "schema version 72"),
         ] {
             let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
                 .await
@@ -3474,18 +3478,18 @@ mod tests {
             assert!(refused.contains(expected), "unexpected refusal: {refused}");
         }
 
-        // 2. An authentic N-2 schema 72 source (without the additive schema 73
-        //    task title / group archive columns or schema 74 read_watermarks)
+        // 2. An authentic N-2 schema 73 source (without schema 74 read_watermarks
+        //    or schema 75 background_processes origin_run_id / externally_tainted)
         //    loads cleanly without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
             "DROP TABLE read_watermarks",
-            "ALTER TABLE tasks DROP COLUMN title",
-            "ALTER TABLE groups DROP COLUMN archived",
-            "PRAGMA user_version = 72",
-            "UPDATE meta SET value = '72' WHERE key = 'min_reader_version'",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+            "PRAGMA user_version = 73",
+            "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3493,11 +3497,11 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 72 source loads");
-        assert_eq!(source.schema_version, 72);
+            .expect("a certified N-2 schema 73 source loads");
+        assert_eq!(source.schema_version, 73);
         assert!(
             !source.can_copy_v74(),
-            "a schema 72 source predates read_watermarks"
+            "a schema 73 source predates read_watermarks"
         );
         assert!(
             !source.rebuild_projections,
@@ -3608,19 +3612,19 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 72 Space predates the schema 73 task title / group
-        // archive columns and the schema 74 read_watermarks table: the target
-        // starts them empty/default and the certified markers still copy directly.
+        // A stopped schema 73 Space predates the schema 74 read_watermarks table
+        // and the schema 75 background_processes columns: the target starts them
+        // empty/default and the certified markers still copy directly.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
         for sql in [
             "DROP TABLE read_watermarks",
-            "ALTER TABLE tasks DROP COLUMN title",
-            "ALTER TABLE groups DROP COLUMN archived",
-            "PRAGMA user_version = 72",
-            "UPDATE meta SET value = '72' WHERE key = 'min_reader_version'",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
+            "PRAGMA user_version = 73",
+            "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3628,8 +3632,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 72 source without newer optional objects loads");
-        assert_eq!(source.schema_version, 72);
+            .expect("a schema 73 source without newer optional objects loads");
+        assert_eq!(source.schema_version, 73);
         assert!(!source.can_copy_v74());
         assert!(
             !source.rebuild_projections,
@@ -3713,7 +3717,7 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A pruned schema 72 Space still treats the absent schema 73/74
+        // A pruned schema 73 Space still treats the absent schema 74/75
         // objects as empty: floor_seq > 0 forbids a rebuild, so trusted markers
         // carry the direct copy.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
@@ -3722,12 +3726,12 @@ mod tests {
             .unwrap();
         for sql in [
             "DROP TABLE read_watermarks",
-            "ALTER TABLE tasks DROP COLUMN title",
-            "ALTER TABLE groups DROP COLUMN archived",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 72",
-            "UPDATE meta SET value = '72' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 73",
+            "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3735,8 +3739,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a pruned schema 72 source without schema 73/74 objects loads");
-        assert_eq!(source.schema_version, 72);
+            .expect("a pruned schema 73 source without schema 74/75 objects loads");
+        assert_eq!(source.schema_version, 73);
         assert!(!source.can_copy_v74());
         assert_eq!(source.floor_seq, Seq::from_i64(1).unwrap());
         assert!(
@@ -3803,7 +3807,7 @@ mod tests {
         drop(projected);
         store.close().await.unwrap();
 
-        // A stopped schema 72 Space missing the additive schema 62 index still
+        // A stopped schema 73 Space missing the additive schema 62 index still
         // copies directly: the target recreates the index, so its absence never
         // forces a projection rebuild.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
@@ -3812,11 +3816,11 @@ mod tests {
             .unwrap();
         for sql in [
             "DROP TABLE read_watermarks",
-            "ALTER TABLE tasks DROP COLUMN title",
-            "ALTER TABLE groups DROP COLUMN archived",
+            "ALTER TABLE background_processes DROP COLUMN origin_run_id",
+            "ALTER TABLE background_processes DROP COLUMN externally_tainted",
             "DROP INDEX IF EXISTS runs_active_bot_chat",
-            "PRAGMA user_version = 72",
-            "UPDATE meta SET value = '72' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 73",
+            "UPDATE meta SET value = '73' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
@@ -3824,8 +3828,8 @@ mod tests {
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 72 source without runs_active_bot_chat loads");
-        assert_eq!(source.schema_version, 72);
+            .expect("a schema 73 source without runs_active_bot_chat loads");
+        assert_eq!(source.schema_version, 73);
         assert!(!source.can_copy_v74());
         assert!(
             !source.rebuild_projections,

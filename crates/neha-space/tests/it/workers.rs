@@ -5673,36 +5673,6 @@ async fn reply_succeeded(socket: &mut Socket, id: u64, text: &str) {
         .unwrap();
 }
 
-/// Lets the first approval card one Run raised.
-async fn decide_run_approval(socket: &mut Socket, chat: Id, run: Id) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let listed = command(socket, CommandCall::ApprovalList { chat: Some(chat) }).await;
-        if let Some(row) = listed
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["run"] == json!(run)))
-        {
-            let approval: Id = serde_json::from_value(row["approval"].clone()).unwrap();
-            command(
-                socket,
-                CommandCall::ApprovalDecide {
-                    approval,
-                    allow: true,
-                    lasting: false,
-                    outgoing_draft: None,
-                },
-            )
-            .await;
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the Run never raised its cross-boundary approval card"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 /// A Run that stands aside on a Question must release the Computer demand its
 /// turn used: the Desktop can then be stopped while the Run keeps waiting.
 #[tokio::test(flavor = "multi_thread")]
@@ -6100,7 +6070,6 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     )
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
-    decide_run_approval(&mut socket, chat, run).await;
 
     let (id, action) = wait_for_device_action(&mut source_device).await;
     assert!(matches!(
@@ -6210,11 +6179,8 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
 
-    // A copy between two filesystems always asks; the answer resumes the same
-    // tool call.
-    decide_run_approval(&mut socket, chat, run).await;
-
-    // The source Local machine supplies the bytes first.
+    // The source Local machine supplies the bytes first (granting the Local
+    // Computer already settled first-use consent).
     let (read_id, read_path) = wait_for_device_read(&mut source_device).await;
     assert_eq!(read_path, from_path);
     let bytes = neha_computer::channel::DeviceFrame::Bytes {

@@ -629,8 +629,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         (candidate) =>
           candidate.dataset.openTask !== "true" &&
           !candidate.classList.contains("approval__settings") &&
-          !candidate.classList.contains("approval__toggle") &&
-          !candidate.classList.contains("approval__expand"),
+          !candidate.classList.contains("approval__toggle"),
       ) ??
       candidates[0] ??
       item

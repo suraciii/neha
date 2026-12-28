@@ -388,6 +388,18 @@ describe("approvals", () => {
     expect(
       approvalAudience({ ...event, data: { ...event.data, review_reason: undefined } }),
     ).not.toHaveProperty("review_reason");
+    expect(
+      approvalAudience({
+        ...event,
+        data: { ...event.data, review_context: "process_wake_external" },
+      }),
+    ).toMatchObject({ review_context: "process_wake_external" });
+    expect(
+      approvalAudience({
+        ...event,
+        data: { ...event.data, review_context: "unknown_value" },
+      } as unknown as RecordEvent),
+    ).not.toHaveProperty("review_context");
   });
 
   it("passes a live audience projection's intent fields through to the Group card", () => {

@@ -4,9 +4,13 @@
 // it has heard, not a projection it renders; only `runThreads`/`rootRuns` carry
 // a version signal so reactive Thread and stream views pick up late updates.
 import { createSignal } from "solid-js";
+import type { ApprovalReviewContext } from "@/shared/api";
 
 export interface RunRegistry {
   noteRun(run: string, chat: string, bot?: string | null, title?: unknown): void;
+  noteRunContext?(run: string, origin?: unknown, externalTaint?: unknown): void;
+  markExternalTaint?(run: string): void;
+  reviewContextOf?(run: string): ApprovalReviewContext | undefined;
   noteTaskBoundRun(run: string): void;
   isTaskBoundRun(run: string | null | undefined): boolean;
   isSubagent(run: string | null | undefined): boolean;
@@ -55,6 +59,7 @@ export function createRunRegistry(): RunRegistry {
   const messageChats = new Map<string, string>();
   const runBots = new Map<string, string>();
   const runTitles = new Map<string, string>();
+  const runReviewContexts = new Map<string, ApprovalReviewContext>();
   const subagentRuns = new Set<string>();
   const taskBoundRuns = new Set<string>();
   const seeded = new Set<string>();
@@ -67,6 +72,31 @@ export function createRunRegistry(): RunRegistry {
       if (bot) runBots.set(run, bot);
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
     },
+    noteRunContext: (run, origin, externalTaint) => {
+      const external = externalTaint === true;
+      let context: ApprovalReviewContext | undefined;
+      if (origin === "process_event") {
+        context = external ? "process_wake_external" : "process_wake";
+      } else if (origin === "automation") {
+        context = external ? "automation_external" : "automation";
+      } else if (origin === "subagent" || origin === "subagent_delivery") {
+        context = "subagent";
+      } else if ((origin === "user" || origin === "board_task") && external) {
+        context = "external_content";
+      }
+      if (context !== undefined) runReviewContexts.set(run, context);
+    },
+    markExternalTaint: (run) => {
+      const current = runReviewContexts.get(run);
+      if (current === "process_wake") {
+        runReviewContexts.set(run, "process_wake_external");
+      } else if (current === "automation") {
+        runReviewContexts.set(run, "automation_external");
+      } else if (current === undefined) {
+        runReviewContexts.set(run, "external_content");
+      }
+    },
+    reviewContextOf: (run) => runReviewContexts.get(run),
     noteTaskBoundRun: (run) => {
       taskBoundRuns.add(run);
     },
@@ -145,6 +175,7 @@ export function createRunRegistry(): RunRegistry {
       taskBoundRuns.delete(run);
       runChats.delete(run);
       runTitles.delete(run);
+      runReviewContexts.delete(run);
       runThreadChats.delete(run);
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
@@ -182,6 +213,7 @@ export function createRunRegistry(): RunRegistry {
           subagentRuns.delete(run);
           taskBoundRuns.delete(run);
           runTitles.delete(run);
+          runReviewContexts.delete(run);
           runThreadChats.delete(run);
           const hadThread = runThreads.delete(run);
           const hadRoot = rootRuns.delete(run);
@@ -215,6 +247,7 @@ export function createRunRegistry(): RunRegistry {
       messageChats.clear();
       runBots.clear();
       runTitles.clear();
+      runReviewContexts.clear();
       subagentRuns.clear();
       taskBoundRuns.clear();
       seeded.clear();

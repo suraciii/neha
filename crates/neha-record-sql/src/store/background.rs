@@ -11,7 +11,7 @@ pub use neha_record::store::background::*;
 
 /// The portable column list of `background_processes`.
 const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
-    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    origin_message_id, origin_run_id, externally_tainted, acting_user_id, owner_key, label, command_summary, cwd, \
     pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
     exited_at, expires_at, agent_tool, agent_session_id, conversation_snapshot";
@@ -20,7 +20,7 @@ const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
 /// `conversation_snapshot` JSON blobs on cascade/cleanup paths that never
 /// inspect conversation history.
 const COLUMNS_WITHOUT_SNAPSHOT: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
-    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    origin_message_id, origin_run_id, externally_tainted, acting_user_id, owner_key, label, command_summary, cwd, \
     pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
     exited_at, expires_at, agent_tool, agent_session_id, \
@@ -29,7 +29,7 @@ const COLUMNS_WITHOUT_SNAPSHOT: &str = "computer_id, session_id, bot_id, chat_id
 /// Same column layout as [`COLUMNS_WITHOUT_SNAPSHOT`], plus a lightweight flag
 /// reporting whether a scrubbed `conversation_snapshot` is stored.
 const COLUMNS_SUMMARY: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
-    origin_message_id, acting_user_id, owner_key, label, command_summary, cwd, \
+    origin_message_id, origin_run_id, externally_tainted, acting_user_id, owner_key, label, command_summary, cwd, \
     pty, notify_on_exit, watch_id, watch_idle_secs, watch_max_secs, \
     consecutive_auto_wakes, status, exit_code, created_at, updated_at, \
     exited_at, expires_at, agent_tool, agent_session_id, \
@@ -57,6 +57,8 @@ pub fn background_process_from_row(row: &DbRow) -> Result<BackgroundProcessRow, 
         chat_id: required_id(row.get_str("chat_id")?)?,
         thread_id: parse_id(row.get_opt_str("thread_id")?)?,
         origin_message_id: required_id(row.get_str("origin_message_id")?)?,
+        origin_run_id: parse_id(row.get_opt_str("origin_run_id")?)?,
+        externally_tainted: row.get_flag("externally_tainted")?,
         acting_user_id: required_id(row.get_str("acting_user_id")?)?,
         owner_key: row.get_str("owner_key")?,
         label: row.get_str("label")?,
@@ -147,6 +149,8 @@ pub async fn insert_background_process(
         .col("chat_id", row.chat_id)
         .col("thread_id", row.thread_id)
         .col("origin_message_id", row.origin_message_id)
+        .col("origin_run_id", row.origin_run_id)
+        .col_flag("externally_tainted", row.externally_tainted)
         .col("acting_user_id", row.acting_user_id)
         .col("owner_key", row.owner_key.as_str())
         .col("label", row.label.as_str())
@@ -178,6 +182,8 @@ pub async fn insert_background_process(
              chat_id = EXCLUDED.chat_id, \
              thread_id = EXCLUDED.thread_id, \
              origin_message_id = EXCLUDED.origin_message_id, \
+             origin_run_id = COALESCE(EXCLUDED.origin_run_id, background_processes.origin_run_id), \
+             externally_tainted = CASE WHEN background_processes.externally_tainted != 0 OR EXCLUDED.externally_tainted != 0 THEN 1 ELSE 0 END, \
              acting_user_id = EXCLUDED.acting_user_id, \
              owner_key = EXCLUDED.owner_key, \
              label = EXCLUDED.label, \
@@ -470,6 +476,26 @@ pub async fn mark_background_process_exited(
     .bind(computer)
     .push(" AND session_id = ")
     .bind(session);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Monotonically marks one background process as externally tainted after an
+/// externally tainted Run writes into it (`process_write`).
+pub async fn mark_background_process_externally_tainted(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    session: &str,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE background_processes SET externally_tainted = 1, updated_at = ")
+        .bind(now_millis())
+        .push(" WHERE ")
+        .where_space()
+        .push("computer_id = ")
+        .bind(computer)
+        .push(" AND session_id = ")
+        .bind(session);
     exec.execute(q).await?;
     Ok(())
 }

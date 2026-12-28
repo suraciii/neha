@@ -514,6 +514,9 @@ pub struct Visibility {
     pub run_conversations: HashMap<Id, Id>,
     /// The Subagent title of each Run that has one.
     pub run_subagent_titles: HashMap<Id, String>,
+    /// The Review card context of each live Run, so live Group audience
+    /// `ApprovalRequested` events match `State::approval_audience`.
+    pub run_review_contexts: HashMap<Id, crate::state::ApprovalReviewContext>,
     /// The Thread that holds each Run, derived from its anchor Message.
     pub run_threads: HashMap<Id, Option<Id>>,
     /// The authoritative Thread identifier of each Group or Board Message in
@@ -961,6 +964,18 @@ impl Visibility {
             conversations.insert(facts.chat);
             if let Some(title) = facts.title {
                 view.run_subagent_titles.insert(run, title);
+            }
+            if let Some(live_run) = state.runs.get(&run) {
+                let external = live_run.external_taint == Some(true)
+                    || crate::state::taint::run_external_tainted_hot(state, run);
+                if let Some(review_context) =
+                    crate::state::approvals::review_context_for_run_with_taint(
+                        live_run.origin,
+                        external,
+                    )
+                {
+                    view.run_review_contexts.insert(run, review_context);
+                }
             }
             if facts.acting == account && state.reads_conversation(facts.chat, account) {
                 view.readable_runs.insert(run);
@@ -2288,14 +2303,21 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
             .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
         let title = run.and_then(|run| view.run_subagent_titles.get(&run));
         let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
+        let review_context = (projected.kind == EventKind::ApprovalRequested
+            && projected.data.get("reason").and_then(Value::as_str) == Some("review"))
+        .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
+        .flatten();
         let data = approval_audience_data(
             projected.kind,
             &projected.data,
-            conversation,
-            can_answer,
-            title.map(String::as_str),
-            thread,
-            hide_path,
+            ApprovalAudienceMeta {
+                conversation,
+                can_answer,
+                subagent_title: title.map(String::as_str),
+                thread,
+                review_context,
+                hide_path,
+            },
         );
         projected.data = data;
         modified = true;
@@ -2306,16 +2328,25 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     Some(ProjectedEvent::Custom(projected))
 }
 
-/// The Approval shape a Group reader other than the Acting User receives.
-fn approval_audience_data(
-    kind: EventKind,
-    data: &Value,
+struct ApprovalAudienceMeta<'a> {
     conversation: Id,
     can_answer: bool,
-    subagent_title: Option<&str>,
+    subagent_title: Option<&'a str>,
     thread: Option<Id>,
+    review_context: Option<crate::state::ApprovalReviewContext>,
     hide_path: bool,
-) -> Value {
+}
+
+/// The Approval shape a Group reader other than the Acting User receives.
+fn approval_audience_data(kind: EventKind, data: &Value, meta: ApprovalAudienceMeta<'_>) -> Value {
+    let ApprovalAudienceMeta {
+        conversation,
+        can_answer,
+        subagent_title,
+        thread,
+        review_context,
+        hide_path,
+    } = meta;
     let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
     match kind {
         EventKind::ApprovalRequested => {
@@ -2352,6 +2383,9 @@ fn approval_audience_data(
                 "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
                 "can_answer": can_answer,
             });
+            if let Some(context) = review_context {
+                value["review_context"] = serde_json::json!(context);
+            }
             if let Some(draft) = data.get("outgoing_draft") {
                 value["outgoing_draft"] = draft.clone();
             }
@@ -2366,6 +2400,9 @@ fn approval_audience_data(
                 "decided": field("allow"),
                 "can_answer": false,
             });
+            if let Some(context) = review_context {
+                value["review_context"] = serde_json::json!(context);
+            }
             if let Some(draft) = data.get("outgoing_draft") {
                 value["outgoing_draft"] = draft.clone();
             }

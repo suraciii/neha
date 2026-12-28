@@ -2860,3 +2860,302 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
         .unwrap();
     assert_eq!(tier(&state, board_wake), LocalTrustTier::Shared);
 }
+
+#[test]
+fn review_approvals_derive_honest_review_context_from_run_origin_and_taint() {
+    use crate::state::ApprovalReviewContext;
+
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    let mut seq = 10_i64;
+
+    let cases = [
+        (
+            "process_event",
+            Some(false),
+            Some(ApprovalReviewContext::ProcessWake),
+        ),
+        (
+            "process_event",
+            Some(true),
+            Some(ApprovalReviewContext::ProcessWakeExternal),
+        ),
+        (
+            "automation",
+            Some(false),
+            Some(ApprovalReviewContext::Automation),
+        ),
+        (
+            "automation",
+            Some(true),
+            Some(ApprovalReviewContext::AutomationExternal),
+        ),
+        (
+            "subagent",
+            Some(false),
+            Some(ApprovalReviewContext::Subagent),
+        ),
+        (
+            "user",
+            Some(true),
+            Some(ApprovalReviewContext::ExternalContent),
+        ),
+        ("user", Some(false), None),
+    ];
+
+    for (origin, external_taint, expected) in cases {
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        let mut queued = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+            "origin": origin,
+        });
+        if let Some(taint) = external_taint {
+            queued["external_taint"] = serde_json::json!(taint);
+        }
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                queued,
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+
+        let approval = Id::new();
+        let mut requested = approval_requested(chat, bot, computer, owner, run, approval);
+        requested["reason"] = serde_json::json!("review");
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                requested,
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+
+        let view = state
+            .cold()
+            .approvals_iter()
+            .find(|view| view.approval == approval)
+            .cloned()
+            .expect("the approval");
+        assert_eq!(
+            view.review_context, expected,
+            "origin={origin} external_taint={external_taint:?}"
+        );
+        let audience = state
+            .hot
+            .approval_audience(&view, owner)
+            .expect("the audience view");
+        assert_eq!(audience.review_context, expected);
+    }
+
+    // Mid-run external read on an initially clean ProcessEvent wake upgrades
+    // the Review card context to ProcessWakeExternal.
+    let mid_run = Id::new();
+    let mid_command = Id::new();
+    let mid_message = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": mid_run,
+                "chat": chat,
+                "bot": bot,
+                "command": mid_command,
+                "message": mid_message,
+                "origin": "process_event",
+                "external_taint": false,
+            }),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": mid_run,
+                "chat": chat,
+                "bot": bot,
+                "command": mid_command,
+                "message": mid_message,
+            }),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let fetch_action = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": mid_run,
+                "action": fetch_action,
+                "step": 1,
+                "tool": "web_fetch",
+                "arguments": {"url": "https://example.com"},
+            }),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    state
+        .apply(&acted_event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": mid_run,
+                "action": fetch_action,
+                "step": 1,
+                "tool": "web_fetch",
+                "status": "succeeded",
+                "output": "page body",
+            }),
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let mid_approval = Id::new();
+    let mut mid_requested = approval_requested(chat, bot, computer, owner, mid_run, mid_approval);
+    mid_requested["reason"] = serde_json::json!("review");
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            mid_requested,
+            seq,
+        ))
+        .unwrap();
+    let mid_view = state
+        .cold()
+        .approvals_iter()
+        .find(|view| view.approval == mid_approval)
+        .cloned()
+        .expect("the mid-run approval");
+    assert_eq!(
+        mid_view.review_context,
+        Some(ApprovalReviewContext::ProcessWakeExternal)
+    );
+    assert_eq!(
+        state
+            .hot
+            .approval_audience(&mid_view, owner)
+            .expect("audience")
+            .review_context,
+        Some(ApprovalReviewContext::ProcessWakeExternal)
+    );
+}
+
+#[test]
+fn solo_process_event_first_use_answer_retires_bot_consent_without_machine_elevation() {
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    // Switch computer to Local so FirstUseLocal applies.
+    state
+        .hot
+        .computers
+        .get_mut(&computer)
+        .expect("computer")
+        .kind = "local".to_owned();
+    let run = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+                "origin": "process_event",
+                "external_taint": true,
+            }),
+            10,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+            }),
+            11,
+        ))
+        .unwrap();
+    let approval = Id::new();
+    let mut requested = approval_requested(chat, bot, computer, owner, run, approval);
+    requested["reason"] = serde_json::json!("first_use_local");
+    requested["lasting_scope"] = serde_json::Value::Null;
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            requested,
+            12,
+        ))
+        .unwrap();
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        13,
+    );
+    assert!(
+        state
+            .hot
+            .first_use_allowed
+            .contains(&(bot, owner, computer)),
+        "allowing a solo ProcessEvent first-use card retires Bot-level consent so wakes do not loop"
+    );
+    assert!(
+        state.hot.owner_computer_allowed.is_empty(),
+        "a non-lasting wake answer must never grant whole-machine Allow"
+    );
+    assert_eq!(state.hot.computers[&computer].execution_policy, None);
+}

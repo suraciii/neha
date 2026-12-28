@@ -545,11 +545,28 @@ export default function ComputerTab(props: ComputerTabProps) {
                   <Show
                     when={granted.computer?.kind !== "ssh" && !nativeGranted(granted.computer)}
                     fallback={
-                      <p class="bot-section__note">
-                        {nativeGranted(granted.computer)
-                          ? t("bot.access.native")
-                          : t("bot.access.machine")}
-                      </p>
+                      <Show
+                        when={granted.computer}
+                        fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
+                      >
+                        {(computer) => {
+                          const policy = (): LocalExecutionPolicy =>
+                            computer().kind === "ssh"
+                              ? computer().execution_policy === "allow"
+                                ? "allow"
+                                : "ask_every"
+                              : (computer().execution_policy ?? "ask_first");
+                          return (
+                            <p class="bot-section__note">
+                              {nativeGranted(computer())
+                                ? t("bot.access.native")
+                                : t("bot.access.machine")}
+                              {" · "}
+                              {t(POLICY_LABELS[policy()])}
+                            </p>
+                          );
+                        }}
+                      </Show>
                     }
                   >
                     <div class="detail-list">

@@ -58,6 +58,54 @@ fn local_approval_computers<S: StateAccess>(state: &S, view: &ApprovalView) -> V
         .collect()
 }
 
+/// Derives why a `Review` card asked for confirmation from its Run's origin
+/// and resolved external taint.
+pub fn review_context_for_run_with_taint(
+    origin: RunOrigin,
+    external: bool,
+) -> Option<ApprovalReviewContext> {
+    match origin {
+        RunOrigin::ProcessEvent => Some(if external {
+            ApprovalReviewContext::ProcessWakeExternal
+        } else {
+            ApprovalReviewContext::ProcessWake
+        }),
+        RunOrigin::Automation => Some(if external {
+            ApprovalReviewContext::AutomationExternal
+        } else {
+            ApprovalReviewContext::Automation
+        }),
+        RunOrigin::Subagent | RunOrigin::SubagentDelivery => Some(ApprovalReviewContext::Subagent),
+        RunOrigin::User | RunOrigin::BoardTask => {
+            external.then_some(ApprovalReviewContext::ExternalContent)
+        }
+    }
+}
+
+/// Checks whether a Run already shows external taint during replay, including
+/// mid-run external reads recorded in `run.actions`.
+fn run_has_mid_run_external_taint<S: StateAccess>(state: &S, run: &RunView) -> bool {
+    if run.external_taint == Some(true) || crate::state::taint::watcher_trigger(run) {
+        return true;
+    }
+    let home = run
+        .computer
+        .or_else(|| state.bot(&run.bot).map(|bot| bot.computer));
+    run.actions
+        .iter()
+        .filter(|action| action.finished)
+        .any(|action| {
+            crate::state::taint::external_read_taints_in(
+                state,
+                &action.tool,
+                action.server,
+                action.computer,
+                home,
+            ) || (action.status == neha::record::ActionStatus::Succeeded
+                && crate::state::taint::reads_library_page(&action.tool, &action.arguments))
+        })
+}
+
 /// Records an Approval card and parks the Run on it.
 pub(super) fn apply_requested<S, C>(
     state: &mut S,
@@ -111,6 +159,12 @@ where
     if cold.approvals().any(|view| view.approval == data.approval) {
         return Err("an approval is recorded once".to_owned());
     }
+    let review_context = (data.reason == ApprovalReason::Review)
+        .then(|| {
+            let external = run_has_mid_run_external_taint(state, &run);
+            review_context_for_run_with_taint(run.origin, external)
+        })
+        .flatten();
     let run = run_mut_at(
         state,
         cold,
@@ -160,6 +214,7 @@ where
         decided: None,
         expires_at: data.expires_at,
         review_reason: data.review_reason,
+        review_context,
         review_unavailable: data.review_unavailable,
         outgoing_draft: data.outgoing_draft,
         decided_outgoing_draft: None,
@@ -351,6 +406,10 @@ where
         "a decided approval must belong to a started run",
     )?;
     let quiet_watcher = run.quiet;
+    let solo_owner_wake = matches!(
+        run.origin,
+        RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
+    ) && local_ends.iter().any(|(_, owner)| *owner == acting);
     waits::transition(
         run,
         WaitTransition::DecideApproval {
@@ -384,10 +443,15 @@ where
             };
             let consent_computer = offered_computer.unwrap_or(computer);
             let consent_owner = state.computer(&consent_computer).map(|view| view.owner);
+            // A solo owner's `ProcessEvent` or `SubagentDelivery` wake follows
+            // the same Bot-level retirement rule: the card keeps no whole-machine
+            // lasting scope on unattended/tainted wakes, while allowing it still
+            // settles this Bot's first-use consent so future wakes do not loop.
             if solo
                 && (offered.is_some()
                     || (quiet_watcher && local_ends.iter().any(|(_, owner)| *owner == acting))
-                    || owner_schedule)
+                    || owner_schedule
+                    || solo_owner_wake)
             {
                 state.insert_first_use_allowed((bot, acting, consent_computer));
             } else {
@@ -784,6 +848,14 @@ impl State {
     /// this projection, so no command path leaks a hidden path.
     pub fn approval_for_viewer(&self, view: &ApprovalView, account: Id) -> ApprovalView {
         let mut visible = view.clone();
+        if visible.reason == ApprovalReason::Review
+            && let Some(run) = self.runs.get(&view.run)
+        {
+            let external = run.external_taint == Some(true)
+                || crate::state::taint::run_external_tainted_hot(self, view.run);
+            visible.review_context =
+                review_context_for_run_with_taint(run.origin, external).or(visible.review_context);
+        }
         if self.hides_approval_path(view, account) {
             visible.cwd = None;
             visible.summary = crate::approval_text::hidden_approval_summary(
@@ -920,6 +992,7 @@ impl State {
             reason: view.reason,
             ambiguous: Some(view.ambiguous),
             review_reason: view.review_reason.clone(),
+            review_context: visible.review_context,
             review_unavailable: view.review_unavailable,
             outgoing_draft: view.outgoing_draft.clone(),
             decided_outgoing_draft: view.decided_outgoing_draft.clone(),

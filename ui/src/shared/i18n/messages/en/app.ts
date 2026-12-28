@@ -63,7 +63,6 @@ const app = {
   "approval.scope.shell": 'shell commands starting with "{prefix}"',
   "approval.scope.tool": "all {tool} actions",
   "approval.server": "From an MCP server",
-  "approval.showFull": "Show the full action",
   "approval.showLess": "Show less",
   "approval.stack.allowAll": "Allow all",
   "approval.stack.next": "Next approval",
@@ -1179,6 +1178,10 @@ const app = {
     "{name} will read and write files and run commands directly on this computer. This applies once.",
   "chat.approval.reason.firstUseOnceNamed":
     "{name} will read and write files and run commands directly on {computer}. This applies once.",
+  "chat.approval.reason.firstUseSharedOnce":
+    "{name} will read and write files and run commands directly on this computer. Shared conversations apply once.",
+  "chat.approval.reason.firstUseSharedOnceNamed":
+    "{name} will read and write files and run commands directly on {computer}. Shared conversations apply once.",
   "chat.approval.reason.firstUseReadOnly":
     "{name} is accessing this computer for the first time (read-only). Allowing lets it read/write files and run commands here.",
   "chat.approval.reason.firstUseReadOnlyNamed":
@@ -1187,9 +1190,18 @@ const app = {
     "{name} is accessing this computer for the first time (read-only). This applies once.",
   "chat.approval.reason.firstUseReadOnlyOnceNamed":
     "{name} is accessing {computer} for the first time (read-only). This applies once.",
+  "chat.approval.reason.firstUseReadOnlySharedOnce":
+    "{name} is accessing this computer for the first time (read-only). Shared conversations apply once.",
+  "chat.approval.reason.firstUseReadOnlySharedOnceNamed":
+    "{name} is accessing {computer} for the first time (read-only). Shared conversations apply once.",
   "chat.approval.reason.grant": "This action writes outside the folders you granted.",
   "chat.approval.reason.readGrant": "This action reads a folder you have not granted.",
   "chat.approval.reason.externalContent": "Uses external content",
+  "chat.approval.reason.processWake": "Background process wake requires confirmation.",
+  "chat.approval.reason.processWakeExternal": "Background process wake using external content.",
+  "chat.approval.reason.automation": "Automation run requires confirmation.",
+  "chat.approval.reason.automationExternal": "Automation run using external content.",
+  "chat.approval.reason.subagent": "Background subagent run requires confirmation.",
   "chat.approval.reviewUnavailable": "Auto review is unavailable",
   "chat.approval.reason.rule": "A rule you set asks before this action.",
   "chat.approval.reason.sharedConversation": "Shared conversation",

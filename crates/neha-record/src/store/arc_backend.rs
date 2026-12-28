@@ -100,6 +100,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).unified_group_task_writable()
     }
+    fn local_grant_consent_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        (**self).local_grant_consent_writable()
+    }
     fn run_identity(
         &self,
         run: Id,
@@ -548,6 +551,13 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         session: String,
     ) -> BoxFuture<'_, Result<u32, StoreError>> {
         (**self).bump_background_process_auto_wakes(computer, session)
+    }
+    fn mark_background_process_externally_tainted(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).mark_background_process_externally_tainted(computer, session)
     }
     fn clear_background_process_watch(
         &self,

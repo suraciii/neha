@@ -125,6 +125,21 @@ const APPROVAL_REASONS = new Set<ApprovalReason>([
   "ssh_action",
 ]);
 
+const REVIEW_CONTEXTS = new Set<string>([
+  "process_wake",
+  "process_wake_external",
+  "automation",
+  "automation_external",
+  "subagent",
+  "external_content",
+]);
+
+function readReviewContext(value: unknown): Approval["review_context"] {
+  return typeof value === "string" && REVIEW_CONTEXTS.has(value)
+    ? (value as Approval["review_context"])
+    : undefined;
+}
+
 export function approvalRequested(event: RecordEvent): Approval | null {
   if (event.kind !== "neha.approval.requested") return null;
   const data = event.data;
@@ -196,6 +211,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.seq = event.seq;
   // The sentence Auto review gave for asking; a card it did not judge has none.
   card.review_reason = text("review_reason") ?? undefined;
+  const reviewContext = readReviewContext((data as { review_context?: unknown }).review_context);
+  if (reviewContext) card.review_context = reviewContext;
   // Auto review was chosen but no review Model was usable, so the card asks
   // the User directly. Older Spaces omit the field.
   if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
@@ -262,6 +279,8 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (subagentTitle) view.subagent_title = subagentTitle;
   const reviewReason = text("review_reason");
   if (reviewReason) view.review_reason = reviewReason;
+  const reviewContext = readReviewContext((data as { review_context?: unknown }).review_context);
+  if (reviewContext) view.review_context = reviewContext;
   if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
     (view as unknown as { review_unavailable?: boolean }).review_unavailable = true;
   }
@@ -356,8 +375,6 @@ const SUBCOMMAND_WORD = /^[A-Za-z0-9_-]+$/;
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 // A summary longer than this, or with more lines, starts folded.
-const LONG_SUMMARY = 240;
-const LONG_LINES = 3;
 
 type Scope = { key: MessageKey; params: Record<string, string> };
 
@@ -1891,10 +1908,4 @@ function detailOf(approval: Approval): string | null {
   const prefix = `${approval.tool}:`;
   const detail = summary.startsWith(prefix) ? summary.slice(prefix.length).trim() : "";
   return detail || null;
-}
-
-// Whether a summary is long enough to start folded: the Space bounds the
-// summary it sends, and a long one starts collapsed so the card stays short.
-export function isLongSummary(summary: string): boolean {
-  return summary.length > LONG_SUMMARY || summary.split("\n").length > LONG_LINES;
 }

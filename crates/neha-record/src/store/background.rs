@@ -86,6 +86,16 @@ pub struct BackgroundProcessRow {
     pub thread_id: Option<Id>,
     /// The Message whose Run started the process.
     pub origin_message_id: Id,
+    /// The Run that called `process_start`, when recorded (schema v75+).
+    ///
+    /// Process wakes trace trust along this Run's causal lineage and prior
+    /// wakes of this same session rather than every unrelated Run ever
+    /// anchored to `origin_message_id`.
+    pub origin_run_id: Option<Id>,
+    /// Monotonic flag set whenever an externally tainted Run writes into this
+    /// background process (`process_write`), preventing taint laundering across
+    /// the process boundary when a later wake fires (schema v75+).
+    pub externally_tainted: bool,
     /// The User whose access authorized the start.
     pub acting_user_id: Id,
     /// The deterministic ownership key the Space computed.

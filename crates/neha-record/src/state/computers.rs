@@ -268,7 +268,17 @@ pub(super) fn apply_grant_added<S: StateAccess>(
             );
         }
     }
+    let computer_kind = computer.kind.clone();
+    let computer_owner = computer.owner;
     state.insert_computer_grant((data.computer, data.bot));
+    // Version 2 marks an explicit owner Computer Grant (from Settings or the
+    // Bot panel) naming that exact `(Bot, Computer)` pair, so it also settles
+    // that Bot's first-use question on that Local machine. Historical v1
+    // events and pairing auto-grants keep their v1 semantics so upgraded
+    // Spaces stay replay-identical to hydrated projections.
+    if event.version >= 2 && computer_kind == "local" {
+        state.insert_first_use_allowed((data.bot, computer_owner, data.computer));
+    }
     Ok(())
 }
 
@@ -284,7 +294,13 @@ pub(super) fn apply_grant_removed<S: StateAccess>(
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Computer grant removal comes from its owner".to_owned());
     }
+    let computer_owner = computer.owner;
     state.remove_computer_grant(&(data.computer, data.bot));
+    if event.version >= 2 {
+        state.retain_first_use_allowed(|(bot, acting, computer)| {
+            !(*bot == data.bot && *acting == computer_owner && *computer == data.computer)
+        });
+    }
     Ok(())
 }
 

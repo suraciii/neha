@@ -16,6 +16,7 @@ use super::ddl::{
     BASELINE_SPACE_DDL, FRESH_BASELINE_INDEX_NAMES, FRESH_BASELINE_SQL,
     OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V68_SCHEMA,
     V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA,
+    V75_SCHEMA,
 };
 use super::indexes::{
     BASELINE_SPACE_INDEXES, CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX,
@@ -132,6 +133,7 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v72_schema_present(connection).await?
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
+        || !v75_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
@@ -163,6 +165,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
+    ensure_v75_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -205,6 +208,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
+    ensure_v75_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -236,6 +240,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v72_schema(connection).await?;
     ensure_v73_schema(connection).await?;
     ensure_v74_schema(connection).await?;
+    ensure_v75_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -390,6 +395,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v72_schema_present(connection).await?
         || !v73_schema_present(connection).await?
         || !v74_schema_present(connection).await?
+        || !v75_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -994,4 +1000,32 @@ pub async fn v74_schema_present(connection: &mut PgConnection) -> Result<bool, S
     )
     .await?
         == 7)
+}
+
+/// Creates the additive schema 75 `background_processes.origin_run_id` column
+/// without changing the physical baseline version.
+pub(crate) async fn ensure_v75_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "background_processes").await? {
+        return Ok(());
+    }
+    for statement in V75_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 75 `background_processes.origin_run_id` and
+/// `background_processes.externally_tainted` columns are present and
+/// accessible to the active role.
+pub async fn v75_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(existing_column_count(
+        connection,
+        "background_processes",
+        &["origin_run_id", "externally_tainted"],
+    )
+    .await?
+        == 2)
 }
