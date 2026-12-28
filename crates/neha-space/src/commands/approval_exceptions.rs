@@ -70,7 +70,7 @@ pub(super) async fn add(
     effect: RuleEffect,
     text: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
     let text = text.trim().to_owned();
@@ -87,15 +87,15 @@ pub(super) async fn add(
     }
     // Exception changes serialize together so two clients cannot exceed the
     // custom limit or race the same stored row.
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
     let id = Id::new().to_string();
     let created_at = Timestamp::now().as_microseconds();
     let (public, recorded) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.custom_approval_exception_count(account.id) >= MAX_APPROVAL_EXCEPTIONS {
@@ -126,7 +126,7 @@ pub(super) async fn add(
         }),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -136,7 +136,7 @@ pub(super) async fn add(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store, command_id).await?,
+            recorded_outcome(context.store(), command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -155,13 +155,13 @@ pub(super) async fn remove(
     fingerprint: String,
     id: String,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
     let (public, recorded) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // Only a stored row may be removed. The built-in payments row exists
@@ -194,7 +194,7 @@ pub(super) async fn remove(
         json!({"user": account.id, "id": id}),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -204,7 +204,7 @@ pub(super) async fn remove(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store, command_id).await?,
+            recorded_outcome(context.store(), command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -224,13 +224,13 @@ pub(super) async fn toggle(
     id: String,
     enabled: bool,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
     let (public, recorded) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // The built-in payments rule always exists, whether stored on or off.
@@ -261,7 +261,7 @@ pub(super) async fn toggle(
         }),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -271,7 +271,7 @@ pub(super) async fn toggle(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store, command_id).await?,
+            recorded_outcome(context.store(), command_id).await?,
         ));
     }
     Ok(Outcome {

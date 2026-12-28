@@ -1228,11 +1228,11 @@ pub(crate) async fn skill_draft_show(
     account: &Account,
     draft_digest: String,
 ) -> Result<Outcome, ApiError> {
-    let draft = read_draft(context.blobs, &draft_digest).await?;
+    let draft = read_draft(context.blobs(), &draft_digest).await?;
     validate_draft(&draft)?;
     let updated = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
@@ -1278,23 +1278,23 @@ pub(crate) async fn skill_draft_confirm(
     fingerprint: String,
     arguments: SkillDraftConfirm,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let draft = read_draft(context.blobs, &arguments.draft).await?;
+    let draft = read_draft(context.blobs(), &arguments.draft).await?;
     validate_draft(&draft)?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
     }
-    if !latest_card_is_pending(context.store, draft.chat, &arguments.draft).await? {
+    if !latest_card_is_pending(context.store(), draft.chat, &arguments.draft).await? {
         return Err(ApiError::conflict("the Skill draft is no longer pending"));
     }
     let title = arguments.title.as_deref().unwrap_or(&draft.title);
@@ -1303,7 +1303,7 @@ pub(crate) async fn skill_draft_confirm(
         .as_deref()
         .unwrap_or(&draft.description);
     let validated = validate_skill_fields(
-        context.config.skills.instructions_only,
+        context.config().skills.instructions_only,
         &draft.name,
         title,
         description,
@@ -1313,13 +1313,13 @@ pub(crate) async fn skill_draft_confirm(
     )?;
     let target = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         target_for_save(&state, account.id, draft.bot, draft.scope, &validated.name)?
     };
     let plan = build_plan(
-        context.blobs,
+        context.blobs(),
         target,
         validated,
         account.id,
@@ -1348,7 +1348,7 @@ pub(crate) async fn skill_draft_confirm(
     // caller who may read it again.
     result["user"] = json!(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1357,7 +1357,7 @@ pub(crate) async fn skill_draft_confirm(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1375,23 +1375,23 @@ pub(crate) async fn skill_draft_dismiss(
     fingerprint: String,
     arguments: SkillDraftDismiss,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let draft = read_draft(context.blobs, &arguments.draft).await?;
+    let draft = read_draft(context.blobs(), &arguments.draft).await?;
     validate_draft(&draft)?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
     }
-    if !latest_card_is_pending(context.store, draft.chat, &arguments.draft).await? {
+    if !latest_card_is_pending(context.store(), draft.chat, &arguments.draft).await? {
         return Err(ApiError::conflict("the Skill draft is no longer pending"));
     }
     let dismissed = dismissed_card(&draft, &arguments.draft)?;
@@ -1403,7 +1403,7 @@ pub(crate) async fn skill_draft_dismiss(
     .map_err(json_error)?;
     result["user"] = json!(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![card],
@@ -1412,7 +1412,7 @@ pub(crate) async fn skill_draft_dismiss(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1431,19 +1431,19 @@ pub(crate) async fn skill_save_undo(
     fingerprint: String,
     arguments: SkillSaveUndo,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let snapshot = read_snapshot(context.blobs, &arguments.snapshot).await?;
+    let snapshot = read_snapshot(context.blobs(), &arguments.snapshot).await?;
     validate_snapshot(&snapshot)?;
     // Removing a created Skill also clears the rules that name it, which takes
     // the approvals lock in the same `library` -> `approvals` order as removal.
     let _decisions = if snapshot.created {
-        Some(context.locks.approvals().await)
+        Some(context.locks().approvals().await)
     } else {
         None
     };
@@ -1454,7 +1454,7 @@ pub(crate) async fn skill_save_undo(
     }
     let (mut drafts, result, bot) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(user) = state.users.get(&account.id) else {
@@ -1541,7 +1541,7 @@ pub(crate) async fn skill_save_undo(
             })?;
             // Restoring a version with scripts is still saving scripts: a Space
             // that now treats Skills as instructions only must refuse it.
-            if context.config.skills.instructions_only && !previous.scripts.is_empty() {
+            if context.config().skills.instructions_only && !previous.scripts.is_empty() {
                 return Err(ApiError::invalid_argument(
                     "this Space treats skills as instructions only, so a Skill cannot carry scripts",
                 ));
@@ -1556,7 +1556,7 @@ pub(crate) async fn skill_save_undo(
         };
         (drafts, result, bot)
     };
-    let saved = latest_card_by_draft(context.store, snapshot.chat, &snapshot.draft).await?;
+    let saved = latest_card_by_draft(context.store(), snapshot.chat, &snapshot.draft).await?;
     let saved = saved.filter(|reference| reference.state == SkillSaveCardState::Saved);
     let undone = undone_card(&snapshot, saved.as_ref())?;
     drafts.push(card_message_draft(
@@ -1569,7 +1569,7 @@ pub(crate) async fn skill_save_undo(
     let mut result = serde_json::to_value(result).map_err(json_error)?;
     result["user"] = json!(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1578,7 +1578,7 @@ pub(crate) async fn skill_save_undo(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

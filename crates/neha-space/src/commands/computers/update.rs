@@ -134,7 +134,7 @@ fn validate_computer_update(
             "only a Local or SSH Computer changes its working directory",
         ));
     }
-    if arguments.screen_geometry.is_some() && !context.links.offers_screen(view.id, &view.kind) {
+    if arguments.screen_geometry.is_some() && !context.links().offers_screen(view.id, &view.kind) {
         return Err(ApiError::invalid_argument(
             "this Computer has no screen to resize",
         ));
@@ -180,7 +180,7 @@ pub(crate) async fn computer_update(
     arguments: ComputerUpdate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -190,7 +190,7 @@ pub(crate) async fn computer_update(
     // equal-tier updates never take the geometry gate.
     let precheck = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)
@@ -201,7 +201,7 @@ pub(crate) async fn computer_update(
             // A duplicate of a command that committed while that read ran is
             // answered with its recorded outcome instead of the stale refusal.
             if let Some(outcome) =
-                replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+                replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
             {
                 return Ok(outcome);
             }
@@ -244,7 +244,7 @@ pub(crate) async fn computer_update(
     // resize's network acknowledgement: the ten-second RPC must not block every
     // Computer assignment in the Space.
     let _geometry = if geometry_change.is_some() {
-        Some(context.locks.screen_geometry(arguments.computer).await)
+        Some(context.locks().screen_geometry(arguments.computer).await)
     } else {
         None
     };
@@ -254,13 +254,13 @@ pub(crate) async fn computer_update(
         // Validate under the per-Computer gate before the RPC. The assignment
         // lock is deliberately not held yet.
         if let Some(outcome) =
-            replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+            replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
         let (current, pending_geometry) = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             validate_computer_update(context, account, &state, &arguments)?
@@ -270,19 +270,19 @@ pub(crate) async fn computer_update(
         // decode the request, a refused resize, or a lost answer all leave the
         // record and every screen's generation as they were.
         if let Some(geometry) = pending_geometry {
-            let link = context.links.link(current.id).ok_or_else(|| {
+            let link = context.links().link(current.id).ok_or_else(|| {
                 ApiError::invalid_argument(
                     "this Computer is offline; wake the Computer, then try again to change its screen size",
                 )
             })?;
             let link_guard = GeometryLinkGuard {
-                links: context.links,
+                links: context.links(),
                 link: Arc::clone(&link),
                 armed: true,
             };
-            let request = context.links.next_id();
+            let request = context.links().next_id();
             let answer = match tokio::time::timeout(
-                context.links.screen_geometry_timeout(),
+                context.links().screen_geometry_timeout(),
                 link.set_screen_geometry(request, geometry),
             )
             .await
@@ -326,15 +326,15 @@ pub(crate) async fn computer_update(
     // The network RPC is done. Briefly take the global assignment lock to
     // validate ownership and any conflict against the current projection, then
     // append the event; the lock never covers the RPC.
-    let _assignment = context.locks.computer_assignments().await;
+    let _assignment = context.locks().computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (current, geometry_change) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
@@ -366,10 +366,10 @@ pub(crate) async fn computer_update(
     }
     let result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let mut data = json!({"computer": arguments.computer, "sharing": sharing});
@@ -385,7 +385,7 @@ pub(crate) async fn computer_update(
         draft
     };
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -397,13 +397,13 @@ pub(crate) async fn computer_update(
         if let Some(guard) = geometry_guard.take() {
             guard.disarm();
         }
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     if geometry_change.is_some() {
         crate::screens::control::notify_screen_generation(
-            context.screens,
-            context.links,
-            context.state,
+            context.screens(),
+            context.links(),
+            context.state(),
             current.id,
         )
         .await;
@@ -456,7 +456,7 @@ async fn local_workspace_update(
     let style = neha_bot::computer_access::computer_path_style(
         &current,
         None,
-        context.links.declared_path_style(current.id),
+        context.links().declared_path_style(current.id),
     );
     let normalized = neha::folder::normalize_workspace_for(path, style).map_err(|error| {
         ApiError::invalid_argument(format!("a working directory {}", error.reason()))
@@ -465,9 +465,9 @@ async fn local_workspace_update(
     // per Computer, so the slow daemon round trip never blocks another
     // Computer's changes or assignments; the global assignment lock is taken
     // only after the acknowledgement for the final check and append.
-    let _change = context.locks.workspace_change(current.id).await;
+    let _change = context.locks().workspace_change(current.id).await;
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -475,13 +475,13 @@ async fn local_workspace_update(
     // concurrent workspace change.
     let (current, _) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
     };
     let old_workspace = current.working_dir.clone();
-    let link = context.links.link(current.id).ok_or_else(|| {
+    let link = context.links().link(current.id).ok_or_else(|| {
         ApiError::invalid_argument(
             "This computer is offline. Connect it before changing its working directory.",
         )
@@ -494,7 +494,7 @@ async fn local_workspace_update(
             ),
         ));
     }
-    let request = context.links.next_id();
+    let request = context.links().next_id();
     let answer = match tokio::time::timeout(
         WORKSPACE_CHANGE_TIMEOUT,
         link.set_workspace(request, normalized),
@@ -563,9 +563,9 @@ async fn local_workspace_update(
     // serves `canonical`; if the record cannot follow, put the daemon back on
     // the recorded directory (or close its channel) before answering an error,
     // and publish the new reported directory only after the record commits.
-    let _assignment = context.locks.computer_assignments().await;
+    let _assignment = context.locks().computer_assignments().await;
     let replayed =
-        match replay_owned_computer(context.store, command_id, &fingerprint, account).await {
+        match replay_owned_computer(context.store(), command_id, &fingerprint, account).await {
             Ok(outcome) => outcome,
             Err(error) => {
                 drop(_assignment);
@@ -580,7 +580,7 @@ async fn local_workspace_update(
     }
     let validated = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)
@@ -597,10 +597,10 @@ async fn local_workspace_update(
     updated.working_dir = canonical.clone();
     let mut result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     // `viewed_computer` overlays a Local Computer's last reported directory,
@@ -615,7 +615,7 @@ async fn local_workspace_update(
     let draft =
         EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data).at_version(2);
     let appended = match append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -634,7 +634,7 @@ async fn local_workspace_update(
     if appended.existing {
         drop(_assignment);
         rollback_workspace_change(context, &link, &old_workspace).await;
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     link.set_reported_workspace(Some(canonical));
     drop(_assignment);
@@ -659,10 +659,10 @@ async fn rollback_workspace_change(
     old_workspace: &str,
 ) {
     if old_workspace.trim().is_empty() {
-        context.links.disconnect(link);
+        context.links().disconnect(link);
         return;
     }
-    let request = context.links.next_id();
+    let request = context.links().next_id();
     let restored = matches!(
         tokio::time::timeout(
             WORKSPACE_CHANGE_TIMEOUT,
@@ -675,7 +675,7 @@ async fn rollback_workspace_change(
         }) if workspace == old_workspace
     );
     if !restored {
-        context.links.disconnect(link);
+        context.links().disconnect(link);
     }
 }
 
@@ -698,15 +698,15 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
         .as_deref()
         .ok_or_else(|| ApiError::internal("an SSH Computer update names a working directory"))?;
     let workspace = normalize_ssh_workspace(raw)?;
-    let _assignment = context.locks.computer_assignments().await;
+    let _assignment = context.locks().computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (current, _) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
@@ -720,10 +720,10 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
     updated.working_dir = workspace.clone();
     let result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let data = json!({
@@ -734,11 +734,11 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
     // The change barrier is held from before the eviction until the append has
     // landed, so a runtime snapshot never pairs the old connection with the
     // new directory.
-    let _changing = context.ssh.changing(current.id).await;
-    context.ssh.evict(current.id);
+    let _changing = context.ssh().changing(current.id).await;
+    context.ssh().evict(current.id);
     let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -747,9 +747,9 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    context.links.notify_change(current.id);
+    context.links().notify_change(current.id);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -769,7 +769,7 @@ pub(crate) async fn computer_rename(
     name: String,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -784,7 +784,7 @@ pub(crate) async fn computer_rename(
     }
     let current = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -811,10 +811,10 @@ pub(crate) async fn computer_rename(
     updated.name = name.clone();
     let result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let draft = EventDraft::new(
@@ -823,7 +823,7 @@ pub(crate) async fn computer_rename(
         json!({"computer": computer, "name": name}),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -832,7 +832,7 @@ pub(crate) async fn computer_rename(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -859,13 +859,13 @@ pub(crate) async fn computer_execution_policy_set(
     policy: neha::record::LocalExecutionPolicy,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let current = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -899,10 +899,10 @@ pub(crate) async fn computer_execution_policy_set(
     updated.execution_policy = Some(policy);
     let result = json!(viewed_computer(
         &updated,
-        context.runtime,
-        context.links,
-        context.ssh,
-        context.worker,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
         context.compute_meter(),
     ));
     let draft = EventDraft::new(
@@ -911,7 +911,7 @@ pub(crate) async fn computer_execution_policy_set(
         json!({"computer": computer, "policy": policy}),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -920,7 +920,7 @@ pub(crate) async fn computer_execution_policy_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -950,7 +950,7 @@ pub(crate) async fn computer_permission_request(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -966,12 +966,12 @@ pub(crate) async fn computer_permission_request(
             ));
         }
     }
-    let link = context.links.link(computer).ok_or_else(|| {
+    let link = context.links().link(computer).ok_or_else(|| {
         ApiError::unavailable(
             "this Local Computer is offline; open it on the machine, keep it connected, then try again",
         )
     })?;
-    let id = context.links.next_id();
+    let id = context.links().next_id();
     let answer = match tokio::time::timeout(
         std::time::Duration::from_secs(35),
         link.request(

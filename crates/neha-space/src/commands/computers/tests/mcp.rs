@@ -78,8 +78,7 @@ async fn a_local_owners_mcp_config_round_trips_without_record_writes() {
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let before = space.plane.store.last_seq().await.unwrap();
     let servers = vec![wire_server("local")];
 
@@ -155,8 +154,7 @@ async fn a_daemon_below_the_computer_mcp_version_refuses_configuration_before_a_
         computer,
         neha::computer::COMPUTER_MCP_CHANNEL_VERSION - 1,
     );
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let expected = neha::computer::feature_unavailable_refusal(
         "Test Computer",
         neha::computer::ComputerFeature::ComputerMcp,
@@ -185,8 +183,7 @@ async fn a_daemon_configuration_refusal_travels_in_the_result_error() {
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let reason = "the Computer MCP server \"broken\" needs a command";
 
     let mut get = Box::pin(computer_mcp_config_get(&context, &account, computer));
@@ -219,8 +216,7 @@ async fn a_non_owner_including_an_admin_cannot_read_or_change_computer_mcp_confi
     let (space, _account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let admin = Account {
         id: Id::new(),
         display_name: "Admin Stranger".to_owned(),
@@ -257,8 +253,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
     // SSH Computers dial no daemon.
     let (space, account, computer) = computer_of_kind("ssh", "/srv").await;
     let links = ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_mcp_config_get(&context, &account, computer)
         .await
         .err()
@@ -272,8 +267,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
     // A process-local Hosted Computer runs inside the Space and has no link.
     let (space, account, computer) = computer_of_kind("hosted", "/workspace").await;
     let links = ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_mcp_config_get(&context, &account, computer)
         .await
         .err()
@@ -287,8 +281,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
     // A disconnected Local Computer is offline.
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_mcp_config_get(&context, &account, computer)
         .await
         .err()
@@ -306,8 +299,7 @@ async fn a_worker_backed_hosted_computer_serves_its_mcp_configuration() {
     let (space, account, computer) = computer_of_kind("hosted", "/workspace").await;
     let links = ComputerLinks::with_hosted_workers();
     let (link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
 
     let mut get = Box::pin(computer_mcp_config_get(&context, &account, computer));
     let id = tokio::select! {
@@ -333,8 +325,7 @@ async fn a_set_with_an_invalid_table_is_refused_before_the_channel() {
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
 
     let too_many: Vec<_> = (0..=neha::computer::COMPUTER_MCP_MAX_SERVERS)
         .map(|index| wire_server(&format!("server-{index}")))
@@ -390,8 +381,7 @@ async fn a_config_request_that_loses_its_channel_reports_the_computer_offline() 
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
 
     let mut set = Box::pin(computer_mcp_config_set(
         &context,
@@ -428,8 +418,7 @@ async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failur
         state: neha::computer::McpServerState::Idle,
         tool_count: None,
     }]);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let before = space.plane.store.last_seq().await.unwrap();
 
     // Successful test lists tools and updates the live snapshot without writing to the Record.
@@ -583,8 +572,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();
     let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let admin = Account {
         id: Id::new(),
         display_name: "Admin Stranger".to_owned(),
@@ -608,8 +596,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     // SSH Computer is refused.
     let (space, account, ssh_computer) = computer_of_kind("ssh", "/srv").await;
     let links = ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_mcp_test(&context, &account, ssh_computer, "playwright".to_owned())
         .await
         .err()
@@ -619,8 +606,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     // Process-local Hosted Computer is refused.
     let (space, account, hosted_computer) = computer_of_kind("hosted", "/workspace").await;
     let links = ComputerLinks::new();
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let error = computer_mcp_test(&context, &account, hosted_computer, "playwright".to_owned())
         .await
         .err()
@@ -630,8 +616,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     // Worker-backed Hosted Computer succeeds.
     let links = ComputerLinks::with_hosted_workers();
     let (link, mut outgoing) = connect_test_link(&links, hosted_computer, CHANNEL_VERSION);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let mut test_hosted = Box::pin(computer_mcp_test(
         &context,
         &account,

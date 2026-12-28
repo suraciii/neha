@@ -759,8 +759,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
         sse_kms_key_id: None,
     };
     let remote = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-    let mut context = space.context();
-    context.blobs = &remote;
+    let context = space.context_builder().blobs(&remote).build();
 
     let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
     assert_eq!(error.code(), ErrorCode::Unavailable);
@@ -8171,6 +8170,7 @@ async fn builtin_sync_respects_the_deployment_plugin_policy() {
         before,
         "a disabled built-in index skips synchronization"
     );
+    drop(context);
     space.set_plugins_config(PluginsConfig {
         builtin_index: true,
         hidden_builtins: vec!["coding".to_owned()],

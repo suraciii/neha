@@ -211,10 +211,12 @@ async fn remove_account_inner(
     account: &Account,
     generation: i64,
 ) -> Result<(), ApiError> {
-    let mut context = plane.context(Id::new());
-    context.run_wake = Some(Arc::clone(run_deps));
+    let context = plane
+        .context_builder(Id::new())
+        .run_wake(Some(Arc::clone(run_deps)))
+        .build();
     let exists = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
@@ -225,9 +227,9 @@ async fn remove_account_inner(
     // Take the role lock for the whole disposal. A concurrent transfer would
     // otherwise make the captured Owner stale and the final UserRemoved
     // unreplayable, or let this cleanup dispose the new Owner's resources.
-    let _roles = context.locks.roles().await;
+    let _roles = context.locks().roles().await;
     let owner = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
@@ -244,7 +246,7 @@ async fn remove_account_inner(
     // claim cancels it instead of releasing it to Ready.
     let orphan_containers = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         crate::space_backend::departure_orphan_task_containers(&state, account.id)
@@ -261,7 +263,7 @@ async fn remove_account_inner(
     }
     // A departing Member cannot be woken later when a queued Hosted Computer
     // comes online: release every background wake they left behind now.
-    if let Some(worker) = context.worker {
+    if let Some(worker) = context.worker() {
         worker.clear_deferred_wakes_for_user(account.id);
     }
     #[cfg(feature = "test-support")]
@@ -320,10 +322,10 @@ async fn remove_account_inner(
         // behind. A transferable shared Page also records its transfer here.
         #[cfg(feature = "test-support")]
         pause_page_transfer(account.id).await;
-        let _library = context.locks.library().await;
+        let _library = context.locks().library().await;
         for page in departure_pages(&context, account.id, &solo_boards).await? {
             let link = context
-                .store
+                .store()
                 .reader()
                 .page_public_link(page.id)
                 .await
@@ -367,7 +369,7 @@ async fn remove_account_inner(
                     .map_err(super::json_error)?,
                 ));
                 append(
-                    context.store,
+                    context.store(),
                     command("page-transfer", account.id, page.id, generation),
                     fingerprint("page-transfer", account.id, page.id, generation),
                     drafts,
@@ -379,7 +381,7 @@ async fn remove_account_inner(
                 // A private or read-only archive transfers through `UserRemoved`
                 // (or disappears with it), but its public link ends first.
                 append(
-                    context.store,
+                    context.store(),
                     command("public-link-revoke", account.id, page.id, generation),
                     fingerprint("public-link-revoke", account.id, page.id, generation),
                     vec![revoked],
@@ -413,7 +415,7 @@ async fn remove_account_inner(
 
     for computer in owned_computers(&context, account.id)? {
         let kind = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .computers
@@ -472,7 +474,7 @@ async fn remove_account_inner(
     // A Space MCP server survives, but the departing Member's personal
     // credential slot leaves atomically with `UserRemoved`.
     let servers = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .mcps
@@ -483,7 +485,7 @@ async fn remove_account_inner(
     for server_id in servers {
         secret_writes.extend(
             context
-                .secrets
+                .secrets()
                 .delete_mcp_credential_writes(server_id, Some(account.id))
                 .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?,
         );
@@ -493,10 +495,10 @@ async fn remove_account_inner(
     // can never match once `UserRemoved` clears both the User and the Computer
     // roster. Take the approvals lock before the group locks: it ranks above
     // them, and the removals must travel in the UserRemoved append.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     let rule_drafts = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let local_computers: HashSet<Id> = state
@@ -544,7 +546,7 @@ async fn remove_account_inner(
     // it, and a Board Grant is never granted back after the revocation.
     let mut containers = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -562,7 +564,7 @@ async fn remove_account_inner(
     };
     containers.sort_unstable();
     containers.dedup();
-    let _groups = context.locks.groups().lock_many(&containers).await;
+    let _groups = context.locks().groups().lock_many(&containers).await;
     // A Board scheduler can still claim a Waiting/Ready Task the departing
     // Member owns after the first stop: UserRemoved is not recorded yet, so
     // the owner still has Post. Holding every container lock blocks a new
@@ -571,7 +573,7 @@ async fn remove_account_inner(
     // a second stop with no new Run or claim writes nothing.
     let final_orphan_containers = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         crate::space_backend::departure_orphan_task_containers(&state, account.id)
@@ -591,7 +593,7 @@ async fn remove_account_inner(
     drafts.extend(task_drafts);
     drafts.push(draft);
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command("membership", account.id, account.id, generation),
         fingerprint("membership", account.id, account.id, generation),
         drafts,
@@ -600,7 +602,7 @@ async fn remove_account_inner(
     )
     .await?;
     if !appended.existing && had_secret_writes {
-        context.mcp_tools.invalidate();
+        context.mcp_tools().invalidate();
     }
     drop(_groups);
     drop(_decisions);
@@ -633,7 +635,7 @@ fn fingerprint(kind: &str, account: Id, resource: Id, generation: i64) -> String
 
 fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut work = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .automation
@@ -658,7 +660,7 @@ async fn pending_departing_task_drafts(
 ) -> Result<Vec<EventDraft>, ApiError> {
     let containers = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         crate::space_backend::departure_orphan_task_containers(&state, account)
@@ -669,7 +671,7 @@ async fn pending_departing_task_drafts(
     let mut groups: Vec<Id> = containers.iter().copied().collect();
     groups.sort_unstable();
     let tasks = context
-        .store
+        .store()
         .reader()
         .tasks_for_groups(&groups, false)
         .await
@@ -724,7 +726,7 @@ fn cancel_task_drafts(account: Id, task: Id, owner: Id) -> Result<Vec<EventDraft
 
 fn owned_bots(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut bots = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bots
@@ -738,7 +740,7 @@ fn owned_bots(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiE
 
 fn owned_computers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut computers = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .computers
@@ -752,7 +754,7 @@ fn owned_computers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>,
 
 fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let entries = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .vault
@@ -765,7 +767,7 @@ fn owned_vault_entries(context: &CommandContext<'_>, account: Id) -> Result<Vec<
 
 fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let servers = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .mcps
@@ -780,7 +782,7 @@ fn personal_mcp_servers(context: &CommandContext<'_>, account: Id) -> Result<Vec
 
 fn personal_providers(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut providers: Vec<Id> = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .providers
@@ -816,7 +818,7 @@ fn is_private_page_for_departure(
 
 fn solo_standalone_boards(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {
     let mut boards: Vec<Id> = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .boards
@@ -835,7 +837,7 @@ async fn owned_pages<T>(
     account: Id,
     mut map: impl FnMut(&neha_record::state::State, neha::surface::PageView) -> Option<T>,
 ) -> Result<Vec<T>, ApiError> {
-    let reader = context.store.reader();
+    let reader = context.store().reader();
     let mut items = Vec::new();
     let mut after = None;
     loop {
@@ -845,7 +847,7 @@ async fn owned_pages<T>(
             .map_err(store_error)?;
         if !window.pages.is_empty() {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             for page in window.pages {
@@ -937,13 +939,13 @@ pub(crate) async fn notify_affected_creators(
     }
     // Group deletion takes the same Group lock, so the existence check and the
     // append below cannot interleave with it.
-    let _groups = context.locks.groups().lock_many(&conversations).await;
+    let _groups = context.locks().groups().lock_many(&conversations).await;
     let notices = affected_work_by_others(context, account)?;
     let draft_groups =
         affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;
     for (notice, drafts) in notices.into_iter().zip(draft_groups) {
         append(
-            context.store,
+            context.store(),
             command("notice", account, notice.work, generation),
             fingerprint("notice", account, notice.work, generation),
             drafts,
@@ -968,7 +970,7 @@ pub(crate) fn affected_work_by_others_for_bot(
     bot: Id,
 ) -> Result<Vec<AffectedWork>, ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut work = state
@@ -992,7 +994,7 @@ pub(crate) fn affected_work_by_others(
 ) -> Result<Vec<AffectedWork>, ApiError> {
     let owned = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1025,7 +1027,7 @@ pub(crate) fn affected_work_drafts(
 ) -> Result<Vec<Vec<EventDraft>>, ApiError> {
     let groups = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         notices
@@ -1102,12 +1104,12 @@ async fn schedule_stopped_work(context: &CommandContext<'_>, mut work: StoppedWo
     let mut queued = Vec::new();
     for container in work.released_containers {
         if let Ok(extra) = crate::commands::schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
+            context.store(),
+            context.state(),
+            context.locks().groups(),
+            context.runs(),
             container,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
         .await
         {
@@ -1201,14 +1203,14 @@ async fn stop_runs(
     // During a member leave, releasing a Task the departing Member owns in a
     // container they lose Post in cancels it rather than handing it back ready.
     let bound_tasks = context
-        .store
+        .store()
         .reader()
         .bound_tasks(None, None)
         .await
         .map_err(store_error)?;
     let (bots, claimed) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut bots = state
@@ -1248,22 +1250,22 @@ async fn stop_runs(
     }
     let mut admits = Vec::with_capacity(bots.len());
     for bot in &bots {
-        admits.push(context.runs.admit(*bot).await);
+        admits.push(context.runs().admit(*bot).await);
     }
     let mut gates = Vec::with_capacity(bots.len());
     for bot in &bots {
-        gates.push(context.runs.gate(*bot).await);
+        gates.push(context.runs().gate(*bot).await);
     }
     let claimed_ids: Vec<Id> = claimed.iter().map(|(task, _, _)| *task).collect();
     let fresh_tasks = context
-        .store
+        .store()
         .reader()
         .tasks_by_ids(&claimed_ids)
         .await
         .map_err(store_error)?;
     let (runs, released) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
@@ -1358,7 +1360,7 @@ async fn stop_runs(
         ],
     );
     let appended = append(
-        context.store,
+        context.store(),
         command,
         format!("{fingerprint_prefix}:{account}:{generation}"),
         drafts,

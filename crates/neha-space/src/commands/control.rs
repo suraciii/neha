@@ -33,7 +33,7 @@ pub(crate) async fn control_decide(
     take_control: bool,
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // The answer is a wait transition of one run on one screen: the screen's
@@ -42,7 +42,7 @@ pub(crate) async fn control_decide(
     // record incompatible answers.
     let hot_first = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.runs.get(&run).cloned().map(|first| {
@@ -54,14 +54,14 @@ pub(crate) async fn control_decide(
         Some(found) => found,
         None => {
             let projected = context
-                .store
+                .store()
                 .reader()
                 .run_by_id(run)
                 .await
                 .map_err(store_error)?
                 .ok_or_else(|| ApiError::not_found("no such run"))?;
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
@@ -76,7 +76,7 @@ pub(crate) async fn control_decide(
     };
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.control_request_refusal(&first, account.id) {
@@ -95,15 +95,15 @@ pub(crate) async fn control_decide(
         .computer
         .ok_or_else(|| ApiError::internal("the run has no Computer"))?;
     let ordering = context
-        .screens
+        .screens()
         .lock_control(computer, first.bot)
         .await
         .map_err(|_| ApiError::internal("state lock"))?;
     // One answer per request, even when two clients answer at once.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     let hot_view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if take_control
@@ -112,7 +112,7 @@ pub(crate) async fn control_decide(
             && (machine.owner != account.id
                 || state.owned_bot(first.bot, account.id).is_none()
                 || !state.is_solo_owner_container(first.chat, account.id)
-                || !context.links.supports_local_control(computer))
+                || !context.links().supports_local_control(computer))
         {
             return Err(ApiError::invalid_argument("this Local screen is read-only"));
         }
@@ -128,7 +128,7 @@ pub(crate) async fn control_decide(
     let view = match hot_view {
         Some(view) => view,
         None => context
-            .store
+            .store()
             .reader()
             .run_by_id(run)
             .await
@@ -211,7 +211,7 @@ pub(crate) async fn control_decide(
         // request becomes the wait for control now, in the same append, so a
         // release that follows resumes the run instead of leaving the Card
         // waiting for a claim the panel will not send.
-        if context.screens.holds(computer, view.bot, account.id) {
+        if context.screens().holds(computer, view.bot, account.id) {
             drafts.push(
                 EventDraft::new(
                     EventKind::RunWaiting,
@@ -275,7 +275,7 @@ pub(crate) async fn control_decide(
         vec![view.bot]
     };
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -285,7 +285,7 @@ pub(crate) async fn control_decide(
     .await?;
     drop(ordering);
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -320,11 +320,11 @@ async fn current_control_request(
     result["waiting"] = serde_json::to_value(&view.waiting).map_err(json_error)?;
     // An idempotent answer still owes a retry the same reply.
     context
-        .store
+        .store()
         .record_command_result(command_id, &fingerprint, result.clone())
         .await
         .map_err(store_error)?;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     Ok(Outcome {
@@ -354,12 +354,12 @@ pub(crate) async fn control_release(
     bot: Id,
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let computer = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -370,10 +370,10 @@ pub(crate) async fn control_release(
             .computers
             .get(&computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        if !(context.links.offers_screen(computer, &computer_view.kind)
+        if !(context.links().offers_screen(computer, &computer_view.kind)
             || (computer_view.kind == "local"
                 && computer_view.owner == account.id
-                && context.links.supports_local_control(computer)))
+                && context.links().supports_local_control(computer)))
         {
             return Err(ApiError::invalid_argument(
                 if computer_view.kind == "local" {
@@ -389,12 +389,12 @@ pub(crate) async fn control_release(
     // guard: the state the Space applies and the truth the Computer hears are
     // ordered with every claim and with a reconnect's restatement.
     let ordering = context
-        .screens
+        .screens()
         .lock_control(computer, bot)
         .await
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(change) = context
-        .screens
+        .screens()
         .release_held_intent(computer, bot, account.id)
     else {
         // The screen's guard stays held: answering the accepted takeover is a
@@ -413,7 +413,7 @@ pub(crate) async fn control_release(
         .await;
     };
     let resumed =
-        crate::screens::control_resume_drafts(context.state, change.computer(), change.bot())
+        crate::screens::control_resume_drafts(context.state(), change.computer(), change.bot())
             .map_err(store_error)?;
     // The release reads the waits its screen held, then records them: the
     // screen's guard stays held across both, so another resume path cannot
@@ -434,7 +434,7 @@ pub(crate) async fn control_release(
     // lease moves or the Computer hears the release: a store failure leaves
     // the control held, so a retry records one release and wakes the run.
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -444,14 +444,14 @@ pub(crate) async fn control_release(
     .await?;
     if appended.existing {
         drop(ordering);
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
-    let released = context.screens.release_held(computer, bot, account.id);
+    let released = context.screens().release_held(computer, bot, account.id);
     debug_assert!(
         released.is_some(),
         "the screen's guard holds the control the release planned on"
     );
-    notify_control_change(context.links, context.state, &change);
+    notify_control_change(context.links(), context.state(), &change);
     drop(ordering);
 
     Ok(Outcome {
@@ -482,7 +482,7 @@ async fn release_unclaimed_control_request(
 ) -> Result<Outcome, ApiError> {
     let (accepted, unanswered) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -556,7 +556,7 @@ async fn release_unclaimed_control_request(
         ),
     ];
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -565,7 +565,7 @@ async fn release_unclaimed_control_request(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {

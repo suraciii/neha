@@ -1340,7 +1340,7 @@ async fn bot_sharing_serializes_with_member_removal_and_reads_hide_legacy_depart
     let fingerprint = "race-initial-share".to_owned();
     // Hold the next lock so the share pauses after taking roles. Checking
     // roles here is deterministic and does not depend on SQLite's first poll.
-    let _approvals = context.locks.approvals().await;
+    let _approvals = context.locks().approvals().await;
     let mut initial = Box::pin(crate::commands::command_root(bot_sharing(
         &context,
         &owner,
@@ -1357,7 +1357,7 @@ async fn bot_sharing_serializes_with_member_removal_and_reads_hide_legacy_depart
         futures_util::poll!(&mut initial).is_pending(),
         "the held approvals lock pauses the share"
     );
-    let mut roles = Box::pin(context.locks.roles());
+    let mut roles = Box::pin(context.locks().roles());
     assert!(
         futures_util::poll!(&mut roles).is_pending(),
         "the share already holds roles before it waits for approvals"
@@ -1404,7 +1404,7 @@ async fn bot_sharing_serializes_with_member_removal_and_reads_hide_legacy_depart
 
     // Hold the exact lock member_leave takes across UserRemoved. The share
     // must wait here, then recheck the roster after the departure commits.
-    let _roles = context.locks.roles().await;
+    let _roles = context.locks().roles().await;
     let mut waiting = Box::pin(crate::commands::command_root(bot_sharing(
         &context,
         &owner,
@@ -1986,8 +1986,7 @@ async fn a_local_computers_bot_views_name_the_locked_folder() {
         crate::computer_link::AccessCapabilities::SUPPORTED,
     );
     drop(outgoing);
-    let mut context = space.context();
-    context.links = &links;
+    let context = space.context_builder().links(&links).build();
     let created = bot_create(
         &context,
         &account,
@@ -2147,8 +2146,7 @@ async fn deleting_a_channel_target_clears_it_and_keeps_the_connection_and_secret
         true,
     )
     .await;
-    let mut context = space.context();
-    context.channels = Some(&channels);
+    let context = space.context_builder().channels(Some(&channels)).build();
 
     // Deleting the explicit target clears the target, keeping the row and
     // its sealed token as a connection following the Primary Bot.

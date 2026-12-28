@@ -40,7 +40,7 @@ pub(crate) fn evaluate_flag(
     account: &Account,
 ) -> FlagEvaluation {
     let ruleset = context.deployment_flags();
-    let state = context.state.read().ok();
+    let state = context.state().read().ok();
     evaluate_flag_with(&ruleset, state.as_deref(), flag, account)
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn resolve_feature_flags(
     account: &Account,
 ) -> FeatureFlagsResult {
     let ruleset = context.deployment_flags();
-    let state = context.state.read().ok();
+    let state = context.state().read().ok();
     let state_ref = state.as_deref();
     let mut flags = BTreeMap::new();
     let mut labs = Vec::new();
@@ -235,7 +235,7 @@ pub(super) async fn labs_set_command(
     fingerprint: String,
     input: LabsSet,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
 
@@ -255,9 +255,9 @@ pub(super) async fn labs_set_command(
     let _user_guard;
     match scope {
         LabsScope::Space => {
-            _roles_guard = context.locks.roles().await;
+            _roles_guard = context.locks().roles().await;
             if let Some(outcome) =
-                replay_owned(context.store, command_id, &fingerprint, account).await?
+                replay_owned(context.store(), command_id, &fingerprint, account).await?
             {
                 return Ok(public_outcome(outcome));
             }
@@ -268,9 +268,9 @@ pub(super) async fn labs_set_command(
             )?;
         }
         LabsScope::User => {
-            _user_guard = context.locks.approvals().await;
+            _user_guard = context.locks().approvals().await;
             if let Some(outcome) =
-                replay_owned(context.store, command_id, &fingerprint, account).await?
+                replay_owned(context.store(), command_id, &fingerprint, account).await?
             {
                 return Ok(public_outcome(outcome));
             }
@@ -308,7 +308,7 @@ pub(super) async fn labs_set_command(
     };
     let (public, recorded) = answer(account.id, &result);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -318,7 +318,7 @@ pub(super) async fn labs_set_command(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store, command_id).await?,
+            recorded_outcome(context.store(), command_id).await?,
         ));
     }
 
@@ -467,6 +467,8 @@ mod tests {
         rules.set(FeatureFlag::TestUserLab, FlagRule::ForceOff);
         rules.set(FeatureFlag::ChannelWeixin, FlagRule::DefaultOff);
         rules.set(FeatureFlag::ChannelTelegram, FlagRule::DefaultOff);
+        // A context owns its lock holds, so it ends before the Space changes.
+        drop(ctx);
         space.set_deployment_flags(std::sync::Arc::new(StaticDeploymentFlags::new(rules)));
 
         let ctx = space.context();
@@ -500,6 +502,7 @@ mod tests {
         // When a DeploymentFlags seam is installed, it is the sole authority
         // (matching DeploymentPlugins): a Space-local config rule never leaks
         // underneath an Inherit/absent rule in the seam.
+        drop(ctx);
         space.update_config(|config| {
             config
                 .features
@@ -663,6 +666,7 @@ mod tests {
         // Deployment ForceOff blocks opting in (`Some(true)`), while allowing reset (`None`).
         let mut kill_rules = FlagRuleSet::new();
         kill_rules.set(FeatureFlag::TestUserLab, FlagRule::ForceOff);
+        drop(ctx);
         space.set_deployment_flags(std::sync::Arc::new(StaticDeploymentFlags::new(kill_rules)));
         let kill_ctx = space.context();
         let locked_err = labs_set_command(

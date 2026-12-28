@@ -1451,12 +1451,12 @@ impl CommandPlane {
 impl crate::commands::CommandContext<'_> {
     fn quota_seams(&self) -> QuotaSeams<'_> {
         QuotaSeams {
-            store: self.store,
-            identity: self.identity,
+            store: self.store(),
+            identity: self.identity(),
             delegated_models: self.delegated_models(),
-            reservations: self.quota_reservations,
-            worker_runtime: self.worker,
-            compute_meter: self.compute_meter,
+            reservations: self.quota_reservations(),
+            worker_runtime: self.worker(),
+            compute_meter: self.compute_meter(),
         }
     }
 }

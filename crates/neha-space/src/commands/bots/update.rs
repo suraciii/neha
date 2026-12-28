@@ -17,25 +17,25 @@ pub(crate) async fn bot_sharing(
     // Member departure holds this same lock across its roster removal. Keep
     // the named-Member check and the access append on one side of that removal;
     // roles is first in the command plane's lock order.
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // A Bot's global access no longer changes Group Grants or ends Group work.
     // The decision lock still orders the read with an Approval answer.
-    let _decisions = context.locks.approvals().await;
-    let _admit = context.runs.admit(arguments.bot).await;
-    let _gate = context.runs.gate(arguments.bot).await;
+    let _decisions = context.locks().approvals().await;
+    let _admit = context.runs().admit(arguments.bot).await;
+    let _gate = context.runs().gate(arguments.bot).await;
     let usage = bot_usage_for_caller(context, account.id, arguments.bot).await?;
     let owner_memory_counts = context
-        .store
+        .store()
         .reader()
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
     let (result, access, changed) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
@@ -70,7 +70,7 @@ pub(crate) async fn bot_sharing(
         // A repeated share is the same answer, and recording it keeps its
         // command id answered by the record rather than by an empty write.
         context
-            .store
+            .store()
             .record_command_result(command_id, fingerprint, result.clone())
             .await
             .map_err(store_error)?;
@@ -81,7 +81,7 @@ pub(crate) async fn bot_sharing(
             events: Vec::new(),
         });
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let drafts = vec![EventDraft::new(
@@ -90,7 +90,7 @@ pub(crate) async fn bot_sharing(
         json!({"bot": arguments.bot, "access": access}),
     )];
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -99,13 +99,13 @@ pub(crate) async fn bot_sharing(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     // A narrowed sharing answer can take away the access a deferred wake
     // depends on: drop any wake whose acting User can no longer read or drive
     // this Bot in that Conversation so its queue seat releases immediately.
-    if let Some(worker) = context.worker
-        && let Ok(state) = context.state.read()
+    if let Some(worker) = context.worker()
+        && let Ok(state) = context.state().read()
     {
         worker.retain_deferred_wakes(|wake| {
             wake.bot_id != arguments.bot
@@ -122,11 +122,11 @@ pub(crate) async fn bot_sharing(
     // in their Conversation end now; a still-shared owner keeps theirs.
     if let Some(cleanup) = background_cleanup(context) {
         let rows = context
-            .store
+            .store()
             .background_processes_for_bot(arguments.bot)
             .await
             .unwrap_or_default();
-        let allowed = context.state.read().ok().is_some_and(|state| {
+        let allowed = context.state().read().ok().is_some_and(|state| {
             rows.iter().all(|row| {
                 state.reads_conversation(row.chat_id, row.acting_user_id)
                     && state.can_act_in_conversation(row.chat_id, row.bot_id, row.acting_user_id)
@@ -134,7 +134,7 @@ pub(crate) async fn bot_sharing(
         });
         if !allowed {
             let revoked: Vec<_> = {
-                let Ok(state) = context.state.read() else {
+                let Ok(state) = context.state().read() else {
                     return Ok(Outcome {
                         committed: appended.events.last().map(|event| event.seq),
                         result,
@@ -179,16 +179,16 @@ pub(crate) async fn bot_grant_landing(
     bot_id: Id,
     invitee: Id,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _admit = context.runs.admit(bot_id).await;
-    let _gate = context.runs.gate(bot_id).await;
+    let _decisions = context.locks().approvals().await;
+    let _admit = context.runs().admit(bot_id).await;
+    let _gate = context.runs().gate(bot_id).await;
     let (next_access, result) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.users.contains_key(&account.id) || !state.users.contains_key(&invitee) {
@@ -250,7 +250,7 @@ pub(crate) async fn bot_grant_landing(
         // later replay of the same invitation after the Owner narrows access
         // cannot re-grant revoked Bot access.
         context
-            .store
+            .store()
             .record_command_result(command_id, fingerprint, result.clone())
             .await
             .map_err(store_error)?;
@@ -261,7 +261,7 @@ pub(crate) async fn bot_grant_landing(
             events: Vec::new(),
         });
     };
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let drafts = vec![EventDraft::new(
@@ -270,7 +270,7 @@ pub(crate) async fn bot_grant_landing(
         json!({"bot": bot_id, "access": next_access}),
     )];
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -279,7 +279,7 @@ pub(crate) async fn bot_grant_landing(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -349,14 +349,14 @@ async fn bot_update_inner(
     // A recorded answer belongs to the caller even if the Bot has since been
     // deleted. Replay it before the live ownership check, as the Primary Bot
     // command does; a foreign caller still cannot read another User's result.
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // Ownership is checked before field validation so a User who does not own
     // the Bot cannot learn which fields its would-be update names.
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -365,16 +365,16 @@ async fn bot_update_inner(
     }
     // A management write holds this lock across its authority check and its
     // append. An update that names a Model waits for it so the two cannot
-    // interleave.
-    let _management = if !context.management_held && update.model.is_some() {
-        Some(context.locks.management().await)
+    // interleave, unless the management tool lent its hold to the context.
+    let _management = if update.model.is_some() {
+        Some(context.management().await)
     } else {
         None
     };
     // Serialize Model changes with temporary chat link creation/revocation so
     // switching to a Personal Model cannot interleave with minting a new link.
-    let _library = if !context.library_held && (update.model.is_some() || update.reset_model) {
-        Some(context.locks.library().await)
+    let _library = if update.model.is_some() || update.reset_model {
+        Some(context.library().await)
     } else {
         None
     };
@@ -384,7 +384,7 @@ async fn bot_update_inner(
         .refuse_empty_or_multiple_grant_changes(capabilities.is_requested())?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         refuse_computer_access_change(&state, &update, account.id)?;
@@ -393,28 +393,28 @@ async fn bot_update_inner(
     // access, so two commands that arrive together never lose each other's
     // change. The lock is the one an approval's lasting grant takes, so a
     // decision and an update cannot write the same list twice.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     // A run start snapshots the Bot's access under its admit lock; take the
     // same lock for the read and the event, so the record's order decides
     // whether a starting run keeps an access this command is removing.
-    let _admit = context.runs.admit(update.bot).await;
+    let _admit = context.runs().admit(update.bot).await;
     // This update takes no gate; the admit-then-assignments order is the one
     // `CommandContext::computer_assignments` states, so the final Computer
     // stays stable through the check.
-    let _assignment = context.locks.computer_assignments().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _assignment = context.locks().computer_assignments().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let usage = bot_usage_for_caller(context, account.id, update.bot).await?;
     let deployment = load_deployment_catalog(
         context.delegated_models(),
-        Some((context.identity, account.id)),
+        Some((context.identity(), account.id)),
     )
     .await;
-    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let policy = context.store().quota_policy().await.unwrap_or_default();
     let plan = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_update(
@@ -475,12 +475,12 @@ async fn bot_update_inner(
         // A repeated picture is already the Bot's picture. Record the answer so
         // a retry keeps it without writing an unchanged event.
         context
-            .store
+            .store()
             .record_command_result(command_id, fingerprint.clone(), result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store, command_id, &fingerprint, account).await?
+            replay_owned(context.store(), command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -492,7 +492,7 @@ async fn bot_update_inner(
         });
     }
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -501,17 +501,17 @@ async fn bot_update_inner(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     if installed_any {
-        context.mcp_tools.invalidate();
+        context.mcp_tools().invalidate();
     }
     // Switching a Bot onto a Personal Model immediately revokes any active
     // temporary chat link so an external link can never keep pointing at a
     // Personal Model.
     if update.model.is_some() || update.reset_model {
         let uses_personal = context
-            .state
+            .state()
             .read()
             .ok()
             .and_then(|state| {
@@ -523,11 +523,11 @@ async fn bot_update_inner(
             .unwrap_or(false);
         if uses_personal {
             let _ = crate::commands::bot_temp_chat_link::delete_temp_chat_link_assets(
-                context.blobs,
-                context.secrets,
-                &context.plane.temp_chat,
+                context.blobs(),
+                context.secrets(),
+                context.temp_chat(),
                 update.bot,
-                context.expiry.clock().now(),
+                context.expiry().clock().now(),
             )
             .await;
         }
@@ -563,7 +563,7 @@ fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> 
     {
         return None;
     }
-    let state = context.state.read().ok()?;
+    let state = context.state().read().ok()?;
     let bot = state.bots.get(&update.bot)?;
     let target = update.computer.unwrap_or(bot.computer);
     let scoped = bot
@@ -578,7 +578,7 @@ fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> 
             neha_bot::computer_access::computer_path_style(
                 computer,
                 None,
-                context.links.declared_path_style(target),
+                context.links().declared_path_style(target),
             )
         });
     let normalized = |grants: &[String]| {
@@ -909,13 +909,13 @@ fn plan_update(
         .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     let access = context
-        .links
+        .links()
         .access_capabilities(computer.id)
         .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.working_dir));
     let path_style = neha_bot::computer_access::computer_path_style(
         computer,
         None,
-        context.links.declared_path_style(computer.id),
+        context.links().declared_path_style(computer.id),
     );
     let grant_changes = checked.shape.grant_changes;
     if update.full_access.is_some() || grant_changes > 0 {

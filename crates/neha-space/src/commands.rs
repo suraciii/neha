@@ -8,6 +8,7 @@
 //! A command that is already recorded never writes or creates anything
 //! again: its recorded result is the answer.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -36,13 +37,10 @@ use neha::surface::{
 };
 use serde_json::{Value, json};
 
-use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
-use crate::config::SpaceConfig;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
-use crate::identity::{Account, Identity};
-use crate::local::LocalSandboxRoot;
+use crate::identity::Account;
 use neha_blob::blobs::Blobs;
 use neha_bot::error::BotError;
 pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json};
@@ -54,9 +52,6 @@ use neha_bot::runtime::SharedRuntime as BotRuntime;
 use neha_record::conversation::drafts::MessageDraft;
 
 use crate::error::ApiError;
-use crate::identity::PairingAttempts;
-use crate::secrets::Secrets;
-use crate::state::SharedRuntime;
 use crate::workers::WorkerRuntime;
 use neha_record::state::{BotView, ComputerView, RuleView, State, StateAccess};
 use neha_record_sql::store::{CommandRecord, ProjectedStore};
@@ -95,6 +90,7 @@ pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
 mod chats;
 pub(crate) mod computers;
+mod context;
 pub(crate) mod expiry_loop;
 pub(crate) mod feature_flags;
 mod file_quota;
@@ -109,6 +105,8 @@ mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
+pub use context::CommandContext;
+pub(crate) use context::CommandContextBuilder;
 pub(crate) mod process_sessions_loop;
 pub(crate) mod processes;
 mod read_state;
@@ -382,155 +380,6 @@ pub struct FileUpload {
     pub media_type: String,
     /// Its bytes.
     pub bytes: bytes::Bytes,
-}
-
-/// The Space connections one command handler reads and writes through.
-pub struct CommandContext<'a> {
-    /// The record.
-    pub store: &'a ProjectedStore,
-    /// The in-process projection.
-    pub state: neha_record::state::StateRef<'a>,
-    /// Process-local state shared by this Space's commands and Run pumps.
-    pub(crate) runtime: &'a SharedRuntime,
-    /// The configuration values this running Space uses.
-    pub config: &'a SpaceConfig,
-    /// The path root for a process-local Hosted Computer sandbox; absent for a
-    /// Worker-backed or containerized Space.
-    pub(crate) local_hosted: Option<&'a LocalSandboxRoot>,
-    /// The File store.
-    pub blobs: &'a Blobs,
-    /// The Provider keys.
-    pub secrets: &'a Secrets,
-    /// The Space's external chat connections, when this command runs in a
-    /// Space server (tests and fixtures may not build the channel state).
-    pub(crate) channels: Option<&'a crate::channel::Channels>,
-    /// Accounts, device tokens, and pairings.
-    pub identity: &'a Identity,
-    /// The live Computer channels.
-    pub links: &'a ComputerLinks,
-    /// The process sessions this Space runs itself, for a Hosted Computer.
-    pub(crate) processes: std::sync::Arc<neha_bot::process_sessions::ProcessSessions>,
-    /// Concrete in-process process managers, keyed by Computer.
-    pub(crate) local_process_managers: &'a crate::commands::bot_ports::SpaceProcessManagers,
-    /// The Space's SSH connections, one per SSH Computer.
-    pub(crate) ssh: &'a neha_ssh::SshPool,
-    /// The screens clients are watching.
-    pub screens: &'a crate::screens::Screens,
-    /// Live desktop leases and session time zones.
-    pub presence: &'a crate::presence::Presence,
-    /// The WebSocket connection this command arrived on.
-    pub connection: Id,
-    /// The Space's pairing attempts.
-    pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
-    /// The command-plane locks, in the one global order.
-    pub(crate) locks: &'a Locks,
-    /// Whether the caller already holds the management lock.
-    pub(crate) management_held: bool,
-    /// Whether the caller already holds the library lock.
-    pub(crate) library_held: bool,
-    /// Where this Space runs Hosted Computers. It changes how a Hosted
-    /// Computer is created and how its online state is reported, not the
-    /// record.
-    pub(crate) hosted: crate::computer::HostedBackend,
-    /// The deployment topology this Space runs under.
-    ///
-    /// A Local deployment runs on its Owner's own machine, so a Space with no
-    /// Hosted sandbox may record that machine as the Owner's default Computer.
-    pub(crate) deployment: crate::config::DeploymentMode,
-    /// The worker runtime, when this Space runs managed Desktops.
-    pub worker: Option<&'a crate::workers::WorkerRuntime>,
-    /// Bills worker-backed Hosted Computer sessions, when this Space runs Workers.
-    pub(crate) compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
-    /// Successful MCP tool listings, shared by every command connection.
-    pub(crate) mcp_tools: &'a McpToolsCache,
-    /// The run queue. A command that changes a Bot's authority takes the Bot's
-    /// admit lock, so its read and its event cannot interleave with a run
-    /// start's read and event: the record's order then decides which access a
-    /// run pins.
-    pub(crate) runs: &'a neha_bot::run::RunQueue,
-    /// The pump handles a reset wakes once its mark is gone.
-    ///
-    /// Only the HTTP server's context carries them: a reset command always
-    /// enters there, and the handles are a cheap clone of the pump's own.
-    pub(crate) run_wake: Option<Arc<neha_bot::run::RunDeps>>,
-    /// The clock and limit for unattended waiting requests.
-    pub(crate) expiry: neha_bot::expiry::Expiry,
-    /// Automation limits and serialized firing decisions.
-    pub(crate) automation: &'a neha_bot::automation::AutomationControl,
-    /// The live event stream a command may broadcast on.
-    pub events: &'a tokio::sync::broadcast::Sender<Event>,
-    /// Tells the sockets a command ended their session.
-    pub revocations: &'a tokio::sync::broadcast::Sender<Id>,
-    /// The models.dev catalog and its cache.
-    pub catalog: &'a CatalogStore,
-    /// The package indexes this Space has read, with when.
-    ///
-    /// The field keeps its original public name for source compatibility.
-    pub plugin_indexes: &'a crate::package_index::PackageIndexCache,
-    /// The browser sign-ins the Space is waiting on, by sign-in.
-    pub(crate) signins: &'a tokio::sync::Mutex<HashMap<Id, PendingSignIn>>,
-    /// The OAuth client that plans and finishes a browser sign-in.
-    pub oauth: &'a crate::oauth::OAuthClient,
-    /// The origin the browser client uses to reach this Space.
-    pub browser_origin: String,
-    /// The external HTTPS origin the deployment serves this Space on, when
-    /// one is configured. A Local Space may serve both its loopback origin
-    /// and this one, and a Computer pairs through this one.
-    pub external_origin: Option<String>,
-    /// The Control Plane authority every Space uses.
-    pub authority: &'a dyn crate::seam::SessionAuthority,
-    /// This Space's Control Plane directory seam.
-    pub(crate) directory: &'a dyn crate::seam::SpaceDirectory,
-    /// The immutable identifier of this Space.
-    pub(crate) space_id: &'a str,
-    /// The command plane this context belongs to.
-    ///
-    /// A handler reaches a shared helper that owns assembled handles — the
-    /// lightweight read-only LLM assist and its suggestion cache — through
-    /// this one owner instead of copying those handles into every context.
-    pub(crate) plane: &'a CommandPlane,
-    /// Deployment hosted Models and Space credit accounting, when this Space
-    /// runs under a Control Plane that hosts Models.
-    pub(crate) models: Option<&'a Arc<dyn crate::seam::DelegatedModels>>,
-    /// The Control Plane's Deployment plugin settings seam, when this Space
-    /// runs under a Hosting process.
-    pub(crate) deployment_plugins: Option<&'a Arc<dyn crate::seam::DeploymentPlugins>>,
-    /// The Deployment's feature flag seam, when this Space runs under Hosting.
-    pub(crate) deployment_flags: Option<&'a Arc<dyn crate::seam::DeploymentFlags>>,
-    /// Per-Space in-memory tracker for active in-flight Model call reservations.
-    pub(crate) quota_reservations: &'a Arc<neha_record::billing::QuotaReservations>,
-}
-
-impl<'a> CommandContext<'a> {
-    /// Reads the Deployment's current plugin settings and OAuth clients.
-    ///
-    /// Falls back to this Space's startup configuration when no Control Plane
-    /// seam is installed.
-    pub(crate) async fn deployment_plugins(
-        &self,
-    ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
-        crate::seam::deployment_plugin_snapshot(self.deployment_plugins, self.config).await
-    }
-
-    /// Returns the effective deployment feature flag ruleset.
-    pub(crate) fn deployment_flags(&self) -> Arc<neha::flags::FlagRuleSet> {
-        crate::seam::effective_flag_ruleset(self.deployment_flags, self.config)
-    }
-
-    /// Returns the parsed Space identifier and Deployment Models seam, when
-    /// this Space runs under a Control Plane that hosts Models.
-    pub(crate) fn delegated_models(
-        &self,
-    ) -> Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)> {
-        let models = self.models?;
-        let space_id = self.space_id.parse::<Id>().ok()?;
-        Some((space_id, models))
-    }
-
-    /// Returns the Hosted Compute meter when this Space bills worker time.
-    pub(crate) fn compute_meter(&self) -> Option<&'a Arc<crate::compute_meter::ComputeMeter>> {
-        self.compute_meter
-    }
 }
 
 /// The command a write answers: who asks, and the fingerprint the record
@@ -1039,7 +888,7 @@ async fn execute_inner(
         }
         CommandCall::ProviderPreview(preview) => {
             let allow_personal = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .allow_personal_providers();
@@ -1697,12 +1546,12 @@ async fn execute_inner(
         }
         CommandCall::ApprovalList { chat } => {
             let pending_approvals = context
-                .store
+                .store()
                 .reader()
                 .pending_approvals(chat, false)
                 .await
                 .map_err(store_error)?;
-            read(context.state, |state| {
+            read(context.state(), |state| {
                 let mut shown = Vec::new();
                 if chat.is_none_or(|id| state.chats.contains_key(&id)) {
                     shown.extend(
@@ -1797,7 +1646,7 @@ async fn execute_inner(
         CommandCall::QuestionList { conversation } => {
             {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 if !state.reads_container(conversation, account.id) {
@@ -1805,7 +1654,7 @@ async fn execute_inner(
                 }
             }
             let views = context
-                .store
+                .store()
                 .reader()
                 .questions_in(conversation, None)
                 .await
@@ -1849,7 +1698,7 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::RuleList { bot } => read(context.state, |state| {
+        CommandCall::RuleList { bot } => read(context.state(), |state| {
             let rules: Vec<&RuleView> = state
                 .rules
                 .iter()
@@ -1873,7 +1722,7 @@ async fn execute_inner(
                         // reports, exactly as the model sees it.
                         let computer = rule.computer?;
                         context
-                            .links
+                            .links()
                             .mcp_servers(computer)
                             .into_iter()
                             .find(|known| {
@@ -2018,7 +1867,7 @@ async fn execute_inner(
             skill_add(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::SkillList { bot } => {
-            read(context.state, |state| skills_list(state, account.id, bot))
+            read(context.state(), |state| skills_list(state, account.id, bot))
         }
         CommandCall::SkillDetail { skill, script } => {
             skill_detail(context, account, skill, script).await
@@ -2104,7 +1953,7 @@ async fn execute_inner(
         CommandCall::MemoryList { bot } => {
             {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 if state.can_use_bot(bot, account.id).is_none() {
@@ -2112,12 +1961,12 @@ async fn execute_inner(
                 }
             }
             let active_memories = context
-                .store
+                .store()
                 .reader()
                 .bot_memories(bot, true)
                 .await
                 .map_err(store_error)?;
-            read(context.state, |state| {
+            read(context.state(), |state| {
                 let bot = state
                     .can_use_bot(bot, account.id)
                     .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -2152,13 +2001,13 @@ async fn execute_inner(
         CommandCall::VaultList { chat } => {
             let requests = match chat {
                 Some(chat) => context
-                    .store
+                    .store()
                     .reader()
                     .vault_requests_in_chat(account.id, chat, None)
                     .await
                     .map_err(store_error)?,
                 None => context
-                    .store
+                    .store()
                     .reader()
                     .pending_vault_requests(Some(account.id), None, false)
                     .await
@@ -2168,15 +2017,20 @@ async fn execute_inner(
             // SQLite after it is released and re-read only changed entries.
             let listing = {
                 let state = context
-                    .state
+                    .state()
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 vault_listing(&state, account.id, chat, &requests)
             };
             Ok(Outcome {
                 committed: None,
-                result: vault_list_json(listing, context.store, context.secrets, context.state)
-                    .await,
+                result: vault_list_json(
+                    listing,
+                    context.store(),
+                    context.secrets(),
+                    context.state(),
+                )
+                .await,
                 queued: Vec::new(),
                 events: Vec::new(),
             })
@@ -2303,9 +2157,9 @@ async fn execute_inner(
     // and the result still has to reach the phone.
     for run in ui_interaction_runs(ui_interaction, &outcome) {
         if session.channel_kind.is_none() {
-            context.presence.mark_run_ui_interacted(run);
+            context.presence().mark_run_ui_interacted(run);
         } else {
-            context.presence.clear_run_ui_interacted(run);
+            context.presence().clear_run_ui_interacted(run);
         }
     }
     Ok(outcome)
@@ -2464,7 +2318,7 @@ pub(crate) fn can_use_bot_or_not_found(
     account: Id,
 ) -> Result<(), ApiError> {
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     state
@@ -2963,7 +2817,7 @@ async fn computer_capabilities(
             None => (0, false, false),
         };
     let state = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // A Space without workers runs no Desktop, so no quota applies and nothing
@@ -2973,7 +2827,7 @@ async fn computer_capabilities(
         space_limit,
         user_used: used,
         space_used,
-    } = context.worker.map_or(
+    } = context.worker().map_or(
         DesktopUsage {
             user_limit: 0,
             space_limit: 0,
@@ -2983,15 +2837,15 @@ async fn computer_capabilities(
         |worker| desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id),
     );
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
-        .worker
+        .worker()
         .map_or((None, None), |worker| worker.limit_ceilings());
     let mut result = json!({
-        "hosted_computers": context.hosted.is_worker(),
+        "hosted_computers": context.hosted().is_worker(),
         "limit": limit,
         "used": used,
         "space_limit": space_limit,
         "space_used": space_used,
-        "always_on": context.worker.is_some_and(|worker| worker.always_on()),
+        "always_on": context.worker().is_some_and(|worker| worker.always_on()),
         "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
         "compute_billed_in_credits": context.delegated_models().is_some(),
         "compute_paused": compute_paused,

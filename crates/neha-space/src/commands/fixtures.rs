@@ -8,7 +8,7 @@ use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
 use neha::seq::Seq;
 use serde_json::json;
 
-use super::{CommandContext, Locks, LoopCall, McpToolsCache};
+use super::{CommandContext, CommandContextBuilder, Locks, LoopCall, McpToolsCache};
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{
@@ -227,7 +227,6 @@ impl TestSpaceBuilder {
             SecurityPolicy::default(),
         );
         let (events, _) = tokio::sync::broadcast::channel(8);
-        let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();
         let mut config = SpaceConfig {
             limits,
@@ -286,7 +285,6 @@ impl TestSpaceBuilder {
             automation: Arc::new(AutomationControl::new(limits)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
-            revocations,
             catalog: Arc::new(catalog),
             package_indexes: crate::package_index::PackageIndexCache::default(),
             signins: tokio::sync::Mutex::new(HashMap::new()),
@@ -362,14 +360,19 @@ impl TestSpace {
         self.deps.as_ref().expect("the test Space has run handles")
     }
 
+    /// Starts this Space's context with the fixture's configuration, so a
+    /// test replaces the handles it differs in before building it.
+    pub(crate) fn context_builder(&self) -> CommandContextBuilder<'_> {
+        self.plane
+            .context_builder(Id::new())
+            .config(&self.config)
+            .deployment_plugins(self.deployment_plugins.as_ref())
+            .deployment_flags(self.deployment_flags.as_ref())
+    }
+
     /// Returns this Space's context, with the fixture's configuration.
     pub(crate) fn context(&self) -> CommandContext<'_> {
-        CommandContext {
-            config: &self.config,
-            deployment_plugins: self.deployment_plugins.as_ref(),
-            deployment_flags: self.deployment_flags.as_ref(),
-            ..self.plane.context(Id::new())
-        }
+        self.context_builder().build()
     }
 
     /// Returns this Space's context as one deployment mode, with the fixture's
@@ -378,34 +381,36 @@ impl TestSpace {
         &self,
         deployment: crate::config::DeploymentMode,
     ) -> CommandContext<'_> {
-        CommandContext {
-            deployment,
-            ..self.context()
-        }
+        self.context_builder().deployment(deployment).build()
     }
 
     /// Returns this Space's context with no Hosted Computer backend: no worker
     /// runtime and no process-local sandbox, as a worker-backed Local Space
     /// started with `NEHA_WORKERS_DISABLED=true` runs.
     pub(crate) fn context_without_hosted_backend(&self) -> CommandContext<'_> {
-        CommandContext {
-            local_hosted: None,
-            hosted: crate::computer::HostedBackend::Missing,
-            ..self.context()
-        }
+        self.context_builder()
+            .local_hosted(None)
+            .hosted(crate::computer::HostedBackend::Missing)
+            .build()
+    }
+
+    /// Starts this Space's context with one Supervisor-backed worker runtime.
+    pub(crate) fn context_with_worker_builder<'a>(
+        &'a self,
+        worker: &'a Arc<crate::workers::WorkerRuntime>,
+    ) -> CommandContextBuilder<'a> {
+        self.context_builder()
+            .local_hosted(None)
+            .hosted(crate::computer::HostedBackend::Worker)
+            .worker(Some(worker))
     }
 
     /// Returns this Space's context with one Supervisor-backed worker runtime.
     pub(crate) fn context_with_worker<'a>(
         &'a self,
-        worker: &'a crate::workers::WorkerRuntime,
+        worker: &'a Arc<crate::workers::WorkerRuntime>,
     ) -> CommandContext<'a> {
-        CommandContext {
-            local_hosted: None,
-            hosted: crate::computer::HostedBackend::Worker,
-            worker: Some(worker),
-            ..self.context()
-        }
+        self.context_with_worker_builder(worker).build()
     }
 
     /// Replaces the plugin configuration before a handler reads it.

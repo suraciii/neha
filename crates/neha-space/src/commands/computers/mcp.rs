@@ -28,9 +28,9 @@ pub(crate) async fn computer_mcp_config_get(
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
-    let _change = context.locks.workspace_change(computer).await;
+    let _change = context.locks().workspace_change(computer).await;
     let link = mcp_config_link(context, account, computer)?;
-    let request = context.links.next_id();
+    let request = context.links().next_id();
     let answer = match tokio::time::timeout(WORKSPACE_CHANGE_TIMEOUT, link.mcp_config_get(request))
         .await
     {
@@ -60,9 +60,9 @@ pub(crate) async fn computer_mcp_config_set(
     // The same validation the daemon runs, so a giant or invalid table never
     // enters the Computer's channel.
     neha_computer::local::mcp::config_from_servers(&servers).map_err(ApiError::invalid_argument)?;
-    let _change = context.locks.workspace_change(computer).await;
+    let _change = context.locks().workspace_change(computer).await;
     let link = mcp_config_link(context, account, computer)?;
-    let request = context.links.next_id();
+    let request = context.links().next_id();
     let answer = match tokio::time::timeout(
         WORKSPACE_CHANGE_TIMEOUT,
         link.mcp_config_set(request, servers),
@@ -99,15 +99,15 @@ pub(crate) async fn computer_mcp_test(
     let link = mcp_config_link(context, account, computer)?;
 
     let listed = link.mcp_list_live(&server).await;
-    context.links.notify_change(computer);
+    context.links().notify_change(computer);
 
     // Resolve the Computer's exposed Vault values *after* the daemon answers so
     // any secret exposed during a slow cold start is also covered. Fail closed:
     // if the redaction set cannot be verified, withhold tool entries and error text.
     let scrubber = neha_bot::run::redaction::redaction_values(
-        context.state,
-        context.store,
-        Some(context.secrets),
+        context.state(),
+        context.store(),
+        Some(context.secrets()),
         account.id,
         computer,
         &neha_vault::VaultSelection::default(),
@@ -210,7 +210,7 @@ fn mcp_config_link(
 ) -> Result<Arc<ComputerLink>, ApiError> {
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -228,7 +228,7 @@ fn mcp_config_link(
                 "an SSH Computer has no daemon channel and does not support Computer MCP; configure local MCP servers on a Local or Hosted Computer instead",
             ));
         }
-        "hosted" if !context.links.hosted_workers() => {
+        "hosted" if !context.links().hosted_workers() => {
             return Err(ApiError::invalid_argument(
                 "this Hosted Computer runs inside the Space and has no daemon channel, so it cannot read or change Computer MCP servers",
             ));
@@ -240,7 +240,7 @@ fn mcp_config_link(
             ));
         }
     }
-    let link = context.links.link(computer).ok_or_else(|| {
+    let link = context.links().link(computer).ok_or_else(|| {
         ApiError::invalid_argument(
             "This computer is offline. Connect it before reading or changing its MCP servers.",
         )

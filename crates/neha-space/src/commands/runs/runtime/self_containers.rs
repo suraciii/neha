@@ -160,7 +160,7 @@ pub(crate) async fn post_task_ref_card_raw(
     )
     .acting(acting);
     let card_appended = append(
-        context.store,
+        context.store(),
         card_cmd,
         format!("task-ref-card:{task_id}"),
         vec![card_draft],
@@ -170,7 +170,7 @@ pub(crate) async fn post_task_ref_card_raw(
     .await?;
     let card_message = if card_appended.existing {
         context
-            .store
+            .store()
             .command(card_cmd)
             .await
             .map_err(store_error)?
@@ -196,7 +196,7 @@ pub(crate) async fn execute(
     action: Id,
     call: SelfContainerCall,
 ) -> Result<Value, ApiError> {
-    let _management = plane.locks.management().await;
+    let management = plane.locks.management().await;
     let (run_message, external_taint) = {
         let state = plane
             .state
@@ -300,7 +300,9 @@ pub(crate) async fn execute(
 
     let account = plane.acting_account(log.acting)?;
     let mut context = plane.context(action);
-    context.management_held = true;
+    // The handler is called under the lock this tool already holds, so the
+    // hold moves into the context instead of a flag claiming it.
+    context.hold_management(management);
 
     let (result, queued) = match call {
         SelfContainerCall::CreateBoard(arguments) => {

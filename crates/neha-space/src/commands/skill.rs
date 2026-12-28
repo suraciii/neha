@@ -39,14 +39,14 @@ pub(super) async fn skill_add(
     fingerprint: String,
     arguments: SkillAdd,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // One change to a library at a time: the checks below and the append must
     // not interleave with another client's. A retry of this same command may
     // have finished while this one waited, so ask again under the lock.
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if arguments.library == SkillLibrary::Space && arguments.bot.is_some() {
@@ -66,7 +66,7 @@ pub(super) async fn skill_add(
     let named = validate_scripts(arguments.scripts)?;
     let (allowed, taken) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let allowed = state.skill_library_allowed(arguments.library, arguments.bot, account.id)
@@ -88,7 +88,7 @@ pub(super) async fn skill_add(
             "the library already holds a skill under this name; remove it first",
         ));
     }
-    let scripts = store_scripts(context.blobs, named).await?;
+    let scripts = store_scripts(context.blobs(), named).await?;
     let skill = Id::new();
     let result = json!({
         "skill": skill,
@@ -112,7 +112,7 @@ pub(super) async fn skill_add(
         }),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -121,7 +121,7 @@ pub(super) async fn skill_add(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -189,7 +189,7 @@ async fn read_skill_text(
     sha256: &str,
     maximum: usize,
 ) -> Result<String, ApiError> {
-    let bytes = context.blobs.get(sha256).await?;
+    let bytes = context.blobs().get(sha256).await?;
     if bytes.len() > maximum || neha::blob::digest(&bytes) != sha256 {
         return Err(ApiError::internal(
             "the skill's stored bytes are not the ones the Space recorded",
@@ -207,7 +207,7 @@ pub(super) async fn skill_detail(
 ) -> Result<Outcome, ApiError> {
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -314,16 +314,16 @@ pub(super) async fn skill_update(
     fingerprint: String,
     arguments: SkillUpdate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -352,7 +352,7 @@ pub(super) async fn skill_update(
     // Every refusal precedes the first write. `None` keeps the recorded list,
     // `Some([])` clears it, and a non-empty list replaces it.
     let mut scripts = match arguments.scripts {
-        Some(scripts) => store_scripts(context.blobs, validate_scripts(scripts)?).await?,
+        Some(scripts) => store_scripts(context.blobs(), validate_scripts(scripts)?).await?,
         None => view.scripts.clone(),
     };
     neha::record::preserve_script_safety_metadata(&view.scripts, &mut scripts);
@@ -407,7 +407,7 @@ pub(super) async fn skill_update(
         draft = draft.at_version(3);
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -416,7 +416,7 @@ pub(super) async fn skill_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -473,20 +473,20 @@ pub(super) async fn skill_remove(
     fingerprint: String,
     skill: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // A removal deletes approval rules naming the skill in the same append, so
     // serialize with rule changes using the same `library` -> `approvals` order
     // as package and Bot deletion.
-    let _decisions = context.locks.approvals().await;
+    let _decisions = context.locks().approvals().await;
     let (view, rule_drafts) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -544,7 +544,7 @@ pub(super) async fn skill_remove(
     drafts.extend(rule_drafts);
     drafts.push(draft);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -553,7 +553,7 @@ pub(super) async fn skill_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -573,16 +573,16 @@ pub(super) async fn bot_skill(
     skill: Id,
     enabled: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _library = context.locks.library().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _library = context.locks().library().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (skill_view, unchanged) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -626,12 +626,12 @@ pub(super) async fn bot_skill(
         // The Bot already stands as asked; the answer is recorded so a retry
         // cannot turn into a second change.
         context
-            .store
+            .store()
             .record_command_result(command_id, &fingerprint, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store, command_id, &fingerprint, account).await?
+            replay_owned(context.store(), command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -655,7 +655,7 @@ pub(super) async fn bot_skill(
     };
     let draft = EventDraft::new(kind, Author::User(account.id), data);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -664,7 +664,7 @@ pub(super) async fn bot_skill(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

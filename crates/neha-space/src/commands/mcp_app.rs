@@ -386,7 +386,7 @@ async fn app_server(
     message: Id,
 ) -> Result<McpServerView, ApiError> {
     let view = context
-        .store
+        .store()
         .reader()
         .message_by_id(message)
         .await
@@ -394,7 +394,7 @@ async fn app_server(
         .ok_or_else(|| ApiError::not_found("no such Message"))?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         neha_record::conversation::access::require_readable_conversation(
@@ -411,7 +411,7 @@ async fn app_server(
         .ok_or_else(|| ApiError::invalid_argument("the app Card names no MCP server"))?;
     let server_view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -441,16 +441,16 @@ async fn app_tools(
     // Capture first: a credential or configuration change after this point
     // invalidates the entry, so the declarations and the credential that
     // answers the call must come from the same generation.
-    let generation = context.mcp_tools.generation();
-    if let Some((tools, discovered_with)) = context.mcp_tools.tools(key) {
+    let generation = context.mcp_tools().generation();
+    if let Some((tools, discovered_with)) = context.mcp_tools().tools(key) {
         // The credential is the caller's own, or the Space's when the caller
         // has none. The Message's author and acting User are never consulted:
         // another account's credential must not answer this caller's request.
         let credential = match selected_mcp_credential(
-            context.secrets,
-            context.oauth,
+            context.secrets(),
+            context.oauth(),
             deployment,
-            context.config.policy.security.clone(),
+            context.config().policy.security.clone(),
             view.server,
             account.id,
         )
@@ -464,7 +464,7 @@ async fn app_tools(
         // it. A rotation replaces the credential; the declarations must be
         // discovered again rather than applying one account's visibility and
         // destructive hints to another account's call.
-        if context.mcp_tools.generation() == generation
+        if context.mcp_tools().generation() == generation
             && discovered_with.as_deref() == credential.token()
         {
             return Ok(AppTools::Ready { tools, credential });
@@ -473,16 +473,16 @@ async fn app_tools(
     }
     // The generation a raced cache read left behind; discovery is cached under
     // it only when nothing changes before the insert.
-    let generation = context.mcp_tools.generation();
+    let generation = context.mcp_tools().generation();
     let discovered = discover_server_tools(
-        context.secrets,
+        context.secrets(),
         account.id,
         view,
         &CommandMcp {
-            security: context.config.policy.security.clone(),
-            oauth: context.oauth,
+            security: context.config().policy.security.clone(),
+            oauth: context.oauth(),
             deployment,
-            mcp_tools: Some(context.mcp_tools),
+            mcp_tools: Some(context.mcp_tools()),
         },
     )
     .await;
@@ -498,7 +498,7 @@ async fn app_tools(
                 .iter()
                 .map(|tool| cached_tool(tool, &secrets))
                 .collect();
-            context.mcp_tools.put_tools(
+            context.mcp_tools().put_tools(
                 key,
                 generation,
                 tools.clone(),
@@ -529,11 +529,11 @@ async fn relay_call(
                 Ok(answer) => Ok((answer, credential.clone())),
                 Err(RelayFailure::AuthRequired) if credential.is_oauth() => {
                     let refreshed = refresh_after_rejection(
-                        context.secrets,
-                        context.oauth,
+                        context.secrets(),
+                        context.oauth(),
                         view.server,
                         acting,
-                        context.config.policy.security.clone(),
+                        context.config().policy.security.clone(),
                         deployment,
                         credential,
                     )
@@ -567,11 +567,11 @@ async fn relay_resource(
                 Ok(resource) => Ok((resource, credential.clone())),
                 Err(RelayFailure::AuthRequired) if credential.is_oauth() => {
                     let refreshed = refresh_after_rejection(
-                        context.secrets,
-                        context.oauth,
+                        context.secrets(),
+                        context.oauth(),
                         view.server,
                         acting,
-                        context.config.policy.security.clone(),
+                        context.config().policy.security.clone(),
                         deployment,
                         credential,
                     )
@@ -599,7 +599,7 @@ fn http_client(
     credential: Option<&str>,
 ) -> Result<McpClient, RelayFailure> {
     let url = view.url.as_deref().ok_or(RelayFailure::Unavailable)?;
-    McpClient::new(url, credential, context.config.policy.security.clone())
+    McpClient::new(url, credential, context.config().policy.security.clone())
         .map(|client| client.with_headers(&view.headers))
         .map_err(|_| RelayFailure::Unavailable)
 }

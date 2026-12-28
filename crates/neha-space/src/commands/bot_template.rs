@@ -45,7 +45,7 @@ pub(super) async fn bot_template_export(
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(bot) = state.owned_bot(arguments.bot, account.id) else {
@@ -109,11 +109,11 @@ pub(super) async fn bot_template_preview(
     if let Some(canonical) = canonical
         && !hard_blocked
     {
-        context.blobs.put_bot_template(&file, &canonical).await?;
+        context.blobs().put_bot_template(&file, &canonical).await?;
     }
     let plugins = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         template
@@ -154,7 +154,7 @@ pub(super) async fn bot_template_preview(
         template: summary,
         plugins,
         can_install_plugins: account.is_admin,
-        skills_instructions_only: context.config.skills.instructions_only,
+        skills_instructions_only: context.config().skills.instructions_only,
         warnings: scan.hits,
         hard_blocked,
     };
@@ -200,7 +200,7 @@ pub(super) fn template_source(
 /// A link answering 404 or 410 is gone; every other fetch refusal gets the one
 /// sentence that tells the caller to download the file and upload it instead.
 async fn fetch_template_link(context: &CommandContext<'_>, url: &str) -> Result<Vec<u8>, ApiError> {
-    match fetch_template_url(&context.config.policy.security, url).await {
+    match fetch_template_url(&context.config().policy.security, url).await {
         Ok(bytes) => Ok(bytes),
         Err(TemplateFetchError::Unavailable) => Err(ApiError::not_found(
             "This template link is no longer available.",
@@ -242,7 +242,7 @@ pub(super) async fn read_template_file(
     if !neha::file::is_sha256(file) {
         return Err(ApiError::not_found("no such template file"));
     }
-    let bytes = match context.blobs.get_bot_template(file).await {
+    let bytes = match context.blobs().get_bot_template(file).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Err(ApiError::not_found("no such template file")),
         Err(error @ neha_blob::blobs::BlobsError::BotTemplateTooLarge) => {
@@ -298,7 +298,7 @@ async fn export_raw(
 ) -> Result<Outcome, ApiError> {
     let (bot, skills, plugin_names) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
@@ -330,7 +330,7 @@ async fn export_raw(
         (bot, skills, plugin_names)
     };
     let guidelines = context
-        .store
+        .store()
         .reader()
         .bot_memories_where(
             bot_id,
@@ -391,7 +391,7 @@ async fn export_raw(
     let scan = refuse_hard_blocks(&template)?;
     let bytes = template.to_canonical_bytes().map_err(template_invalid)?;
     let digest = neha::blob::digest(&bytes);
-    context.blobs.put_bot_template(&digest, &bytes).await?;
+    context.blobs().put_bot_template(&digest, &bytes).await?;
     export_outcome(&template, digest, bytes.len() as u64, scan.hits)
 }
 
@@ -401,7 +401,7 @@ async fn export_file(context: &CommandContext<'_>, file: &str) -> Result<Outcome
     let scan = refuse_hard_blocks(&template)?;
     let bytes = template.to_canonical_bytes().map_err(template_invalid)?;
     let digest = neha::blob::digest(&bytes);
-    context.blobs.put_bot_template(&digest, &bytes).await?;
+    context.blobs().put_bot_template(&digest, &bytes).await?;
     export_outcome(&template, digest, bytes.len() as u64, scan.hits)
 }
 
@@ -413,7 +413,7 @@ async fn export_draft(
 ) -> Result<Outcome, ApiError> {
     let chat = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.chat_with(bot_id, account.id).map(|chat| chat.id)
@@ -452,7 +452,7 @@ async fn latest_draft_reference(
     let mut before: Option<Seq> = None;
     loop {
         let page = context
-            .store
+            .store()
             .reader()
             .message_page(neha_record::store::read::MessagePageQuery {
                 chat,
@@ -498,7 +498,7 @@ async fn read_stored_skill_text(
     sha256: &str,
 ) -> Result<String, ApiError> {
     let bytes = context
-        .blobs
+        .blobs()
         .get(sha256)
         .await
         .map_err(|_| ApiError::internal("the skill's stored bytes could not be read"))?;

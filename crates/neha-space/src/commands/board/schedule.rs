@@ -9,12 +9,12 @@ pub(super) async fn schedule_ready(
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     schedule_container(
-        context.store,
-        context.state,
-        context.locks.groups(),
-        context.runs,
+        context.store(),
+        context.state(),
+        context.locks().groups(),
+        context.runs(),
         group,
-        context.config.limits.max_concurrent_runs_per_bot,
+        context.config().limits.max_concurrent_runs_per_bot,
     )
     .await
 }
@@ -170,12 +170,12 @@ pub(crate) async fn schedule_freed_bots(context: &CommandContext<'_>, bots: &[Id
     let mut queued = Vec::new();
     for &bot in bots {
         if let Ok(extra) = schedule_for_bot(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
+            context.store(),
+            context.state(),
+            context.locks().groups(),
+            context.runs(),
             bot,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
         .await
         {

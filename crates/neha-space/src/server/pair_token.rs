@@ -584,8 +584,8 @@ async fn record_paired_computer(
     // order a revoke and the initial-Bot offer take them. A credential this
     // token replaces must not keep a channel open; a racing offer sees the
     // Computer this pairing records.
-    let revoking = context.links.lock_revocations().await;
-    let assignment = context.locks.computer_assignments().await;
+    let revoking = context.links().lock_revocations().await;
+    let assignment = context.locks().computer_assignments().await;
     let computer = Id::new();
     server
         .identity
@@ -638,7 +638,7 @@ async fn record_paired_computer(
         claim.commit(computer);
     }
     drop(assignment);
-    if !context.links.forget(computer).await {
+    if !context.links().forget(computer).await {
         return Err(ApiError::internal(
             "the Computer's channel did not stop; try pairing again",
         ));

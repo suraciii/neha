@@ -1950,7 +1950,7 @@ async fn board_readers_contract(fixture: &Fixture) {
         let running = fixture.running();
         let context = running.command_context();
         crate::commands::board::list_from_bot(
-            context.store,
+            context.store(),
             running.test_fields().state,
             base.group,
             base.owner.account.id,
@@ -2101,12 +2101,12 @@ async fn board_readers_contract(fixture: &Fixture) {
     let context = fixture.running().command_context();
     assert!(
         crate::commands::schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
+            context.store(),
+            context.state(),
+            context.locks().groups(),
+            context.runs(),
             base.group,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
         .await
         .unwrap()
@@ -2167,12 +2167,12 @@ async fn board_readers_contract(fixture: &Fixture) {
         .await;
     let context = fixture.running().command_context();
     let queued = crate::commands::schedule_container(
-        context.store,
-        context.state,
-        context.locks.groups(),
-        context.runs,
+        context.store(),
+        context.state(),
+        context.locks().groups(),
+        context.runs(),
         base.group,
-        context.config.limits.max_concurrent_runs_per_bot,
+        context.config().limits.max_concurrent_runs_per_bot,
     )
     .await
     .unwrap();
@@ -3456,12 +3456,12 @@ async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaim
     let context = fixture.running().command_context();
     let schedule = || {
         crate::commands::schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
+            context.store(),
+            context.state(),
+            context.locks().groups(),
+            context.runs(),
             board,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
     };
     assert!(schedule().await.unwrap().is_empty());
@@ -3480,6 +3480,7 @@ async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaim
         )
         .await;
     assert_eq!(schedule().await.unwrap(), vec![base.bot]);
+    drop(context);
     fixture.shutdown().await;
 }
 
@@ -3677,15 +3678,15 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
     let owner = base.owner.account.id;
     let (bot, _) = new_bot_chat(&fixture, &base).await;
     let context = fixture.running().command_context();
-    let quota = &context.plane.file_quota;
+    let quota = context.file_quota();
     let limit = 32 * 1024 * 1024;
 
     sqlx::query("UPDATE neha_schema SET min_reader_version = 74")
         .execute(&admin)
         .await
         .unwrap();
-    assert!(quota.reserve(context.store, limit).await.is_ok());
-    let known = quota.reserve(context.store, limit + 1).await.unwrap_err();
+    assert!(quota.reserve(context.store(), limit).await.is_ok());
+    let known = quota.reserve(context.store(), limit + 1).await.unwrap_err();
     assert_eq!(known.code(), ErrorCode::Unavailable);
     let stream = futures_util::stream::iter([Ok(bytes::Bytes::from(vec![0; limit as usize + 1]))]);
     let streamed = prepare_file_stream(
@@ -3700,11 +3701,11 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
     .unwrap_err();
     assert_eq!(streamed.code(), ErrorCode::Unavailable);
     assert!(
-        invitation_card_landing(context.plane, owner, "group", base.group)
+        invitation_card_landing(&fixture.running().server.plane, owner, "group", base.group)
             .await
             .is_ok()
     );
-    let card = invitation_card_landing(context.plane, owner, "bot", bot)
+    let card = invitation_card_landing(&fixture.running().server.plane, owner, "bot", bot)
         .await
         .unwrap_err();
     assert_eq!(card.code(), ErrorCode::Unavailable);
@@ -3713,9 +3714,9 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
         .execute(&admin)
         .await
         .unwrap();
-    assert!(quota.reserve(context.store, limit + 1).await.is_ok());
+    assert!(quota.reserve(context.store(), limit + 1).await.is_ok());
     assert!(
-        invitation_card_landing(context.plane, owner, "bot", bot)
+        invitation_card_landing(&fixture.running().server.plane, owner, "bot", bot)
             .await
             .is_ok()
     );

@@ -55,7 +55,6 @@ use neha::id::Id;
 use neha::surface::ThinkingLevel;
 use sha2::{Digest as _, Sha256};
 
-use crate::commands::plane::CommandPlane;
 use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient};
 use neha_record::billing::{RunUsageMeter, provider_label};
 
@@ -356,6 +355,25 @@ impl neha::billing::UsageMeter for DeferredMeter {
     }
 }
 
+/// The handles one assist call reads besides its prompt.
+///
+/// The command plane and a command context both build this narrow bundle, so
+/// the helper never depends on the whole plane.
+pub(crate) struct AssistDeps<'a> {
+    /// The Model resolution source: Space state, approvals policy, Provider
+    /// keys, identity, and the Deployment-hosted Models.
+    pub(crate) source: crate::commands::bot_ports::ReviewSource<'a>,
+    /// The immutable identifier of this Space.
+    pub(crate) space_id: &'a str,
+    /// The clock usage rows are stamped with.
+    pub(crate) expiry: &'a neha_bot::expiry::Expiry,
+    /// Per-Space in-memory tracker for active in-flight Model call reservations.
+    pub(crate) reservations: &'a Arc<neha_record::billing::QuotaReservations>,
+    /// The Worker manager metered usage re-checks admission on, when this
+    /// Space runs Workers.
+    pub(crate) worker: Option<&'a Arc<crate::workers::WorkerRuntime>>,
+}
+
 /// The shared lightweight read-only LLM helper held on the command plane.
 pub(crate) struct Assist {
     client: Arc<ModelClient>,
@@ -421,11 +439,11 @@ impl Assist {
     /// `None` and leave the cache untouched.
     pub(crate) async fn complete(
         &self,
-        plane: &CommandPlane,
+        deps: &AssistDeps<'_>,
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
-        self.complete_with(plane, acting, prompt, true).await
+        self.complete_with(deps, acting, prompt, true).await
     }
 
     /// Completes one prompt for `acting` without reading or writing the reply
@@ -440,17 +458,17 @@ impl Assist {
     /// still write nothing.
     pub(crate) async fn complete_uncached(
         &self,
-        plane: &CommandPlane,
+        deps: &AssistDeps<'_>,
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
-        self.complete_with(plane, acting, prompt, false).await
+        self.complete_with(deps, acting, prompt, false).await
     }
 
     /// Completes one prompt, optionally reading and writing the reply cache.
     async fn complete_with(
         &self,
-        plane: &CommandPlane,
+        deps: &AssistDeps<'_>,
         acting: Id,
         prompt: AssistPrompt,
         cache_reply: bool,
@@ -473,22 +491,22 @@ impl Assist {
         // answer into a fallback.
         let deferred = Arc::new(DeferredMeter::new());
         let result = tokio::time::timeout(self.effective_timeout(), async {
-            let source = plane.review_source();
+            let source = &deps.source;
             let target = source.resolve(acting).await.target?;
-            let (space_id, delegated_models) = match plane.delegated_models() {
+            let (space_id, delegated_models) = match source.deployment {
                 Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
                 // A single-Space deployment has no delegated seam but still
                 // carries its stable Space identity.
-                None => (plane.space_id.parse::<Id>().ok(), None),
+                None => (deps.space_id.parse::<Id>().ok(), None),
             };
-            let bot = plane.state.read().ok().and_then(|state| {
+            let bot = source.state.read().ok().and_then(|state| {
                 let bot = attribution_bot.or_else(|| state.primary_bot(acting))?;
                 let name = state.bots.get(&bot)?.name.clone();
                 Some((bot, name))
             });
             let mut meter = RunUsageMeter::assist(
-                plane.store.record().clone(),
-                plane.expiry.clock(),
+                source.store.record().clone(),
+                deps.expiry.clock(),
                 delegated_models,
                 space_id,
                 acting,
@@ -500,12 +518,12 @@ impl Assist {
                 target.model.name.clone(),
                 target.model.pricing.clone(),
             )
-            .with_reservations(Arc::clone(&plane.quota_reservations))
-            .with_subject_resolver(plane.identity.subject_resolver());
+            .with_reservations(Arc::clone(deps.reservations))
+            .with_subject_resolver(source.identity.subject_resolver());
             if kind.skips_when_low_budget() {
                 meter = meter.skipping_when_low_budget();
             }
-            if let Some(worker) = plane.worker_runtime.as_ref() {
+            if let Some(worker) = deps.worker {
                 meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
             }
             let meter = Arc::new(meter);
@@ -598,6 +616,7 @@ mod tests {
 
     use super::*;
     use crate::commands::fixtures::TestSpace;
+    use crate::commands::plane::CommandPlane;
     use crate::config::SecurityPolicy;
     use crate::seam::{
         BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
@@ -1073,6 +1092,7 @@ mod tests {
             assert_eq!(
                 space
                     .plane
+                    .context(Id::new())
                     .assist_complete_uncached(acting, prompt(requested))
                     .await,
                 Some("trimmed reply".to_owned())
@@ -1106,7 +1126,11 @@ mod tests {
         };
 
         assert_eq!(
-            space.plane.assist_complete_uncached(acting, prompt()).await,
+            space
+                .plane
+                .context(Id::new())
+                .assist_complete_uncached(acting, prompt())
+                .await,
             Some("trimmed reply".to_owned())
         );
         assert_eq!(bodies.lock().unwrap().len(), 1);
@@ -1127,7 +1151,11 @@ mod tests {
         // The next identical call reaches the Provider again: a caller that
         // validates the reply itself gets a fresh answer to validate.
         assert_eq!(
-            space.plane.assist_complete_uncached(acting, prompt()).await,
+            space
+                .plane
+                .context(Id::new())
+                .assist_complete_uncached(acting, prompt())
+                .await,
             Some("trimmed reply".to_owned())
         );
         assert_eq!(bodies.lock().unwrap().len(), 2);
@@ -1155,7 +1183,7 @@ mod tests {
         // outcome and its side effects, not the timing of the request.
         let slow = assist
             .complete(
-                space.plane.as_ref(),
+                &space.plane.assist_deps(),
                 acting,
                 AssistPrompt::new(
                     AssistKind::WechatBatch,
@@ -1182,7 +1210,7 @@ mod tests {
         for _ in 0..2 {
             let blank = assist
                 .complete(
-                    space.plane.as_ref(),
+                    &space.plane.assist_deps(),
                     acting,
                     AssistPrompt::new(
                         AssistKind::WechatBatch,
@@ -1512,7 +1540,6 @@ mod tests {
                 .unwrap(),
         );
         let (events, _) = tokio::sync::broadcast::channel(8);
-        let (revocations, _) = tokio::sync::broadcast::channel(8);
         let model_client = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
         let plane = Arc::new(CommandPlane {
             model: Arc::clone(&model_client),
@@ -1562,7 +1589,6 @@ mod tests {
             )),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
-            revocations,
             catalog: Arc::new(crate::catalog::CatalogStore::open(
                 home.root(),
                 &crate::config::CatalogConfig::default(),
@@ -1631,7 +1657,10 @@ mod tests {
             Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
             Duration::from_millis(50),
         );
-        assert_eq!(short.complete(plane.as_ref(), acting, prompt()).await, None);
+        assert_eq!(
+            short.complete(&plane.assist_deps(), acting, prompt()).await,
+            None
+        );
         assert!(
             bodies.lock().unwrap().is_empty(),
             "the timeout covers Model resolution, not only the Provider call"
@@ -1652,7 +1681,7 @@ mod tests {
             Duration::from_secs(2),
         );
         assert_eq!(
-            long.complete(plane.as_ref(), acting, prompt()).await,
+            long.complete(&plane.assist_deps(), acting, prompt()).await,
             Some("trimmed reply".to_owned())
         );
         assert_eq!(bodies.lock().unwrap().len(), 1);

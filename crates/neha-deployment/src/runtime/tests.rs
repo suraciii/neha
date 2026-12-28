@@ -256,9 +256,9 @@ unattended_expiry = "45m"
     // limits that the Host's root-document reader deliberately ignored.
     {
         let space_context = neha_space::server::test_support::command_context(&runtime.server);
-        assert_eq!(space_context.config.limits.run_max_actions, 321);
+        assert_eq!(space_context.config().limits.run_max_actions, 321);
         assert_eq!(
-            space_context.config.limits.unattended_expiry,
+            space_context.config().limits.unattended_expiry,
             Duration::from_secs(45 * 60)
         );
     }

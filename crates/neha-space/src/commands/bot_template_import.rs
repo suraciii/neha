@@ -159,16 +159,16 @@ pub(super) async fn bot_template_import(
     // takes the last two, so holding all four in this order serializes an
     // import with both. A retry of this same command may have finished while
     // this one waited, so ask again under the locks.
-    let _roles = context.locks.roles().await;
-    let _library = context.locks.library().await;
-    let _decisions = context.locks.approvals().await;
-    let _assignment = context.locks.computer_assignments().await;
+    let _roles = context.locks().roles().await;
+    let _library = context.locks().library().await;
+    let _decisions = context.locks().approvals().await;
+    let _assignment = context.locks().computer_assignments().await;
     if let Some(outcome) = replay_import(context, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let actions = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match prepared {
@@ -200,7 +200,7 @@ pub(super) async fn bot_template_import(
         }
     };
     let appended = match append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint.clone(),
         built.drafts,
@@ -222,7 +222,7 @@ pub(super) async fn bot_template_import(
             .ok_or_else(|| ApiError::internal("the recorded Bot template import vanished"));
     }
     if built.installed_any {
-        context.mcp_tools.invalidate();
+        context.mcp_tools().invalidate();
     }
     effects.note_assigned(context).await;
     Ok(Outcome {
@@ -524,7 +524,7 @@ async fn template_skill_draft(
 ) -> Result<EventDraft, ApiError> {
     let mut scripts = Vec::with_capacity(skill.scripts.len());
     for script in &skill.scripts {
-        let sha256 = context.blobs.put_slice(script.content.as_bytes()).await?;
+        let sha256 = context.blobs().put_slice(script.content.as_bytes()).await?;
         scripts.push(SkillScript {
             name: script.name.clone(),
             sha256,
@@ -537,7 +537,7 @@ async fn template_skill_draft(
     let mut references = Vec::with_capacity(skill.references.len());
     for reference in &skill.references {
         let sha256 = context
-            .blobs
+            .blobs()
             .put_slice(reference.content.as_bytes())
             .await?;
         references.push(SkillFile {
@@ -612,7 +612,7 @@ async fn replay_import(
     fingerprint: &str,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(mut outcome) = replay_owned(context.store, command_id, fingerprint, account).await?
+    let Some(mut outcome) = replay_owned(context.store(), command_id, fingerprint, account).await?
     else {
         return Ok(None);
     };

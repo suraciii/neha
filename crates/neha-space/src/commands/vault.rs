@@ -316,8 +316,8 @@ pub(super) async fn vault_set(
 ) -> Result<Outcome, ApiError> {
     // The name, the limit, and the append are one decision: two saves must not
     // both see the same name free or both cross the limit.
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let VaultSet {
@@ -369,7 +369,7 @@ pub(super) async fn vault_set(
     };
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_bots_exist(&state, &bots)?;
@@ -387,7 +387,7 @@ pub(super) async fn vault_set(
     let entry = Id::new();
     let sealed = Id::new();
     let ciphertext = context
-        .secrets
+        .secrets()
         .seal_vault_value(entry, account.id, sealed, &plaintext)
         .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
     let no_bots = shares_with_no_bot(&bots);
@@ -417,7 +417,7 @@ pub(super) async fn vault_set(
     }
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -431,7 +431,7 @@ pub(super) async fn vault_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -453,13 +453,13 @@ pub(super) async fn vault_remove(
     fingerprint: String,
     entry: Id,
 ) -> Result<Outcome, ApiError> {
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let entry = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -476,7 +476,7 @@ pub(super) async fn vault_remove(
     .acting(account.id);
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -485,7 +485,7 @@ pub(super) async fn vault_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -511,8 +511,8 @@ pub(super) async fn vault_update(
 ) -> Result<Outcome, ApiError> {
     // The read, the merge, and the append are one decision: an edit must not
     // race another edit or a removal into a record the projection refuses.
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let VaultUpdate {
@@ -525,7 +525,7 @@ pub(super) async fn vault_update(
     } = arguments;
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -556,7 +556,7 @@ pub(super) async fn vault_update(
     // A list of Bots that may use the entry must name Bots the Space has.
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_bots_exist(&state, &bots)?;
@@ -605,7 +605,7 @@ pub(super) async fn vault_update(
     }
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -614,7 +614,7 @@ pub(super) async fn vault_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -634,14 +634,14 @@ async fn open_entry_value(
     context: &CommandContext<'_>,
     view: &VaultView,
 ) -> Result<Option<SecretString>, ApiError> {
-    let store = context.store.record();
+    let store = context.store().record();
     let rows = store
         .vault_values_for(&[view.entry])
         .await
         .map_err(store_error)?;
     let opened: Result<SecretString, crate::vault::VaultOpenError> =
         crate::vault::open_stored_vault_value(
-            context.secrets,
+            context.secrets(),
             view.entry,
             view.owner,
             view.sealed,
@@ -666,13 +666,13 @@ pub(super) async fn vault_replace(
 ) -> Result<Outcome, ApiError> {
     // The read, the write, and the append are one decision: a replacement must
     // not race a removal or another change into a record it cannot replay.
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -734,7 +734,7 @@ pub(super) async fn vault_replace(
     };
     let sealed = Id::new();
     let ciphertext = context
-        .secrets
+        .secrets()
         .seal_vault_value(view.entry, account.id, sealed, &plaintext)
         .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
     let no_bots = shares_with_no_bot(&view.bots);
@@ -757,7 +757,7 @@ pub(super) async fn vault_replace(
     }
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append_with_vault(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -771,7 +771,7 @@ pub(super) async fn vault_replace(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -803,12 +803,12 @@ pub(super) async fn vault_submit(
 ) -> Result<Outcome, ApiError> {
     // The answer, the entry, and the append are one decision: a second answer
     // must conflict instead of saving a second entry.
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let loaded = context
-        .store
+        .store()
         .reader()
         .vault_request(request_id)
         .await
@@ -816,7 +816,7 @@ pub(super) async fn vault_submit(
         .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let request = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.credential_refusal(&loaded, account.id) {
@@ -849,9 +849,9 @@ pub(super) async fn vault_submit(
     // The status read above and this answer are one step under the Bot's
     // gate: a stop that ended the run first is seen here, and the answer
     // never resumes a stopped run.
-    let _gate = context.runs.gate(request.bot).await;
+    let _gate = context.runs().gate(request.bot).await;
     let current = context
-        .store
+        .store()
         .reader()
         .vault_request(request.request)
         .await
@@ -859,7 +859,7 @@ pub(super) async fn vault_submit(
         .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let due = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !current.pending() {
@@ -877,7 +877,7 @@ pub(super) async fn vault_submit(
         }
         neha_bot::expiry::due_request_with(
             &state,
-            &context.expiry,
+            context.expiry(),
             neha_record::state::waits::ExpirableWait::Credential(request.request),
             None,
             Some(&current),
@@ -891,7 +891,7 @@ pub(super) async fn vault_submit(
             "status": "expired",
         });
         let appended = append(
-            context.store,
+            context.store(),
             command_id,
             fingerprint,
             vec![neha_bot::expiry::expiry_draft(due)],
@@ -900,7 +900,7 @@ pub(super) async fn vault_submit(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
+            return recorded_outcome(context.store(), command_id).await;
         }
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
@@ -932,7 +932,7 @@ pub(super) async fn vault_submit(
         }
         let entry = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
@@ -993,7 +993,7 @@ pub(super) async fn vault_submit(
         // entry removed while the card waited is a conflict, not a save.
         let existing = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let held = state.vault_entry(replaced);
@@ -1038,7 +1038,7 @@ pub(super) async fn vault_submit(
             submitted_replacement(&request, &shape, &existing, value, secrets, values)?;
         let sealed = Id::new();
         let ciphertext = context
-            .secrets
+            .secrets()
             .seal_vault_value(existing.entry, request.acting, sealed, &plaintext)
             .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
         let mut data = json!({
@@ -1097,7 +1097,7 @@ pub(super) async fn vault_submit(
         // Vault.
         if !ephemeral {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if state.vault_count(request.acting) >= MAX_VAULT_ENTRIES {
@@ -1122,7 +1122,7 @@ pub(super) async fn vault_submit(
         let entry = request.request;
         let sealed = Id::new();
         let ciphertext = context
-            .secrets
+            .secrets()
             .seal_vault_value(entry, request.acting, sealed, &plaintext)
             .map_err(|_| ApiError::internal("cannot store the Vault entry"))?;
         let ephemeral_run = ephemeral.then_some(request.run);
@@ -1169,7 +1169,7 @@ pub(super) async fn vault_submit(
         });
     }
     let appended = append_with_vault(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1178,7 +1178,7 @@ pub(super) async fn vault_submit(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -1350,12 +1350,12 @@ pub(super) async fn vault_decline(
     fingerprint: String,
     request: Id,
 ) -> Result<Outcome, ApiError> {
-    let _answers = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _answers = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let request = context
-        .store
+        .store()
         .reader()
         .vault_request(request)
         .await
@@ -1363,7 +1363,7 @@ pub(super) async fn vault_decline(
         .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.credential_refusal(&request, account.id) {
@@ -1386,9 +1386,9 @@ pub(super) async fn vault_decline(
     // The status read and the answer are one step under the Bot's gate: a stop
     // that ended the run first is seen here, and the decline never resumes a
     // stopped run.
-    let _gate = context.runs.gate(request.bot).await;
+    let _gate = context.runs().gate(request.bot).await;
     let current = context
-        .store
+        .store()
         .reader()
         .vault_request(request.request)
         .await
@@ -1396,7 +1396,7 @@ pub(super) async fn vault_decline(
         .ok_or_else(|| ApiError::not_found("no such credential request"))?;
     let due = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !current.pending() {
@@ -1415,7 +1415,7 @@ pub(super) async fn vault_decline(
 
         neha_bot::expiry::due_request_with(
             &state,
-            &context.expiry,
+            context.expiry(),
             neha_record::state::waits::ExpirableWait::Credential(current.request),
             None,
             Some(&current),
@@ -1429,7 +1429,7 @@ pub(super) async fn vault_decline(
             "status": "expired",
         });
         let appended = append(
-            context.store,
+            context.store(),
             command_id,
             fingerprint,
             vec![neha_bot::expiry::expiry_draft(due)],
@@ -1438,7 +1438,7 @@ pub(super) async fn vault_decline(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store, command_id).await;
+            return recorded_outcome(context.store(), command_id).await;
         }
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
@@ -1463,7 +1463,7 @@ pub(super) async fn vault_decline(
         "user": account.id,
     });
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -1472,7 +1472,7 @@ pub(super) async fn vault_decline(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {

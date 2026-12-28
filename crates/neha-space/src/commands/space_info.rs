@@ -28,8 +28,8 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
     // The name only labels the answer, so a directory read failure falls back
     // to `null` instead of failing the whole read.
     let name = context
-        .authority
-        .space_name(context.space_id)
+        .authority()
+        .space_name(context.space_id())
         .await
         .ok()
         .flatten();
@@ -37,20 +37,19 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
     // origin at once. A Computer pairs through the external origin when one is
     // configured: another machine or a phone cannot open the loopback page.
     let origin = context
-        .external_origin
-        .as_deref()
-        .unwrap_or(&context.browser_origin)
+        .external_origin()
+        .unwrap_or(context.browser_origin())
         .trim_end_matches('/')
         .to_owned();
-    let refusal_reason = context.ssh.dial_refusal().map(str::to_owned);
+    let refusal_reason = context.ssh().dial_refusal().map(str::to_owned);
     let solo_local = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        is_solo_local(context.deployment, &state)
+        is_solo_local(context.deployment(), &state)
     };
-    let deployment = context.deployment;
+    let deployment = context.deployment();
     Ok(SpaceInfoResult {
         name,
         origin,
@@ -62,7 +61,7 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
             local: true,
             ssh: SpaceInfoSsh {
                 available: refusal_reason.is_none(),
-                public_hosts_only: !context.config.policy.security.allow_private_endpoints,
+                public_hosts_only: !context.config().policy.security.allow_private_endpoints,
                 refusal_reason,
             },
         },

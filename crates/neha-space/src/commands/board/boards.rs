@@ -72,9 +72,9 @@ async fn append_board_change(
     if let Some(at) = at {
         request = request.with_at(at);
     }
-    let appended = context.store.append(request).await.map_err(store_error)?;
+    let appended = context.store().append(request).await.map_err(store_error)?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -117,14 +117,10 @@ pub(crate) async fn board_create(
     } = input;
     let context = command.context;
     let owner = command.account.id;
-    // A management tool already holds this lock while it calls the handler.
-    let _management = if context.management_held {
-        None
-    } else {
-        Some(context.locks.management().await)
-    };
+    // A management tool that already holds this lock lent it to the context.
+    let _management = context.management().await;
     if let Some(outcome) = replay_owned(
-        context.store,
+        context.store(),
         command.command_id,
         &command.fingerprint,
         command.account,
@@ -141,7 +137,7 @@ pub(crate) async fn board_create(
     let shared = public || users.iter().any(|user| *user != owner);
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if users.iter().any(|user| !state.users.contains_key(user)) {
@@ -241,24 +237,20 @@ async fn board_grant_inner(
 
     let context = command.context;
     let actor = command.account.id;
-    // A management tool already holds this lock while it calls the handler.
-    let _management = if context.management_held {
-        None
-    } else {
-        Some(context.locks.management().await)
-    };
+    // A management tool that already holds this lock lent it to the context.
+    let _management = context.management().await;
     let loses_post = role.is_none_or(|role| !role.includes(GroupRole::Post));
     // Revoking or lowering a Board Grant below Post may cancel pending
     // Approvals alongside active Runs; take `approvals` before `groups` to
     // respect the global lock order.
     let _decisions = if loses_post {
-        Some(context.locks.approvals().await)
+        Some(context.locks().approvals().await)
     } else {
         None
     };
-    let _group = context.locks.groups().lock_many(&[board]).await;
+    let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
-        context.store,
+        context.store(),
         command.command_id,
         &command.fingerprint,
         command.account,
@@ -277,7 +269,7 @@ async fn board_grant_inner(
     let stop: Option<BoardGrantStop>;
     let draft = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_board(&state, board, actor)?;
@@ -376,7 +368,7 @@ async fn board_grant_inner(
             Vec::new()
         } else {
             context
-                .store
+                .store()
                 .reader()
                 .bound_tasks(Some(board), None)
                 .await
@@ -384,7 +376,7 @@ async fn board_grant_inner(
         };
         let bots = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let mut bots = std::collections::BTreeSet::new();
@@ -418,13 +410,13 @@ async fn board_grant_inner(
             bots
         };
         for bot in &bots {
-            admits.push(context.runs.admit(*bot).await);
+            admits.push(context.runs().admit(*bot).await);
         }
         for bot in bots {
-            gates.push(context.runs.gate(bot).await);
+            gates.push(context.runs().gate(bot).await);
         }
         if let Some(mut outcome) = replay_owned(
-            context.store,
+            context.store(),
             command.command_id,
             &command.fingerprint,
             command.account,
@@ -440,7 +432,7 @@ async fn board_grant_inner(
         }
         let runs = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let mut runs = state
@@ -461,7 +453,7 @@ async fn board_grant_inner(
         };
         let stopped_runs: HashSet<Id> = runs.iter().map(|run| run.id).collect();
         let mut bound_tasks: Vec<Id> = context
-            .store
+            .store()
             .reader()
             .bound_tasks(Some(board), None)
             .await
@@ -528,7 +520,7 @@ async fn board_grant_inner(
             GroupPrincipal::User { .. } | GroupPrincipal::Everyone
         )
         && context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .boards
@@ -547,7 +539,7 @@ async fn board_grant_inner(
         // Board-wide Post Grant; only a User who reaches Post solely through
         // the removed Grant loses their background processes.
         let everyone_post = context
-            .state
+            .state()
             .read()
             .ok()
             .and_then(|state| state.boards.get(&board).cloned())
@@ -560,7 +552,7 @@ async fn board_grant_inner(
             GroupPrincipal::User { .. } => {}
             GroupPrincipal::Bot { id } => cleanup.chat_bot(board, id).await,
             GroupPrincipal::Everyone => {
-                let keep = context.state.read().ok().and_then(|state| {
+                let keep = context.state().read().ok().and_then(|state| {
                     let view = state.boards.get(&board)?;
                     let mut keep: HashSet<Id> = view
                         .members
@@ -590,7 +582,7 @@ async fn board_grant_inner(
     {
         match principal {
             GroupPrincipal::User { id } => {
-                let everyone_post = context.state.read().ok().is_some_and(|state| {
+                let everyone_post = context.state().read().ok().is_some_and(|state| {
                     state.boards.get(&board).is_some_and(|view| {
                         view.everyone
                             .is_some_and(|role| role.includes(GroupRole::Post))
@@ -602,7 +594,7 @@ async fn board_grant_inner(
             }
             GroupPrincipal::Bot { id } => cleanup.chat_bot(board, id).await,
             GroupPrincipal::Everyone => {
-                let keep = context.state.read().ok().and_then(|state| {
+                let keep = context.state().read().ok().and_then(|state| {
                     let view = state.boards.get(&board)?;
                     let mut keep: HashSet<Id> = view
                         .members
@@ -659,7 +651,7 @@ pub(crate) async fn stop_container_and_append(
     // finished-but-undelivered child whose parent already left Hot is fenced
     // behind its Bot's admit and gate.
     let subagent_bots = context
-        .store
+        .store()
         .reader()
         .subagent_runs(neha_record_sql::store::read::SubagentQuery {
             chat: Some(container),
@@ -673,13 +665,13 @@ pub(crate) async fn stop_container_and_append(
         .collect::<Vec<_>>();
     let bots = {
         let initial_bound = context
-            .store
+            .store()
             .reader()
             .bound_tasks(Some(container), None)
             .await
             .map_err(store_error)?;
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut bots = state
@@ -725,13 +717,13 @@ pub(crate) async fn stop_container_and_append(
     let mut admits = Vec::new();
     let mut gates = Vec::new();
     for bot in &bots {
-        admits.push(context.runs.admit(*bot).await);
+        admits.push(context.runs().admit(*bot).await);
     }
     for bot in bots {
-        gates.push(context.runs.gate(bot).await);
+        gates.push(context.runs().gate(bot).await);
     }
     let mut bound_tasks: Vec<Id> = context
-        .store
+        .store()
         .reader()
         .bound_tasks(Some(container), None)
         .await
@@ -742,7 +734,7 @@ pub(crate) async fn stop_container_and_append(
     bound_tasks.sort_unstable();
     let runs = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runs = state
@@ -777,7 +769,7 @@ pub(crate) async fn stop_container_and_append(
     }
     drafts.extend(changes);
     let appended = crate::commands::append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -787,7 +779,7 @@ pub(crate) async fn stop_container_and_append(
     .await?;
     if appended.existing {
         return Ok((
-            recorded_outcome(context.store, command_id).await?,
+            recorded_outcome(context.store(), command_id).await?,
             Vec::new(),
         ));
     }
@@ -797,7 +789,7 @@ pub(crate) async fn stop_container_and_append(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(container).await;
     }
-    if let Some(worker) = context.worker {
+    if let Some(worker) = context.worker() {
         worker.clear_deferred_wakes_for_chat(container);
     }
     // Cancelling Queued Main Runs frees concurrency slots for those Bots on
@@ -837,9 +829,9 @@ pub(crate) async fn board_archive(
     archived: bool,
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
-    let _group = context.locks.groups().lock_many(&[board]).await;
+    let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
-        context.store,
+        context.store(),
         command.command_id,
         &command.fingerprint,
         command.account,
@@ -856,7 +848,7 @@ pub(crate) async fn board_archive(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         managed_board(&state, board, command.account.id)?;
@@ -879,11 +871,11 @@ pub(crate) async fn board_archive(
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
     // Restoration already holds the container lock; no second scheduler is needed.
     outcome.queued = schedule_container_locked(
-        context.store,
-        context.state,
-        context.runs,
+        context.store(),
+        context.state(),
+        context.runs(),
         board,
-        context.config.limits.max_concurrent_runs_per_bot,
+        context.config().limits.max_concurrent_runs_per_bot,
     )
     .await?;
     Ok(outcome)
@@ -896,9 +888,9 @@ pub(crate) async fn board_canvas_save(
     content: String,
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
-    let _group = context.locks.groups().lock_many(&[board]).await;
+    let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(outcome) = replay_owned(
-        context.store,
+        context.store(),
         command.command_id,
         &command.fingerprint,
         command.account,
@@ -919,7 +911,7 @@ pub(crate) async fn board_canvas_save(
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -936,7 +928,7 @@ pub(crate) async fn board_canvas_save(
             )));
         }
     }
-    let at = context.expiry.clock().now();
+    let at = context.expiry().clock().now();
     let author = Author::User(command.account.id);
     let draft = EventDraft::new(
         EventKind::BoardCanvasSaved,
@@ -961,9 +953,9 @@ pub(crate) async fn board_file_delete(
     file: Id,
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
-    let _group = context.locks.groups().lock_many(&[board]).await;
+    let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(outcome) = replay_owned(
-        context.store,
+        context.store(),
         command.command_id,
         &command.fingerprint,
         command.account,
@@ -974,7 +966,7 @@ pub(crate) async fn board_file_delete(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -983,7 +975,7 @@ pub(crate) async fn board_file_delete(
         require_writable(view)?;
     }
     let existing = context
-        .store
+        .store()
         .reader()
         .files_in_scope(board, vec![file])
         .await
@@ -992,7 +984,7 @@ pub(crate) async fn board_file_delete(
         .ok_or_else(|| ApiError::not_found("no such File"))?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1029,15 +1021,11 @@ pub(crate) async fn board_update(
         command_id,
         fingerprint,
     } = command;
-    // A management tool already holds this lock while it calls the handler.
-    let _management = if context.management_held {
-        None
-    } else {
-        Some(context.locks.management().await)
-    };
-    let _group = context.locks.groups().lock_many(&[board]).await;
+    // A management tool that already holds this lock lent it to the context.
+    let _management = context.management().await;
+    let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(mut outcome) =
-        replay_owned(context.store, command_id, &fingerprint, account).await?
+        replay_owned(context.store(), command_id, &fingerprint, account).await?
     {
         // The command committed but its follow-up scheduling may have failed
         // before the client saw the answer. A retry repeats that tail so a
@@ -1059,7 +1047,7 @@ pub(crate) async fn board_update(
     let description = crate::commands::check_description(description, clear_description)?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1079,7 +1067,7 @@ pub(crate) async fn board_update(
     // A recorded command is replayable only when its result names its owner.
     result["user"] = json!(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1100,7 +1088,7 @@ pub(crate) async fn board_update(
     )
     .await?;
     if appended.existing {
-        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        let mut outcome = recorded_outcome(context.store(), command_id).await?;
         drop(_group);
         outcome.queued = schedule_ready(context, board).await?;
         return Ok(outcome);
@@ -1125,14 +1113,14 @@ pub(crate) async fn board_delete(
     fingerprint: String,
     board: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // The reducer clears only references that still point to this Board, never
     // a replacement made after this read.
     let group_ids = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1142,13 +1130,13 @@ pub(crate) async fn board_delete(
             .chain([board])
             .collect::<Vec<_>>()
     };
-    let _group_locks = context.locks.groups().lock_many(&group_ids).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_locks = context.locks().groups().lock_many(&group_ids).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (owner, groups, members, was_public) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1221,7 +1209,7 @@ pub(in crate::commands) fn board_list(
     account: &Account,
     archived: bool,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let mut boards = state
             .boards
             .values()
@@ -1240,7 +1228,7 @@ pub(in crate::commands) fn board_show(
     account: &Account,
     board: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let mut board = state
             .boards
             .get(&board)

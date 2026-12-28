@@ -395,7 +395,7 @@ pub(super) async fn apply_bot_capabilities(
 
     let (catalog, existing_skills, existing_mcps) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let (existing_skills, existing_mcps) = match target {
@@ -736,12 +736,12 @@ pub(super) async fn apply_bot_capabilities(
                 continue;
             }
             let personal = context
-                .secrets
+                .secrets()
                 .has_mcp_credential(*server, Some(account.id))
                 .await
                 .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
             let space = context
-                .secrets
+                .secrets()
                 .has_mcp_credential(*server, None)
                 .await
                 .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
@@ -842,12 +842,12 @@ pub(super) async fn mcp_connected(
         return Ok(true);
     }
     let personal = context
-        .secrets
+        .secrets()
         .has_mcp_credential(server.server, Some(acting))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     let space = context
-        .secrets
+        .secrets()
         .has_mcp_credential(server.server, None)
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
@@ -862,7 +862,8 @@ pub(super) async fn replay_capability_action(
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let Some(outcome) = replay_owned(context.store, command_id, fingerprint, account).await? else {
+    let Some(outcome) = replay_owned(context.store(), command_id, fingerprint, account).await?
+    else {
         return Ok(None);
     };
     Ok(Some(outcome.result))

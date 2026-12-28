@@ -668,7 +668,9 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
     };
     assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
 
-    // A Subdomain deployment enables it with a Space-scoped link.
+    // A Subdomain deployment enables it with a Space-scoped link. A context
+    // owns its lock holds, so the Local one ends before the Space changes.
+    drop(local);
     space.update_config(|config| {
         config.policy.address_mode = crate::config::AddressMode::Subdomain {
             domain: "neha.example.com".to_owned(),
@@ -705,6 +707,7 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
         "{scoped_url}"
     );
     assert_eq!(scoped_url.rsplit('/').next().unwrap().len(), 43);
+    drop(subdomain);
     space.update_config(|config| {
         config.policy.address_mode = crate::config::AddressMode::default();
     });

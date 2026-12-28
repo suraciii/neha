@@ -240,14 +240,14 @@ pub(super) async fn provider_edit(
     fingerprint: String,
     arguments: ProviderEdit,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let _provider_write = context.locks.provider_writes().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let _provider_write = context.locks().provider_writes().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let field_change = arguments.name.is_some()
         || arguments.enabled.is_some()
@@ -271,14 +271,14 @@ pub(super) async fn provider_edit(
     // by the approvals lock, so a Bot cannot observe an inconsistent pairing.
     let pausing = arguments.enabled == Some(false);
     let _decisions = if model_change || pausing || arguments.protocol.is_some() {
-        Some(context.locks.approvals().await)
+        Some(context.locks().approvals().await)
     } else {
         None
     };
-    let policy = context.store.quota_policy().await.map_err(store_error)?;
+    let policy = context.store().quota_policy().await.map_err(store_error)?;
     let (owner, vendor, provider_view) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let provider = state
@@ -302,7 +302,7 @@ pub(super) async fn provider_edit(
                     "a catalog Provider takes its metadata from the vendor it was connected from",
                 ));
             }
-            let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+            let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
             if catalog.provider(metadata_vendor).is_none() {
                 return Err(ApiError::invalid_argument(format!(
                     "the catalog has no vendor {metadata_vendor:?}"
@@ -317,11 +317,11 @@ pub(super) async fn provider_edit(
     if arguments.enabled == Some(false) && owner.is_none() {
         let deployment = try_load_deployment_catalog(
             context.delegated_models(),
-            Some((context.identity, account.id)),
+            Some((context.identity(), account.id)),
         )
         .await?;
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(default) =
@@ -395,7 +395,7 @@ pub(super) async fn provider_edit(
             }
             Some(
                 context
-                    .secrets
+                    .secrets()
                     .seal_provider_key_write(arguments.provider, api_key)
                     .map_err(|_| ApiError::internal("cannot store the Provider key"))?,
             )
@@ -444,9 +444,9 @@ pub(super) async fn provider_edit(
     }
     result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
     ensure_event_fits(&result)?;
-    let _commit = context.locks.provider_commit().await;
+    let _commit = context.locks().provider_commit().await;
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -455,7 +455,7 @@ pub(super) async fn provider_edit(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -472,21 +472,21 @@ pub(super) async fn provider_remove(
     fingerprint: String,
     provider: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let _provider_write = context.locks.provider_writes().await;
+    let _provider_write = context.locks().provider_writes().await;
     // A Bot selection and an approval answer change under the approvals lock.
     // Holding it orders this removal against them; the removal reads no Bots.
-    let _decisions = context.locks.approvals().await;
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
         check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store, command_id, record).await;
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let owner = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -503,12 +503,12 @@ pub(super) async fn provider_remove(
         result["owner"] = json!(owner);
     }
     let secret_write = context
-        .secrets
+        .secrets()
         .delete_provider_key_write(provider)
         .map_err(|_| ApiError::internal("cannot remove the Provider key"))?;
-    let _commit = context.locks.provider_commit().await;
+    let _commit = context.locks().provider_commit().await;
     let appended = append_with_secrets(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -521,7 +521,7 @@ pub(super) async fn provider_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -544,20 +544,20 @@ pub(super) async fn model_default(
     fingerprint: String,
     model: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
     let outcome = {
-        let _provider_write = context.locks.provider_writes().await;
+        let _provider_write = context.locks().provider_writes().await;
         // A default change and a Bot's own selection both change what a Bot runs
         // with. Holding this lock orders them.
-        let _decisions = context.locks.approvals().await;
-        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-            return existing_outcome(context.store, command_id, record).await;
+        let _decisions = context.locks().approvals().await;
+        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+            return existing_outcome(context.store(), command_id, record).await;
         }
         let local_target = {
             let state = context
-                .state
+                .state()
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if let Some(selected) = state.models.get(&model) {
@@ -618,13 +618,13 @@ pub(super) async fn model_default(
             )
             .with_result(result.clone())
             .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
-                updated_at: context.expiry.clock().now().as_microseconds(),
+                updated_at: context.expiry().clock().now().as_microseconds(),
                 updated_by: Some(account.id),
             });
-            let _commit = context.locks.provider_commit().await;
-            let appended = append_request(context.store, request).await?;
+            let _commit = context.locks().provider_commit().await;
+            let appended = append_request(context.store(), request).await?;
             if appended.existing {
-                return recorded_outcome(context.store, command_id).await;
+                return recorded_outcome(context.store(), command_id).await;
             }
 
             Outcome {
@@ -636,7 +636,7 @@ pub(super) async fn model_default(
         } else {
             let deployment = try_load_deployment_catalog(
                 context.delegated_models(),
-                Some((context.identity, account.id)),
+                Some((context.identity(), account.id)),
             )
             .await?;
             let selected = deployment
@@ -651,16 +651,16 @@ pub(super) async fn model_default(
             });
             let write = QuotaPolicyWrite::SetDefaultDeploymentModel {
                 model,
-                updated_at: context.expiry.clock().now().as_microseconds(),
+                updated_at: context.expiry().clock().now().as_microseconds(),
                 updated_by: Some(account.id),
             };
             if let Some(record) = context
-                .store
+                .store()
                 .set_quota_policy_with_command(write, command_id, fingerprint, result.clone())
                 .await
                 .map_err(store_error)?
             {
-                return existing_outcome(context.store, command_id, record).await;
+                return existing_outcome(context.store(), command_id, record).await;
             }
             Outcome {
                 committed: None,
@@ -675,7 +675,7 @@ pub(super) async fn model_default(
 
 /// Lists every Provider the catalog knows.
 pub(super) async fn catalog_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    let catalog = context.catalog.catalog().await.map_err(catalog_error)?;
+    let catalog = context.catalog().catalog().await.map_err(catalog_error)?;
     let providers: Vec<Value> = catalog
         .providers()
         .map(|provider| {
@@ -704,7 +704,7 @@ pub(super) async fn catalog_list(context: &CommandContext<'_>) -> Result<Outcome
 
 /// Shows the catalog cache state.
 pub(super) async fn catalog_status(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    let status = context.catalog.status().await.map_err(catalog_error)?;
+    let status = context.catalog().status().await.map_err(catalog_error)?;
     Ok(Outcome {
         committed: None,
         result: serde_json::to_value(status).map_err(json_error)?,
@@ -720,10 +720,10 @@ pub(super) async fn catalog_refresh(
     command_id: Id,
     fingerprint: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
-        return existing_outcome(context.store, command_id, record).await;
+    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+        return existing_outcome(context.store(), command_id, record).await;
     }
-    let refreshed = context.catalog.refresh().await.map_err(catalog_error)?;
+    let refreshed = context.catalog().refresh().await.map_err(catalog_error)?;
     Ok(Outcome {
         committed: None,
         result: serde_json::to_value(refreshed).map_err(json_error)?,
@@ -768,12 +768,12 @@ pub(super) async fn provider_list(
 ) -> Result<Outcome, ApiError> {
     let deployment = load_deployment_catalog(
         context.delegated_models(),
-        Some((context.identity, account.id)),
+        Some((context.identity(), account.id)),
     )
     .await;
     let mut providers: Vec<ProviderView> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -802,13 +802,13 @@ pub(super) async fn model_list(
 ) -> Result<Outcome, ApiError> {
     let deployment = load_deployment_catalog(
         context.delegated_models(),
-        Some((context.identity, account.id)),
+        Some((context.identity(), account.id)),
     )
     .await;
-    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let policy = context.store().quota_policy().await.unwrap_or_default();
     let (mut models, effective_default) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let effective_default =

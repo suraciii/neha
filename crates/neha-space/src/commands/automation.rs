@@ -15,17 +15,17 @@ use neha_bot::run::RunLog;
 
 fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
     AutomationOps {
-        store: context.store,
-        state: context.state,
-        events: context.events,
-        runs: context.runs,
-        links: context.links,
-        expiry: &context.expiry,
-        control: context.automation,
+        store: context.store(),
+        state: context.state(),
+        events: context.events(),
+        runs: context.runs(),
+        links: context.links(),
+        expiry: context.expiry(),
+        control: context.automation(),
         // The reset mark lives on the command plane, not in the link table;
         // a raw `ComputerLinks` port hardcodes `computer_resetting` to false.
         // Use the host so a resetting Computer gates the firing.
-        server: Some(context.plane),
+        server: Some(context.bot_host()),
         quota: Some(context),
     }
 }
@@ -37,7 +37,7 @@ pub(crate) fn list(
     account: Id,
     bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    read(context.state(), |state| {
         if let Some(bot) = bot
             && state.can_use_bot(bot, account).is_none()
         {
@@ -84,12 +84,12 @@ pub(crate) async fn create(
     fingerprint: String,
     arguments: AutomationCreate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let resolved_conversation = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.can_use_bot(arguments.bot, account.id).is_none() {
@@ -171,7 +171,7 @@ pub(crate) async fn create(
         )
         .await?;
     let result = context
-        .store
+        .store()
         .command(command)
         .await
         .map_err(crate::commands::store_error)?
@@ -193,14 +193,14 @@ pub(crate) async fn update(
     fingerprint: String,
     arguments: AutomationUpdate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     ops(context)
         .update(account.id, command, fingerprint, arguments)
         .await?;
     let result = context
-        .store
+        .store()
         .command(command)
         .await
         .map_err(crate::commands::store_error)?
@@ -222,7 +222,7 @@ pub(crate) async fn remove(
     fingerprint: String,
     work: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     ops(context)
@@ -244,12 +244,12 @@ pub(crate) async fn run_now(
     fingerprint: String,
     work: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (creator, bot) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -259,7 +259,7 @@ pub(crate) async fn run_now(
         (view.creator, view.bot)
     };
     let bot_owner = context
-        .state
+        .state()
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bots
@@ -267,9 +267,9 @@ pub(crate) async fn run_now(
         .map(|bot| bot.owner);
     for user in std::iter::once(creator).chain(bot_owner) {
         if !crate::commands::plane::member_active(
-            context.identity,
-            context.authority,
-            context.space_id,
+            context.identity(),
+            context.authority(),
+            context.space_id(),
             user,
         )
         .await?
@@ -303,19 +303,19 @@ pub(crate) async fn history(
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         readable(&state, account, work)?;
     }
     let limit = limit.unwrap_or(20).clamp(1, 20);
     let projected = context
-        .store
+        .store()
         .reader()
         .automation_history(work, limit)
         .await
         .map_err(store_error)?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         readable(state, account, work)?;
         // Hot State retains no firing history; legacy rows without a firing
         // cursor read as an empty history here.

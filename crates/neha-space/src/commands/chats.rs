@@ -44,11 +44,11 @@ pub(crate) async fn group_create(
     fingerprint: String,
     arguments: GroupCreate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if arguments.name.is_empty()
@@ -70,7 +70,7 @@ pub(crate) async fn group_create(
     let shared = arguments.public || !users.is_empty();
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         for user in std::iter::once(&account.id).chain(users.iter()) {
@@ -136,7 +136,7 @@ pub(crate) async fn group_create(
         "public": arguments.public,
     });
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -145,7 +145,7 @@ pub(crate) async fn group_create(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -163,7 +163,7 @@ pub(crate) async fn group_update(
     fingerprint: String,
     update: GroupUpdate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if update.name.is_none() && update.description.is_none() && !update.clear_description {
@@ -171,9 +171,9 @@ pub(crate) async fn group_update(
             "a Group update changes its name or description",
         ));
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[update.group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[update.group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let description = super::check_description(update.description, update.clear_description)?;
@@ -183,7 +183,7 @@ pub(crate) async fn group_update(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -213,7 +213,7 @@ pub(crate) async fn group_update(
     let mut result = json!({"group": update.group});
     result["user"] = json!(account.id);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -226,7 +226,7 @@ pub(crate) async fn group_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -245,17 +245,17 @@ pub(crate) async fn group_member_add(
     group: Id,
     member: GroupMemberRef,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let was_shared = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -318,7 +318,7 @@ pub(crate) async fn group_member_add(
     );
     let result = json!({"group": group, "user": account.id});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -327,13 +327,13 @@ pub(crate) async fn group_member_add(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     // A group that just gained another human stops the background processes
     // its Bots kept on Granted Computers; Home Computer processes keep running.
     if !was_shared && {
         context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .is_shared_container(group)
@@ -412,7 +412,7 @@ async fn end_group_runs(
 ) -> Result<(Vec<EventDraft>, Vec<crate::commands::OwnedLockGuard<()>>), ApiError> {
     let bots = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -433,14 +433,14 @@ async fn end_group_runs(
     };
     let mut guards = Vec::new();
     for bot in &bots {
-        guards.push(context.runs.admit(*bot).await);
+        guards.push(context.runs().admit(*bot).await);
     }
     for bot in &bots {
-        guards.push(context.runs.gate(*bot).await);
+        guards.push(context.runs().gate(*bot).await);
     }
     let runs = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -466,14 +466,14 @@ async fn remove_group_member(
     member: GroupMemberRef,
     self_leave: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
     let (bots, keep_post) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -554,19 +554,19 @@ async fn remove_group_member(
     };
     let mut admits = Vec::new();
     for bot in &bots {
-        admits.push(context.runs.admit(*bot).await);
+        admits.push(context.runs().admit(*bot).await);
     }
     let mut gates = Vec::new();
     for bot in &bots {
-        gates.push(context.runs.gate(*bot).await);
+        gates.push(context.runs().gate(*bot).await);
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let mut drafts = Vec::new();
     let runs = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -593,7 +593,7 @@ async fn remove_group_member(
     ));
     let result = json!({"group": group, "user": account.id});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -602,7 +602,7 @@ async fn remove_group_member(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     super::runs::release_ended_executions(context, &appended.events);
     // Withdrawing a member's authority also ends the background processes it
@@ -639,20 +639,20 @@ pub(crate) async fn group_archive(
     group: Id,
     archived: bool,
 ) -> Result<Outcome, ApiError> {
-    crate::commands::board::require_unified_group_task_writable(context.store).await?;
-    let _group = context.locks.groups().lock_many(&[group]).await;
+    crate::commands::board::require_unified_group_task_writable(context.store()).await?;
+    let _group = context.locks().groups().lock_many(&[group]).await;
     if let Some(mut outcome) =
-        replay_owned(context.store, command_id, &fingerprint, account).await?
+        replay_owned(context.store(), command_id, &fingerprint, account).await?
     {
         if !archived {
             drop(_group);
             outcome.queued = crate::commands::board::schedule_container(
-                context.store,
-                context.state,
-                context.locks.groups(),
-                context.runs,
+                context.store(),
+                context.state(),
+                context.locks().groups(),
+                context.runs(),
                 group,
-                context.config.limits.max_concurrent_runs_per_bot,
+                context.config().limits.max_concurrent_runs_per_bot,
             )
             .await?;
         }
@@ -660,7 +660,7 @@ pub(crate) async fn group_archive(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -703,7 +703,7 @@ pub(crate) async fn group_archive(
         return Ok(outcome);
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -713,26 +713,26 @@ pub(crate) async fn group_archive(
     .await?;
     if appended.existing {
         drop(_group);
-        let mut outcome = recorded_outcome(context.store, command_id).await?;
+        let mut outcome = recorded_outcome(context.store(), command_id).await?;
         outcome.queued = crate::commands::board::schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
+            context.store(),
+            context.state(),
+            context.locks().groups(),
+            context.runs(),
             group,
-            context.config.limits.max_concurrent_runs_per_bot,
+            context.config().limits.max_concurrent_runs_per_bot,
         )
         .await?;
         return Ok(outcome);
     }
     drop(_group);
     let queued = crate::commands::board::schedule_container(
-        context.store,
-        context.state,
-        context.locks.groups(),
-        context.runs,
+        context.store(),
+        context.state(),
+        context.locks().groups(),
+        context.runs(),
         group,
-        context.config.limits.max_concurrent_runs_per_bot,
+        context.config().limits.max_concurrent_runs_per_bot,
     )
     .await?;
     Ok(Outcome {
@@ -751,14 +751,14 @@ pub(crate) async fn group_delete(
     fingerprint: String,
     group: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
     let (bots, members, public) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -790,18 +790,18 @@ pub(crate) async fn group_delete(
     };
     let mut admits = Vec::new();
     for bot in &bots {
-        admits.push(context.runs.admit(*bot).await);
+        admits.push(context.runs().admit(*bot).await);
     }
     let mut gates = Vec::new();
     for bot in &bots {
-        gates.push(context.runs.gate(*bot).await);
+        gates.push(context.runs().gate(*bot).await);
     }
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let runs = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -826,7 +826,7 @@ pub(crate) async fn group_delete(
     ));
     let result = json!({"group": group, "deleted": true, "user": account.id});
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -835,7 +835,7 @@ pub(crate) async fn group_delete(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     super::runs::release_ended_executions(context, &appended.events);
     // Every background process in the deleted Group dies with it, including
@@ -843,7 +843,7 @@ pub(crate) async fn group_delete(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(group).await;
     }
-    if let Some(worker) = context.worker {
+    if let Some(worker) = context.worker() {
         worker.clear_deferred_wakes_for_chat(group);
     }
     Ok(Outcome {
@@ -869,12 +869,12 @@ pub(crate) async fn chat_open(
     // taking access away takes the answer, including one the record already
     // holds.
     can_use_bot_or_not_found(context, bot, account.id)?;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
-            .store
+            .store()
             .record_command_result(command_id, fingerprint, outcome.result.clone())
             .await
             .map_err(store_error)?;
@@ -884,14 +884,14 @@ pub(crate) async fn chat_open(
     // command ids cannot record two Chats for one User and Bot. A sharing
     // change takes the same lock, so the access checked here is the one the
     // replay and the create run under.
-    let _admit = context.runs.admit(bot).await;
+    let _admit = context.runs().admit(bot).await;
     can_use_bot_or_not_found(context, bot, account.id)?;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
-            .store
+            .store()
             .record_command_result(command_id, fingerprint, outcome.result.clone())
             .await
             .map_err(store_error)?;
@@ -899,7 +899,7 @@ pub(crate) async fn chat_open(
     }
     let chat = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -925,7 +925,7 @@ pub(crate) async fn chat_open(
         json!({"chat": chat, "owner": account.id, "bot": bot}),
     );
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -934,7 +934,7 @@ pub(crate) async fn chat_open(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -953,7 +953,7 @@ async fn open_chat_outcome(
 ) -> Result<Option<Outcome>, ApiError> {
     let chat = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // `chat_open` is an act: it answers only while the Bot still lets the
@@ -1005,7 +1005,7 @@ pub(crate) async fn prepare_file(
     } = upload;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
@@ -1017,12 +1017,8 @@ pub(crate) async fn prepare_file(
     // The bytes are written before the record that names them, so the record
     // never names bytes the Space does not hold.
     let size = bytes.len() as u64;
-    let _reservation = context
-        .plane
-        .file_quota
-        .reserve(context.store, size)
-        .await?;
-    let sha256 = context.blobs.put(bytes).await?;
+    let _reservation = context.file_quota().reserve(context.store(), size).await?;
+    let sha256 = context.blobs().put(bytes).await?;
 
     Ok(PreparedFile {
         name,
@@ -1052,7 +1048,7 @@ where
 {
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
@@ -1060,17 +1056,16 @@ where
     FileAdded::check_name(&name)
         .and_then(|()| FileAdded::check_media_type(&media_type))
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let file_limit = super::file_quota::file_size_limit(context.store).await?;
+    let file_limit = super::file_quota::file_size_limit(context.store()).await?;
     let (_reservation, max_bytes) = context
-        .plane
-        .file_quota
-        .reserve_capacity(context.store, 1, file_limit)
+        .file_quota()
+        .reserve_capacity(context.store(), 1, file_limit)
         .await?;
-    let stored = match context.blobs.put_stream(stream, max_bytes).await {
+    let stored = match context.blobs().put_stream(stream, max_bytes).await {
         Ok(stored) => stored,
         Err(BlobsError::FileTooLarge) => {
             if max_bytes < file_limit {
-                return Err(context.plane.file_quota.quota_error());
+                return Err(context.file_quota().quota_error());
             }
             if file_limit < neha::file::MAX_FILE_BYTES {
                 return Err(super::file_quota::upgrade_required());
@@ -1213,7 +1208,7 @@ pub(crate) async fn chat_list(
 ) -> Result<Outcome, ApiError> {
     let mut chats: Vec<ChatListEntry> = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1244,7 +1239,7 @@ pub(crate) async fn chat_list(
     };
     let chat_ids = chats.iter().map(|chat| chat.id).collect::<Vec<_>>();
     let mut previews = context
-        .store
+        .store()
         .reader()
         .last_message_previews(&chat_ids)
         .await
@@ -1252,7 +1247,7 @@ pub(crate) async fn chat_list(
     for chat in &mut chats {
         chat.last_message_preview = previews.remove(&chat.id);
     }
-    read(context.state, |state| {
+    read(context.state(), |state| {
         chats.retain(|chat| state.owned_chat(chat.id, account.id).is_some());
         serde_json::to_value(chats).map_err(json_error)
     })
@@ -1265,7 +1260,7 @@ pub(crate) async fn conversation_list(
 ) -> Result<Outcome, ApiError> {
     let (mut conversations, preview_ids) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut conversations = Vec::new();
@@ -1296,7 +1291,7 @@ pub(crate) async fn conversation_list(
         (conversations, preview_ids)
     };
     let mut previews = context
-        .store
+        .store()
         .reader()
         .last_message_previews(&preview_ids)
         .await
@@ -1312,7 +1307,7 @@ pub(crate) async fn conversation_list(
             ConversationView::Board(_) => {}
         }
     }
-    read(context.state, |state| {
+    read(context.state(), |state| {
         conversations.retain(|conversation| match conversation {
             ConversationView::Chat(chat) => {
                 state.owned_chat(chat.id, account.id).is_some()
@@ -1332,7 +1327,7 @@ pub(crate) async fn group_list(
 ) -> Result<Outcome, ApiError> {
     let mut groups = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1348,7 +1343,7 @@ pub(crate) async fn group_list(
     };
     let group_ids = groups.iter().map(|group| group.id).collect::<Vec<_>>();
     let mut previews = context
-        .store
+        .store()
         .reader()
         .last_message_previews(&group_ids)
         .await
@@ -1356,7 +1351,7 @@ pub(crate) async fn group_list(
     for group in &mut groups {
         group.last_message_preview = previews.remove(&group.id);
     }
-    read(context.state, |state| {
+    read(context.state(), |state| {
         groups.retain(|group| state.reads_group(group.id, account.id).is_some());
         serde_json::to_value(groups).map_err(json_error)
     })
@@ -1386,7 +1381,7 @@ pub(crate) fn group_show(
     account: &Account,
     group: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    read(context.state(), |state| {
         state
             .reads_group(group, account.id)
             .ok_or_else(|| ApiError::not_found("no such Group"))
@@ -1420,11 +1415,11 @@ pub(crate) async fn group_canvas_save(
     expected_revision: u64,
     content: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _group_lock = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if content.len() > MAX_GROUP_CANVAS_BYTES {
@@ -1437,7 +1432,7 @@ pub(crate) async fn group_canvas_save(
     }
     let revision = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // An unreadable Group is not found here; only a reader learns that it
@@ -1474,7 +1469,7 @@ pub(crate) async fn group_canvas_save(
         }
         current + 1
     };
-    let at = context.expiry.clock().now();
+    let at = context.expiry().clock().now();
     let updated_by = Author::User(account.id);
     let mut result = serde_json::to_value(neha_record::state::CanvasView {
         revision,
@@ -1499,7 +1494,7 @@ pub(crate) async fn group_canvas_save(
         .map_err(json_error)?,
     );
     let appended = context
-        .store
+        .store()
         .append(
             neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
                 .with_result(result.clone())
@@ -1508,7 +1503,7 @@ pub(crate) async fn group_canvas_save(
         .await
         .map_err(store_error)?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -1529,17 +1524,17 @@ pub(crate) async fn group_grant_set(
     principal: GroupPrincipal,
     role: GroupRole,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (affected, was_shared) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1665,7 +1660,7 @@ pub(crate) async fn group_grant_set(
     });
     drafts.push(draft);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1674,14 +1669,14 @@ pub(crate) async fn group_grant_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     super::runs::release_ended_executions(context, &appended.events);
     // A Group that just became shared stops the background processes its Bots
     // kept on Granted Computers; Home Computer processes keep running.
     if !was_shared && {
         context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
             .is_shared_container(group)
@@ -1763,17 +1758,17 @@ async fn revoke_everyone(
     fingerprint: String,
     group: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let affected = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1844,7 +1839,7 @@ async fn revoke_everyone(
     });
     drafts.push(draft);
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         drafts,
@@ -1853,7 +1848,7 @@ async fn revoke_everyone(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     super::runs::release_ended_executions(context, &appended.events);
     // Revoking the Everyone Grant lowers every User who held only that role.
@@ -1893,17 +1888,17 @@ pub(crate) async fn group_bot_subscribe(
     bot: Id,
     subscription: GroupBotSubscription,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _decisions = context.locks.approvals().await;
-    let _group = context.locks.groups().lock_many(&[group]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _decisions = context.locks().approvals().await;
+    let _group = context.locks().groups().lock_many(&[group]).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -1942,7 +1937,7 @@ pub(crate) async fn group_bot_subscribe(
         "user": account.id,
     });
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -1951,7 +1946,7 @@ pub(crate) async fn group_bot_subscribe(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1968,12 +1963,12 @@ pub(crate) async fn group_threads_list(
     group: Id,
 ) -> Result<Outcome, ApiError> {
     let threads = context
-        .store
+        .store()
         .reader()
         .threads_for_group(group)
         .await
         .map_err(store_error)?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         if !state.is_threaded_container(group) || !state.reads_container(group, account.id) {
             return Err(ApiError::not_found("no such Group"));
         }
@@ -2009,7 +2004,7 @@ pub(crate) async fn file_list(
         .min(neha::surface::MAX_FILE_LIST_LIMIT);
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(chat, account.id) {
@@ -2017,12 +2012,12 @@ pub(crate) async fn file_list(
         }
     }
     let files = context
-        .store
+        .store()
         .reader()
         .files_page(chat, before_seq, effective_limit)
         .await
         .map_err(store_error)?;
-    read(context.state, |state| {
+    read(context.state(), |state| {
         if !state.reads_container(chat, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
@@ -2134,7 +2129,7 @@ pub(crate) async fn chat_read(
         validate_message_page_params(from, before_seq, limit, None, false, message)?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -2142,7 +2137,7 @@ pub(crate) async fn chat_read(
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     }
     let page = context
-        .store
+        .store()
         .reader()
         .message_page(neha_record::store::read::MessagePageQuery {
             chat,
@@ -2158,18 +2153,18 @@ pub(crate) async fn chat_read(
     let mut messages = page.messages;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     }
-    fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
-    enrich_task_ref_cards(context.store, context.state, account.id, &mut messages).await?;
+    fill_run_summaries(context.store(), context.state(), account.id, &mut messages).await?;
+    enrich_task_ref_cards(context.store(), context.state(), account.id, &mut messages).await?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -2284,7 +2279,7 @@ pub(crate) async fn conversation_read(
         validate_message_page_params(from, before_seq, limit, thread, roots_only, message)?;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(conversation, account.id) {
@@ -2293,7 +2288,7 @@ pub(crate) async fn conversation_read(
     }
     let thread_exists = match thread {
         Some(thread) => context
-            .store
+            .store()
             .reader()
             .thread(Some(conversation), thread)
             .await
@@ -2302,7 +2297,7 @@ pub(crate) async fn conversation_read(
         None => true,
     };
     let page = context
-        .store
+        .store()
         .reader()
         .message_page(neha_record::store::read::MessagePageQuery {
             chat: conversation,
@@ -2318,7 +2313,7 @@ pub(crate) async fn conversation_read(
     let mut messages = page.messages;
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(conversation, account.id) {
@@ -2328,11 +2323,11 @@ pub(crate) async fn conversation_read(
             return Err(ApiError::not_found("no such Thread"));
         }
     }
-    fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
-    enrich_task_ref_cards(context.store, context.state, account.id, &mut messages).await?;
+    fill_run_summaries(context.store(), context.state(), account.id, &mut messages).await?;
+    enrich_task_ref_cards(context.store(), context.state(), account.id, &mut messages).await?;
     let is_threaded = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(conversation, account.id) {

@@ -232,7 +232,7 @@ pub(crate) async fn apply_invitation_landing(
     }
     // Serialize the snapshot and the Grant with other management writes so a
     // concurrent change cannot slip between the check and the handler.
-    let _management = plane.locks.management().await;
+    let management = plane.locks.management().await;
     // Read the snapshot that decides whether any Grant is owed.
     let grant = {
         let state = plane
@@ -250,7 +250,9 @@ pub(crate) async fn apply_invitation_landing(
         Err(error) => return Err(error),
     };
     let mut context = plane.context(command);
-    context.management_held = true;
+    // The handler is called under the lock this landing already holds, so the
+    // hold moves into the context instead of a flag claiming it.
+    context.hold_management(management);
     let result = match grant {
         LandingGrant::Board => crate::commands::board_grant_landing(
             CommandEnvelope {

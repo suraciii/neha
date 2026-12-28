@@ -9,7 +9,6 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
-use super::super::CommandContext;
 use super::super::fixtures::TestSpace;
 use super::super::space_info::{is_solo_local, space_info};
 use super::test_support::{pending, vault_recorder_space};
@@ -174,10 +173,7 @@ async fn a_server_deployment_reports_its_mode_and_is_never_solo_local() {
     let space = TestSpace::open().await;
     seed_members(&space, 1, true).await;
     for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
-        let context = CommandContext {
-            deployment,
-            ..space.context()
-        };
+        let context = space.context_builder().deployment(deployment).build();
         let info = space_info(&context).await.unwrap();
         assert_eq!(info.deployment_mode, Some(deployment));
         assert!(
@@ -212,11 +208,7 @@ async fn a_delegated_outbound_proxy_refuses_ssh_with_its_reason() {
         space.plane.secrets.clone(),
         SshEgress::of(&config.policy.security),
     );
-    let context = CommandContext {
-        config: &config,
-        ssh: &ssh,
-        ..space.context()
-    };
+    let context = space.context_builder().config(&config).ssh(&ssh).build();
     let info = space_info(&context).await.unwrap();
     assert!(!info.computers.ssh.available);
     assert!(
@@ -237,10 +229,10 @@ async fn a_delegated_outbound_proxy_refuses_ssh_with_its_reason() {
 #[tokio::test]
 async fn the_external_origin_wins_over_the_browser_origin() {
     let space = TestSpace::open().await;
-    let context = CommandContext {
-        external_origin: Some("https://space.example.com/".to_owned()),
-        ..space.context()
-    };
+    let context = space
+        .context_builder()
+        .external_origin(Some("https://space.example.com/".to_owned()))
+        .build();
     assert_eq!(
         space_info(&context).await.unwrap().origin,
         "https://space.example.com",
@@ -340,10 +332,7 @@ async fn space_settings_publishes_authoritative_solo_local() {
     assert_eq!(solo.result["solo_local"], json!(true));
 
     for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
-        let context = CommandContext {
-            deployment,
-            ..space.context()
-        };
+        let context = space.context_builder().deployment(deployment).build();
         let hosted = super::super::accounts::space_settings(&context, None)
             .await
             .unwrap();

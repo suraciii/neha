@@ -60,8 +60,8 @@ fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
 /// written twice.
 async fn sync_record_directory(context: &CommandContext<'_>) -> Result<(), ApiError> {
     context
-        .directory
-        .sync_record_directory(context.space_id)
+        .directory()
+        .sync_record_directory(context.space_id())
         .await
         .map_err(ApiError::from)
 }
@@ -75,12 +75,12 @@ pub(super) async fn user_set_role(
     user: Id,
     role: neha::role::Role,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         sync_record_directory(context).await?;
         return Ok(outcome);
     }
-    if !owns_space(context.state, account.id)? {
+    if !owns_space(context.state(), account.id)? {
         return Err(ApiError::forbidden("only the Space Owner changes a role"));
     }
     if role.owns() {
@@ -90,7 +90,7 @@ pub(super) async fn user_set_role(
     }
     let target = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state
@@ -119,7 +119,7 @@ pub(super) async fn user_set_role(
     );
     let result = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
@@ -128,7 +128,7 @@ pub(super) async fn user_set_role(
         })
     };
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -138,10 +138,10 @@ pub(super) async fn user_set_role(
     .await?;
     if appended.existing {
         sync_record_directory(context).await?;
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     context
-        .identity
+        .identity()
         .set_role(target, role)
         .await
         .map_err(identity_error)?;
@@ -163,12 +163,12 @@ pub(super) async fn user_transfer(
     fingerprint: String,
     user: Id,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         sync_record_directory(context).await?;
         return Ok(outcome);
     }
-    if !owns_space(context.state, account.id)? {
+    if !owns_space(context.state(), account.id)? {
         return Err(ApiError::forbidden(
             "only the Space Owner transfers the Space",
         ));
@@ -180,7 +180,7 @@ pub(super) async fn user_transfer(
     }
     {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.users.contains_key(&user) {
@@ -192,8 +192,8 @@ pub(super) async fn user_transfer(
     // and `UserTransferred`, or be departed after becoming the only Owner.
     // Lock order is strictly `context.roles` -> `transfer_lock` -> `directory_lock`.
     let transfer_lock = context
-        .directory
-        .lock_space_transfer(context.space_id)
+        .directory()
+        .lock_space_transfer(context.space_id())
         .await
         .map_err(ApiError::from)?;
     // A Host removal may have committed `left_at` before this Space finished
@@ -209,7 +209,7 @@ pub(super) async fn user_transfer(
     );
     let result = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
@@ -218,7 +218,7 @@ pub(super) async fn user_transfer(
         })
     };
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -228,25 +228,25 @@ pub(super) async fn user_transfer(
     .await?;
     if appended.existing {
         context
-            .directory
-            .sync_record_directory_locked(context.space_id, transfer_lock)
+            .directory()
+            .sync_record_directory_locked(context.space_id(), transfer_lock)
             .await
             .map_err(ApiError::from)?;
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     context
-        .identity
+        .identity()
         .set_role(account.id, neha::role::Role::Admin)
         .await
         .map_err(identity_error)?;
     context
-        .identity
+        .identity()
         .set_role(user, neha::role::Role::Owner)
         .await
         .map_err(identity_error)?;
     context
-        .directory
-        .sync_record_directory_locked(context.space_id, transfer_lock)
+        .directory()
+        .sync_record_directory_locked(context.space_id(), transfer_lock)
         .await
         .map_err(ApiError::from)?;
 
@@ -276,8 +276,8 @@ pub(super) async fn space_update(
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     // The account's role was read before this lock; the role that admits the
@@ -294,7 +294,7 @@ pub(super) async fn space_update(
     // change.
     let (automations_paused, allow_personal) = {
         let state = context
-            .state
+            .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -317,16 +317,16 @@ pub(super) async fn space_update(
         "user": account.id
     });
     let appended = context
-        .store
+        .store()
         .append(
             neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
                 .with_result(result.clone())
-                .with_at(context.expiry.clock().now()),
+                .with_at(context.expiry().clock().now()),
         )
         .await
         .map_err(super::store_error)?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -347,8 +347,8 @@ pub(super) async fn space_quotas_update(
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append.
-    let _roles = context.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    let _roles = context.locks().roles().await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     require_still_administers(
@@ -362,7 +362,7 @@ pub(super) async fn space_quotas_update(
         ));
     }
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
-        .worker
+        .worker()
         .map_or((None, None), |worker| worker.limit_ceilings());
     if let Some(max) = max_hosted_computers_per_user
         && hosted_computers_per_user > max
@@ -403,7 +403,7 @@ pub(super) async fn space_quotas_update(
         result["max_hosted_computers_per_space"] = json!(max);
     }
     let appended = append(
-        context.store,
+        context.store(),
         command_id,
         fingerprint,
         vec![draft],
@@ -412,7 +412,7 @@ pub(super) async fn space_quotas_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return recorded_outcome(context.store(), command_id).await;
     }
 
     Ok(Outcome {
@@ -432,12 +432,12 @@ pub(super) async fn space_settings(
     // is its own root, so the client's own origin is the answer and no
     // listener address is sent to a remote client.
     let your_spaces_url = if matches!(
-        context.config.policy.address_mode,
+        context.config().policy.address_mode,
         crate::config::AddressMode::Subdomain { .. }
     ) {
         context
-            .authority
-            .root_origin(context.space_id)
+            .authority()
+            .root_origin(context.space_id())
             .await
             .map_err(|message| {
                 ApiError::internal(format!("Control Plane authentication failed: {message}"))
@@ -448,18 +448,18 @@ pub(super) async fn space_settings(
     // The name only labels the page, so a directory read failure falls back to
     // `null` instead of failing the settings the form needs.
     let space_name = context
-        .authority
-        .space_name(context.space_id)
+        .authority()
+        .space_name(context.space_id())
         .await
         .ok()
         .flatten();
 
-    let actor = acting.map(|user_id| (context.identity, user_id));
+    let actor = acting.map(|user_id| (context.identity(), user_id));
     let deployment =
         super::providers::load_deployment_catalog(context.delegated_models(), actor).await;
-    let policy = context.store.quota_policy().await.unwrap_or_default();
+    let policy = context.store().quota_policy().await.unwrap_or_default();
 
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let effective_default_id =
             super::providers::effective_space_default_model_id(state, &policy, deployment.as_ref());
         let default_model = effective_default_id.and_then(|id| {
@@ -480,11 +480,14 @@ pub(super) async fn space_settings(
             allow_personal_providers: state.allow_personal_providers(),
             default_thinking,
             default_thinking_preference: state.default_thinking,
-            hosted: context.deployment != crate::config::DeploymentMode::Local,
+            hosted: context.deployment() != crate::config::DeploymentMode::Local,
             your_spaces_url,
             space_name,
             space_id: None,
-            solo_local: Some(super::space_info::is_solo_local(context.deployment, state)),
+            solo_local: Some(super::space_info::is_solo_local(
+                context.deployment(),
+                state,
+            )),
         })
         .map_err(json_error)
     })
@@ -494,7 +497,7 @@ pub(super) async fn space_settings(
 ///
 /// Account-security metadata belongs to the Control Plane's `/api/space/members`.
 pub(super) async fn user_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    read(context.state(), |state| {
         let users: Vec<UserView> = members(state).into_iter().cloned().collect();
         serde_json::to_value(users).map_err(json_error)
     })
