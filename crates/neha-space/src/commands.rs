@@ -85,6 +85,7 @@ pub(crate) mod authority;
 mod billing;
 mod board;
 mod bot_capabilities;
+pub(crate) mod bot_temp_chat_link;
 mod bot_template;
 pub(crate) mod bot_template_fetch;
 mod bot_template_import;
@@ -425,6 +426,8 @@ pub struct CommandContext<'a> {
     pub(crate) locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
+    /// Whether the caller already holds the library lock.
+    pub(crate) library_held: bool,
     /// Where this Space runs Hosted Computers. It changes how a Hosted
     /// Computer is created and how its online state is reported, not the
     /// record.
@@ -629,6 +632,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::BotList
         | CommandCall::BotShow { .. }
         | CommandCall::BotTemplateStatus { .. }
+        | CommandCall::BotTempChatStatus { .. }
         | CommandCall::ChatList
         | CommandCall::ConversationList
         | CommandCall::GroupList
@@ -728,6 +732,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::BotTemplateImport(_)
         | CommandCall::BotTemplatePublish { .. }
         | CommandCall::BotTemplateRevoke { .. }
+        | CommandCall::BotTempChatCreate { .. }
+        | CommandCall::BotTempChatRevoke { .. }
         | CommandCall::GroupCreate(_)
         | CommandCall::GroupUpdate(_)
         | CommandCall::GroupGrantSet { .. }
@@ -1210,6 +1216,36 @@ async fn execute_inner(
         }
         CommandCall::BotTemplateRevoke(arguments) => {
             bot_template_link::bot_template_revoke(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTempChatCreate(arguments) => {
+            bot_temp_chat_link::bot_temp_chat_create(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTempChatStatus(arguments) => {
+            bot_temp_chat_link::bot_temp_chat_status(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTempChatRevoke(arguments) => {
+            bot_temp_chat_link::bot_temp_chat_revoke(
                 context,
                 account,
                 command_id,

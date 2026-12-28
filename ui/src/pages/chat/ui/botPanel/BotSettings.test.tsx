@@ -58,6 +58,7 @@ interface Options {
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   onShareAsTemplate?: (bot: Bot) => void;
   publicPagesEnabled?: boolean;
+  tempChatEnabled?: boolean;
   templateLink?: BotTemplateStatusResult | null | (() => BotTemplateStatusResult | null);
   onTemplateLinkChanged?: (bot: string) => Promise<void> | void;
   automationSupported?: boolean;
@@ -160,6 +161,7 @@ function renderPanel(options: Options = {}) {
       onRequestDelete={options.onRequestDelete ?? (() => {})}
       onShareAsTemplate={options.onShareAsTemplate}
       publicPagesEnabled={options.publicPagesEnabled}
+      tempChatEnabled={options.tempChatEnabled}
       templateLink={templateLink()}
       onTemplateLinkChanged={options.onTemplateLinkChanged}
       channelsEnabled={options.channelsEnabled}
@@ -2893,5 +2895,56 @@ describe("a profile request that arrives with the Bot's own read", () => {
     );
     flush(() => setCurrent(space.bot));
     await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeNull());
+  });
+
+  it("hides the temporary chat link section unless both public pages and the Space lab flag are enabled", async () => {
+    const view = renderPanel({
+      bot: space.otherBot,
+      publicPagesEnabled: true,
+      tempChatEnabled: false,
+    });
+    flush(() => fireEvent.click(shareButton(view)));
+    await waitFor(() => expect(document.querySelector("[data-bot-share-sheet]")).toBeTruthy());
+    expect(document.querySelector("[data-bot-share-temp-link]")).toBeNull();
+  });
+
+  it("creates, displays, and revokes a 24-hour temporary chat link inside BotShare", async () => {
+    const view = renderPanel({
+      bot: space.otherBot,
+      publicPagesEnabled: true,
+      tempChatEnabled: true,
+    });
+    flush(() => fireEvent.click(shareButton(view)));
+    const createBtn = await waitFor(() => {
+      const btn = document.querySelector<HTMLButtonElement>("[data-bot-share-temp-link-create]");
+      expect(btn).toBeTruthy();
+      expect(btn?.disabled).toBe(false);
+      return btn!;
+    });
+
+    flush(() => fireEvent.click(createBtn));
+    await waitFor(() => {
+      const active = document.querySelector("[data-bot-share-temp-link-active]");
+      expect(active).toBeTruthy();
+      expect(active?.textContent).toContain("https://pages.example/c/temp-chat-1");
+    });
+
+    // Arm inline revoke confirmation and confirm.
+    const revokeBtn = within(
+      document.querySelector<HTMLElement>("[data-bot-share-temp-link-active]")!,
+    ).getByRole("button", { name: t("bot.share.tempLink.revoke") });
+    flush(() => fireEvent.click(revokeBtn));
+    const confirmBtn = await waitFor(() =>
+      within(document.querySelector<HTMLElement>("[data-bot-share-temp-link-active]")!).getByRole(
+        "button",
+        { name: t("bot.share.tempLink.revokeConfirmAction") },
+      ),
+    );
+    flush(() => fireEvent.click(confirmBtn));
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-bot-share-temp-link-active]")).toBeNull();
+      expect(document.querySelector("[data-bot-share-temp-link-create]")).toBeTruthy();
+    });
   });
 });

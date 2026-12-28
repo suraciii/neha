@@ -356,6 +356,9 @@ pub struct CommandPlane {
     /// The open voice conversations, one per Chat at most, whose Runs stream
     /// their reply text to the listener.
     pub(crate) voice: Arc<VoiceSessions>,
+    /// Process-local message cap and per-IP rate limiter for 24-hour temporary
+    /// Bot chat links.
+    pub(crate) temp_chat: Arc<crate::commands::bot_temp_chat_link::TempChatGuard>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
     /// The external HTTPS origin a Local Space also serves, when its operator
@@ -552,6 +555,7 @@ impl CommandPlane {
             pairings: &self.pairings,
             locks: &self.locks,
             management_held: false,
+            library_held: false,
             hosted: self.hosted_backend(),
             deployment: self.deployment,
             worker: self.worker_runtime.as_deref(),

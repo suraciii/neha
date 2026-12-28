@@ -646,6 +646,23 @@ const app = {
     "Invite someone outside this Space. When they join, they land straight in a Chat with {name}.",
   "bot.share.inviteNonAdminNote":
     "Not in this Space yet? Ask an Admin to invite them, or switch to Send a copy.",
+  "bot.share.tempLink.title": "24-hour temporary chat link",
+  "bot.share.tempLink.note":
+    "Share a quick text-only chat without adding them to this Space. Expires in 24 hours, no tools or files, and revocable anytime.",
+  "bot.share.tempLink.create": "Create 24-hour temporary link",
+  "bot.share.tempLink.creating": "Creating link…",
+  "bot.share.tempLink.copy": "Copy temporary chat link",
+  "bot.share.tempLink.copied": "Copied",
+  "bot.share.tempLink.copyFailed": "Could not copy the link",
+  "bot.share.tempLink.qr": "QR code for this temporary chat link",
+  "bot.share.tempLink.meta": "Expires {time} · {used} / {max} messages",
+  "bot.share.tempLink.revoke": "Revoke link",
+  "bot.share.tempLink.revokeConfirmNote": "Anyone holding this link will immediately lose access.",
+  "bot.share.tempLink.revokeConfirmAction": "Revoke link",
+  "bot.share.tempLink.createFailed": "Could not create a temporary link.",
+  "bot.share.tempLink.revokeFailed": "Could not revoke the temporary link.",
+  "bot.share.tempLink.personalModelNote":
+    "Switch to a Space or Deployment model above to create a temporary chat link.",
   "bot.share.action": "Share",
   "bot.share.action.aria": "Share {name}",
   "bot.share.allFutureNote": "Includes people who join the Space later.",
@@ -3943,6 +3960,9 @@ const app = {
   "settings.labs.voiceRealtime.title": "Real-time voice conversation",
   "settings.labs.voiceRealtime.description":
     "Talk hands-free with a Bot in your Chats. Audio and echo handling may vary across devices.",
+  "settings.labs.botTempChatLink.title": "24-hour temporary Bot chat links",
+  "settings.labs.botTempChatLink.description":
+    "Let Bot owners create revocable 24-hour text-only chat links for guests outside this Space.",
   "settings.sections": "Settings sections",
   "settings.solo.computers": "Computers",
   "settings.solo.usage": "Usage",

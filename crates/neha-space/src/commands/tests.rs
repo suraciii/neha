@@ -11,6 +11,7 @@ mod bot_capabilities;
 mod bot_error;
 mod bot_process_tests;
 mod bot_run_tests;
+mod bot_temp_chat_link;
 mod bot_template;
 mod bot_template_import;
 mod bot_template_link;

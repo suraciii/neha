@@ -1015,6 +1015,57 @@ name: string,
 enabled: boolean, };
 
 /**
+ * The answer of `bot_temp_chat_revoke`.
+ */
+export type BotTempChatRevokeResult = {
+/**
+ * The Bot whose temporary chat link was revoked.
+ */
+bot: string,
+/**
+ * Whether an active link was revoked; `false` when none was active.
+ */
+revoked: boolean, };
+
+/**
+ * The answer of `bot_temp_chat_create` and `bot_temp_chat_status`.
+ *
+ * Only the Bot's owner may read it. When no temporary link is active (or the
+ * link has expired), `active` is `false` and the URL and timestamps are
+ * omitted.
+ */
+export type BotTempChatStatusResult = {
+/**
+ * The Bot whose temporary chat link was read or created.
+ */
+bot: string,
+/**
+ * Whether an unexpired temporary chat link is currently active.
+ */
+active: boolean,
+/**
+ * The public temporary chat URL while the link is active and the
+ * deployment serves public links.
+ */
+url?: string,
+/**
+ * When the active temporary chat link was created.
+ */
+created_at?: string,
+/**
+ * When the active temporary chat link expires.
+ */
+expires_at?: string,
+/**
+ * How many visitor messages have been sent through the active link.
+ */
+used_messages: number,
+/**
+ * The maximum visitor messages allowed over the link's lifetime.
+ */
+max_messages: number, };
+
+/**
  * The answer of `bot_template_export`.
  */
 export type BotTemplateExportResult = {
@@ -5391,6 +5442,9 @@ export type CommandResultMap = {
   bot_template_publish: BotTemplatePublishResult;
   bot_template_status: BotTemplateStatusResult;
   bot_template_revoke: BotTemplateRevokeResult;
+  bot_temp_chat_create: BotTempChatStatusResult;
+  bot_temp_chat_status: BotTempChatStatusResult;
+  bot_temp_chat_revoke: BotTempChatRevokeResult;
   chat_list: Array<ChatListEntry>;
   conversation_list: Array<ConversationView>;
   group_create: GroupCreateResult;

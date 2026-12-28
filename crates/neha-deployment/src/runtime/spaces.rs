@@ -1059,7 +1059,8 @@ impl DeploymentRuntime {
         let blobs = neha_blob::blobs::Blobs::open(&self.space_path(id).join("blobs"), &storage)?;
         blobs.delete_all_public_pages().await?;
         blobs.delete_all_bot_templates().await?;
-        blobs.delete_all_public_templates().await
+        blobs.delete_all_public_templates().await?;
+        blobs.delete_all_public_temp_chats().await
     }
 
     /// Checks that one cold Space directory stays inside the Spaces root.

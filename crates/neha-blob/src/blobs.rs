@@ -29,9 +29,10 @@ use thiserror::Error;
 
 pub use self::keys::{
     BOT_TEMPLATES_PREFIX, DerivedKind, MAX_BOT_TEMPLATE_BYTES, MAX_PLUGIN_ARCHIVE_BYTES,
-    MAX_PUBLIC_PAGE_BYTES, MAX_PUBLIC_TEMPLATE_BYTES, PUBLIC_TEMPLATES_PREFIX,
-    WORKSPACE_ARCHIVE_PRESIGN_TTL, archive_nonce_from_id, new_workspace_archive_nonce,
-    worker_archive_key_generation, workspace_archive_key,
+    MAX_PUBLIC_PAGE_BYTES, MAX_PUBLIC_TEMP_CHAT_BYTES, MAX_PUBLIC_TEMPLATE_BYTES,
+    PUBLIC_TEMP_CHATS_PREFIX, PUBLIC_TEMPLATES_PREFIX, WORKSPACE_ARCHIVE_PRESIGN_TTL,
+    archive_nonce_from_id, new_workspace_archive_nonce, worker_archive_key_generation,
+    workspace_archive_key,
 };
 #[cfg(test)]
 pub(crate) use self::s3::has_test_s3_overrides_for_endpoint;
@@ -427,6 +428,44 @@ impl Blobs {
     /// touched, and an empty prefix is already the requested state.
     pub async fn delete_all_public_templates(&self) -> Result<(), BlobsError> {
         self.delete_prefix_entries(PUBLIC_TEMPLATES_PREFIX).await
+    }
+
+    /// Stores or replaces one temporary Bot chat link pointer under its token hash.
+    pub async fn put_public_temp_chat(
+        &self,
+        token_hash: &str,
+        bytes: &[u8],
+    ) -> Result<(), BlobsError> {
+        if bytes.len() > MAX_PUBLIC_TEMP_CHAT_BYTES {
+            return Err(BlobsError::PublicTemplateTooLarge);
+        }
+        let key = keys::public_temp_chat_key(token_hash)?;
+        self.put_replace("public-temp-chat", &key, Bytes::copy_from_slice(bytes))
+            .await
+    }
+
+    /// Reads one temporary Bot chat link pointer, answering `Ok(None)` when absent.
+    pub async fn get_public_temp_chat(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<Vec<u8>>, BlobsError> {
+        let key = keys::public_temp_chat_key(token_hash)?;
+        self.read_optional_bounded(&key, MAX_PUBLIC_TEMP_CHAT_BYTES as u64, || {
+            BlobsError::PublicTemplateTooLarge
+        })
+        .await
+    }
+
+    /// Deletes one temporary Bot chat link pointer. An already absent object is
+    /// the requested state.
+    pub async fn delete_public_temp_chat(&self, token_hash: &str) -> Result<(), BlobsError> {
+        let key = keys::public_temp_chat_key(token_hash)?;
+        self.delete_if_present(&key).await
+    }
+
+    /// Removes every temporary Bot chat link pointer under `public-temp-chats/`.
+    pub async fn delete_all_public_temp_chats(&self) -> Result<(), BlobsError> {
+        self.delete_prefix_entries(PUBLIC_TEMP_CHATS_PREFIX).await
     }
 
     /// Stores one Bot template file under the digest of its bytes.

@@ -21,10 +21,11 @@ mod space;
 
 pub use bots::{
     BotCreateResult, BotCreatedView, BotDeleteResult, BotListEntry, BotMoveResult,
-    BotSharingResult, BotShowResult, BotTemplateExportResult, BotTemplateImportResult,
-    BotTemplatePluginState, BotTemplatePluginStatus, BotTemplatePreviewResult,
-    BotTemplatePublishResult, BotTemplateRevokeResult, BotTemplateStatusResult, BotUpdateResult,
-    ChatIdentity, MemoryEntry, MemoryListResult, MemoryRemoveResult, MemorySaveResult,
+    BotSharingResult, BotShowResult, BotTempChatRevokeResult, BotTempChatStatusResult,
+    BotTemplateExportResult, BotTemplateImportResult, BotTemplatePluginState,
+    BotTemplatePluginStatus, BotTemplatePreviewResult, BotTemplatePublishResult,
+    BotTemplateRevokeResult, BotTemplateStatusResult, BotUpdateResult, ChatIdentity, MemoryEntry,
+    MemoryListResult, MemoryRemoveResult, MemorySaveResult,
 };
 pub use collaboration::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotCanvas,
@@ -181,6 +182,9 @@ macro_rules! with_command_results {
             "bot_template_publish" => $crate::responses::BotTemplatePublishResult,
             "bot_template_status" => $crate::responses::BotTemplateStatusResult,
             "bot_template_revoke" => $crate::responses::BotTemplateRevokeResult,
+            "bot_temp_chat_create" => $crate::responses::BotTempChatStatusResult,
+            "bot_temp_chat_status" => $crate::responses::BotTempChatStatusResult,
+            "bot_temp_chat_revoke" => $crate::responses::BotTempChatRevokeResult,
             "chat_list" => ::std::vec::Vec<$crate::state::ChatListEntry>,
             "conversation_list" => ::std::vec::Vec<$crate::state::ConversationView>,
             "group_create" => $crate::responses::GroupCreateResult,

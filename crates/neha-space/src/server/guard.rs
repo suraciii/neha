@@ -172,12 +172,16 @@ pub(super) async fn guard(
         }
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
-    // The public-pages origin serves only Page and Bot template token
-    // snapshots; no API, session, health check, or other Space route is
+    // The public-pages origin serves only Page, Bot template, and temporary
+    // Bot chat links; no API, session, health check, or other Space route is
     // reachable through it.
     if resolved.kind == OriginKind::PublicPages && !is_public_snapshot_path(&path) {
         return public_not_found();
     }
+    let is_safe_method = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    );
     let origin = request
         .headers()
         .get(ORIGIN)
@@ -195,14 +199,17 @@ pub(super) async fn guard(
     };
     if let Some(origin) = origin {
         let same_site = same_authority(origin, host, resolved.scheme);
-        // Public snapshots are read-only, cookie-less responses served to
-        // anyone holding the link, so another site's Origin cannot make them
-        // a cross-site state change. Every non-snapshot route on that origin
-        // has already been refused above.
-        if resolved.kind != OriginKind::PublicPages
-            && (!same_site || !resolved.is_browser())
-            && !bearer
-        {
+        // Safe GET/HEAD requests on the public-pages origin are cookie-less
+        // and read-only, so another site's Origin cannot cause a cross-site
+        // state change. Non-safe methods (such as POST /c/.../messages) must
+        // carry a same-authority Origin.
+        if resolved.kind == OriginKind::PublicPages {
+            if !is_safe_method && !same_site {
+                tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a cross-site browser Origin targeted a public POST route");
+                return ApiError::forbidden("a browser Origin must name this Space")
+                    .into_response();
+            }
+        } else if (!same_site || !resolved.is_browser()) && !bearer {
             tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a browser Origin did not name this Space");
             return ApiError::forbidden("a browser Origin must name this Space").into_response();
         }
@@ -237,7 +244,7 @@ fn is_public_snapshot_path(path: &str) -> bool {
 /// A malformed public snapshot path answers the same opaque 404 as an unknown
 /// snapshot rather than an origin error.
 fn is_public_snapshot_prefix(path: &str) -> bool {
-    path.starts_with("/p/") || path.starts_with("/t/")
+    path.starts_with("/p/") || path.starts_with("/t/") || path.starts_with("/c/")
 }
 
 /// The uniform 404 for a public snapshot path that names no serveable route.

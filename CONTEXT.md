@@ -471,6 +471,10 @@ _Avoid_: public document, public site, shared link
 A read-only link on the separate public origin of a Public Page that serves one published Bot template snapshot without signing in or exposing the source Space. Its owner may replace the snapshot in place, revoke the link, or end it by deleting the Bot, and anyone with the link may read the page or download the Bot template file.
 _Avoid_: public template share, shared template link, template share link
 
+**Temporary chat link**:
+A revocable 24-hour link on the separate public origin of a Public Page that lets someone outside the Space hold a text-only conversation with one non-Primary Bot without signing in, running tools, reading Files or Notes, or exposing the source Space. At most one active link exists per Bot, conversation history stays only in the visitor's browser tab, usage bills to the Bot's owner under a Space or Deployment Model, and deleting the Bot or switching it to a Personal Model revokes the link immediately.
+_Avoid_: anonymous bot link, public bot URL, guest chat link
+
 **Library**:
 A Bot's Library groups the Pages a reader can open and the Files they can download from that Bot; a Board's Library groups the reference Files uploaded to that Board alongside the Pages authored and Files delivered in it. Neither holds a second record of its own; a pin belongs to the viewer's Library.
 _Avoid_: library item, file manager, knowledge base, Space library, Board Outputs

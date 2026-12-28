@@ -361,6 +361,13 @@ async fn bot_update_inner(
     } else {
         None
     };
+    // Serialize Model changes with temporary chat link creation/revocation so
+    // switching to a Personal Model cannot interleave with minting a new link.
+    let _library = if !context.library_held && (update.model.is_some() || update.reset_model) {
+        Some(context.locks.library().await)
+    } else {
+        None
+    };
     let checked = check_update(&update)?;
     checked
         .shape
@@ -484,6 +491,32 @@ async fn bot_update_inner(
     }
     if installed_any {
         context.mcp_tools.invalidate();
+    }
+    // Switching a Bot onto a Personal Model immediately revokes any active
+    // temporary chat link so an external link can never keep pointing at a
+    // Personal Model.
+    if update.model.is_some() || update.reset_model {
+        let uses_personal = context
+            .state
+            .read()
+            .ok()
+            .and_then(|state| {
+                state
+                    .bots
+                    .get(&update.bot)
+                    .map(|bot| crate::model::personal::uses(&state, bot))
+            })
+            .unwrap_or(false);
+        if uses_personal {
+            let _ = crate::commands::bot_temp_chat_link::delete_temp_chat_link_assets(
+                context.blobs,
+                context.secrets,
+                &context.plane.temp_chat,
+                update.bot,
+                context.expiry.clock().now(),
+            )
+            .await;
+        }
     }
     // A narrowed access ends the Bot's background processes on the Computer
     // whose rights changed. Other Computers keep theirs: their access is a

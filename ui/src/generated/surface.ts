@@ -572,6 +572,33 @@ bot: string,
 access: BotAccess, };
 
 /**
+ * The parameters of `bot_temp_chat_create`.
+ */
+export type BotTempChatCreate = {
+/**
+ * The Bot whose 24-hour temporary chat link is created.
+ */
+bot: string, };
+
+/**
+ * The parameters of `bot_temp_chat_revoke`.
+ */
+export type BotTempChatRevoke = {
+/**
+ * The Bot whose temporary chat link is revoked.
+ */
+bot: string, };
+
+/**
+ * The parameters of `bot_temp_chat_status`.
+ */
+export type BotTempChatStatus = {
+/**
+ * The Bot whose temporary chat link state is read.
+ */
+bot: string, };
+
+/**
  * The parameters of `bot_template_export`.
  *
  * The caller names the Bot whose template it exports. With `raw` the Space
@@ -1149,7 +1176,7 @@ computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "bot_template_export", "args": BotTemplateExport } | { "name": "bot_template_preview", "args": BotTemplatePreview } | { "name": "bot_template_import", "args": BotTemplateImport } | { "name": "bot_template_publish", "args": BotTemplatePublish } | { "name": "bot_template_status", "args": BotTemplateStatus } | { "name": "bot_template_revoke", "args": BotTemplateRevoke } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
+bot: string, } } | { "name": "bot_template_export", "args": BotTemplateExport } | { "name": "bot_template_preview", "args": BotTemplatePreview } | { "name": "bot_template_import", "args": BotTemplateImport } | { "name": "bot_template_publish", "args": BotTemplatePublish } | { "name": "bot_template_status", "args": BotTemplateStatus } | { "name": "bot_template_revoke", "args": BotTemplateRevoke } | { "name": "bot_temp_chat_create", "args": BotTempChatCreate } | { "name": "bot_temp_chat_status", "args": BotTempChatStatus } | { "name": "bot_temp_chat_revoke", "args": BotTempChatRevoke } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
 /**
  * The Group.
  */

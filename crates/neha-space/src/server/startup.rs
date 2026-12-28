@@ -1262,6 +1262,7 @@ impl SpaceServer {
                 compute_meter: compute_meter.clone(),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 runs,
+                temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
                 expiry: neha_bot::expiry::Expiry::with_clock(
                     clock,
                     space_config.limits.unattended_expiry,
@@ -2024,6 +2025,21 @@ impl SpaceServer {
             .route(
                 "/t/{space_id}/{token}/download",
                 get(public_templates::public_template_download_scoped),
+            )
+            .route("/c/{token}", get(public_chat::temp_chat_page))
+            .route(
+                "/c/{space_id}/{token}",
+                get(public_chat::temp_chat_page_scoped),
+            )
+            .route(
+                "/c/{token}/messages",
+                post(public_chat::temp_chat_messages)
+                    .layer(DefaultBodyLimit::max(public_chat::MAX_TEMP_CHAT_BODY_BYTES)),
+            )
+            .route(
+                "/c/{space_id}/{token}/messages",
+                post(public_chat::temp_chat_messages_scoped)
+                    .layer(DefaultBodyLimit::max(public_chat::MAX_TEMP_CHAT_BODY_BYTES)),
             )
             .route(
                 "/api/page-previews/pending",

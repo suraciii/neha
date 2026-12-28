@@ -32,6 +32,10 @@ Neha ships the following personal experimental features (off by default):
 - `local_app_control` — native desktop app inspection and control tools (`app_windows`, `app_observe`, `app_act`) on your paired Local Computer.
 - `interactive_widgets` — inline interactive HTML, SVG, and chart views inside Chat (previously created views stay readable when turned off).
 
+Neha ships the following Space experimental features (off by default):
+
+- `bot_temp_chat_link` — 24-hour revocable text-only Temporary chat links for Bots on Hosted Deployments with a configured public origin.
+
 When a build ships user-facing experimental features, **Settings → Preferences** groups them by who they affect:
 
 - **Personal experimental features** appear under **Experimental features** in **Settings → Preferences** when any are available. Each User toggles them for their own account.

@@ -4693,6 +4693,69 @@ async fn a_public_pages_origin_routes_public_template_links_by_space_id() {
     gateway.shutdown().await;
 }
 
+/// The public-pages origin routes Space-scoped 24-hour temporary Bot chat
+/// links (`/c/<space_id>/<token>` and `POST /c/<space_id>/<token>/messages`)
+/// to the Space their id names while rejecting single-origin and malformed shapes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_pages_origin_routes_temp_chat_links_by_space_id() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&requests);
+    let space = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "temp chat")
+        }
+    }))
+    .await;
+    let active: Id = Id::new();
+    let inactive_id: Id = Id::new();
+    let mut inactive = placement(inactive_id, Some(space.addr));
+    inactive.active = false;
+    let snapshot = snapshot(
+        vec![node(space.addr, false)],
+        vec![placement(active, Some(space.addr)), inactive],
+    );
+    let mut config = base_config(Vec::new());
+    config.public_pages_origin = Some("https://pages.example.net".to_owned());
+    let (gateway, _directory) = gateway_with_config(config, snapshot).await;
+
+    let page_path = format!("/c/{active}/token-1");
+    let (status, body) = get_response(gateway.addr, "pages.example.net", &page_path).await;
+    assert_eq!(status, StatusCode::OK, "{page_path}");
+    assert_eq!(body, "temp chat");
+
+    let msg_path = format!("/c/{active}/token-1/messages");
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!("http://{}{msg_path}", gateway.addr))
+        .header("host", "pages.example.net")
+        .header("content-type", "application/json")
+        .body(r#"{"messages":[{"role":"user","content":"hi"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.text().await.unwrap(), "temp chat");
+
+    let forwarded = requests.lock().unwrap().len();
+    for (host, path) in [
+        ("pages.example.net", "/c/token-1".to_owned()),
+        ("pages.example.net", format!("/c/{inactive_id}/token-1")),
+        ("pages.example.net", format!("/c/{active}/token-1/extra")),
+        (
+            "pages.example.net",
+            format!("/c/{active}/token-1/messages/extra"),
+        ),
+        ("other.example.net", format!("/c/{active}/token-1")),
+    ] {
+        let (status, _) = get_response(gateway.addr, host, &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{host} {path}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), forwarded);
+    gateway.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled() {
     let requests = Arc::new(Mutex::new(Vec::new()));

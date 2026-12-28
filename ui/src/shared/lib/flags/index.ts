@@ -32,6 +32,10 @@ export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
     title: "settings.labs.desktopCompanion.title",
     description: "settings.labs.desktopCompanion.description",
   },
+  bot_temp_chat_link: {
+    title: "settings.labs.botTempChatLink.title",
+    description: "settings.labs.botTempChatLink.description",
+  },
 };
 
 /**
@@ -50,6 +54,13 @@ export function isFeatureEnabled(flags: Readonly<Record<string, boolean>>, key: 
  */
 export function channelsEnabled(flags: Readonly<Record<string, boolean>>): boolean {
   return isFeatureEnabled(flags, "channel_weixin") || isFeatureEnabled(flags, "channel_telegram");
+}
+
+/**
+ * Whether 24-hour temporary Bot chat links are enabled for this Space.
+ */
+export function tempChatLinksEnabled(flags: Readonly<Record<string, boolean>>): boolean {
+  return isFeatureEnabled(flags, "bot_temp_chat_link");
 }
 
 /**

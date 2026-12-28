@@ -1,0 +1,535 @@
+//! The 24-hour temporary Bot chat link commands: creating, reading, and
+//! revoking one owner's anonymous chat link, plus the per-Space in-memory
+//! message-cap and rate-limit guard.
+//!
+//! Temporary chat links stay outside the append-only Space Record: a link's
+//! pointer JSON lives under `public-temp-chats/<sha256(token)>.json` in Blobs,
+//! and the raw bearer token plus metadata are sealed in auxiliary secrets
+//! under `bot-temp-chat-link:<bot_id>`. Every `/c/` request validates both
+//! the blob pointer and the current sealed secret so revocation is immediate
+//! and fail-closed even on eventually-consistent object stores.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::flags::FeatureFlag;
+use neha::id::Id;
+use neha::memory::{MemoryKind, MemoryScope};
+use neha::surface::{BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus};
+use neha::template::{BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, BotTemplate};
+use neha::time::Timestamp;
+use neha_blob::blobs::Blobs;
+use rand::Rng as _;
+use serde::{Deserialize, Serialize};
+
+use crate::commands::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
+use crate::error::ApiError;
+use crate::identity::Account;
+use crate::secrets::Secrets;
+
+use super::bot_template::refuse_hard_blocks;
+use super::feature_flags::{evaluate_flag, require_flag};
+use super::{CommandContext, Outcome, json_error, store_error};
+
+/// Fixed 24-hour lifetime of one temporary chat link, in microseconds.
+pub(crate) const TEMP_CHAT_TTL_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+/// Maximum visitor messages allowed over one temporary chat link's lifetime.
+pub(crate) const TEMP_CHAT_MAX_MESSAGES: u32 = 100;
+/// Maximum messages carried in one stateless visitor turn request.
+pub(crate) const TEMP_CHAT_MAX_TURNS: usize = 30;
+/// Maximum characters accepted in one visitor or assistant message.
+pub(crate) const TEMP_CHAT_MAX_MESSAGE_CHARS: usize = 4_000;
+/// Maximum output tokens requested from the Model for one temporary chat reply.
+pub(crate) const TEMP_CHAT_MAX_OUTPUT_TOKENS: u32 = 2_048;
+/// Maximum visitor requests per minute per `(token_hash, client_ip)`.
+const TEMP_CHAT_RATE_LIMIT_PER_MIN: usize = 10;
+/// Sliding window duration for per-IP rate limiting.
+const TEMP_CHAT_RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Upper bound on tracked in-memory guard buckets before stale entries are pruned.
+const MAX_GUARD_ENTRIES: usize = 4_096;
+
+/// Auxiliary-secret prefix sealing one Bot's active temporary chat link.
+const TEMP_CHAT_LINK_SECRET_PREFIX: &str = "bot-temp-chat-link:";
+
+pub(crate) fn temp_chat_link_secret_name(bot: Id) -> String {
+    format!("{TEMP_CHAT_LINK_SECRET_PREFIX}{bot}")
+}
+
+/// Public blob pointer stored at `public-temp-chats/<token_hash>.json`.
+///
+/// Carries only the opaque Bot id and lifetime timestamps — never Space,
+/// Owner, or token material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PublicTempChatPointer {
+    pub(crate) bot: Id,
+    pub(crate) created_at: Timestamp,
+    pub(crate) expires_at: Timestamp,
+}
+
+/// Sealed auxiliary secret stored under `bot-temp-chat-link:<bot_id>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SealedTempChatLink {
+    pub(crate) token: String,
+    pub(crate) token_hash: String,
+    pub(crate) created_at: Timestamp,
+    pub(crate) expires_at: Timestamp,
+}
+
+/// Why one temporary chat turn was refused by [`TempChatGuard`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TempChatLimitError {
+    /// Per-IP rate limit exceeded (`10/min`).
+    RateLimited,
+    /// Per-link lifetime message fuse reached (`100` messages).
+    MessageLimitReached,
+}
+
+/// Process-local message cap and per-IP sliding-window rate limiter for
+/// temporary chat links, owned by [`crate::commands::plane::CommandPlane`].
+#[derive(Default)]
+pub(crate) struct TempChatGuard {
+    state: Mutex<TempChatGuardState>,
+}
+
+#[derive(Default)]
+struct TempChatGuardState {
+    counts: HashMap<String, (u32, Timestamp)>,
+    rates: HashMap<(String, String), VecDeque<Instant>>,
+}
+
+impl TempChatGuard {
+    /// Returns how many visitor messages have been accepted for `token_hash`.
+    #[must_use]
+    pub(crate) fn used_messages(&self, token_hash: &str) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .counts
+            .get(token_hash)
+            .map_or(0, |(used, _)| *used)
+    }
+
+    /// Checks the lifetime message cap and per-IP rate limit, recording the
+    /// accepted turn atomically without mutating rate buckets on rejected calls.
+    pub(crate) fn check_and_record_turn(
+        &self,
+        token_hash: &str,
+        client_key: &str,
+        now: Instant,
+        now_ts: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<u32, TempChatLimitError> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let used = guard.counts.get(token_hash).map_or(0, |(count, _)| *count);
+        if used >= TEMP_CHAT_MAX_MESSAGES {
+            return Err(TempChatLimitError::MessageLimitReached);
+        }
+        let cutoff = now.checked_sub(TEMP_CHAT_RATE_WINDOW);
+        let rate_key = (token_hash.to_owned(), client_key.to_owned());
+        if let Some(window) = guard.rates.get_mut(&rate_key) {
+            if let Some(cutoff) = cutoff {
+                while window.front().is_some_and(|instant| *instant < cutoff) {
+                    window.pop_front();
+                }
+            }
+            if window.len() >= TEMP_CHAT_RATE_LIMIT_PER_MIN {
+                return Err(TempChatLimitError::RateLimited);
+            }
+        }
+        let next = used.saturating_add(1);
+        guard
+            .counts
+            .insert(token_hash.to_owned(), (next, expires_at));
+        guard.rates.entry(rate_key).or_default().push_back(now);
+        if guard.rates.len() > MAX_GUARD_ENTRIES
+            && let Some(cutoff) = cutoff
+        {
+            guard.rates.retain(|_, instants| {
+                while instants.front().is_some_and(|instant| *instant < cutoff) {
+                    instants.pop_front();
+                }
+                !instants.is_empty()
+            });
+        }
+        if guard.counts.len() > MAX_GUARD_ENTRIES {
+            guard
+                .counts
+                .retain(|hash, (_, exp)| *exp > now_ts || hash == token_hash);
+        }
+        Ok(next)
+    }
+
+    /// Clears counters and rate-limit buckets associated with one `token_hash`.
+    pub(crate) fn clear(&self, token_hash: &str) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.counts.remove(token_hash);
+        guard.rates.retain(|(hash, _), _| hash != token_hash);
+    }
+}
+
+/// Whether this Space can generate and serve public temporary chat links now.
+fn links_available(context: &CommandContext<'_>) -> bool {
+    context.config.public_pages_enabled(context.deployment)
+        && context.config.public_pages.origin.is_some()
+}
+
+/// Reads and parses the sealed temporary chat link for `bot`, if any.
+pub(crate) async fn read_sealed_link(
+    secrets: &Secrets,
+    bot: Id,
+) -> Result<Option<SealedTempChatLink>, ApiError> {
+    let secret_name = temp_chat_link_secret_name(bot);
+    let Some(raw) = secrets
+        .get_named_secret(&secret_name)
+        .await
+        .map_err(|_| ApiError::internal("the temporary chat link could not be read"))?
+    else {
+        return Ok(None);
+    };
+    let Ok(parsed) = serde_json::from_str::<SealedTempChatLink>(&raw) else {
+        return Ok(None);
+    };
+    let Ok(decoded) = URL_SAFE_NO_PAD.decode(parsed.token.as_bytes()) else {
+        return Ok(None);
+    };
+    if decoded.len() != 32 || super::page::public_link_token_hash(&decoded) != parsed.token_hash {
+        return Ok(None);
+    }
+    Ok(Some(parsed))
+}
+
+/// Removes one Bot's temporary chat link sealed secret, blob pointer, and
+/// in-memory counters.
+///
+/// Deletes the authoritative sealed secret first so revocation takes effect
+/// immediately and fail-closed even if the subsequent blob deletion fails
+/// transiently (e.g., on S3). Safe to call when no link exists.
+pub(crate) async fn delete_temp_chat_link_assets(
+    blobs: &Blobs,
+    secrets: &Secrets,
+    guard: &TempChatGuard,
+    bot: Id,
+    now: Timestamp,
+) -> Result<bool, ApiError> {
+    let secret_name = temp_chat_link_secret_name(bot);
+    let existing = read_sealed_link(secrets, bot).await?;
+    let was_active = existing.as_ref().is_some_and(|link| now < link.expires_at);
+    secrets
+        .delete_named_secret(&secret_name)
+        .await
+        .map_err(|_| ApiError::internal("the temporary chat link could not be removed"))?;
+    if let Some(link) = &existing {
+        guard.clear(&link.token_hash);
+        if let Err(error) = blobs.delete_public_temp_chat(&link.token_hash).await {
+            tracing::warn!(
+                target: "neha::space",
+                event = "temp_chat.blob_delete_failed",
+                %bot,
+                error = %error,
+                "revoked sealed temporary chat link secret, but removing its blob pointer failed"
+            );
+        }
+    }
+    Ok(was_active)
+}
+
+/// Checks that `account` owns `bot`.
+fn check_owned_bot(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<(), ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if state.owned_bot(bot, account.id).is_none() {
+        return Err(ApiError::not_found("no such Bot"));
+    }
+    Ok(())
+}
+
+/// Checks that `account` owns `bot` and that `bot` is eligible for a temporary
+/// chat link (neither Primary Bot nor backed by a Personal Model).
+fn check_shareable_bot(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<(String, String, String), ApiError> {
+    let state = context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let Some(view) = state.owned_bot(bot, account.id) else {
+        return Err(ApiError::not_found("no such Bot"));
+    };
+    if state.primary_bot(view.owner) == Some(bot) || state.manages_space(bot, account.id) {
+        return Err(ApiError::forbidden(
+            "the Primary Bot cannot be shared through a temporary chat link",
+        ));
+    }
+    if crate::model::personal::uses(&state, view) {
+        return Err(ApiError::invalid_argument(
+            "this Bot uses a Personal Model and cannot be shared through a temporary chat link; switch it to a Space or Deployment Model first",
+        ));
+    }
+    Ok((
+        view.name.clone(),
+        view.description.clone().unwrap_or_default(),
+        view.instructions.clone().unwrap_or_default(),
+    ))
+}
+
+fn inactive_status(bot: Id) -> BotTempChatStatusResult {
+    BotTempChatStatusResult {
+        bot,
+        active: false,
+        url: None,
+        created_at: None,
+        expires_at: None,
+        used_messages: 0,
+        max_messages: TEMP_CHAT_MAX_MESSAGES,
+    }
+}
+
+fn status_outcome(result: BotTempChatStatusResult) -> Result<Outcome, ApiError> {
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// Creates (or returns an already active) 24-hour temporary chat link for one
+/// owned Bot.
+pub(super) async fn bot_temp_chat_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    _command_id: Id,
+    _fingerprint: String,
+    arguments: BotTempChatCreate,
+) -> Result<Outcome, ApiError> {
+    require_flag(context, FeatureFlag::BotTempChatLink, account)?;
+    let _library = context.locks.library().await;
+    let bot = arguments.bot;
+    let (name, description, instructions) = check_shareable_bot(context, account, bot)?;
+    if !links_available(context) {
+        return Err(ApiError::invalid_argument(
+            "public temporary chat links are not enabled for this Space",
+        ));
+    }
+
+    let now = context.expiry.clock().now();
+    // Enforce at most one active temporary link per Bot without silently
+    // extending its 24-hour TTL.
+    if let Some(existing) = read_sealed_link(context.secrets, bot).await? {
+        if now < existing.expires_at
+            && context
+                .blobs
+                .get_public_temp_chat(&existing.token_hash)
+                .await?
+                .is_some()
+        {
+            let url = context.config.public_temp_chat_link(
+                context.deployment,
+                context.space_id,
+                &existing.token,
+            );
+            return status_outcome(BotTempChatStatusResult {
+                bot,
+                active: true,
+                url,
+                created_at: Some(existing.created_at),
+                expires_at: Some(existing.expires_at),
+                used_messages: context.plane.temp_chat.used_messages(&existing.token_hash),
+                max_messages: TEMP_CHAT_MAX_MESSAGES,
+            });
+        }
+        // Clean up expired or orphaned link assets before minting a new link.
+        let _ = context
+            .blobs
+            .delete_public_temp_chat(&existing.token_hash)
+            .await;
+        context.plane.temp_chat.clear(&existing.token_hash);
+    }
+
+    // Scan the Bot's exposed prompt surface (name, description, instructions,
+    // and owner-scope Rule Guidelines) for hard-blocked credentials before
+    // minting a public link.
+    let guidelines = context
+        .store
+        .reader()
+        .bot_memories_where(bot, true, Some(MemoryKind::Rule), Some(MemoryScope::Owner))
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|memory| memory.text)
+        .collect::<Vec<_>>();
+    let scan_template = BotTemplate {
+        format: BOT_TEMPLATE_FORMAT.to_owned(),
+        version: BOT_TEMPLATE_VERSION,
+        name,
+        description,
+        picture: None,
+        instructions: (!instructions.is_empty()).then_some(instructions),
+        guidelines,
+        starter_prompts: Vec::new(),
+        skills: Vec::new(),
+        recommended_plugins: Vec::new(),
+        setup_notes: Vec::new(),
+    };
+    let _scan = refuse_hard_blocks(&scan_template)?;
+
+    let mut raw = [0_u8; 32];
+    rand::rng().fill_bytes(&mut raw);
+    let token_hash = super::page::public_link_token_hash(&raw);
+    let token = URL_SAFE_NO_PAD.encode(raw);
+    let created_at = now;
+    let expires_at = Timestamp::from_microseconds(
+        created_at
+            .as_microseconds()
+            .saturating_add(TEMP_CHAT_TTL_MICROS),
+    )
+    .ok_or_else(|| ApiError::internal("temporary chat expiry overflow"))?;
+
+    let pointer = PublicTempChatPointer {
+        bot,
+        created_at,
+        expires_at,
+    };
+    let pointer_bytes = serde_json::to_vec(&pointer).map_err(json_error)?;
+    let sealed = SealedTempChatLink {
+        token: token.clone(),
+        token_hash: token_hash.clone(),
+        created_at,
+        expires_at,
+    };
+    let sealed_bytes = serde_json::to_vec(&sealed).map_err(json_error)?;
+    let secret_name = temp_chat_link_secret_name(bot);
+
+    context
+        .blobs
+        .put_public_temp_chat(&token_hash, &pointer_bytes)
+        .await?;
+    if let Err(error) = context
+        .secrets
+        .put_named_secret(&secret_name, &sealed_bytes)
+        .await
+    {
+        let _ = context.blobs.delete_public_temp_chat(&token_hash).await;
+        tracing::warn!(
+            target: "neha::space",
+            event = "temp_chat.secret_write_failed",
+            %bot,
+            error = %error,
+            "failed to store sealed temporary chat link secret"
+        );
+        return Err(ApiError::internal(
+            "the temporary chat link could not be stored",
+        ));
+    }
+
+    let url = context
+        .config
+        .public_temp_chat_link(context.deployment, context.space_id, &token);
+    status_outcome(BotTempChatStatusResult {
+        bot,
+        active: true,
+        url,
+        created_at: Some(created_at),
+        expires_at: Some(expires_at),
+        used_messages: 0,
+        max_messages: TEMP_CHAT_MAX_MESSAGES,
+    })
+}
+
+/// Returns one owned Bot's current temporary chat link state.
+pub(super) async fn bot_temp_chat_status(
+    context: &CommandContext<'_>,
+    account: &Account,
+    _command_id: Id,
+    _fingerprint: String,
+    arguments: BotTempChatStatus,
+) -> Result<Outcome, ApiError> {
+    let bot = arguments.bot;
+    let uses_personal = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some(view) = state.owned_bot(bot, account.id) else {
+            return Err(ApiError::not_found("no such Bot"));
+        };
+        crate::model::personal::uses(&state, view)
+    };
+    if uses_personal || !evaluate_flag(context, FeatureFlag::BotTempChatLink, account).enabled {
+        return status_outcome(inactive_status(bot));
+    }
+    let Some(existing) = read_sealed_link(context.secrets, bot).await? else {
+        return status_outcome(inactive_status(bot));
+    };
+    let now = context.expiry.clock().now();
+    if now >= existing.expires_at {
+        return status_outcome(inactive_status(bot));
+    }
+    let has_blob = context
+        .blobs
+        .get_public_temp_chat(&existing.token_hash)
+        .await?
+        .is_some();
+    if !has_blob {
+        return status_outcome(inactive_status(bot));
+    }
+    let url =
+        context
+            .config
+            .public_temp_chat_link(context.deployment, context.space_id, &existing.token);
+    status_outcome(BotTempChatStatusResult {
+        bot,
+        active: true,
+        url,
+        created_at: Some(existing.created_at),
+        expires_at: Some(existing.expires_at),
+        used_messages: context.plane.temp_chat.used_messages(&existing.token_hash),
+        max_messages: TEMP_CHAT_MAX_MESSAGES,
+    })
+}
+
+/// Revokes one owned Bot's active temporary chat link immediately.
+pub(super) async fn bot_temp_chat_revoke(
+    context: &CommandContext<'_>,
+    account: &Account,
+    _command_id: Id,
+    _fingerprint: String,
+    arguments: BotTempChatRevoke,
+) -> Result<Outcome, ApiError> {
+    let _library = context.locks.library().await;
+    let bot = arguments.bot;
+    check_owned_bot(context, account, bot)?;
+    let now = context.expiry.clock().now();
+    let revoked = delete_temp_chat_link_assets(
+        context.blobs,
+        context.secrets,
+        &context.plane.temp_chat,
+        bot,
+        now,
+    )
+    .await?;
+    let result = BotTempChatRevokeResult { bot, revoked };
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}

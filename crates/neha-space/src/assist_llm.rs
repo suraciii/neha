@@ -1552,6 +1552,7 @@ mod tests {
             hosted_compute: None,
             mcp_tools: crate::commands::McpToolsCache::default(),
             runs: Arc::new(neha_bot::run::RunQueue::new()),
+            temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
             expiry: neha_bot::expiry::Expiry::with_clock(
                 Arc::new(neha_record::clock::SystemClock),
                 Duration::from_secs(30 * 60),

@@ -542,6 +542,9 @@ export class FakeCommands {
       case "bot_template_publish":
       case "bot_template_status":
       case "bot_template_revoke":
+      case "bot_temp_chat_create":
+      case "bot_temp_chat_status":
+      case "bot_temp_chat_revoke":
         return botTemplatesCommand(ctx, name, args);
       case "rule_add":
       case "rule_remove":

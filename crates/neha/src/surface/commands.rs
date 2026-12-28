@@ -15,16 +15,16 @@ use crate::seq::Seq;
 
 use super::{
     AutomationCreate, BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop,
-    BotCreate, BotSharing, BotTemplateExport, BotTemplateImport, BotTemplatePreview,
-    BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch,
-    ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate,
-    GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
-    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
-    RunItemDetail, RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss,
-    SkillDraftShow, SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
-    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate,
+    BotCreate, BotSharing, BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus,
+    BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
+    BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch, ComputerCreate,
+    ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, GroupCreate,
+    GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall, McpAppResource,
+    McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd,
+    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail,
+    RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
+    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -432,6 +432,12 @@ pub enum CommandCall {
     BotTemplateStatus(BotTemplateStatus),
     /// Revokes one Bot's public template link.
     BotTemplateRevoke(BotTemplateRevoke),
+    /// Creates or reads an active 24-hour temporary chat link for one Bot.
+    BotTempChatCreate(BotTempChatCreate),
+    /// Shows one Bot's temporary chat link state to its owner.
+    BotTempChatStatus(BotTempChatStatus),
+    /// Revokes one Bot's temporary chat link.
+    BotTempChatRevoke(BotTempChatRevoke),
     /// Lists the caller's Chats.
     ChatList,
     /// Lists the caller's Chats and Groups.
