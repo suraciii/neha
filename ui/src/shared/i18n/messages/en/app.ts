@@ -1487,10 +1487,17 @@ const app = {
   "chat.processes.conversation.hidden":
     "Redaction rules for this process could not be verified, so its conversation is hidden.",
   "chat.processes.conversation.jumpLatest": "Jump to latest",
+  "chat.processes.conversation.live.actions.one": "1 step",
+  "chat.processes.conversation.live.actions.other": "{count} steps",
+  "chat.processes.conversation.live.activeHoursAgo": "active {hours}h ago",
+  "chat.processes.conversation.live.activeJustNow": "active just now",
+  "chat.processes.conversation.live.activeMinutesAgo": "active {minutes}m ago",
   "chat.processes.conversation.live.editing": "Editing files…",
   "chat.processes.conversation.live.reading": "Reading files…",
   "chat.processes.conversation.live.running_command": "Running a command…",
   "chat.processes.conversation.live.searching": "Searching…",
+  "chat.processes.conversation.live.unstructured":
+    "Running (live progress unavailable; summary will appear when finished)",
   "chat.processes.conversation.live.waiting": "Waiting for a reply…",
   "chat.processes.conversation.live.working": "Working…",
   "chat.processes.conversation.offline":
@@ -1498,6 +1505,7 @@ const app = {
   "chat.processes.conversation.unsupported":
     "The computer running this process needs a newer version of Neha before new coding conversations can be shown.",
   "chat.processes.conversation.open": "Coding chat",
+  "chat.processes.conversation.promptSource": "Input file: {file}",
   "chat.processes.conversation.refreshFailed": "Could not refresh the latest progress.",
   "chat.processes.conversation.startedTask": "Started this task",
   "chat.processes.conversation.failure.completion":

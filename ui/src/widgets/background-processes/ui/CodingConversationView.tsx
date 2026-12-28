@@ -50,6 +50,7 @@ import "./CodingConversationView.css";
 // The view polls gently only while the process runs; a wake from the Space
 // re-reads at any time while the surface is open, including after the end.
 const CONVERSATION_POLL_MS = 2_500;
+const RECENCY_TICK_MS = 15_000;
 const FOLLOW_THRESHOLD_PX = 48;
 const TURN_SEPARATOR_MS = 5 * 60_000;
 const PROMPT_LINE_LIMIT = 12;
@@ -224,6 +225,21 @@ function liveStatusText(
   }
 }
 
+function activityRecencyText(lastActivityAt: string | undefined, now: number): string | null {
+  const at = parseTime(lastActivityAt);
+  if (at === null) return null;
+  const ageMs = Math.max(0, now - at);
+  if (ageMs < 60_000) {
+    return t("chat.processes.conversation.live.activeJustNow");
+  }
+  const minutes = Math.floor(ageMs / 60_000);
+  if (minutes < 60) {
+    return t("chat.processes.conversation.live.activeMinutesAgo", { minutes });
+  }
+  const hours = Math.floor(minutes / 60);
+  return t("chat.processes.conversation.live.activeHoursAgo", { hours });
+}
+
 function stampTime(value: string | undefined): string {
   if (value === undefined || value.trim() === "") return "";
   return timeOfDay(value);
@@ -293,6 +309,7 @@ function ConversationTurn(props: {
   const [expanded, setExpanded] = createSignal(false);
   const prompt = () => props.turn.prompt ?? "";
   const hasPrompt = () => prompt().trim() !== "";
+  const promptSource = () => props.turn.prompt_source?.trim() ?? "";
   const promptLong = () => {
     const text = prompt();
     if ([...text].length > PROMPT_CHAR_LIMIT) return true;
@@ -334,7 +351,19 @@ function ConversationTurn(props: {
 
   return (
     <div class="coding-conv__turn" data-turn={props.turn.process_session_id}>
-      <Show when={hasPrompt()} fallback={<p class="coding-conv__started">{startedStamp()}</p>}>
+      <Show
+        when={hasPrompt()}
+        fallback={
+          <div class="coding-conv__started-group">
+            <p class="coding-conv__started">{startedStamp()}</p>
+            <Show when={promptSource() !== ""}>
+              <p class="coding-conv__source">
+                {t("chat.processes.conversation.promptSource", { file: promptSource() })}
+              </p>
+            </Show>
+          </div>
+        }
+      >
         <div class="coding-conv__user">
           <div class="coding-conv__bubble">
             <p
@@ -406,6 +435,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const [showJump, setShowJump] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [infoAnchor, setInfoAnchor] = createSignal<HTMLButtonElement>();
+  const [nowMs, setNowMs] = createSignal(Date.now());
   const reducedMotion = useReducedMotion();
 
   let mounted = true;
@@ -589,7 +619,33 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const activeLiveText = () => {
     if (!running()) return null;
     const active = [...turns()].reverse().find((turn) => turn.status === "running");
-    return liveStatusText(active?.live_status, (active?.replies ?? []).length > 0 || hasAnyReply());
+    if (active?.unstructured_output === true) {
+      const base = t("chat.processes.conversation.live.unstructured");
+      const recency = activityRecencyText(active.last_activity_at, nowMs());
+      return recency === null ? base : `${base} · ${recency}`;
+    }
+    const parts: string[] = [
+      liveStatusText(active?.live_status, (active?.replies ?? []).length > 0 || hasAnyReply()),
+    ];
+    const count = active?.activity_count ?? 0;
+    if (count > 0) {
+      parts.push(
+        t(
+          count === 1
+            ? "chat.processes.conversation.live.actions.one"
+            : "chat.processes.conversation.live.actions.other",
+          { count },
+        ),
+      );
+    }
+    const recency =
+      active?.live_status === "waiting"
+        ? null
+        : activityRecencyText(active?.last_activity_at, nowMs());
+    if (recency !== null) {
+      parts.push(recency);
+    }
+    return parts.join(" · ");
   };
 
   const terminalAnnouncement = () => {
@@ -961,6 +1017,26 @@ export default function CodingConversationView(props: CodingConversationViewProp
     () => running(),
     (active) => {
       if (!active) return;
+      setNowMs(Date.now());
+      const tick = setInterval(() => {
+        if (document.visibilityState === "hidden") return;
+        setNowMs(Date.now());
+      }, RECENCY_TICK_MS);
+      const onVisibility = () => {
+        if (document.visibilityState !== "hidden") setNowMs(Date.now());
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      return () => {
+        clearInterval(tick);
+        document.removeEventListener("visibilitychange", onVisibility);
+      };
+    },
+  );
+
+  createEffect(
+    () => running(),
+    (active) => {
+      if (!active) return;
       let stopped = false;
       let timer: ReturnType<typeof setInterval> | undefined;
       const startTimer = () => {
@@ -1087,8 +1163,11 @@ export default function CodingConversationView(props: CodingConversationViewProp
           turn.started_at ?? "",
           turn.ended_at ?? "",
           turn.prompt ?? "",
+          turn.prompt_source ?? "",
           turn.error ?? "",
           turn.live_status ?? "",
+          String(turn.activity_count ?? 0),
+          turn.unstructured_output === true ? "1" : "0",
           (turn.replies ?? []).join("\u0001"),
         ].join("\u0002"),
       ),

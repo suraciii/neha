@@ -847,6 +847,16 @@ pub trait Recorder {
         std::future::ready(false)
     }
 
+    /// Whether newer User steers have arrived for this Run beyond
+    /// `consumed_steers`.
+    ///
+    /// When a Run that cannot end silently returns `NO_REPLY` while a newer
+    /// steer is already waiting, the loop skips the pre-steer nudge so the
+    /// next step can read that steer instead of retrying on stale context.
+    fn has_unread_steers(&mut self, _consumed_steers: &[Id]) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     /// Returns the instruction a compaction rebuilt for the next request, or
     /// `None` when the request keeps the one it carries.
     ///

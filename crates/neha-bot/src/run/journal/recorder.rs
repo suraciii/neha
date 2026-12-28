@@ -890,6 +890,15 @@ impl Recorder for RunRecorder<'_, '_> {
             .is_ok_and(|state| state.run_may_end_silently(self.log.run))
     }
 
+    async fn has_unread_steers(&mut self, consumed_steers: &[Id]) -> bool {
+        self.log.state().read().is_ok_and(|state| {
+            state
+                .unconsumed_steers(self.log.run)
+                .iter()
+                .any(|id| !consumed_steers.contains(id))
+        })
+    }
+
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The instruction was frozen at Run start; only a compaction, which
         // cut away the history it described, replaces it.

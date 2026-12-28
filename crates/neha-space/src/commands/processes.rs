@@ -23,7 +23,9 @@ use neha::surface::{
 
 use super::{ApiError, CommandContext, Outcome};
 use neha::time::Timestamp;
-use neha_bot::run::conversation::{decode_snapshot, fit_turn, scrub_turn, snapshot_json};
+use neha_bot::run::conversation::{
+    clear_transient_live_fields, decode_snapshot, fit_turn, scrub_turn, snapshot_json,
+};
 use neha_bot::run::redaction::Scrubbed;
 use neha_record::state::StateAccess as _;
 use neha_record_sql::store::background::{
@@ -254,7 +256,7 @@ async fn inspect_conversation(
     {
         let scrubber = resolve_snapshot_scrubber(context, row).await?;
         let mut turn = scrub_turn(&stored, &scrubber);
-        turn.live_status = None;
+        clear_transient_live_fields(&mut turn);
         target = Some(fit_turn(turn));
         target_scrubber = Some(scrubber);
         used_snapshot = true;
@@ -294,7 +296,7 @@ async fn inspect_conversation(
         };
         let mut turn = scrub_turn(&turn, &scrubber);
         if exited {
-            turn.live_status = None;
+            clear_transient_live_fields(&mut turn);
             // A person's stop is the reason the exit path recorded. The answer
             // the reader gets and the one kept for later must agree with it.
             if context
@@ -381,7 +383,7 @@ async fn inspect_conversation(
                     continue;
                 };
                 let mut turn = scrub_turn(&stored, &history_scrubber);
-                turn.live_status = None;
+                clear_transient_live_fields(&mut turn);
                 let turn = fit_turn(turn);
                 truncated |= turn.truncated;
                 ordered.push((
@@ -394,8 +396,12 @@ async fn inspect_conversation(
                         status: turn.status,
                         exit_code: candidate.exit_code,
                         prompt: turn.prompt,
+                        prompt_source: turn.prompt_source,
                         replies: turn.replies,
                         live_status: None,
+                        activity_count: 0,
+                        unstructured_output: false,
+                        last_activity_at: None,
                         error: turn.error,
                     },
                 ));
@@ -622,8 +628,12 @@ fn conversation_turn(
         status: turn.status,
         exit_code: row.exit_code,
         prompt: turn.prompt,
+        prompt_source: turn.prompt_source,
         replies: turn.replies,
         live_status: turn.live_status,
+        activity_count: turn.activity_count,
+        unstructured_output: turn.unstructured_output,
+        last_activity_at: turn.last_activity_at,
         error: turn.error,
     }
 }

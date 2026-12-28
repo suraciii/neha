@@ -410,16 +410,17 @@ pub async fn finish_recovered_final(
         runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
         return Ok(Finished::Cancelled);
     }
-    if succeeded {
-        let can_finish = state
-            .read()
-            .map_err(|_| BotError::internal("state lock"))?
-            .can_finish_run(run.id);
-        if !can_finish {
-            // Keep the Bot's execution place: the caller replans and reads
-            // the steer at the next request.
-            return Ok(Finished::SteersPending);
-        }
+    // Match `finish_completion`: both a successful reply and a recovered
+    // `EmptyReply` / sentinel failure yield to an incoming steer that arrived
+    // before the gate was acquired, so the caller replans and reads the steer.
+    let can_finish = state
+        .read()
+        .map_err(|_| BotError::internal("state lock"))?
+        .can_finish_run(run.id);
+    if !can_finish {
+        // Keep the Bot's execution place: the caller replans and reads
+        // the steer at the next request.
+        return Ok(Finished::SteersPending);
     }
     if let Some(step) = record_step {
         record_recovered_step(store, state, run.bot, run.acting, run.id, step, reply_usage).await?;
@@ -607,11 +608,12 @@ pub async fn finish_completion(
         );
         return Ok(Finished::Cancelled);
     }
-    // The same guard as recovery: a successful answer may end the Run only
-    // once every steer it carried has been read. A steer that landed while the
+    // The same guard as recovery: a successful answer (or a pre-steer empty /
+    // sentinel reply that raced an incoming steer) may end the Run only once
+    // every steer it carried has been read. A steer that landed while the
     // final request was in flight leaves the Run working; the caller starts
     // the next step with it.
-    if succeeded {
+    if succeeded || error_code == Some(RunFailureCode::EmptyReply) {
         let can_finish = {
             let state = state.read().map_err(|_| BotError::internal("state lock"))?;
             state.can_finish_run(pending.run)
@@ -678,7 +680,8 @@ pub async fn finish_completion(
 ///    before any trailing text can post a duplicate bubble.
 /// 3. Otherwise the reply is cleaned: an empty reply, the `NO_REPLY` sentinel,
 ///    and placeholder punctuation end silently only on a Run admitted for a
-///    silent answer and with no visible side effect.
+///    silent answer. Literal `NO_REPLY` is an internal sentinel and is never
+///    posted as a User-visible Message.
 fn settle_completion(
     state: neha_record::state::StateRef<'_>,
     run: Id,
@@ -693,24 +696,11 @@ fn settle_completion(
     if state.run_handed_off_without_later_steer(run) {
         return Ok((String::new(), true));
     }
-    let presented_card = state.run_presented_view_card(run);
-    // An Automation or ProcessEvent wake checks its condition with shell,
-    // process, or browser tools, so a visible action does not force a reply:
-    // the check itself is the work, and `NO_REPLY` ends it quietly. This
-    // matches `view_may_end_silently`.
-    let quiet_origin = state.runs.get(&run).is_some_and(|view| {
-        matches!(
-            view.origin,
-            neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent
-        ) || view.input.is_some()
-    });
-    let may_end_silently = presented_card
-        || (allow_silent
-            && !state.run_addressed_by_steer(run)
-            && (quiet_origin || !state.run_has_visible_side_effect(run)));
-    // An empty reply has nothing to post: it stays silent only while the
-    // record still permits silence. The loop already fails an empty reply on a
-    // Run that must answer; this is the recovered final's own guard.
+    let may_end_silently = state.run_may_end_silently_with(run, allow_silent);
+    // An empty reply or bare internal sentinel has nothing to post: it stays
+    // silent only while the record permits silence. Both the live loop and
+    // recovery already fail non-silent empty/sentinel replies cleanly; this is
+    // the final settlement floor so literal `NO_REPLY` never leaks into Chat.
     if text.trim().is_empty() {
         if may_end_silently {
             return Ok((String::new(), true));
@@ -719,13 +709,13 @@ fn settle_completion(
             "the Model returned an empty reply",
         ));
     }
-    Ok(
-        match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
-            neha_loop::silent::FinalReply::Silent => (String::new(), true),
-            neha_loop::silent::FinalReply::Prose(text)
-            | neha_loop::silent::FinalReply::Sentinel(text) => (text, false),
-        },
-    )
+    match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
+        neha_loop::silent::FinalReply::Silent => Ok((String::new(), true)),
+        neha_loop::silent::FinalReply::Prose(text) => Ok((text, false)),
+        neha_loop::silent::FinalReply::Sentinel(_) => Err(BotError::invalid_argument(
+            "the Model returned an empty reply",
+        )),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2451,49 +2441,55 @@ mod tests {
             settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
             (String::new(), true)
         );
-        // An addressed Run must still answer.
+        // An addressed Run must answer; literal `NO_REPLY` is rejected rather
+        // than posted into the Chat.
         shared.write().unwrap().addressed_by_steer_runs.insert(run);
-        assert_eq!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
-            ("NO_REPLY".to_owned(), false)
+        assert!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+            "literal NO_REPLY must never be settled as a User-visible message"
         );
     }
 
     #[test]
-    fn a_process_event_reply_after_a_visible_action_may_still_end_silently() {
-        let run = Id::new();
-        let mut state = State::default();
-        let mut view = run_view(run);
-        view.origin = neha::record::RunOrigin::ProcessEvent;
-        view.actions.push(
-            serde_json::from_value(json!({
-                "id": Id::new(),
-                "step": 1,
-                "tool": "shell",
-                "arguments": {"command": "git status"},
-                "status": "succeeded",
-                "output": "ok",
-                "truncated": false,
-                "omitted_bytes": 0,
-            }))
-            .unwrap(),
-        );
-        state.runs.insert(run, view);
-        let shared = shared_state(state);
+    fn a_process_event_or_delivery_reply_after_a_visible_action_may_still_end_silently() {
+        for origin in [
+            neha::record::RunOrigin::ProcessEvent,
+            neha::record::RunOrigin::SubagentDelivery,
+        ] {
+            let run = Id::new();
+            let mut state = State::default();
+            let mut view = run_view(run);
+            view.origin = origin;
+            view.actions.push(
+                serde_json::from_value(json!({
+                    "id": Id::new(),
+                    "step": 1,
+                    "tool": "shell",
+                    "arguments": {"command": "git status"},
+                    "status": "succeeded",
+                    "output": "ok",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                }))
+                .unwrap(),
+            );
+            state.runs.insert(run, view);
+            let shared = shared_state(state);
 
-        assert_eq!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
-            (String::new(), true)
-        );
-        shared.write().unwrap().addressed_by_steer_runs.insert(run);
-        assert_eq!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
-            ("NO_REPLY".to_owned(), false)
-        );
+            assert_eq!(
+                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+                (String::new(), true)
+            );
+            shared.write().unwrap().addressed_by_steer_runs.insert(run);
+            assert!(
+                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+                "addressed {origin:?} must not publish literal NO_REPLY"
+            );
+        }
     }
 
     #[test]
-    fn a_non_automation_reply_after_a_visible_action_keeps_the_sentinel_audible() {
+    fn a_non_quiet_reply_after_a_visible_action_never_leaks_the_sentinel() {
         let run = Id::new();
         let mut state = State::default();
         let mut view = run_view(run);
@@ -2512,9 +2508,9 @@ mod tests {
         );
         state.runs.insert(run, view);
         let shared = shared_state(state);
-        assert_eq!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
-            ("NO_REPLY".to_owned(), false)
+        assert!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+            "literal NO_REPLY must be rejected instead of posted"
         );
     }
 

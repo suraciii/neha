@@ -943,8 +943,15 @@ async fn a_steer_before_a_handoff_reports_no_empty_reply() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_explicit_steer_revokes_a_silent_new_threads_runs_no_reply() {
-    let (mut fixture, _outsider) =
-        group_fixture(&["Scout"], vec![GroupReply::Hold(String::new())]).await;
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Hold(String::new()),
+            GroupReply::Text("NO_REPLY".to_owned()),
+            GroupReply::Text("Here is the steered answer.".to_owned()),
+        ],
+    )
+    .await;
     let bot = fixture.bots[0];
     command(
         &mut fixture.owner,
@@ -969,6 +976,9 @@ async fn an_explicit_steer_revokes_a_silent_new_threads_runs_no_reply() {
     assert_eq!(steered["status"], "steered", "{steered}");
     assert_eq!(steered["run"], json!(run));
 
+    // Request 0 returned NO_REPLY before reading the steer; the next step reads
+    // the steer, gets nudged once when it again tries NO_REPLY, and answers
+    // normally without ever publishing literal NO_REPLY.
     fixture
         .provider
         .set_reply(0, GroupReply::Text("NO_REPLY".to_owned()));
@@ -981,10 +991,14 @@ async fn an_explicit_steer_revokes_a_silent_new_threads_runs_no_reply() {
     );
     let history = group_history(&mut fixture).await;
     assert!(
-        history
-            .iter()
-            .any(|message| message["run"] == json!(run) && message["text"] == "NO_REPLY"),
-        "the sentinel is published instead of swallowed: {history:?}"
+        history.iter().any(|message| {
+            message["run"] == json!(run) && message["text"] == "Here is the steered answer."
+        }),
+        "the steered Run is nudged into a visible answer: {history:?}"
+    );
+    assert!(
+        !history.iter().any(|message| message["text"] == "NO_REPLY"),
+        "literal NO_REPLY never leaks into the Group: {history:?}"
     );
     fixture.close().await;
 }
@@ -2819,6 +2833,7 @@ async fn a_new_threads_bot_ends_silently_on_no_reply_or_placeholder_punctuation(
             GroupReply::Text("NO_REPLY".to_owned()),
             GroupReply::Text(".".to_owned()),
             GroupReply::Text("NO_REPLY".to_owned()),
+            GroupReply::Text("Speaking up now.".to_owned()),
         ],
     )
     .await;
@@ -2849,7 +2864,8 @@ async fn a_new_threads_bot_ends_silently_on_no_reply_or_placeholder_punctuation(
         );
     }
 
-    // An addressed Run must answer, so it keeps the sentinel as written.
+    // An addressed Run must answer: a mistaken `NO_REPLY` is nudged once into
+    // a real reply rather than posted literally.
     let mut addressed = group_message(fixture.group, "speak");
     addressed.mentions.push(bot);
     let audible = group_send(&mut fixture.owner, addressed).await;
@@ -2863,8 +2879,12 @@ async fn a_new_threads_bot_ends_silently_on_no_reply_or_placeholder_punctuation(
     assert!(
         history
             .iter()
-            .any(|message| message["run"] == json!(run) && message["text"] == "NO_REPLY"),
-        "the addressed answer is kept: {history:?}"
+            .any(|message| message["run"] == json!(run) && message["text"] == "Speaking up now."),
+        "the addressed Run is nudged into a normal answer: {history:?}"
+    );
+    assert!(
+        !history.iter().any(|message| message["text"] == "NO_REPLY"),
+        "literal NO_REPLY never leaks into the Group: {history:?}"
     );
     fixture.close().await;
 }
@@ -2877,6 +2897,7 @@ async fn a_side_effect_keeps_a_no_reply_run_audible() {
             // A Task is visible outside the reply: the fake Computer never
             // answers an action, so the Task is the fixture's side effect.
             GroupReply::Call("task_create".to_owned(), json!({"text": "record it"})),
+            GroupReply::Text("NO_REPLY".to_owned()),
             GroupReply::Text("NO_REPLY".to_owned()),
         ],
     )
@@ -2897,17 +2918,16 @@ async fn a_side_effect_keeps_a_no_reply_run_audible() {
     )
     .await;
     let run: Id = serde_json::from_value(quiet["runs"][0]["run"].clone()).unwrap();
-    let finished = group_run(&mut fixture.owner, run, "succeeded").await;
-    assert!(
-        finished["reply"].is_string(),
-        "a visible side effect keeps the reply audible: {finished}"
+    let finished = group_run(&mut fixture.owner, run, "failed").await;
+    assert_eq!(
+        finished["error_code"],
+        json!("empty_reply"),
+        "a visible side-effect Run that insists on NO_REPLY fails cleanly instead of leaking NO_REPLY: {finished}"
     );
     let history = group_history(&mut fixture).await;
     assert!(
-        history
-            .iter()
-            .any(|message| { message["run"] == json!(run) && message["text"] == "NO_REPLY" }),
-        "the sentinel is published instead of swallowed: {history:?}"
+        !history.iter().any(|message| message["text"] == "NO_REPLY"),
+        "literal NO_REPLY is never published: {history:?}"
     );
     fixture.close().await;
 }

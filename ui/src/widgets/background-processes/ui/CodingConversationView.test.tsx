@@ -2240,4 +2240,65 @@ describe("CodingConversationView reduced motion", () => {
     expect(body.getByText("Working…")).toBeTruthy();
     h.view.unmount();
   });
+
+  it("shows live action count, recency, and input file source when prompt is omitted", async () => {
+    const recent = new Date(Date.now() - 2 * 60_000).toISOString();
+    const h = setup(
+      () =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                prompt: undefined,
+                prompt_source: "handoff.md",
+                replies: [],
+                live_status: "editing",
+                activity_count: 4,
+                last_activity_at: recent,
+              }),
+            ],
+          }),
+        }),
+      { botName: "Neha Dev" },
+    );
+    const body = within(h.view.baseElement);
+    await waitFor(() => {
+      expect(body.getByText("Input file: handoff.md")).toBeTruthy();
+    });
+    expect(body.getByText("Editing files… · 4 steps · active 2m ago")).toBeTruthy();
+    h.view.unmount();
+  });
+
+  it("shows calm degraded status for running unstructured output without protocol jargon", async () => {
+    setLocale("zh-CN");
+    const justNow = new Date().toISOString();
+    const h = setup(() =>
+      runningSnapshot({
+        conversation: conversation({
+          status: "running",
+          turns: [
+            turn({
+              status: "running",
+              prompt: undefined,
+              prompt_source: "spec.md",
+              replies: [],
+              live_status: "working",
+              unstructured_output: true,
+              last_activity_at: justNow,
+            }),
+          ],
+        }),
+      }),
+    );
+    const body = within(h.view.baseElement);
+    await waitFor(() => {
+      expect(body.getByText("输入文件：spec.md")).toBeTruthy();
+    });
+    expect(
+      body.getByText("正在运行（暂无法实时展示进度，完成后会汇总结果） · 刚刚有进展"),
+    ).toBeTruthy();
+    h.view.unmount();
+  });
 });

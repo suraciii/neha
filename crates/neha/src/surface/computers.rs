@@ -391,6 +391,10 @@ pub struct BackgroundProcessStopResult {
     pub stopped: bool,
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct BackgroundProcessConversationTurn {
@@ -414,6 +418,11 @@ pub struct BackgroundProcessConversationTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub prompt: Option<String>,
+    /// The safe basename of an input file passed to the agent when no inline
+    /// prompt text could be recovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt_source: Option<String>,
     /// The agent's reply paragraphs, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
@@ -421,6 +430,19 @@ pub struct BackgroundProcessConversationTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub live_status: Option<CodingLiveStatus>,
+    /// How many structured tool actions were observed in the retained stream;
+    /// present only while the turn runs.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub activity_count: u32,
+    /// Whether the running turn has emitted non-empty stdout without
+    /// structured JSON events; present only while the turn runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unstructured_output: bool,
+    /// When the running process last emitted output; present only while the
+    /// turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_activity_at: Option<Timestamp>,
     /// The concise failure or refused-action reason, when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

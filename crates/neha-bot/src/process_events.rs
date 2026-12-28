@@ -2166,6 +2166,7 @@ mod tests {
             status: CodingTurnStatus::Completed,
             error: None,
             truncated: false,
+            ..CodingConversationTurn::default()
         }
     }
 

@@ -25,16 +25,31 @@ pub fn scrub_turn(turn: &CodingConversationTurn, scrubber: &Scrubbed) -> CodingC
             .map(|session_id| scrubber.text(session_id))
             .filter(|session_id| is_safe_session_id(session_id)),
         prompt: turn.prompt.as_deref().map(|prompt| scrubber.text(prompt)),
+        prompt_source: turn
+            .prompt_source
+            .as_deref()
+            .map(|source| scrubber.text(source)),
         replies: turn
             .replies
             .iter()
             .map(|reply| scrubber.text(reply))
             .collect(),
         live_status: turn.live_status,
+        activity_count: turn.activity_count,
+        unstructured_output: turn.unstructured_output,
+        last_activity_at: turn.last_activity_at,
         status: turn.status,
         error: turn.error.as_deref().map(|error| scrubber.text(error)),
         truncated: turn.truncated,
     }
+}
+
+/// Clears transient live-only fields so persisted or exited turns never carry them.
+pub fn clear_transient_live_fields(turn: &mut CodingConversationTurn) {
+    turn.live_status = None;
+    turn.activity_count = 0;
+    turn.unstructured_output = false;
+    turn.last_activity_at = None;
 }
 
 /// Serializes one turn as a bounded snapshot, or `None` when it cannot fit.
@@ -44,7 +59,7 @@ pub fn scrub_turn(turn: &CodingConversationTurn, scrubber: &Scrubbed) -> CodingC
 /// rather than writing an oversized or transient value.
 pub fn snapshot_json(turn: &CodingConversationTurn) -> Option<String> {
     let mut turn = turn.clone();
-    turn.live_status = None;
+    clear_transient_live_fields(&mut turn);
     let turn = fit_turn(turn);
     let json = serde_json::to_string(&turn).ok()?;
     (json.len() <= MAX_CONVERSATION_SNAPSHOT_BYTES).then_some(json)
@@ -56,7 +71,7 @@ pub fn snapshot_json(turn: &CodingConversationTurn) -> Option<String> {
 /// stored fields are scrubbed again with the current keys before they answer.
 pub fn decode_snapshot(json: &str) -> Option<CodingConversationTurn> {
     let mut turn: CodingConversationTurn = serde_json::from_str(json).ok()?;
-    turn.live_status = None;
+    clear_transient_live_fields(&mut turn);
     Some(turn)
 }
 
@@ -108,6 +123,9 @@ pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
             serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
         });
         turn.error = (!fitted.is_empty()).then_some(fitted);
+    }
+    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
+        turn.prompt_source = None;
     }
     if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
         turn.agent_session_id = None;
@@ -205,9 +223,21 @@ mod tests {
     fn snapshot_json_never_carries_the_live_word() {
         let mut turn = turn_with_replies(&["done"]);
         turn.live_status = Some(neha::coding_conversation::CodingLiveStatus::Editing);
+        turn.activity_count = 7;
+        turn.unstructured_output = true;
+        turn.last_activity_at = Some(neha::time::Timestamp::now());
+        turn.prompt_source = Some("handoff.md".to_owned());
         let json = snapshot_json(&turn).expect("a small turn fits");
         assert!(!json.contains("live_status"));
+        assert!(!json.contains("activity_count"));
+        assert!(!json.contains("unstructured_output"));
+        assert!(!json.contains("last_activity_at"));
+        assert!(json.contains("handoff.md"));
         let decoded = decode_snapshot(&json).expect("the snapshot parses");
         assert_eq!(decoded.live_status, None);
+        assert_eq!(decoded.activity_count, 0);
+        assert!(!decoded.unstructured_output);
+        assert_eq!(decoded.last_activity_at, None);
+        assert_eq!(decoded.prompt_source.as_deref(), Some("handoff.md"));
     }
 }

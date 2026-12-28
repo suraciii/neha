@@ -1566,8 +1566,13 @@ pub fn prepare_recovery_with(
             .ok_or_else(|| format!("step {} has no recorded reply", last.index))?;
         if reply.calls.is_empty() && !run.actions.iter().any(|action| action.step == last.index) {
             let content = reply.content.clone().unwrap_or_default();
-            let silent = content.trim().is_empty() && allows_silent(state, run);
-            return Ok(if content.trim().is_empty() && !silent {
+            let may_end_silently = allows_silent(state, run);
+            let empty_or_sentinel = content.trim().is_empty()
+                || matches!(
+                    neha_loop::silent::classify_final_reply(&content, may_end_silently),
+                    neha_loop::silent::FinalReply::Sentinel(_)
+                );
+            return Ok(if empty_or_sentinel && !may_end_silently {
                 RecoveryPlan::Final {
                     text: "The Model returned an empty reply.".to_owned(),
                     succeeded: false,
@@ -1660,8 +1665,13 @@ pub fn prepare_recovery_with(
         }
         let usage = base_usage + reply.usage.unwrap_or_default();
         let content = reply.content.clone().unwrap_or_default();
-        let silent = content.trim().is_empty() && allows_silent(state, run);
-        return Ok(if content.trim().is_empty() && !silent {
+        let may_end_silently = allows_silent(state, run);
+        let empty_or_sentinel = content.trim().is_empty()
+            || matches!(
+                neha_loop::silent::classify_final_reply(&content, may_end_silently),
+                neha_loop::silent::FinalReply::Sentinel(_)
+            );
+        return Ok(if empty_or_sentinel && !may_end_silently {
             RecoveryPlan::Final {
                 text: "The Model returned an empty reply.".to_owned(),
                 succeeded: false,

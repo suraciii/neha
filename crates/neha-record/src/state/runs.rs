@@ -1548,27 +1548,49 @@ impl State {
             .is_some_and(|view| self.view_may_end_silently(view))
     }
 
+    /// Whether one Run in Hot state may end without a Message under an
+    /// explicit `allow_silent` flag.
+    #[must_use]
+    pub fn run_may_end_silently_with(&self, run: Id, allow_silent: bool) -> bool {
+        self.runs
+            .get(&run)
+            .is_some_and(|view| self.view_may_end_silently_with(view, allow_silent))
+    }
+
     /// Whether one Run view may end without a Message.
     ///
     /// Recovery reads a Run view it may not have projected yet, so the rule
     /// takes the view itself and reads the indexes by id.
     #[must_use]
     pub fn view_may_end_silently(&self, view: &crate::state::RunView) -> bool {
+        self.view_may_end_silently_with(view, view.allow_silent)
+    }
+
+    /// Whether one Run view may end without a Message under an explicit
+    /// `allow_silent` flag.
+    #[must_use]
+    pub fn view_may_end_silently_with(
+        &self,
+        view: &crate::state::RunView,
+        allow_silent: bool,
+    ) -> bool {
         if self.run_handed_off_without_later_steer(view.id)
             || self.view_presented_view_card_without_later_steer(view)
         {
             return true;
         }
-        view.allow_silent
+        allow_silent
             && !self.run_addressed_by_steer(view.id)
-            // An Automation or ProcessEvent wake checks its work with tools
-            // (shell, browser, process_*, MCP) that leave no Action the silent
-            // rule recognizes, then answers NO_REPLY when nothing needs the
-            // User. Its own `allow_silent` admission and a newer steer are the
-            // whole silence rule.
+            // An Automation, ProcessEvent, or SubagentDelivery wake checks its
+            // work with tools (shell, browser, process_*, MCP) that leave no
+            // Action the silent rule recognizes, then answers NO_REPLY when
+            // nothing needs the User. Its own `allow_silent` admission and a
+            // newer steer are the whole silence rule.
             && (matches!(
                 view.origin,
-                neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent
+                neha::record::RunOrigin::Automation
+                    | neha::record::RunOrigin::ProcessEvent
+                    | neha::record::RunOrigin::SubagentDelivery
             ) || view.input.is_some()
                 || !self.run_has_visible_side_effect(view.id))
     }

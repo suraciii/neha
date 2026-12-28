@@ -3568,6 +3568,7 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
             status: neha::coding_conversation::CodingTurnStatus::Completed,
             error: None,
             truncated: false,
+            ..Default::default()
         })
         .unwrap(),
     );

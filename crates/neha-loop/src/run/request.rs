@@ -410,31 +410,32 @@ where
         };
         match model_result {
             Ok(reply) => {
-                // A Run that was admitted for a silent answer can end with
-                // `NO_REPLY`, but not when its last reply was a Subagent's
-                // finished work: that would swallow a result the User is
-                // waiting on. The Space decides whether this is that shape and
-                // hands back one sentence; the retry carries the sentence
-                // beside the same deliveries, so the Model answers with the
-                // outcome instead of staying silent.
+                // Guard against two silent-reply mistakes with a single retry:
+                // 1. A Run that cannot end silently (`!may_end_silently`) wrote
+                //    only the internal `NO_REPLY` sentinel instead of an
+                //    answer: nudge once unless a newer User steer is already
+                //    waiting to be read on the next step.
+                // 2. A Run admitted for silence (`allow_silent`) answered
+                //    silently after reading a finished Subagent's work that the
+                //    User is waiting on: ask the Space for its delivery nudge.
                 if reply.tool_calls.is_empty()
-                    && allow_silent
                     && !*silent_nudged
-                    && matches!(
-                        crate::silent::classify_final_reply(
-                            reply.content.as_deref().unwrap_or(""),
-                            true
-                        ),
-                        crate::silent::FinalReply::Silent
-                    )
-                    && let Some(nudge) = recorder.silent_reply_nudge(&consumed_deliveries).await
+                    && let Some(nudge) = Box::pin(resolve_silent_nudge(
+                        runtime.may_finish_silently(),
+                        recorder,
+                        allow_silent,
+                        reply.content.as_deref().unwrap_or(""),
+                        &consumed_steers,
+                        &consumed_deliveries,
+                    ))
+                    .await
                 {
                     *silent_nudged = true;
                     active_silent_nudge = Some(nudge);
                     truncation_base = None;
-                    // The silent reply was paid for, so its usage stays even
-                    // though the reply itself is not recorded: the retry's
-                    // usage is added on top when it answers.
+                    // The silent reply was paid for, so its usage stays
+                    // even though the reply itself is not recorded: the
+                    // retry's usage is added on top when it answers.
                     *usage += reply.usage;
                     projection = rebuild_projection(
                         messages,
@@ -686,10 +687,67 @@ where
     })
 }
 
+/// One-shot hint when a Model writes only `NO_REPLY` on a Run that must
+/// produce a visible answer to the User.
+const NON_SILENT_SENTINEL_NUDGE: &str = "This turn requires a visible reply to the User; do not answer with NO_REPLY. Reply briefly with your answer, what you did, or the current status.";
+
+/// Resolves the one-shot nudge sentence when a tool-call-free reply tries to
+/// stay silent (`NO_REPLY` or empty), or returns `None` when no retry is owed.
+///
+/// Kept as a separate helper and boxed at the call site so its `.await` states
+/// do not inflate `request_step`'s debug future stack frame.
+async fn resolve_silent_nudge<R: Recorder>(
+    runtime_may_finish_silently: bool,
+    recorder: &mut R,
+    allow_silent: bool,
+    content: &str,
+    consumed_steers: &[Id],
+    consumed_deliveries: &[Id],
+) -> Option<String> {
+    let is_sentinel = matches!(
+        crate::silent::classify_final_reply(content, false),
+        crate::silent::FinalReply::Sentinel(_)
+    );
+    if is_sentinel {
+        let may_end_silently =
+            runtime_may_finish_silently || (allow_silent && recorder.may_end_silently().await);
+        if !may_end_silently {
+            if recorder.has_unread_steers(consumed_steers).await {
+                None
+            } else {
+                Some(NON_SILENT_SENTINEL_NUDGE.to_owned())
+            }
+        } else if allow_silent {
+            recorder.silent_reply_nudge(consumed_deliveries).await
+        } else {
+            None
+        }
+    } else if allow_silent
+        && matches!(
+            crate::silent::classify_final_reply(content, true),
+            crate::silent::FinalReply::Silent
+        )
+    {
+        let may_end_silently = runtime_may_finish_silently || recorder.may_end_silently().await;
+        if may_end_silently && !recorder.has_unread_steers(consumed_steers).await {
+            recorder.silent_reply_nudge(consumed_deliveries).await
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
 /// The outcome of a final reply.
 pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: bool) -> RunOutcome {
     let text = content.unwrap_or_default();
-    if text.trim().is_empty() && !allow_silent {
+    let empty_or_sentinel = text.trim().is_empty()
+        || matches!(
+            crate::silent::classify_final_reply(&text, allow_silent),
+            crate::silent::FinalReply::Sentinel(_)
+        );
+    if empty_or_sentinel && !allow_silent {
         RunOutcome::Reply {
             text: "The Model returned an empty reply.".to_owned(),
             usage,

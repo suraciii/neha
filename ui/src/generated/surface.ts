@@ -136,6 +136,11 @@ exit_code?: number,
  */
 prompt?: string,
 /**
+ * The safe basename of an input file passed to the agent when no inline
+ * prompt text could be recovered.
+ */
+prompt_source?: string,
+/**
  * The agent's reply paragraphs, in order.
  */
 replies?: Array<string>,
@@ -143,6 +148,21 @@ replies?: Array<string>,
  * What the agent is doing now; present only while the turn runs.
  */
 live_status?: CodingLiveStatus,
+/**
+ * How many structured tool actions were observed in the retained stream;
+ * present only while the turn runs.
+ */
+activity_count?: number,
+/**
+ * Whether the running turn has emitted non-empty stdout without
+ * structured JSON events; present only while the turn runs.
+ */
+unstructured_output?: boolean,
+/**
+ * When the running process last emitted output; present only while the
+ * turn runs.
+ */
+last_activity_at?: string,
 /**
  * The concise failure or refused-action reason, when it failed.
  */
