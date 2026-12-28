@@ -7,6 +7,8 @@ const MAX_CONTEXT_CHIPS = 4;
 const MAX_CHIP_TEXT_CHARS = 4_000;
 const MAX_CHIP_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_CHIP_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are stripped from single-line chip metadata.
+const CHIP_CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 const PERMISSIONS_TIMEOUT_MS = 2_000;
 const HIT_TEST_TIMEOUT_MS = 900;
 const PROBE_TIMEOUT_MS = 250;
@@ -14,6 +16,21 @@ const CAPTURE_TIMEOUT_MS = 5_000;
 const WHEEL_DRIFT_RESET_PX = 24;
 const SMALL_RECT_EDGE_PX = 32;
 const DRAG_TEXT_MAX_AREA_RATIO = 1.5;
+
+/**
+ * Normalizes single-line chip metadata by collapsing line breaks into spaces
+ * and stripping remaining ASCII control characters before bounding length.
+ * @param {unknown} raw
+ * @param {number} maxLen
+ */
+function sanitizeChipLine(raw, maxLen) {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/[\r\n]+/g, " ")
+    .replace(CHIP_CONTROL_CHARS, "")
+    .trim()
+    .slice(0, maxLen);
+}
 const CONTAINER_ROLES = new Set([
   "window",
   "webarea",
@@ -164,17 +181,14 @@ function normalizeHitTarget(raw, platform, screen) {
   if (!nativeBounds) return null;
   const bounds = nativeRectToDip(nativeBounds, platform, screen);
   const isPassword = src.is_password === true;
+  const cleanUrl = !isPassword ? sanitizeChipLine(src.url, 1024) : "";
   return {
     pid: typeof src.pid === "number" && Number.isInteger(src.pid) ? src.pid : 0,
-    appName: typeof src.app_name === "string" ? src.app_name.slice(0, 120) : "",
-    windowTitle: typeof src.window_title === "string" ? src.window_title.slice(0, 160) : "",
-    role: typeof src.role === "string" ? src.role.slice(0, 64) : "element",
-    label: isPassword
-      ? "Protected input"
-      : typeof src.label === "string"
-        ? src.label.slice(0, 160)
-        : "",
-    url: !isPassword && typeof src.url === "string" ? src.url.slice(0, 1024) : null,
+    appName: sanitizeChipLine(src.app_name, 120),
+    windowTitle: sanitizeChipLine(src.window_title, 160),
+    role: sanitizeChipLine(src.role, 64) || "element",
+    label: isPassword ? "Protected input" : sanitizeChipLine(src.label, 160),
+    url: cleanUrl || null,
     textPreview:
       !isPassword && typeof src.text_preview === "string"
         ? src.text_preview.slice(0, MAX_CHIP_TEXT_CHARS)
@@ -256,13 +270,14 @@ function sanitizeContextChips(raw) {
         };
       }
     }
+    const cleanUrl = sanitizeChipLine(chip.url, 1024);
     clean.push({
       id,
-      appName: typeof chip.appName === "string" ? chip.appName.slice(0, 120) : "",
-      windowTitle: typeof chip.windowTitle === "string" ? chip.windowTitle.slice(0, 160) : "",
-      role: typeof chip.role === "string" ? chip.role.slice(0, 64) : "region",
-      label: typeof chip.label === "string" ? chip.label.slice(0, 160) : "",
-      url: typeof chip.url === "string" ? chip.url.slice(0, 1024) : null,
+      appName: sanitizeChipLine(chip.appName, 120),
+      windowTitle: sanitizeChipLine(chip.windowTitle, 160),
+      role: sanitizeChipLine(chip.role, 64) || "region",
+      label: sanitizeChipLine(chip.label, 160),
+      url: cleanUrl || null,
       textPreview:
         typeof chip.textPreview === "string" ? chip.textPreview.slice(0, MAX_CHIP_TEXT_CHARS) : "",
       bounds,
@@ -297,7 +312,6 @@ function createPickerClient({
   /** @type {import("node:child_process").ChildProcess | null} */
   let child = null;
   let nextId = 1;
-  let buffer = "";
   /** @type {Map<number, { resolve: (value: unknown) => void, reject: (error: Error) => void, timer: ReturnType<typeof setTimeout> }>} */
   const pending = new Map();
 
@@ -344,7 +358,8 @@ function createPickerClient({
       windowsHide: true,
       env: { ...env, ...invocation.env },
     });
-    buffer = "";
+    child = proc;
+    let procBuffer = "";
     // Guard against asynchronous EPIPE/ERR_STREAM_DESTROYED crashes if the
     // helper exits mid-write.
     proc.stdin?.on?.("error", () => {});
@@ -352,13 +367,14 @@ function createPickerClient({
     // are never corrupted by per-chunk String(chunk) coercion.
     proc.stdout?.setEncoding?.("utf8");
     proc.stdout?.on("data", (chunk) => {
-      buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      let idx = buffer.indexOf("\n");
+      if (child !== proc) return;
+      procBuffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      let idx = procBuffer.indexOf("\n");
       while (idx >= 0) {
-        const line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 1);
+        const line = procBuffer.slice(0, idx);
+        procBuffer = procBuffer.slice(idx + 1);
         handleLine(line);
-        idx = buffer.indexOf("\n");
+        idx = procBuffer.indexOf("\n");
       }
     });
     proc.stderr?.on("data", (chunk) => {
@@ -366,14 +382,15 @@ function createPickerClient({
       if (msg) log("desktop picker stderr:", msg);
     });
     proc.on("error", (error) => {
-      if (child === proc) child = null;
+      if (child !== proc) return;
+      child = null;
       rejectAll(error);
     });
     proc.on("exit", () => {
-      if (child === proc) child = null;
+      if (child !== proc) return;
+      child = null;
       rejectAll(new Error("desktop picker exited"));
     });
-    child = proc;
     return proc;
   }
 
@@ -396,8 +413,11 @@ function createPickerClient({
     return new Promise((resolve, reject) => {
       const timer = schedule(() => {
         pending.delete(id);
-        reject(new Error(`desktop picker timed out (${payload.cmd})`));
+        const err = new Error(`desktop picker timed out (${payload.cmd})`);
+        /** @type {Error & { code?: string }} */ (err).code = "PICKER_TIMEOUT";
+        reject(err);
       }, timeoutMs);
+      timer?.unref?.();
       pending.set(id, { resolve, reject, timer });
       try {
         stdin.write(`${JSON.stringify({ id, ...payload })}\n`);
@@ -416,12 +436,9 @@ function createPickerClient({
     permissions() {
       return request({ cmd: "permissions" }, PERMISSIONS_TIMEOUT_MS);
     },
-    /** @param {{ x: number, y: number, excludePids: number[], level?: number }} params */
-    hitTest({ x, y, excludePids, level = 0 }) {
-      return request(
-        { cmd: "hit_test", x, y, exclude_pids: excludePids, level },
-        HIT_TEST_TIMEOUT_MS,
-      );
+    /** @param {{ x: number, y: number, excludePids: number[], level?: number, timeoutMs?: number }} params */
+    hitTest({ x, y, excludePids, level = 0, timeoutMs = HIT_TEST_TIMEOUT_MS }) {
+      return request({ cmd: "hit_test", x, y, exclude_pids: excludePids, level }, timeoutMs);
     },
     /** @param {{ bounds: { x: number, y: number, width: number, height: number }, excludePids: number[] }} params */
     captureRegion({ bounds, excludePids }) {
@@ -495,8 +512,6 @@ function createPointAndChatController({
 }) {
   const { app, BrowserWindow, screen, shell } = electron;
   const { path, process, spawn, cliInvocation } = lib;
-  const scheduleTimeout = lib.setTimeout ?? globalThis.setTimeout;
-  const cancelTimeout = lib.clearTimeout ?? globalThis.clearTimeout;
 
   const client =
     injectedClient ??
@@ -645,6 +660,13 @@ function createPointAndChatController({
             onBeforeBarTop();
           }
         });
+        overlay.webContents?.on?.("render-process-gone", () => {
+          stop({ keepContexts: true });
+          if (overlayWindows.get(capturedDisplayId)?.win === overlay) {
+            overlayWindows.delete(capturedDisplayId);
+          }
+          if (!overlay.isDestroyed?.()) overlay.destroy?.();
+        });
         overlayWindows.set(display.id, {
           win: overlay,
           bounds: { x: b.x, y: b.y, width: b.width, height: b.height },
@@ -747,7 +769,7 @@ function createPointAndChatController({
     if (hoverInFlight) return;
     hoverInFlight = true;
     try {
-      while (queuedHover && active) {
+      while (queuedHover && active && !capturing) {
         const nextPoint = queuedHover;
         queuedHover = null;
         if (wheelAnchor) {
@@ -808,7 +830,7 @@ function createPointAndChatController({
 
   /** @param {{ x: number, y: number }} point */
   function hover(point) {
-    if (!active) return;
+    if (!active || capturing) return;
     if (
       !point ||
       typeof point.x !== "number" ||
@@ -828,7 +850,7 @@ function createPointAndChatController({
    * @param {{ x: number, y: number } | null | undefined} point
    */
   async function stepLevel(delta, point) {
-    if (!active) return { ok: false };
+    if (!active || capturing) return { ok: false };
     const anchor =
       point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : lastPoint;
     if (!anchor) return { ok: false };
@@ -967,33 +989,33 @@ function createPointAndChatController({
 
   /**
    * Quiet single-point Accessibility probe that neither mutates hover `target`
-   * nor broadcasts state updates, bounded to a short per-point timeout.
+   * nor broadcasts state updates, bounded to a short per-point timeout owned
+   * by the picker client.
    * @param {{ x: number, y: number }} point
+   * @returns {Promise<{ timedOut: boolean, target: ReturnType<typeof normalizeHitTarget> }>}
    */
   async function probePoint(point) {
     const gen = sessionGen;
     const nativePt = dipPointToNative(point, process.platform, screen);
-    let timer = null;
     try {
-      const timeout = new Promise((resolve) => {
-        timer = scheduleTimeout(() => resolve(null), PROBE_TIMEOUT_MS);
-        timer?.unref?.();
+      const raw = await client.hitTest({
+        x: nativePt.x,
+        y: nativePt.y,
+        excludePids: collectExcludePids(),
+        level: 0,
+        timeoutMs: PROBE_TIMEOUT_MS,
       });
-      const raw = await Promise.race([
-        client.hitTest({
-          x: nativePt.x,
-          y: nativePt.y,
-          excludePids: collectExcludePids(),
-          level: 0,
-        }),
-        timeout,
-      ]);
-      if (gen !== sessionGen || !active || !raw) return null;
-      return normalizeHitTarget(raw, process.platform, screen);
-    } catch {
-      return null;
-    } finally {
-      if (timer !== null) cancelTimeout(timer);
+      if (gen !== sessionGen || !active || !raw) {
+        return { timedOut: false, target: null };
+      }
+      return { timedOut: false, target: normalizeHitTarget(raw, process.platform, screen) };
+    } catch (error) {
+      const code =
+        error instanceof Error ? /** @type {{ code?: string }} */ (error).code : undefined;
+      const timedOut =
+        error instanceof Error &&
+        (code === "PICKER_TIMEOUT" || error.message.includes("timed out"));
+      return { timedOut, target: null };
     }
   }
 
@@ -1004,6 +1026,7 @@ function createPointAndChatController({
     if (!bounds || bounds.width < 8 || bounds.height < 8) return { ok: false };
 
     const gen = sessionGen;
+    queuedHover = null;
     capturing = true;
     onStateChange();
     try {
@@ -1012,7 +1035,7 @@ function createPointAndChatController({
       const points = rectProbePoints(bounds);
       let primaryTarget = null;
       for (const pt of points) {
-        const probed = await probePoint(pt);
+        const { timedOut, target: probed } = await probePoint(pt);
         if (gen !== sessionGen || !active) return { ok: false };
         if (probed?.isPassword) {
           errorCode = "password_protected";
@@ -1021,6 +1044,11 @@ function createPointAndChatController({
         }
         if (primaryTarget === null && probed !== null) {
           primaryTarget = probed;
+        }
+        if (timedOut) {
+          // Stop queuing further probes so a slow Accessibility tree does not
+          // build a FIFO backlog ahead of captureRegion().
+          break;
         }
       }
       const textPreview = shouldAttachDragText(primaryTarget, bounds)

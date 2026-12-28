@@ -13,11 +13,14 @@ import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
 import {
   type CompanionAttachment,
+  type CompanionContextChip,
+  type CompanionHistoryTurn,
   type CompanionPendingKind,
   type CompanionState,
   companionBridge,
 } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
+import { escapeControls } from "@/shared/lib/format";
 import { closeShortcutLayer, createCopyFeedback, watchSystemTheme } from "@/shared/lib/interaction";
 import Banner, { type BannerTone } from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -58,6 +61,52 @@ function readFileAsBase64(file: File): Promise<CompanionAttachment | null> {
 }
 
 const FALLBACK_BRAND_PICTURE: BotPicture = { engine: "vermilion" };
+
+function sameContextChip(a: CompanionContextChip, b: CompanionContextChip): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.appName !== b.appName ||
+    a.windowTitle !== b.windowTitle ||
+    a.role !== b.role ||
+    a.label !== b.label ||
+    a.url !== b.url ||
+    a.textPreview !== b.textPreview ||
+    a.bounds.x !== b.bounds.x ||
+    a.bounds.y !== b.bounds.y ||
+    a.bounds.width !== b.bounds.width ||
+    a.bounds.height !== b.bounds.height
+  ) {
+    return false;
+  }
+  if (a.image === b.image) return true;
+  if (!a.image || !b.image) return false;
+  return (
+    a.image.name === b.image.name &&
+    a.image.mediaType === b.image.mediaType &&
+    a.image.width === b.image.width &&
+    a.image.height === b.image.height &&
+    a.image.base64 === b.image.base64
+  );
+}
+
+function sameHistoryTurn(a: CompanionHistoryTurn, b: CompanionHistoryTurn): boolean {
+  return (
+    a === b ||
+    (a.requestId === b.requestId &&
+      a.botId === b.botId &&
+      a.prompt === b.prompt &&
+      a.replyText === b.replyText)
+  );
+}
+
+function formatChipLabel(chip: CompanionContextChip): string {
+  const raw =
+    chip.appName && chip.label && chip.label !== chip.appName
+      ? `${chip.appName} · ${chip.label}`
+      : chip.label || chip.windowTitle || chip.appName;
+  return escapeControls(raw);
+}
 
 export default function CompanionBar() {
   const bridge = companionBridge();
@@ -155,16 +204,13 @@ export default function CompanionBar() {
         receivedPush = true;
         const prev = state();
         setState(next);
-        if (prev?.activeSpaceKey !== next.activeSpaceKey || !next.signedIn) {
+        const spaceChanged = prev?.activeSpaceKey !== next.activeSpaceKey;
+        if (spaceChanged || !next.signedIn) {
           setPendingAutoSubmitIds(null);
           setPreviewChipId(null);
           setHistoryOpen(false);
         }
-        if (
-          !next.reply ||
-          next.reply.status !== "sending" ||
-          prev?.activeSpaceKey !== next.activeSpaceKey
-        ) {
+        if (spaceChanged || (!next.barSubmitting && next.reply?.status !== "sending")) {
           setSending(false);
         }
       });
@@ -199,6 +245,10 @@ export default function CompanionBar() {
       }
       if (previewChip()) {
         setPreviewChipId(null);
+        return;
+      }
+      if (historyOpen()) {
+        setHistoryOpen(false);
         return;
       }
       if (pickerState()?.active) {
@@ -243,8 +293,38 @@ export default function CompanionBar() {
   });
 
   const bots = createMemo(() => state()?.bots ?? []);
-  const contexts = createMemo(() => state()?.contexts ?? []);
-  const history = createMemo(() => state()?.history ?? []);
+  const contexts = createMemo((prev?: CompanionContextChip[]) => {
+    const next = state()?.contexts ?? [];
+    if (!prev || prev.length === 0) return next;
+    const prevById = new Map(prev.map((item) => [item.id, item]));
+    let reusedAll = prev.length === next.length;
+    const stabilized = next.map((item, idx) => {
+      const prior = prevById.get(item.id);
+      if (prior && sameContextChip(prior, item)) {
+        if (prev[idx] !== prior) reusedAll = false;
+        return prior;
+      }
+      reusedAll = false;
+      return item;
+    });
+    return reusedAll ? prev : stabilized;
+  });
+  const history = createMemo((prev?: CompanionHistoryTurn[]) => {
+    const next = state()?.history ?? [];
+    if (!prev || prev.length === 0) return next;
+    const prevById = new Map(prev.map((item) => [item.requestId, item]));
+    let reusedAll = prev.length === next.length;
+    const stabilized = next.map((item, idx) => {
+      const prior = prevById.get(item.requestId);
+      if (prior && sameHistoryTurn(prior, item)) {
+        if (prev[idx] !== prior) reusedAll = false;
+        return prior;
+      }
+      reusedAll = false;
+      return item;
+    });
+    return reusedAll ? prev : stabilized;
+  });
   const pickerState = createMemo(() => state()?.picker ?? null);
   const isPinned = createMemo(() => state()?.barPinned === true);
   const previewChip = createMemo(() => {
@@ -271,6 +351,8 @@ export default function CompanionBar() {
   const visibleReply = createMemo(() => {
     const reply = state()?.reply ?? null;
     if (!reply || reply.status === "idle") return null;
+    const bot = activeBot();
+    if (reply.botId && bot && reply.botId !== bot.id) return null;
     return reply;
   });
 
@@ -591,10 +673,7 @@ export default function CompanionBar() {
                     chip.image.mediaType === "image/webp")
                     ? chip.image
                     : null;
-                const chipLabel = () =>
-                  chip.appName && chip.label && chip.label !== chip.appName
-                    ? `${chip.appName} · ${chip.label}`
-                    : chip.label || chip.windowTitle || chip.appName;
+                const chipLabel = () => formatChipLabel(chip);
                 return (
                   <span class="companion-bar__chip">
                     <Show
@@ -665,11 +744,7 @@ export default function CompanionBar() {
           {(chip) => (
             <div class="companion-bar__preview">
               <div class="companion-bar__preview-head">
-                <span class="companion-bar__chip-name">
-                  {chip().appName && chip().label && chip().label !== chip().appName
-                    ? `${chip().appName} · ${chip().label}`
-                    : chip().label || chip().windowTitle || chip().appName}
-                </span>
+                <span class="companion-bar__chip-name">{formatChipLabel(chip())}</span>
                 <IconButton
                   icon="x"
                   label={t("companion.bar.close")}
@@ -681,7 +756,7 @@ export default function CompanionBar() {
                   <img
                     class="companion-bar__preview-img"
                     src={`data:${img().mediaType};base64,${img().base64}`}
-                    alt={chip().label || chip().appName || ""}
+                    alt={escapeControls(chip().label || chip().appName || "")}
                   />
                 )}
               </Show>
@@ -932,7 +1007,9 @@ export default function CompanionBar() {
                         ? t("companion.bar.sending")
                         : reply().status === "working"
                           ? t("companion.bar.working")
-                          : (activeBot()?.name ?? "Neha"))}
+                          : (bots().find((b) => b.id === reply().botId)?.name ??
+                            activeBot()?.name ??
+                            "Neha"))}
                   </span>
                 </span>
                 <div class="companion-bar__reply-tools">
