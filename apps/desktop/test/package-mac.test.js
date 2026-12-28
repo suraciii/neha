@@ -14,24 +14,46 @@ before(async () => {
   ]);
 });
 
-test("defaults to arm64 and never publishes", () => {
-  assert.deepEqual(mac.parseArgs([], "arm64"), { arch: "arm64", publish: "never" });
-  assert.deepEqual(mac.parseArgs([], "x64"), { arch: "arm64", publish: "never" });
+test("defaults to arm64, release profile, and never publishes", () => {
+  assert.deepEqual(mac.parseArgs([], "arm64"), {
+    arch: "arm64",
+    publish: "never",
+    profile: "release",
+  });
+  assert.deepEqual(mac.parseArgs([], "x64"), {
+    arch: "arm64",
+    publish: "never",
+    profile: "release",
+  });
 });
 
-test("parses architecture, version, and publish overrides", () => {
+test("parses architecture, version, profile, and publish overrides", () => {
   assert.deepEqual(
-    mac.parseArgs(["--arch", "arm64", "--version", "2026.12.2", "--publish", "always"], "arm64"),
+    mac.parseArgs(
+      [
+        "--arch",
+        "arm64",
+        "--version",
+        "2026.12.2",
+        "--publish",
+        "always",
+        "--profile",
+        "release-fast",
+      ],
+      "arm64",
+    ),
     {
       arch: "arm64",
       version: "2026.12.2",
       publish: "always",
+      profile: "release-fast",
     },
   );
   // pnpm forwards the separator from `pnpm package:mac -- --arch arm64`.
   assert.deepEqual(mac.parseArgs(["--", "--arch", "arm64"], "arm64"), {
     arch: "arm64",
     publish: "never",
+    profile: "release",
   });
 });
 
@@ -52,6 +74,8 @@ test("rejects malformed or unsupported package arguments", () => {
     ["--version", "2026.12.0-beta.99"],
     ["--version", "2026.12.1-rc1"],
     ["--publish", "onError"],
+    ["--profile", "dev"],
+    ["--profile"],
     ["--arch"],
     ["--version", "--publish", "always"],
     ["--unknown", "value"],
@@ -347,6 +371,19 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
       ),
     );
   }
+  assert.throws(
+    () =>
+      mac.assertPublishable(
+        "always",
+        { signed: true, notarize: true },
+        "2026.12.1",
+        "2026.12.1",
+        { NEHA_DESKTOP_UPDATE_CHANNEL: "stable" },
+        null,
+        "release-fast",
+      ),
+    /requires the release Cargo profile/,
+  );
   assert.doesNotThrow(() =>
     mac.assertPublishable("always", { signed: true, notarize: true }, "2026.12.1", "2026.12.1", {
       NEHA_DESKTOP_UPDATE_CHANNEL: "stable",
@@ -580,6 +617,7 @@ test("supports side-by-side dev flavor packaging for macOS and refuses publishin
   assert.deepEqual(mac.parseArgs(["--arch", "arm64", "--flavor", "dev"], "x64"), {
     arch: "arm64",
     publish: "never",
+    profile: "release",
     flavor: "dev",
   });
   assert.throws(() => mac.parseArgs(["--flavor", "canary"], "arm64"), /unknown --flavor/);

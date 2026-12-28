@@ -56,6 +56,13 @@ group "release" {
   targets = ["space", "supervisor", "worker", "supervisor-k8s", "relay"]
 }
 
+# Auxiliary images built separately from `space` in CI so the heavy Space
+# compile never contends for the shared BuildKit Cargo cache lock with the
+# smaller Rust targets.
+group "release-auxiliary" {
+  targets = ["supervisor", "worker", "supervisor-k8s", "relay"]
+}
+
 target "space" {
   context    = "."
   dockerfile = "deploy/space.Dockerfile"

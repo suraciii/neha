@@ -5,9 +5,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  cargoProfileDirectory,
   identityForFlavor,
   isPrerelease,
   parseCalVer,
+  parseCargoProfile,
   parseWorkspaceVersion,
   releaseChannel,
   resolvePackageFlavor,
@@ -26,12 +28,12 @@ export function defaultArch(_hostArch = "arm64") {
 }
 
 export function parseArgs(argv, hostArch = process.arch) {
-  const options = { arch: defaultArch(hostArch), publish: "never" };
+  const options = { arch: defaultArch(hostArch), publish: "never", profile: "release" };
   // pnpm keeps the `--` of `pnpm package:mac -- --arch arm64`, so accept it.
   let index = argv[0] === "--" ? 1 : 0;
   for (; index < argv.length; index += 1) {
     const flag = argv[index];
-    if (!["--arch", "--version", "--publish", "--flavor"].includes(flag)) {
+    if (!["--arch", "--version", "--publish", "--flavor", "--profile"].includes(flag)) {
       throw new Error(`unknown argument: ${flag}`);
     }
     const value = argv[index + 1];
@@ -51,6 +53,8 @@ export function parseArgs(argv, hostArch = process.arch) {
       options.publish = value;
     } else if (flag === "--flavor") {
       options.flavor = identityForFlavor(value, "--flavor").id;
+    } else if (flag === "--profile") {
+      options.profile = parseCargoProfile(value, "--profile");
     } else {
       parseCalVer(value, "version");
       options.version = value;
@@ -265,10 +269,16 @@ export function assertPublishable(
   workspaceVersion,
   env = process.env,
   flavor = null,
+  profile = "release",
 ) {
   const identity = resolvePackageFlavor(flavor, env);
   const channel = releaseChannel(env);
   if (publish !== "always") return;
+  if (profile !== "release") {
+    throw new Error(
+      `publishing a macOS release requires the release Cargo profile, got ${profile}`,
+    );
+  }
   if (identity.isDev) {
     throw new Error(
       "publishing a macOS release requires the stable flavor; dev builds cannot be published",
@@ -396,8 +406,8 @@ function capture(command, args) {
   return `${result.stdout}\n${result.stderr}`;
 }
 
-function stageResources(target) {
-  const sidecar = path.join(repo, "target", target, "release", "neha");
+function stageResources(target, profile = "release") {
+  const sidecar = path.join(repo, "target", target, cargoProfileDirectory(profile), "neha");
   const ui = path.join(repo, "ui", "dist");
   requireFile(sidecar);
   for (const entry of uiEntries) requireFile(path.join(ui, entry));
@@ -487,14 +497,35 @@ function main() {
     fs.readFileSync(path.join(repo, "Cargo.toml"), "utf8"),
   );
   const version = resolveMacVersion(workspaceVersion, options, signing, process.env);
-  assertPublishable(options.publish, signing, version, workspaceVersion, process.env, identity.id);
+  assertPublishable(
+    options.publish,
+    signing,
+    version,
+    workspaceVersion,
+    process.env,
+    identity.id,
+    options.profile,
+  );
   const target = rustTarget(options.arch);
-  console.log(`Packaging ${identity.productName} ${version} for macOS ${options.arch}`);
+  console.log(
+    `Packaging ${identity.productName} ${version} for macOS ${options.arch} (profile=${options.profile})`,
+  );
 
   validateInputs(identity.id);
-  run("cargo", ["build", "--locked", "--release", "--target", target, "-p", "neha-app"]);
+  run("cargo", [
+    "build",
+    "--locked",
+    "--profile",
+    options.profile,
+    "--target",
+    target,
+    "-p",
+    "neha-app",
+    "--bin",
+    "neha",
+  ]);
   run("pnpm", ["--dir", path.join(repo, "ui"), "build"]);
-  stageResources(target);
+  stageResources(target, options.profile);
 
   cleanAppDirectories(path.join(desktop, "dist"), options.arch, identity.id);
   const flavorConfig = identity.isDev ? writeFlavorConfig(desktop, identity) : null;

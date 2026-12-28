@@ -394,10 +394,18 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         self.assertNotIn("macos-x64", jobs)
         self.assertEqual(
             set(jobs["containers"]["needs"]),
-            {"validate", "containers-amd64", "containers-arm64"},
+            {
+                "validate",
+                "containers-space-amd64",
+                "containers-auxiliary-amd64",
+                "containers-space-arm64",
+                "containers-auxiliary-arm64",
+            },
         )
-        self.assertEqual(jobs["containers-amd64"]["runs-on"], "ubuntu-24.04")
-        self.assertEqual(jobs["containers-arm64"]["runs-on"], "ubuntu-24.04-arm")
+        self.assertEqual(jobs["containers-space-amd64"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(jobs["containers-auxiliary-amd64"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(jobs["containers-space-arm64"]["runs-on"], "ubuntu-24.04-arm")
+        self.assertEqual(jobs["containers-auxiliary-arm64"]["runs-on"], "ubuntu-24.04-arm")
         self.assertEqual(jobs["linux-arm64"]["runs-on"], "ubuntu-24.04-arm")
 
     def test_container_merge_jobs_stay_native_and_least_privilege(self) -> None:
@@ -436,12 +444,91 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
 
     def test_nightly_keeps_short_artifact_retention_and_native_containers(self) -> None:
         jobs = self.nightly["jobs"]
+        self.assertEqual(jobs["containers-space"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(jobs["containers-space"]["needs"], "changes")
+        self.assertEqual(jobs["containers-auxiliary"]["runs-on"], "ubuntu-24.04")
+        self.assertEqual(jobs["containers-auxiliary"]["needs"], "changes")
         self.assertEqual(jobs["containers"]["runs-on"], "ubuntu-24.04")
-        self.assertEqual(jobs["containers"]["needs"], "changes")
+        self.assertEqual(
+            set(jobs["containers"]["needs"]),
+            {"changes", "containers-space", "containers-auxiliary"},
+        )
         self.assertNotIn("containers-amd64", jobs)
         self.assertNotIn("containers-arm64", jobs)
+        self.assertNotIn("containers-space-arm64", jobs)
+        self.assertNotIn("containers-auxiliary-arm64", jobs)
         self.assertNotIn("linux-arm64", jobs)
         self.assertNotIn("macos-intel", jobs)
+        win_runs = "\n".join(str(s.get("run", "")) for s in jobs["installer"].get("steps", []))
+        mac_runs = "\n".join(str(s.get("run", "")) for s in jobs["macos"].get("steps", []))
+        self.assertIn("package:win -- --profile release-fast", win_runs)
+        self.assertIn("package:mac -- --arch arm64 --profile release-fast", mac_runs)
+        self.assertNotIn("cargo test", win_runs)
+        rel_win_runs = "\n".join(
+            str(s.get("run", "")) for s in self.release["jobs"]["windows"].get("steps", [])
+        )
+        rel_mac_runs = "\n".join(
+            str(s.get("run", "")) for s in self.release["jobs"]["macos-arm64"].get("steps", [])
+        )
+        self.assertNotIn("--profile release-fast", rel_win_runs)
+        self.assertNotIn("--profile release-fast", rel_mac_runs)
+        bake_hcl = (ROOT / "docker-bake.hcl").read_text(encoding="utf-8")
+        group_targets = {
+            name: set(re.findall(r'"([^"]+)"', body))
+            for name, body in re.findall(
+                r'group\s+"([^"]+)"\s*\{\s*targets\s*=\s*\[([^\]]+)\]\s*\}',
+                bake_hcl,
+                re.DOTALL,
+            )
+        }
+        self.assertIn("release", group_targets)
+        self.assertIn("release-auxiliary", group_targets)
+        self.assertNotIn("space", group_targets["release-auxiliary"])
+        self.assertEqual(
+            {"space"} | group_targets["release-auxiliary"],
+            group_targets["release"],
+            "space + release-auxiliary must be an exact disjoint partition of release",
+        )
+        for wf_name, wf, space_jobs, aux_jobs in (
+            ("nightly.yml", self.nightly, ("containers-space",), ("containers-auxiliary",)),
+            (
+                "release.yml",
+                self.release,
+                ("containers-space-amd64", "containers-space-arm64"),
+                ("containers-auxiliary-amd64", "containers-auxiliary-arm64"),
+            ),
+        ):
+            for job_name in space_jobs:
+                bake_targets = {
+                    (step.get("with") or {}).get("targets")
+                    for step in wf["jobs"][job_name].get("steps", [])
+                    if str(step.get("uses", "")).startswith("docker/bake-action@")
+                }
+                self.assertEqual(bake_targets, {"space"}, f"{wf_name}:{job_name}")
+            for job_name in aux_jobs:
+                bake_targets = {
+                    (step.get("with") or {}).get("targets")
+                    for step in wf["jobs"][job_name].get("steps", [])
+                    if str(step.get("uses", "")).startswith("docker/bake-action@")
+                }
+                self.assertEqual(bake_targets, {"release-auxiliary"}, f"{wf_name}:{job_name}")
+            for job_name, job in wf["jobs"].items():
+                runner = str(job.get("runs-on", ""))
+                is_windows = "windows" in runner.lower()
+                for step in job.get("steps", []):
+                    shell = str(step.get("shell", ""))
+                    run_cmd = str(step.get("run", ""))
+                    if not is_windows:
+                        self.assertNotEqual(
+                            shell,
+                            "pwsh",
+                            f"{wf_name}:{job_name} runs on {runner!r} and must not use shell: pwsh",
+                        )
+                        self.assertNotIn(
+                            "Add-MpPreference",
+                            run_cmd,
+                            f"{wf_name}:{job_name} runs on {runner!r} and must not invoke Add-MpPreference",
+                        )
         upload_steps = 0
         for job_name, job in jobs.items():
             for step in job.get("steps", []):

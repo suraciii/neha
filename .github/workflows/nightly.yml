@@ -100,12 +100,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome -ErrorAction Stop
+          } catch {
+            Write-Host "Skipping Windows Defender exclusions: $($_.Exception.Message)"
+          }
+
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Bump `release-profile-v*` when [profile.release] in Cargo.toml
-          # changes. The job id keeps this family apart from CI's Windows check.
-          key: release-profile-v3
+          # Bump `nightly-release-fast-v*` when [profile.release-fast] in
+          # Cargo.toml changes. The job id keeps this family apart from CI's
+          # Windows check.
+          key: nightly-release-fast-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -119,9 +130,6 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Test the Windows runtime
-        run: cargo test --locked -p neha-computer --test it --all-features
-
       - name: Install the UI
         run: pnpm --dir ui install --frozen-lockfile
 
@@ -134,7 +142,7 @@ jobs:
       - name: Build the Windows installer
         env:
           NEHA_DESKTOP_UPDATE_CHANNEL: nightly
-        run: pnpm --dir apps/desktop package:win
+        run: pnpm --dir apps/desktop package:win -- --profile release-fast
 
       - name: Upload the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -347,9 +355,9 @@ jobs:
        (inputs.platforms == 'all' || inputs.platforms == 'macos')) ||
       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: macos-latest
-    # The release sidecar and Electron bundle take about 30 minutes on a cold
-    # hosted Apple Silicon runner; keep headroom for slower builds.
-    timeout-minutes: 60
+    # Nightly packages with `release-fast` (matching Linux tarballs and
+    # containers) to avoid cross-crate ThinLTO on scarce Apple Silicon runners.
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -362,7 +370,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-profile-v3
+          key: nightly-release-fast-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pnpm
@@ -417,7 +425,7 @@ jobs:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           NEHA_DESKTOP_UPDATE_CHANNEL: nightly
-        run: pnpm --dir apps/desktop package:mac -- --arch arm64
+        run: pnpm --dir apps/desktop package:mac -- --arch arm64 --profile release-fast
 
       - name: Mount and verify the installer
         shell: bash
@@ -896,26 +904,27 @@ jobs:
           retention-days: 5
           if-no-files-found: error
 
-  # Nightly builds linux/amd64 natively in one Buildx graph and pushes directly
-  # to GHCR; dual-arch manifests (linux/amd64 + linux/arm64) are published by
-  # release.yml. Per-target GHCR registry caches stay off the shared 10 GiB
-  # GitHub Actions cache and never race across targets in the same bake graph.
-  # Non-main dispatches dry-run without pushing or writing the cache.
-  containers:
-    name: GHCR Nightly containers (linux/amd64)
+  # Nightly builds linux/amd64 natively and pushes directly to GHCR; dual-arch
+  # manifests (linux/amd64 + linux/arm64) are published by release.yml. Space
+  # builds on its own runner in parallel with the four smaller auxiliary images
+  # so `space` never waits behind the shared BuildKit Cargo cache lock.
+  # Per-target GHCR registry caches stay off the shared 10 GiB GitHub Actions
+  # cache and never race across targets. Non-main dispatches dry-run without
+  # pushing or writing the cache.
+  containers-space:
+    name: GHCR Nightly Space container (linux/amd64)
     needs: changes
     if: >-
       (github.event_name == 'workflow_dispatch' &&
        (inputs.platforms == 'all' || inputs.platforms == 'containers')) ||
       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
-      IMAGE_TAG: ${{ needs.changes.outputs.image_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -932,7 +941,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the five linux/amd64 images
+      - name: Build and push the linux/amd64 Space image
         if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -946,12 +955,83 @@ jobs:
           NEHA_RELEASE_CHANNEL: dev
         with:
           files: deploy/docker-bake.hcl
-          targets: release
+          targets: space
           push: true
           provenance: true
           set: |
             space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
             space.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64,mode=max,oci-mediatypes=true,image-manifest=true
+            *.labels.org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            *.labels.org.opencontainers.image.revision=${{ needs.changes.outputs.commit_sha }}
+            *.labels.org.opencontainers.image.version=${{ needs.changes.outputs.version }}
+            *.labels.org.opencontainers.image.created=${{ needs.changes.outputs.created }}
+
+      - name: Build the linux/amd64 Space image without pushing (non-main dry run)
+        if: github.ref != 'refs/heads/main' || github.repository != 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          CARGO_PROFILE: release-fast
+          CARGO_INCREMENTAL: "0"
+          PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: space
+          set: |
+            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
+            *.output=type=cacheonly
+
+  containers-auxiliary:
+    name: GHCR Nightly auxiliary containers (linux/amd64)
+    needs: changes
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.platforms == 'all' || inputs.platforms == 'containers')) ||
+      (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the four linux/amd64 auxiliary images
+        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.changes.outputs.image_tag }}
+          EXTRA_TAGS: nightly
+          CARGO_PROFILE: release-fast
+          CARGO_INCREMENTAL: "0"
+          PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.changes.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: dev
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release-auxiliary
+          push: true
+          provenance: true
+          set: |
             supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64
             supervisor.cache-to=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64,mode=max,oci-mediatypes=true,image-manifest=true
             worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-amd64
@@ -965,7 +1045,7 @@ jobs:
             *.labels.org.opencontainers.image.version=${{ needs.changes.outputs.version }}
             *.labels.org.opencontainers.image.created=${{ needs.changes.outputs.created }}
 
-      - name: Build the five linux/amd64 images without pushing (non-main dry run)
+      - name: Build the four linux/amd64 auxiliary images without pushing (non-main dry run)
         if: github.ref != 'refs/heads/main' || github.repository != 'suraciii/neha'
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
@@ -978,17 +1058,47 @@ jobs:
           NEHA_RELEASE_CHANNEL: dev
         with:
           files: deploy/docker-bake.hcl
-          targets: release
+          targets: release-auxiliary
           set: |
-            space.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-space-amd64
             supervisor.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-amd64
             worker.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-worker-amd64
             supervisor-k8s.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-supervisor-k8s-amd64
             relay.cache-from=type=registry,ref=ghcr.io/suraciii/neha-buildcache:nightly-relay-amd64
             *.output=type=cacheonly
 
+  containers:
+    name: GHCR Nightly containers verify & prune (linux/amd64)
+    needs: [changes, containers-space, containers-auxiliary]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'suraciii/neha' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        (inputs.platforms == 'all' || inputs.platforms == 'containers')) ||
+       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE_TAG: ${{ needs.changes.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
       - name: Verify and smoke test the Nightly images
-        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
         run: |
           set -euo pipefail
           python3 deploy/smoke_nightly_containers.py \
@@ -998,7 +1108,6 @@ jobs:
             --platform linux/amd64
 
       - name: Prune expired Nightly container versions
-        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha'
         run: |
           set -euo pipefail
           python3 deploy/prune_nightly_images.py \
@@ -1008,7 +1117,7 @@ jobs:
             --best-effort
 
       - name: Notify optional deployment repository
-        if: github.ref == 'refs/heads/main' && github.repository == 'suraciii/neha' && vars.DEPLOY_DISPATCH_REPO != ''
+        if: vars.DEPLOY_DISPATCH_REPO != ''
         continue-on-error: true
         env:
           DISPATCH_REPO: ${{ vars.DEPLOY_DISPATCH_REPO }}

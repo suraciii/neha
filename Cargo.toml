@@ -109,7 +109,7 @@ unsafe_code = "forbid"
 
 # Bump the CI profile cache keys (`test-profile-v*` / `rust-lint-v*` /
 # `rust-build-v*` / `msrv-v*` / `canary-v*` /
-# `release-profile-v*` / `nightly-linux-release-fast-v*`) in
+# `nightly-release-fast-v*` / `nightly-linux-release-fast-v*`) in
 # `.github/workflows/` when changing optimization settings below.
 # Keep Cargo's default parallel codegen units (16) so ThinLTO optimizes across
 # units in parallel instead of serializing every crate on one core.

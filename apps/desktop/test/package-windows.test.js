@@ -120,11 +120,23 @@ test("supports side-by-side dev flavor packaging for Windows", async () => {
   const library = await import("../scripts/package-library.mjs");
   const pkg = require("../package.json");
 
-  assert.deepEqual(win.parseArgs([], {}), { flavor: "stable" });
-  assert.deepEqual(win.parseArgs([], { NEHA_DESKTOP_FLAVOR: "dev" }), { flavor: "dev" });
-  assert.deepEqual(win.parseArgs(["--", "--flavor", "dev"], {}), { flavor: "dev" });
+  assert.deepEqual(win.parseArgs([], {}), { flavor: "stable", profile: "release" });
+  assert.deepEqual(win.parseArgs([], { NEHA_DESKTOP_FLAVOR: "dev" }), {
+    flavor: "dev",
+    profile: "release",
+  });
+  assert.deepEqual(win.parseArgs(["--", "--flavor", "dev"], {}), {
+    flavor: "dev",
+    profile: "release",
+  });
+  assert.deepEqual(win.parseArgs(["--", "--profile", "release-fast"], {}), {
+    flavor: "stable",
+    profile: "release-fast",
+  });
   assert.throws(() => win.parseArgs(["--flavor", "canary"], {}), /unknown --flavor/);
   assert.throws(() => win.parseArgs(["--flavor", "   "], {}), /--flavor requires a value/);
+  assert.throws(() => win.parseArgs(["--profile", "dev"], {}), /unknown --profile/);
+  assert.throws(() => win.parseArgs(["--profile"], {}), /--profile requires a value/);
   assert.throws(() => win.parseArgs(["--unknown"], {}), /unknown argument/);
 
   const devConfig = library.flavorBuilderConfig(pkg.build, library.identityForFlavor("dev"));

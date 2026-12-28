@@ -210,6 +210,16 @@ jobs:
           ref: ${{ needs.validate.outputs.commit_sha }}
           persist-credentials: false
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome -ErrorAction Stop
+          } catch {
+            Write-Host "Skipping Windows Defender exclusions: $($_.Exception.Message)"
+          }
+
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -1060,13 +1070,15 @@ jobs:
             --repo "$GH_REPO" \
             --clobber
 
-  # Each architecture builds on a native runner: an x86_64 release binary and
-  # an arm64 release binary are compiled, not emulated under QEMU.
-  containers-amd64:
-    name: GHCR container images (linux/amd64)
+  # Each architecture builds on native runners: x86_64 and arm64 release
+  # binaries are compiled natively rather than emulated under QEMU. Space runs
+  # on its own runner in parallel with the four smaller auxiliary images so
+  # `space` never waits behind the shared BuildKit Cargo cache lock.
+  containers-space-amd64:
+    name: GHCR Space container image (linux/amd64)
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -1089,7 +1101,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the five amd64 images
+      - name: Build and push the amd64 Space image
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           # Bake reads its HCL variables from the environment. The arch suffix
@@ -1103,15 +1115,15 @@ jobs:
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
         with:
           files: deploy/docker-bake.hcl
-          targets: release
+          targets: space
           push: true
           provenance: true
 
-  containers-arm64:
-    name: GHCR container images (linux/arm64)
+  containers-auxiliary-amd64:
+    name: GHCR auxiliary container images (linux/amd64)
     needs: validate
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -1134,7 +1146,49 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the five arm64 images
+      - name: Build and push the four amd64 auxiliary images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.validate.outputs.version }}-amd64
+          CARGO_PROFILE: release
+          PLATFORMS: linux/amd64
+          NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release-auxiliary
+          push: true
+          provenance: true
+
+  containers-space-arm64:
+    name: GHCR Space container image (linux/arm64)
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the arm64 Space image
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           REGISTRY: ghcr.io/suraciii
@@ -1145,13 +1199,62 @@ jobs:
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
         with:
           files: deploy/docker-bake.hcl
-          targets: release
+          targets: space
+          push: true
+          provenance: true
+
+  containers-auxiliary-arm64:
+    name: GHCR auxiliary container images (linux/arm64)
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Sign in to GHCR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the four arm64 auxiliary images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          REGISTRY: ghcr.io/suraciii
+          TAG: ${{ needs.validate.outputs.version }}-arm64
+          CARGO_PROFILE: release
+          PLATFORMS: linux/arm64
+          NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+          NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+        with:
+          files: deploy/docker-bake.hcl
+          targets: release-auxiliary
           push: true
           provenance: true
 
   containers:
     name: GHCR multi-architecture manifests
-    needs: [validate, containers-amd64, containers-arm64]
+    needs:
+      [
+        validate,
+        containers-space-amd64,
+        containers-auxiliary-amd64,
+        containers-space-arm64,
+        containers-auxiliary-arm64,
+      ]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

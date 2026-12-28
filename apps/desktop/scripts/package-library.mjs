@@ -104,6 +104,21 @@ export function writeFlavorConfig(desktopDir, identity) {
   };
 }
 
+const CARGO_PROFILES = new Set(["release", "release-fast"]);
+
+/** Validates a Cargo profile supported by desktop packaging (`release` or `release-fast`). */
+export function parseCargoProfile(value, label = "--profile") {
+  if (typeof value !== "string" || !CARGO_PROFILES.has(value)) {
+    throw new Error(`unknown ${label}: ${value} (expected ${[...CARGO_PROFILES].join(" or ")})`);
+  }
+  return value;
+}
+
+/** Maps a Cargo profile to its output directory under `target/<triple>/`. */
+export function cargoProfileDirectory(profile) {
+  return parseCargoProfile(profile);
+}
+
 // Release versions are CalVer YYYY.M.N or YYYY.M.N-beta.K with no leading zero
 // in any component.
 const calver = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?$/;

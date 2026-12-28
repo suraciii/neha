@@ -6,8 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  cargoProfileDirectory,
   identityForFlavor,
   packageVersion,
+  parseCargoProfile,
   resolvePackageFlavor,
   writeFlavorConfig,
 } from "./package-library.mjs";
@@ -17,11 +19,11 @@ const repo = path.resolve(desktop, "../..");
 const resources = path.join(desktop, "resources");
 
 export function parseArgs(argv, env = process.env) {
-  const options = {};
+  const options = { profile: "release" };
   let index = argv[0] === "--" ? 1 : 0;
   for (; index < argv.length; index += 1) {
     const flag = argv[index];
-    if (flag !== "--flavor") {
+    if (flag !== "--flavor" && flag !== "--profile") {
       throw new Error(`unknown argument: ${flag}`);
     }
     const value = argv[index + 1];
@@ -29,9 +31,16 @@ export function parseArgs(argv, env = process.env) {
       throw new Error(`${flag} requires a value`);
     }
     index += 1;
-    options.flavor = identityForFlavor(value, "--flavor").id;
+    if (flag === "--flavor") {
+      options.flavor = identityForFlavor(value, "--flavor").id;
+    } else {
+      options.profile = parseCargoProfile(value, "--profile");
+    }
   }
-  return { flavor: resolvePackageFlavor(options.flavor, env).id };
+  return {
+    flavor: resolvePackageFlavor(options.flavor, env).id,
+    profile: options.profile,
+  };
 }
 
 export function rustTarget(platform = process.platform) {
@@ -198,13 +207,13 @@ function verifyWindowsSignatures(outputDir, version, flavor = "stable") {
 }
 
 function main() {
-  const { flavor } = parseArgs(process.argv.slice(2), process.env);
+  const { flavor, profile } = parseArgs(process.argv.slice(2), process.env);
   const identity = identityForFlavor(flavor);
   const signing = windowsSigningConfiguration(process.env);
   const version = packageVersion(path.join(repo, "Cargo.toml"));
   const target = rustTarget(process.platform);
   console.log(
-    `Packaging ${identity.productName} ${version} for Windows (${signing.signed ? "signed" : "unsigned"})`,
+    `Packaging ${identity.productName} ${version} for Windows (${signing.signed ? "signed" : "unsigned"}, profile=${profile})`,
   );
 
   for (const icon of ["icon.png", "icon.ico"]) {
@@ -212,14 +221,25 @@ function main() {
     if (!fs.existsSync(iconPath)) throw new Error(`missing packaging icon: ${iconPath}`);
   }
 
-  run("cargo", ["build", "--locked", "--release", "--target", target, "-p", "neha-app"]);
+  run("cargo", [
+    "build",
+    "--locked",
+    "--profile",
+    profile,
+    "--target",
+    target,
+    "-p",
+    "neha-app",
+    "--bin",
+    "neha",
+  ]);
   run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
     "--dir",
     path.join(repo, "ui"),
     "build",
   ]);
 
-  const sidecar = path.join(repo, "target", target, "release", "neha.exe");
+  const sidecar = path.join(repo, "target", target, cargoProfileDirectory(profile), "neha.exe");
   if (!fs.existsSync(sidecar)) throw new Error(`missing sidecar: ${sidecar}`);
   const ui = path.join(repo, "ui", "dist");
   if (!fs.existsSync(path.join(ui, "index.html"))) throw new Error(`missing UI build: ${ui}`);
