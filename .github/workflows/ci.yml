@@ -298,6 +298,16 @@ jobs:
         with:
           tool: just,nextest@0.9.152
 
+      - name: Prepare bubblewrap sandbox
+        # Some Hosted Computer unit tests need a working bwrap fence, like the
+        # Tests job. Ubuntu 24.04 blocks unprivileged user namespaces until the
+        # AppArmor restriction is cleared.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
+
       - name: Run default-feature tests with evidence
         env:
           # Set on the step, not the job, so rust-cache's job-env hash stays stable.
