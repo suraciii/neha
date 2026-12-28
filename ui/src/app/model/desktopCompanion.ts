@@ -471,8 +471,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       });
       if (sendSession !== sessionToken) return;
       const run = result.targets[0]?.run;
-      // Stop already settled this reply. Its receipt still owns the stop,
-      // even when another send now owns the bar.
+      // A late receipt still owns its stop, even when a newer send owns the bar.
       if (send.stopped) {
         if (run) void deps.commands.command("run_stop", { run }).catch(() => {});
         return;
@@ -508,6 +507,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       });
     } finally {
       if (activeSend === send) {
+        // Stop can arrive before the pending "sending" reply becomes visible.
+        if (send.stopped) {
+          setReply((current) => (current?.requestId === command.requestId ? null : current));
+        }
         awaitingRunId = false;
         pendingRunEvents = [];
       }
