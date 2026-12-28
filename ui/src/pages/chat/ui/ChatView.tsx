@@ -1823,6 +1823,9 @@ export default function ChatView(props: ChatViewProps) {
       composer.attachments().length === 0 &&
       composer.quote() == null &&
       composer.unconfirmed() === null);
+  const openedThread = () => {
+    return props.group && threadId() !== null ? threadId() : null;
+  };
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
   // receipt has its own notice beside the composer, but that notice must not
@@ -1921,10 +1924,6 @@ export default function ChatView(props: ChatViewProps) {
       if (count > messagesWhenConnected) setJustConnected(false);
     },
   );
-
-  const openedThread = () => {
-    return props.group && threadId() !== null ? threadId() : null;
-  };
 
   // A view the page is retiring takes its overlays with it, so a hidden Chat
   // never keeps a viewer, Thread, or member sheet over the surface that replaced it.

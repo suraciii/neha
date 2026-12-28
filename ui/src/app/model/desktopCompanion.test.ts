@@ -612,8 +612,10 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
 
     const [rev, setRev] = createSignal(0);
     let voiceReady = false;
-    let resolveSend!: (value: unknown) => void;
+    const sendResolvers: Array<(value: unknown) => void> = [];
     const commandCalls: Array<[string, unknown]> = [];
+    const stoppedRuns = () =>
+      commandCalls.filter(([name]) => name === "run_stop").map(([, args]) => args);
     const commands = {
       connectionRevision: () => rev(),
       supportsVoiceInput: () => voiceReady,
@@ -622,7 +624,7 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
         commandCalls.push([name, args]);
         if (name === "message_send") {
           return new Promise((resolve) => {
-            resolveSend = resolve;
+            sendResolvers.push(resolve);
           });
         }
         return Promise.resolve({});
@@ -636,7 +638,7 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       ] as unknown as ChatState["bots"],
       chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
     });
-    const [shellState] = createStore<ShellState>({
+    const [shellState, setShellState] = createStore<ShellState>({
       ...emptyShellState(),
       account: {
         id: "u1",
@@ -674,7 +676,7 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       relay.send?.({ type: "send", botId: "b1", text: "Grade Q15", requestId: "cmp-s1" });
       await Promise.resolve();
       relay.send?.({ type: "stopRun", requestId: "cmp-s1" });
-      resolveSend({ message: "m1", targets: [{ run: "run-early-stop" }] });
+      sendResolvers[0]?.({ message: "m1", targets: [{ run: "run-early-stop" }] });
       await Promise.resolve();
       await Promise.resolve();
       flush();
@@ -684,7 +686,7 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       // Cancelled run after partial streaming settles cleanly as done (not error).
       relay.send?.({ type: "send", botId: "b1", text: "Grade Q16", requestId: "cmp-s2" });
       await Promise.resolve();
-      resolveSend({ message: "m2", targets: [{ run: "run-cancel-partial" }] });
+      sendResolvers[1]?.({ message: "m2", targets: [{ run: "run-cancel-partial" }] });
       await Promise.resolve();
       await Promise.resolve();
       controller.onRecordEvent({
@@ -703,6 +705,37 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       expect(received.at(-1)?.reply?.status).toBe("done");
       expect(received.at(-1)?.reply?.text).toBe("Partial grade");
 
+      // Stopping an unanswered send stops only its own run once the receipt
+      // lands, even after a newer send is already showing.
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q17", requestId: "cmp-s3" });
+      await Promise.resolve();
+      flush();
+      relay.send?.({ type: "stopRun", requestId: "cmp-s3" });
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q18", requestId: "cmp-s4" });
+      await Promise.resolve();
+      flush();
+      sendResolvers[2]?.({ message: "m3", targets: [{ run: "run-stopped" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(stoppedRuns()).toEqual([{ run: "run-early-stop" }, { run: "run-stopped" }]);
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-s4");
+      expect(received.at(-1)?.reply?.status).toBe("sending");
+
+      sendResolvers[3]?.({ message: "m4", targets: [{ run: "run-live" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      controller.onRecordEvent({
+        seq: 3,
+        kind: "neha.run.reply",
+        at: 3,
+        data: { run: "run-live", content: "Live answer" },
+      } as never);
+      flush();
+      expect(received.at(-1)?.reply?.requestId).toBe("cmp-s4");
+      expect(received.at(-1)?.reply?.status).toBe("streaming");
+      expect(received.at(-1)?.reply?.text).toBe("Live answer");
+
       // In-bar dictation transcribes via api.transcribeAudio and pushes result on snapshot.
       relay.send?.({
         type: "transcribeDictation",
@@ -720,6 +753,27 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       relay.send?.({ type: "cancelDictation", requestId: "dict-1" });
       flush();
       expect(received.at(-1)?.dictation).toBeNull();
+
+      // A stopped send replaced by a newer send before sign-out cannot stop
+      // its run once its receipt lands in the ended session.
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q19", requestId: "cmp-s5" });
+      await Promise.resolve();
+      flush();
+      relay.send?.({ type: "stopRun", requestId: "cmp-s5" });
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q20", requestId: "cmp-s6" });
+      await Promise.resolve();
+      flush();
+      setShellState((draft) => {
+        draft.account = null;
+      });
+      flush();
+      sendResolvers[4]?.({ message: "m5", targets: [{ run: "run-ended-stopped" }] });
+      sendResolvers[5]?.({ message: "m6", targets: [{ run: "run-ended-active" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(stoppedRuns()).toEqual([{ run: "run-early-stop" }, { run: "run-stopped" }]);
+      expect(received.at(-1)?.reply).toBeNull();
     } finally {
       voiceConfigSpy.mockRestore();
       transcribeSpy.mockRestore();
