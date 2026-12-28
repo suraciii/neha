@@ -63,6 +63,7 @@ impl Drop for TestSpace {
 pub(crate) struct TestSpaceBuilder {
     authority: Arc<dyn crate::seam::SessionAuthority>,
     assist_timeout: Option<std::time::Duration>,
+    clock: Arc<dyn neha_record::clock::Clock>,
     delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
     deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     directory: Arc<dyn crate::seam::SpaceDirectory>,
@@ -76,6 +77,7 @@ impl Default for TestSpaceBuilder {
         Self {
             authority: Arc::new(crate::seam::test_support::TestSessionAuthority),
             assist_timeout: None,
+            clock: Arc::new(neha_record::clock::SystemClock),
             delegated_models: None,
             deployment_flags: None,
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
@@ -89,6 +91,13 @@ impl Default for TestSpaceBuilder {
 impl TestSpaceBuilder {
     pub(crate) fn authority(mut self, authority: Arc<dyn crate::seam::SessionAuthority>) -> Self {
         self.authority = authority;
+        self
+    }
+
+    /// Sets a custom clock on the Space's [`Expiry`] tracker.
+    #[cfg(test)]
+    pub(crate) fn clock(mut self, clock: Arc<dyn neha_record::clock::Clock>) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -155,6 +164,7 @@ impl TestSpaceBuilder {
         let Self {
             authority,
             assist_timeout,
+            clock,
             delegated_models,
             deployment_flags,
             directory: directory_seam,
@@ -253,10 +263,7 @@ impl TestSpaceBuilder {
                 neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST,
             )),
             temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
-            expiry: Expiry::with_clock(
-                Arc::new(neha_record::clock::SystemClock),
-                std::time::Duration::from_secs(30 * 60),
-            ),
+            expiry: Expiry::with_clock(clock, std::time::Duration::from_secs(30 * 60)),
             automation: Arc::new(AutomationControl::new(limits)),
             events,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),

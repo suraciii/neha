@@ -889,16 +889,13 @@ mod tests {
         running.shutdown().await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn fail_stale_runs_releases_screen_lease_of_failed_stale_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let home =
-            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
-                .unwrap();
         let clock = Arc::new(ManualClock::default());
-        let running = crate::space::start::start_with_clock(home, 0, clock.clone())
-            .await
-            .unwrap();
+        let space = crate::commands::fixtures::TestSpace::builder()
+            .clock(clock.clone())
+            .open()
+            .await;
 
         let owner = Id::new();
         let computer = Id::new();
@@ -908,8 +905,8 @@ mod tests {
         let run = Id::new();
         let run_command = Id::new();
         let started_at = clock.now();
-        running
-            .server
+        space
+            .plane
             .store
             .append(
                 AppendRequest::new(
@@ -997,20 +994,19 @@ mod tests {
             .await
             .unwrap();
 
-        let key = running
-            .server
+        let key = space
             .plane
             .screens
             .acquire_run_lease(computer, bot, run, chat, owner)
             .expect("stale Run acquires screen lease");
-        assert!(running.server.plane.screens.run_lease_holder(key).is_some());
+        assert!(space.plane.screens.run_lease_holder(key).is_some());
 
         clock.advance(Duration::from_secs(11 * 60));
-        fail_stale_runs(&running.server.plane, &running.server.run_deps(), None).await;
+        fail_stale_runs(&space.plane, space.deps(), None).await;
 
         assert_eq!(
-            running
-                .server
+            space
+                .plane
                 .store
                 .reader()
                 .run_by_id(run)
@@ -1021,9 +1017,8 @@ mod tests {
             RunStatus::Failed
         );
         assert!(
-            running.server.plane.screens.run_lease_holder(key).is_none(),
+            space.plane.screens.run_lease_holder(key).is_none(),
             "fail_stale_runs explicitly clears the failed Run's screen lease"
         );
-        running.shutdown().await;
     }
 }
