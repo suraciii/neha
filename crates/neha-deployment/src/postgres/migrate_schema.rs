@@ -2792,6 +2792,22 @@ mod tests {
             !before_valid,
             "failed CONCURRENTLY build must leave approvals_run indisvalid = false"
         );
+        // An interrupted Host index build must also be repaired, not just
+        // skipped because an object with the expected name exists.
+        sqlx::raw_sql(
+            "DROP INDEX push_relay_channels_last_seen;
+             INSERT INTO push_relay_channels(id,account_id,stream_token_hash,created_at,last_seen)
+             VALUES ('a','account','a',1,1),('b','account','b',1,1)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let invalid = sqlx::query("CREATE UNIQUE INDEX CONCURRENTLY push_relay_channels_last_seen ON push_relay_channels(last_seen)")
+            .execute(&admin).await.unwrap_err();
+        assert_eq!(
+            invalid.as_database_error().unwrap().code().as_deref(),
+            Some("23505")
+        );
         // 2. Run full Expand on an autocommit connection: recovers INVALID
         // index, builds missing GIN index, and releases session advisory lock.
         let mut conn = admin.acquire().await.unwrap();
@@ -2800,6 +2816,7 @@ mod tests {
             .unwrap();
         for index in [
             "approvals_run",
+            "push_relay_channels_last_seen",
             "runs_chat_thread_seq",
             "runs_subagent_parent",
             "messages_text_trgm",

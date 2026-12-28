@@ -248,6 +248,13 @@ impl Rollout {
             .execute(&admin)
             .await?;
         // Rewind Host objects only when the pinned binary predates them.
+        if old_host < 23 {
+            for (name, _) in neha_host::store::schema::PUSH_RELAY_INDEXES {
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {name}")))
+                    .execute(&admin)
+                    .await?;
+            }
+        }
         if old_host < 22 {
             sqlx::query(
                 "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
@@ -635,6 +642,20 @@ impl Rollout {
         Ok(present)
     }
 
+    async fn host_v23_objects_present(&self) -> Result<bool> {
+        let names = neha_host::store::schema::PUSH_RELAY_INDEXES.map(|(name, _)| name);
+        let valid: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_catalog.pg_index i \
+             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = ANY($1) AND i.indisvalid",
+        )
+        .bind(names.as_slice())
+        .fetch_one(&self.admin)
+        .await?;
+        Ok(valid == 4)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -737,6 +758,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         old_host >= 22,
         "Host 22 catalog_credits_per_usd column"
     );
+    assert_eq!(rollout.host_v23_objects_present().await?, old_host >= 23);
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
@@ -837,6 +859,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.host_v22_objects_present().await?,
         "expand must install the Host 22 catalog_credits_per_usd column"
+    );
+    assert!(
+        rollout.host_v23_objects_present().await?,
+        "expand must build the relay indexes"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -1251,6 +1277,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.host_v22_objects_present().await?,
         "contract must keep the Host 22 catalog_credits_per_usd column"
+    );
+    assert!(
+        rollout.host_v23_objects_present().await?,
+        "contract must keep the relay indexes"
     );
     for table in RETIRED_V39_TABLES
         .into_iter()
