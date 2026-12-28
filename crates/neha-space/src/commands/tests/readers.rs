@@ -3659,6 +3659,71 @@ async fn postgres_projection_bot_file_download_contract() {
     fixture.shutdown().await;
 }
 
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor() {
+    use crate::commands::{management::invitation_card_landing, prepare_file_stream};
+
+    let Some(fixture) = Fixture::postgres_isolated().await else {
+        return;
+    };
+    let Fixture::Postgres { url, schema, .. } = &fixture else {
+        unreachable!()
+    };
+    let admin = neha_record_sql::postgres::test_admin_pool(url, schema)
+        .await
+        .unwrap();
+    let base = base(&fixture).await;
+    let owner = base.owner.account.id;
+    let (bot, _) = new_bot_chat(&fixture, &base).await;
+    let context = fixture.running().command_context();
+    let quota = &context.plane.file_quota;
+    let limit = 32 * 1024 * 1024;
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 74")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(quota.reserve(context.store, limit).await.is_ok());
+    let known = quota.reserve(context.store, limit + 1).await.unwrap_err();
+    assert_eq!(known.code(), ErrorCode::Unavailable);
+    let stream = futures_util::stream::iter([Ok(bytes::Bytes::from(vec![0; limit as usize + 1]))]);
+    let streamed = prepare_file_stream(
+        &context,
+        owner,
+        base.chat,
+        "test.bin".to_owned(),
+        "application/octet-stream".to_owned(),
+        stream,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(streamed.code(), ErrorCode::Unavailable);
+    assert!(
+        invitation_card_landing(context.plane, owner, "group", base.group)
+            .await
+            .is_ok()
+    );
+    let card = invitation_card_landing(context.plane, owner, "bot", bot)
+        .await
+        .unwrap_err();
+    assert_eq!(card.code(), ErrorCode::Unavailable);
+
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 75")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert!(quota.reserve(context.store, limit + 1).await.is_ok());
+    assert!(
+        invitation_card_landing(context.plane, owner, "bot", bot)
+            .await
+            .is_ok()
+    );
+    drop(context);
+    admin.close().await;
+    fixture.shutdown_and_drop_schema().await;
+}
+
 async fn terminal_run(
     fixture: &Fixture,
     base: &Base,

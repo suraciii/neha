@@ -1256,6 +1256,8 @@ Operational rules to keep in mind:
 - Certain features (such as enrolling a new Authenticator or assigning Spaces
   to a newly added non-default compute pool) remain gated until the contract
   Job completes so an N-1 Pod cannot misinterpret the new state.
+  If an upload over 32 MiB or a Bot invitation Card is refused during an
+  upgrade, retry it after the contract Job completes.
 - Run `neha deployment db verify` offline to verify database continuity and integrity
   without modifying any rows.
 

@@ -7,12 +7,12 @@ mod approval {
 
     use neha::id::Id;
     use neha::record::{
-        ApprovalReason, ApprovalScope, ComputerSharing, LocalExecutionPolicy, RuleEffect,
-        SshAuthKind, SshComputerConfig,
+        ApprovalReason, ApprovalScope, Author, ComputerSharing, EventDraft, EventKind,
+        LocalExecutionPolicy, RuleEffect, SshAuthKind, SshComputerConfig,
     };
     use serde_json::json;
 
-    use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
+    use crate::commands::fixtures::{TestSpace, account, ask, bot_view, call, run_view};
     use neha_bot::run::journal::{
         ApprovalCard, ApprovalPlan, LOCAL_OWNER_ONLY_REFUSAL, PromptParts, RunLog,
         explicit_ask_rule_matches, minimal_prompts_may_skip, plan_approval_async,
@@ -2893,7 +2893,65 @@ mod approval {
         // first_use_allowed in apply_decided without elevating whole-machine
         // Allow), the tainted/unattended wake still keeps its one-time Review
         // gate for mutating/compound commands.
-        panel.allow_first_use();
+        let approval = Id::new();
+        panel
+            .space
+            .record(
+                Id::new(),
+                "owner-wake-first-use",
+                vec![
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(panel.bot.id),
+                        json!({
+                            "approval": approval,
+                            "run": panel.run.id,
+                            "bot": panel.bot.id,
+                            "computer": panel.computer,
+                            "chat": panel.bot.chat,
+                            "acting": panel.acting,
+                            "action": Id::new(),
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-1",
+                            "tool": "shell",
+                            "arguments": {"command": "git status"},
+                            "summary": "shell: git status",
+                            "reason": "first_use_local",
+                            "rule": null,
+                            "lasting_scope": null,
+                            "cautions": [],
+                        }),
+                    )
+                    .acting(panel.acting),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut owner = account(true);
+        owner.id = panel.acting;
+        let outcome = crate::commands::approvals::approval_decide(
+            &panel.space.context(),
+            &owner,
+            Id::new(),
+            "owner-wake-first-use".into(),
+            approval,
+            true,
+            false,
+            None,
+        )
+        .await
+        .expect("the owner's first-use answer is recorded");
+        assert_eq!(
+            outcome
+                .events
+                .iter()
+                .find(|event| event.kind == EventKind::ApprovalDecided)
+                .expect("the decision is recorded")
+                .version,
+            3,
+            "an owner-wake first-use answer records its versioned consent"
+        );
         let review = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
         assert_eq!(review.reason, ApprovalReason::Review);
         assert_eq!(review.lasting_scope, None);

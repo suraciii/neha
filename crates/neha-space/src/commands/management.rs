@@ -2143,6 +2143,32 @@ fn list_members(state: &State) -> Value {
     json!({"members": members})
 }
 
+/// Validate before creating an invitation: the staged Card must be readable
+/// by every Pod that can still serve this Space.
+pub(super) async fn invitation_card_landing(
+    plane: &CommandPlane,
+    acting: Id,
+    kind: &str,
+    id: Id,
+) -> Result<String, ApiError> {
+    if kind == super::landing::LANDING_KIND_BOT
+        && !plane
+            .store
+            .schema_75_events_writable()
+            .await
+            .map_err(super::store_error)?
+    {
+        return Err(ApiError::unavailable(
+            "this Space is mid-upgrade; finish migrate-schema --contract before creating Bot invitation Cards",
+        ));
+    }
+    let state = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    super::landing::validate_landing_target(&state, acting, kind, id)
+}
+
 /// Creates one restricted Space invitation and stages its Card.
 ///
 /// Only a Hosted Space offers invitations; the Host directory enforces that
@@ -2164,18 +2190,7 @@ async fn serve_create_invite(
     let landing_title = match (&arguments.landing_kind, arguments.landing_id) {
         (None, None) => None,
         (Some(kind), Some(landing_id)) => {
-            if !matches!(kind.as_str(), "board" | "group" | "bot") {
-                return Err(ApiError::invalid_argument(
-                    "an invitation landing kind is board, group, or bot",
-                ));
-            }
-            let state = plane
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            Some(crate::commands::landing::validate_landing_target(
-                &state, log.acting, kind, landing_id,
-            )?)
+            Some(invitation_card_landing(plane, log.acting, kind, landing_id).await?)
         }
         _ => {
             return Err(ApiError::invalid_argument(

@@ -265,7 +265,7 @@ async fn computer_grant(
     if (!granted || settle_first_use)
         && context
             .store
-            .local_grant_consent_writable()
+            .schema_75_events_writable()
             .await
             .map_err(store_error)?
     {

@@ -3556,8 +3556,8 @@ fn file_storage_limit_defaults_and_zero_mean_unlimited() {
 }
 
 #[test]
-fn file_storage_limit_accepts_the_file_floor_and_rejects_smaller_values() {
-    let floor = neha::file::MAX_FILE_BYTES;
+fn file_storage_limit_preserves_the_32_mib_quota_floor() {
+    let floor: u64 = 32 * 1024 * 1024;
     let (_dir, home) = home_with(&format!("[limits]\nmax_space_file_bytes = {floor}\n"));
     let config = load_with_limits_env(&home, &[]).unwrap();
     assert_eq!(config.limits.max_space_file_bytes, Some(floor));
@@ -3593,11 +3593,11 @@ fn file_storage_limit_rejects_malformed_toml_and_names_the_key() {
 fn file_storage_limit_environment_overrides_toml_and_fails_closed() {
     let (_dir, home) = home_with("[limits]\nmax_space_file_bytes = 1\n");
     assert_eq!(
-        load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", "134217728")])
+        load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", "67108864")])
             .unwrap()
             .limits
             .max_space_file_bytes,
-        Some(128 * 1024 * 1024)
+        Some(64 * 1024 * 1024)
     );
     assert_eq!(
         load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", "0")])
@@ -3607,7 +3607,7 @@ fn file_storage_limit_environment_overrides_toml_and_fails_closed() {
         None
     );
 
-    for value in ["", "nope", "-1", "1", "99999999", "18446744073709551616"] {
+    for value in ["", "nope", "-1", "1", "33554431", "18446744073709551616"] {
         let error =
             load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", value)]).unwrap_err();
         assert!(

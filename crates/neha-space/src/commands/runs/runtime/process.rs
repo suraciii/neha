@@ -1222,7 +1222,7 @@ impl RedactingRuntime<'_> {
         // until `migrate-schema --contract` advances `min_reader_version`.
         let origin_run_writable = self
             .store
-            .local_grant_consent_writable()
+            .schema_75_events_writable()
             .await
             .unwrap_or(false);
         let row = neha_record_sql::store::background::BackgroundProcessRow {

@@ -2493,7 +2493,7 @@ mod tests {
             },
         });
         assert_eq!(EventKind::ApprovalRequested.supported_version(), 2);
-        assert_eq!(EventKind::ApprovalDecided.supported_version(), 2);
+        assert_eq!(EventKind::ApprovalDecided.supported_version(), 3);
         assert!(
             EventKind::ApprovalRequested
                 .check_version(1, &value)
@@ -2548,6 +2548,11 @@ mod tests {
         assert!(
             EventKind::ApprovalDecided
                 .check_version(2, &decided)
+                .is_ok()
+        );
+        assert!(
+            EventKind::ApprovalDecided
+                .check_version(3, &decided)
                 .is_ok()
         );
     }
