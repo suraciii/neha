@@ -56,7 +56,7 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, web_search_json TEXT, sealed_web_search_api_key BYTEA, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, web_search_json TEXT, sealed_web_search_api_key BYTEA, catalog_credits_per_usd BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
@@ -107,7 +107,7 @@ static HOST_SCHEMA_OBJECTS: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new
 });
 
 /// Read-only verification that an already-at-`HOST_SCHEMA_VERSION` Host schema
-/// has every baseline table, valid index, non-null `min_reader_version`, v15..v21
+/// has every baseline table, valid index, non-null `min_reader_version`, v15..v22
 /// schema contract, and Gateway `host_spaces` grant already converged.
 ///
 /// Any discrepancy returns `Ok(false)` so `initialize_connection_with_role`
@@ -158,6 +158,7 @@ async fn current_host_schema_converged_in_tx(
         || !host_v19_schema_present(connection).await?
         || !host_v20_schema_present(connection).await?
         || !host_v21_schema_present(connection).await?
+        || !host_v22_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -256,6 +257,11 @@ pub(crate) const HOST_V21_SCHEMA: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS push_relay_messages (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload BYTEA NOT NULL, encoding TEXT NOT NULL, ttl BIGINT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS push_relay_messages_channel ON push_relay_messages(channel_id, created_at)",
 ];
+
+/// Additive Host schema 22 Deployment Catalog Credit scale column applied to
+/// an expanded v21 baseline.
+pub(crate) const HOST_V22_SCHEMA: [&str; 1] =
+    ["ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS catalog_credits_per_usd BIGINT"];
 
 /// Locks the four legacy Space-credit and Deployment-usage tables in `SHARE MODE`
 /// before running the one-time initial Host v20 snapshot seed so concurrent N-1
@@ -401,6 +407,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V19_SCHEMA.iter())
         .chain(HOST_V20_SCHEMA.iter())
         .chain(HOST_V21_SCHEMA.iter())
+        .chain(HOST_V22_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -653,6 +660,19 @@ pub(crate) async fn host_v21_schema_present(
     .await
     .map_err(|error| SchemaError::Database(error.to_string()))?;
     Ok(valid_indexes == 2)
+}
+
+/// Returns whether a Host baseline already has the schema 22
+/// `host_deployment_config.catalog_credits_per_usd` column.
+pub(crate) async fn host_v22_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    space_schema::column_exists(
+        connection,
+        "host_deployment_config",
+        "catalog_credits_per_usd",
+    )
+    .await
 }
 
 /// Returns whether a Host baseline already has every schema 20 table, column,
@@ -928,12 +948,13 @@ pub(crate) async fn initialize_connection_with_role(
                         || !host_v18_schema_present(&mut transaction).await?
                         || !host_v19_schema_present(&mut transaction).await?
                         || !host_v20_schema_present(&mut transaction).await?
-                        || !host_v21_schema_present(&mut transaction).await?)
+                        || !host_v21_schema_present(&mut transaction).await?
+                        || !host_v22_schema_present(&mut transaction).await?)
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20/21 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18/19/20/21/22 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -1013,8 +1034,8 @@ mod tests {
     use super::{
         HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v15_schema_present,
         host_v16_schema_present, host_v17_schema_present, host_v18_schema_present,
-        host_v19_schema_present, host_v20_schema_present, host_v21_schema_present, initialize,
-        initialize_convergence,
+        host_v19_schema_present, host_v20_schema_present, host_v21_schema_present,
+        host_v22_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_record_sql::postgres::drop_test_schema;
@@ -1331,6 +1352,25 @@ mod tests {
                 "ensure_host_schema restores {label}"
             );
         }
+
+        // v22: host_deployment_config.catalog_credits_per_usd column.
+        assert!(
+            host_v22_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 22 catalog_credits_per_usd column"
+        );
+        sqlx::query("ALTER TABLE host_deployment_config DROP COLUMN catalog_credits_per_usd")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v22_schema_present(&mut connection).await.unwrap(),
+            "a Host without catalog_credits_per_usd must fail the v22 probe"
+        );
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v22_schema_present(&mut connection).await.unwrap(),
+            "ensure_host_schema restores catalog_credits_per_usd"
+        );
 
         drop(connection);
         admin.close().await;

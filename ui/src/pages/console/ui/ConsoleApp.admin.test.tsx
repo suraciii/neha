@@ -1373,6 +1373,8 @@ describe("ConsoleApp administration", () => {
                   hosted_compute_rate_micro_usd_per_hour: 0,
                   hosted_compute_paused: false,
                   default_initial_credit_micro_usd: 0,
+                  catalog_credits_per_usd: 1_000,
+                  catalog_credits_per_usd_configured: false,
                   default_model_id: "hm-tiered",
                   updated_at: 1_700_000_000_000_000,
                 },
@@ -1423,6 +1425,8 @@ describe("ConsoleApp administration", () => {
       hosted_compute_rate_micro_usd_per_hour: 0,
       hosted_compute_paused: false,
       default_initial_credit_micro_usd: 0,
+      catalog_credits_per_usd: 1_000,
+      catalog_credits_per_usd_configured: false,
       default_model_id: "hm-free",
       updated_at: 1_700_000_000_000_000,
     });
@@ -1517,6 +1521,8 @@ describe("ConsoleApp administration", () => {
             hosted_compute_rate_micro_usd_per_hour: 0,
             hosted_compute_paused: false,
             default_initial_credit_micro_usd: 0,
+            catalog_credits_per_usd: 1_000,
+            catalog_credits_per_usd_configured: false,
             default_model_id: "hm-free-disabled",
             updated_at: 1_700_000_000_000_000,
           };

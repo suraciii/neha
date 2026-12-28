@@ -13,7 +13,12 @@ import type {
   ProviderTestResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { parseCreditsInputToMilli } from "@/shared/lib/usage";
+import {
+  DEFAULT_CATALOG_CREDITS_PER_USD,
+  formatCreditsRateNumber,
+  MILLI_CREDITS_PER_CREDIT,
+  parseCreditsInputToMilli,
+} from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -35,6 +40,7 @@ import {
   toDeploymentProviderTestResult,
 } from "../model/adminBillingActions";
 import type { AdminModelView, AdminUpdateModelInput } from "../model/hostTypes";
+import AdminCatalogScaleCard from "./AdminCatalogScaleCard";
 import AdminModelConfigDialog from "./AdminModelConfigDialog";
 import AdminProviderCard from "./AdminProviderCard";
 import AdminWebSearchSection from "./AdminWebSearchSection";
@@ -55,6 +61,9 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   const [initialCreditError, setInitialCreditError] = createSignal<string | null>(null);
 
   const paused = () => props.billing.deploymentConfig()?.managed_models_paused === true;
+  const catalogScale = () =>
+    props.billing.deploymentConfig()?.catalog_credits_per_usd ?? DEFAULT_CATALOG_CREDITS_PER_USD;
+  const catalogScaleText = () => formatCreditsRateNumber(catalogScale() * MILLI_CREDITS_PER_CREDIT);
   const showAddForm = () => addingProvider() || props.billing.adminProviders().length === 0;
 
   const catalogVendors = createMemo<CatalogVendor[]>(() =>
@@ -298,7 +307,9 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
             >
               <span>{t("console.admin.models.publishOnConnect")}</span>
             </Checkbox>
-            <p class="host__muted">{t("console.admin.models.publishOnConnectHint")}</p>
+            <p class="host__muted">
+              {t("console.admin.models.publishOnConnectHint", { scale: catalogScaleText() })}
+            </p>
             <ProviderConnectForm
               vendors={catalogVendors()}
               vendorsLoading={props.billing.loadingModels() && catalogVendors().length === 0}
@@ -348,6 +359,13 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           </div>
         </Show>
 
+        <AdminCatalogScaleCard
+          scale={catalogScale()}
+          hasModels={props.billing.adminModels().length > 0}
+          busy={props.busy}
+          onSave={(scale, resync) => props.billing.saveCatalogCreditScale(scale, resync)}
+        />
+
         <AdminWebSearchSection billing={props.billing} busy={props.busy} />
       </section>
 
@@ -356,6 +374,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           <AdminModelConfigDialog
             model={target.model}
             protocol={target.protocol}
+            catalogCreditsPerUsd={catalogScale()}
             busy={props.busy}
             onSave={saveModelConfig}
             onClose={() => setConfiguring(null)}

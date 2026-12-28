@@ -28,8 +28,9 @@ use super::{BINARY, cluster_env, database_url};
 
 // The real old binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
 // 73 baseline (eng/chaos-baseline.lock), which writes Host schema 21. It is one
-// Space release behind this build's Space schema 74 / Host schema 21.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+// Space release and one Host release behind this build's Space schema 74 / Host
+// schema 22.
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
 const OLD_BINARY_SCHEMA_VERSION: i64 = SCHEMA_VERSION - 1;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -234,8 +235,15 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // Rewind Host schema 20/21 additive objects only when the pinned old
+        // Rewind Host schema 20/21/22 additive objects only when the pinned old
         // binary predates them.
+        if OLD_HOST_SCHEMA_VERSION < 22 {
+            sqlx::query(
+                "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
+            )
+            .execute(&admin)
+            .await?;
+        }
         if OLD_HOST_SCHEMA_VERSION < 21 {
             for statement in [
                 "DROP TABLE IF EXISTS push_relay_messages",
@@ -600,6 +608,20 @@ impl Rollout {
         Ok(indexes == 2)
     }
 
+    async fn host_v22_objects_present(&self) -> Result<bool> {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM information_schema.columns \
+               WHERE table_schema = current_schema() \
+                 AND table_name = 'host_deployment_config' \
+                 AND column_name = 'catalog_credits_per_usd' \
+             )",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        Ok(present)
+    }
+
     async fn v69_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         Ok(
@@ -689,6 +711,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.host_v21_objects_present().await?,
         "the unexpanded old-binary Host 21 fixture already has the Host 21 Push Relay objects"
+    );
+    assert!(
+        !rollout.host_v22_objects_present().await?,
+        "the unexpanded old-binary Host 21 fixture must not have the Host 22 catalog_credits_per_usd column"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -782,6 +808,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.host_v21_objects_present().await?,
         "expand must install the Host 21 Push Relay objects"
+    );
+    assert!(
+        rollout.host_v22_objects_present().await?,
+        "expand must install the Host 22 catalog_credits_per_usd column"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -1180,6 +1210,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.host_v21_objects_present().await?,
         "contract must keep the Host 21 Push Relay objects"
+    );
+    assert!(
+        rollout.host_v22_objects_present().await?,
+        "contract must keep the Host 22 catalog_credits_per_usd column"
     );
     for table in RETIRED_V39_TABLES
         .into_iter()

@@ -376,6 +376,12 @@ pub trait HostDeploymentConfigExt: Sized {
     #[must_use]
     fn with_environment_rate_default(self) -> Self;
 
+    /// Applies only the unscaled USD Hosted Compute startup environment default
+    /// for single-Space Hosted Deployments (which bill in USD/hr and carry no
+    /// Credits).
+    #[must_use]
+    fn with_single_space_usd_rate_default(self) -> Self;
+
     /// Applies one raw default rate only while no rate is explicitly configured.
     ///
     /// Crate-visible so the migration tests can prove a legacy explicit rate
@@ -387,10 +393,19 @@ pub trait HostDeploymentConfigExt: Sized {
     /// while no rate is explicitly configured.
     #[must_use]
     fn with_rate_defaults(self, credits_raw: Option<&str>, usd_raw: Option<&str>) -> Self;
+
+    /// Applies the optional `NEHA_CATALOG_CREDITS_PER_USD` raw environment
+    /// default only while no Catalog Credit scale is explicitly configured.
+    #[must_use]
+    fn with_catalog_scale_default(self, raw: Option<&str>) -> Self;
 }
 
 impl HostDeploymentConfigExt for HostDeploymentConfig {
     fn with_environment_rate_default(self) -> Self {
+        let catalog_scale_raw = std::env::var("NEHA_CATALOG_CREDITS_PER_USD")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let credits_raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_CREDITS_PER_HOUR")
             .ok()
             .map(|value| value.trim().to_owned())
@@ -399,7 +414,42 @@ impl HostDeploymentConfigExt for HostDeploymentConfig {
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        self.with_rate_defaults(credits_raw.as_deref(), usd_raw.as_deref())
+        self.with_catalog_scale_default(catalog_scale_raw.as_deref())
+            .with_rate_defaults(credits_raw.as_deref(), usd_raw.as_deref())
+    }
+
+    fn with_single_space_usd_rate_default(mut self) -> Self {
+        self.catalog_credits_per_usd = neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD;
+        self.catalog_credits_per_usd_configured = false;
+        let usd_raw = std::env::var("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.with_rate_default(usd_raw.as_deref())
+    }
+
+    fn with_catalog_scale_default(mut self, raw: Option<&str>) -> Self {
+        if self.catalog_credits_per_usd_configured {
+            return self;
+        }
+        let Some(raw) = raw else {
+            self.catalog_credits_per_usd = neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD;
+            return self;
+        };
+        match neha::usage::parse_catalog_credits_per_usd(raw) {
+            Ok(scale) => self.catalog_credits_per_usd = scale,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.catalog_credit_scale_invalid",
+                    scale = %raw,
+                    error = %error,
+                    "ignoring an invalid NEHA_CATALOG_CREDITS_PER_USD; keeping default catalog credit scale"
+                );
+                self.catalog_credits_per_usd = neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD;
+            }
+        }
+        self
     }
 
     fn with_rate_defaults(mut self, credits_raw: Option<&str>, usd_raw: Option<&str>) -> Self {
@@ -436,7 +486,13 @@ impl HostDeploymentConfigExt for HostDeploymentConfig {
             return self;
         };
         match neha::usage::parse_usd_to_micro_usd(raw) {
-            Ok(rate) => self.hosted_compute_rate_micro_usd_per_hour = rate,
+            Ok(rate) => {
+                self.hosted_compute_rate_micro_usd_per_hour =
+                    neha::usage::scale_micro_usd_to_milli_credits(
+                        rate,
+                        self.catalog_credits_per_usd,
+                    );
+            }
             Err(error) => tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.compute_rate_invalid",
@@ -518,6 +574,42 @@ mod tests {
             hosted_compute_rate_configured: true,
             ..HostDeploymentConfig::default()
         };
+        assert_eq!(
+            explicitly_priced
+                .clone()
+                .with_catalog_scale_default(Some("720"))
+                .catalog_credits_per_usd,
+            720,
+            "NEHA_CATALOG_CREDITS_PER_USD supplies the default when unconfigured"
+        );
+        assert_eq!(
+            free.clone()
+                .with_catalog_scale_default(Some("720"))
+                .with_rate_default(Some("0.05"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            36_000,
+            "legacy USD compute fallback scales by catalog_credits_per_usd (0.05 * 720 = 36 credits/hr)"
+        );
+        assert_eq!(
+            free.clone()
+                .with_catalog_scale_default(Some("720"))
+                .with_rate_defaults(Some("50"), Some("0.05"))
+                .hosted_compute_rate_micro_usd_per_hour,
+            50_000,
+            "explicit Credits compute env default is never re-scaled"
+        );
+        let configured_scale = HostDeploymentConfig {
+            catalog_credits_per_usd: 800,
+            catalog_credits_per_usd_configured: true,
+            ..HostDeploymentConfig::default()
+        };
+        assert_eq!(
+            configured_scale
+                .with_catalog_scale_default(Some("720"))
+                .catalog_credits_per_usd,
+            800,
+            "an Operator-configured catalog scale outranks the env default"
+        );
         assert_eq!(
             explicitly_priced
                 .with_rate_default(Some("0.065"))

@@ -72,7 +72,7 @@ pub use types::{
 };
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 21;
+pub const HOST_SCHEMA_VERSION: i64 = 22;
 
 /// The Control Plane Host schema version that introduced compute pools.
 ///

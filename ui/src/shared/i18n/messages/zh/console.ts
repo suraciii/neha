@@ -162,7 +162,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.paused": "部署模型已全局暂停",
   "console.admin.models.priceHint": "上线前请先设置价格",
   "console.admin.models.pricingUsd":
-    "单价按积分 / 1M Token 填写。内置模型目录默认参考 1,000 积分（约 $1）。",
+    "单价按积分 / 1M Token 填写。目录导入按当前基准（{scale} 积分 / $1）换算。",
   "console.admin.models.providerConnect": "连接提供商",
   "console.admin.models.providerDisabled": "已停用",
   "console.admin.models.providerKey": "API 密钥",
@@ -179,7 +179,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.publish": "上线",
   "console.admin.models.publishOnConnect": "连接后立即上线已有定价的模型",
   "console.admin.models.publishOnConnectHint":
-    "自带目录参考价或已填单价的模型会立即上线，首个支持工具调用的模型将自动设为默认模型。",
+    "自带目录参考价或已填单价的模型会立即上线（目录参考价按 {scale} 积分 / $1 换算），首个支持工具调用的模型将自动设为默认模型。",
   "console.admin.models.published": "已上线",
   "console.admin.models.refreshProvider": "刷新模型",
   "console.admin.models.refreshedAdded": "已同步 {count} 个新模型（未上线）。",
@@ -194,6 +194,24 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.resume_armed": "确认恢复",
   "console.admin.models.resume_hint": "恢复有积分的账号使用部署模型？",
   "console.admin.models.rotateKeyHint": "留空则保留当前已保存的 API 密钥。",
+  "console.admin.models.scale.current": "当前基准：{scale} 积分 / $1",
+  "console.admin.models.scale.example":
+    "示例：目录 $1 → {oneUsd} 积分 · $3 / $15 模型 → {sampleIn} / {sampleOut} 积分 / 1M Token",
+  "console.admin.models.scale.hint":
+    "内置模型目录参考价以 USD 记录。设置导入或刷新目录模型时 $1 对应的积分数，不影响已有历史账单。",
+  "console.admin.models.scale.invalid": "请输入 1 到 100,000 之间的整数积分数。",
+  "console.admin.models.scale.label": "每 $1 对应积分数",
+  "console.admin.models.scale.presetRmb100": "约 ¥1 = 100 积分（720）",
+  "console.admin.models.scale.presetRmb1000": "约 ¥1 = 1,000 积分（7,200）",
+  "console.admin.models.scale.presetUsd100": "$1 = 100 积分（100）",
+  "console.admin.models.scale.presetUsd1000": "$1 = 1,000 积分（1,000）",
+  "console.admin.models.scale.presetsLabel": "目录换算预设",
+  "console.admin.models.scale.resyncExisting":
+    "同时按新基准重置已有目录模型价格（会重置目录模型的手动改价，不影响自定义模型与历史账单）",
+  "console.admin.models.scale.saved": "目录价格换算基准已更新。",
+  "console.admin.models.scale.savedResynced":
+    "目录价格换算基准已更新（已同步 {count} 个目录模型价格）。",
+  "console.admin.models.scale.title": "目录价格换算基准",
   "console.admin.models.setDefault": "设为默认",
   "console.admin.models.testProvider": "测试连接",
   "console.admin.models.testingProvider": "测试中…",

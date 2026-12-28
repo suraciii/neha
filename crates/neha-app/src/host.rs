@@ -1922,6 +1922,22 @@ pub async fn admin_update_model(
         .context("the deployment did not answer with JSON")
 }
 
+/// Reads global Deployment billing policy (Operator only).
+pub async fn admin_billing_config(credential: &HostCredential) -> Result<BillingConfigResponse> {
+    let response = client()
+        .get(format!("{}/api/host/admin/billing/config", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 /// Updates global Deployment billing policy (Operator only).
 pub async fn admin_update_billing_config(
     credential: &HostCredential,

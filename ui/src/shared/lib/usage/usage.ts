@@ -16,6 +16,10 @@ export const MICRO_USD_PER_USD = 1_000_000;
 // 1,000,000 stored units equal 1,000 Credits cleanly with zero migration loss.
 export const MILLI_CREDITS_PER_CREDIT = 1_000;
 
+export const DEFAULT_CATALOG_CREDITS_PER_USD = 1_000;
+export const MIN_CATALOG_CREDITS_PER_USD = 1;
+export const MAX_CATALOG_CREDITS_PER_USD = 100_000;
+
 // Display-only reference rate for Chinese readers. The billing ledger stays in
 // micro-USD and the client never fetches a live rate: no currency switch exists.
 export const USD_TO_CNY_RATE = 7.2;
@@ -330,6 +334,35 @@ export function parseCreditsInputToMilli(raw: string): number | null {
   const frac = Number.parseInt(fracRaw.padEnd(3, "0"), 10);
   const total = whole * MILLI_CREDITS_PER_CREDIT + frac;
   return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/**
+ * Parses a positive whole-number Catalog Credit scale (`credits per $1 USD`
+ * in `1..=100_000`), or null if invalid.
+ */
+export function parseCatalogCreditsPerUsd(raw: string): number | null {
+  const cleaned = raw.trim().replaceAll(",", "");
+  if (!/^\d+$/.test(cleaned)) return null;
+  const value = Number.parseInt(cleaned, 10);
+  if (
+    !Number.isSafeInteger(value) ||
+    value < MIN_CATALOG_CREDITS_PER_USD ||
+    value > MAX_CATALOG_CREDITS_PER_USD
+  ) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Scales a USD Catalog micro-USD amount into integer milli-credits using
+ * `creditsPerUsd` (`round half up`), matching Rust `scale_micro_usd_to_milli_credits`.
+ */
+export function scaleMicroUsdToMilliCredits(microUsd: number, creditsPerUsd: number): number {
+  if (!Number.isFinite(microUsd) || microUsd <= 0) return 0;
+  if (!Number.isFinite(creditsPerUsd) || creditsPerUsd <= 0) return 0;
+  if (creditsPerUsd === DEFAULT_CATALOG_CREDITS_PER_USD) return Math.round(microUsd);
+  return Math.floor((Math.round(microUsd) * Math.round(creditsPerUsd) + 500) / 1_000);
 }
 
 /**

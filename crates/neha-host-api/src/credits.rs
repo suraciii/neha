@@ -32,6 +32,16 @@ pub struct AdminBillingConfigPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_model_id: Option<Option<Id>>,
+    /// Credits per `$1` of built-in USD Catalog reference price (`1..=100_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog_credits_per_usd: Option<u64>,
+    /// When `true`, re-prices existing catalog-matched Deployment Models using
+    /// the active `catalog_credits_per_usd` scale without touching custom
+    /// uncatalogued Models or historical usage ledgers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resync_catalog_prices: Option<bool>,
 }
 
 /// Operator-facing view of one Account's Deployment credit balance.

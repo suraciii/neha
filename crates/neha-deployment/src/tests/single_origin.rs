@@ -3936,18 +3936,20 @@ async fn a_single_space_operator_prices_hosted_compute_but_cannot_edit_directory
     assert_eq!(free["config"]["hosted_compute_paused"], json!(false));
 
     // Directory-wide billing still belongs to a multi-Space deployment.
-    let rejected = fixture
-        .patch(
-            "/api/host/admin/billing/config",
-            &cookie,
-            json!({ "default_initial_credit_micro_usd": 5_000 }),
-        )
-        .await;
-    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        rejected.json::<Value>().await.expect("the refusal")["message"],
-        json!("a single-Space deployment hosts its default Space only")
-    );
+    for payload in [
+        json!({ "default_initial_credit_micro_usd": 5_000 }),
+        json!({ "catalog_credits_per_usd": 720 }),
+        json!({ "resync_catalog_prices": true }),
+    ] {
+        let rejected = fixture
+            .patch("/api/host/admin/billing/config", &cookie, payload)
+            .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            rejected.json::<Value>().await.expect("the refusal")["message"],
+            json!("a single-Space deployment hosts its default Space only")
+        );
+    }
 }
 
 #[tokio::test]

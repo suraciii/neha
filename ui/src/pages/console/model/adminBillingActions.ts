@@ -403,6 +403,32 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     return saved;
   }
 
+  async function saveCatalogCreditScale(
+    creditsPerUsd: number,
+    resyncCatalogPrices: boolean,
+  ): Promise<boolean> {
+    if (deps.busy()) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+        catalog_credits_per_usd: creditsPerUsd,
+        ...(resyncCatalogPrices ? { resync_catalog_prices: true } : {}),
+      });
+      setDeploymentConfig(answer.config);
+      setCreditsOverview((current) => (current ? { ...current, config: answer.config } : current));
+      if (resyncCatalogPrices) {
+        await loadAdminModels();
+      }
+      deps.setNotice(
+        answer.resynced_models !== undefined
+          ? t("console.admin.models.scale.savedResynced", { count: answer.resynced_models })
+          : t("console.admin.models.scale.saved"),
+      );
+      saved = true;
+    });
+    return saved;
+  }
+
   // The first press arms the switch; the second writes it, so a live pause
   // cannot happen on a stray click.
   async function toggleHostedComputePaused(): Promise<void> {
@@ -705,6 +731,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     toggleGlobalPause,
     saveInitialCredit,
     saveHostedComputeRate,
+    saveCatalogCreditScale,
     toggleHostedComputePaused,
     addProvider,
     updateProvider,

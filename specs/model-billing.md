@@ -10,7 +10,8 @@ Separating who supplies a resource from who consumes it keeps Personal keys priv
 
 - **Three Provider scopes match who pays**: `Personal` Providers stay private to one User, while `Space` Providers share an Admin-supplied key across the Space. `Deployment` Providers supply Operator-managed Models from the Control Plane without exposing keys to Spaces.
 - **One paste to connect**: A built-in Catalog supplies defaults for major vendors so connecting takes one key, while custom OpenAI-compatible and Anthropic endpoints support live model discovery and explicit overrides.
-- **One currency-free Account Credit balance**: Multi-Space Deployment Models, hosted web search, and Hosted Compute debit Account Credits while fiat pricing stays in external purchase flows. Space Member limits govern Space Providers (and single-Space Hosted Compute) in estimated USD without mixing units.
+- **One currency-free Account Credit balance**: Multi-Space Deployment Models, hosted web search, and Hosted Compute debit whole-number Account Credits while fiat pricing stays in external purchase flows. Space Member limits govern Space Providers (and single-Space Hosted Compute) in estimated USD without mixing units.
+- **Operator-scaled Catalog pricing**: Credits use a fine-grained integer scale rather than 1:1 with a major fiat unit. Operators map USD Catalog prices into Credits (such as `720` for roughly `¥1 = 100` Credits) without altering past ledgers.
 - **Free is an explicit price**: Publishing a zero rate as Free lets Local and Hosted Deployments share one Computer and Model architecture without special-casing free tiers.
 
 ## Principles

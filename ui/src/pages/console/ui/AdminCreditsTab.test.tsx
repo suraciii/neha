@@ -23,6 +23,8 @@ const config: HostDeploymentConfig = {
   registration_mode: "invite_only",
   default_space_quota: 0,
   default_initial_credit_micro_usd: 5_000_000,
+  catalog_credits_per_usd: 1_000,
+  catalog_credits_per_usd_configured: false,
   default_model_id: null,
   updated_at: 0,
 };

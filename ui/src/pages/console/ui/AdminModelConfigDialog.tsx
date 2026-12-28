@@ -7,7 +7,13 @@ import { createSignal, Show } from "solid-js";
 import type { ModelPricing, ProviderProtocol, Thinking, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { defaultThinkingApi } from "@/shared/lib/models";
-import { milliCreditsToInput, parseCreditsInputToMilli } from "@/shared/lib/usage";
+import {
+  DEFAULT_CATALOG_CREDITS_PER_USD,
+  formatCreditsRateNumber,
+  MILLI_CREDITS_PER_CREDIT,
+  milliCreditsToInput,
+  parseCreditsInputToMilli,
+} from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -17,6 +23,7 @@ import type { AdminModelView, AdminUpdateModelInput } from "../model/hostTypes";
 interface AdminModelConfigDialogProps {
   model: AdminModelView;
   protocol?: ProviderProtocol | string;
+  catalogCreditsPerUsd?: number;
   busy: boolean;
   onClose: () => void;
   onSave: (modelId: string, patch: AdminUpdateModelInput) => Promise<boolean>;
@@ -252,7 +259,14 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
 
         <section class="host__billing-form" aria-label={t("settings.models.pricing.title")}>
           <h3>{t("settings.models.pricing.title")}</h3>
-          <p class="host__muted">{t("console.admin.models.pricingUsd")}</p>
+          <p class="host__muted">
+            {t("console.admin.models.pricingUsd", {
+              scale: formatCreditsRateNumber(
+                (props.catalogCreditsPerUsd ?? DEFAULT_CATALOG_CREDITS_PER_USD) *
+                  MILLI_CREDITS_PER_CREDIT,
+              ),
+            })}
+          </p>
           <div class="host__billing-grid">
             <Field label={t("settings.models.pricing.input")}>
               <Input

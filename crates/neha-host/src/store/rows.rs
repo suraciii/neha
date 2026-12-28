@@ -287,6 +287,13 @@ pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentCo
             Ok::<_, HostError>(config)
         })
         .transpose()?;
+    let catalog_credits_per_usd_raw = row
+        .get_opt_i64("catalog_credits_per_usd")?
+        .and_then(|value| u64::try_from(value).ok())
+        .filter(|value| {
+            (neha::usage::MIN_CATALOG_CREDITS_PER_USD..=neha::usage::MAX_CATALOG_CREDITS_PER_USD)
+                .contains(value)
+        });
     Ok(HostDeploymentConfig {
         managed_models_paused: row.get_flag("managed_models_paused")?,
         hosted_compute_rate_micro_usd_per_hour: u64::try_from(
@@ -299,6 +306,9 @@ pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentCo
             row.get_i64("default_initial_credit_micro_usd")?,
         )
         .unwrap_or(0),
+        catalog_credits_per_usd: catalog_credits_per_usd_raw
+            .unwrap_or(neha::usage::DEFAULT_CATALOG_CREDITS_PER_USD),
+        catalog_credits_per_usd_configured: catalog_credits_per_usd_raw.is_some(),
         default_model_id: row.get_opt_id("default_model_id")?,
         registration_mode,
         default_space_quota,

@@ -31,7 +31,8 @@ use super::schema::{
     backfill_account_credits_from_spaces_pg, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
-    host_v20_schema_present, host_v21_schema_present, reconcile_v20_account_credits_delta_pg,
+    host_v20_schema_present, host_v21_schema_present, host_v22_schema_present,
+    reconcile_v20_account_credits_delta_pg,
 };
 
 /// The rollout phase to run.
@@ -793,9 +794,10 @@ async fn verify_contract_objects_present(
         || !host_v19_schema_present(connection).await?
         || !host_v20_schema_present(connection).await?
         || !host_v21_schema_present(connection).await?
+        || !host_v22_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20/21 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73 objects and valid clean indexes) and Host schema 15/16/17/18/19/20/21/22 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -3773,6 +3775,7 @@ mod tests {
             "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
             "DROP TABLE IF EXISTS push_relay_messages",
             "DROP TABLE IF EXISTS push_relay_channels",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -4062,6 +4065,7 @@ mod tests {
             "ALTER TABLE host_deployment_compute_usage DROP COLUMN IF EXISTS account_id",
             "DROP TABLE IF EXISTS push_relay_messages",
             "DROP TABLE IF EXISTS push_relay_channels",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -4360,6 +4364,7 @@ mod tests {
         for ddl in [
             "DROP TABLE IF EXISTS push_relay_messages",
             "DROP TABLE IF EXISTS push_relay_channels",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl))
                 .execute(&mut *conn)
@@ -4470,6 +4475,89 @@ mod tests {
             read_version(&mut conn, "host_schema").await.unwrap(),
             (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_v21_to_v22_expand_and_contract_install_catalog_credits_per_usd() {
+        use super::run_migrate_schema_on_connection_with_role;
+
+        let Some(base_url) = test_database_url() else {
+            return;
+        };
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        sqlx::query(
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS catalog_credits_per_usd",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE host_schema SET version = 21, min_reader_version = 21")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(
+            !super::super::host_v22_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+
+        let expand = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(expand.host_version, 21);
+        assert_eq!(expand.host_min_reader_version, 21);
+        assert!(
+            super::super::host_v22_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
+              hosted_compute_rate_configured, hosted_compute_paused, \
+              default_initial_credit_micro_usd, catalog_credits_per_usd, updated_at) \
+             VALUES ('default', 0, 0, 0, 0, 0, 720, 200) \
+             ON CONFLICT (config_key) DO UPDATE SET catalog_credits_per_usd = 720",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let contract = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
+
+        let persisted: Option<i64> = sqlx::query_scalar(
+            "SELECT catalog_credits_per_usd FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(persisted, Some(720));
 
         drop(conn);
         admin.close().await;
