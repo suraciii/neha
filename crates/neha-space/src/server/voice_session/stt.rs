@@ -15,6 +15,9 @@ pub(super) struct SttPlan {
     pub(super) fallback: Option<Target>,
     /// The language hint the session query asked the Provider to expect.
     pub(super) language: Option<String>,
+    /// The resolved upstream voice-activity detection for a continuous
+    /// session; `None` keeps the manual start/stop/commit protocol.
+    pub(super) turn_detection: Option<SttTurnDetection>,
 }
 
 impl Conversation {
@@ -40,6 +43,11 @@ impl Conversation {
             VoiceClientFrame::Start { mode } => self.on_start(mode).await,
             VoiceClientFrame::Stop => self.on_stop().await,
             VoiceClientFrame::Cancel => {
+                if self.stt_continuous {
+                    // Continuous streaming has no client utterance to cancel;
+                    // the persistent session stays open across utterances.
+                    return;
+                }
                 // Abandon the uncommitted utterance: its audio, live session,
                 // and in-flight transcription go without a final transcript
                 // or a Message.
@@ -104,22 +112,83 @@ impl Conversation {
     }
 
     /// Appends one audio frame to the utterance.
+    ///
+    /// In hands-free mode, raw audio arriving without a `start` lazily enters
+    /// continuous streaming: one persistent upstream-VAD session drives
+    /// utterances until the Model falls back, the mode becomes push-to-talk,
+    /// or the socket closes. A manual `start` that arrived first keeps the
+    /// existing utterance path.
     pub(super) async fn on_client_audio(&mut self, bytes: &[u8]) {
-        if !self.utterance.recording {
+        if self.utterance.recording {
+            if bytes.len() > MAX_AUDIO_FRAME_BYTES {
+                self.reject_audio("an audio frame is larger than 64 KiB")
+                    .await;
+            } else if self.utterance.pcm.len() + bytes.len() > MAX_UTTERANCE_BYTES {
+                self.reject_audio("the utterance is longer than 15 minutes")
+                    .await;
+            } else {
+                self.utterance.pcm.extend_from_slice(bytes);
+                if self.stt_continuous {
+                    // The rolling window keeps the audio around any next
+                    // speech start that overlaps this utterance.
+                    self.push_stt_prebuffer(bytes);
+                }
+                if let Some(session) = &self.stt_session {
+                    session.send_pcm16(bytes);
+                }
+            }
+            return;
+        }
+        if !self.stt_continuous && self.can_enter_continuous() {
+            self.stt_continuous = true;
+            let turn_detection = self.stt.as_ref().and_then(|plan| plan.turn_detection);
+            if !self.start_streaming_stt(turn_detection) {
+                self.stt_continuous = false;
+                return;
+            }
+        }
+        if !self.stt_continuous {
             return;
         }
         if bytes.len() > MAX_AUDIO_FRAME_BYTES {
             self.reject_audio("an audio frame is larger than 64 KiB")
                 .await;
-        } else if self.utterance.pcm.len() + bytes.len() > MAX_UTTERANCE_BYTES {
-            self.reject_audio("the utterance is longer than 15 minutes")
-                .await;
-        } else {
-            self.utterance.pcm.extend_from_slice(bytes);
-            if let Some(session) = &self.stt_session {
-                session.send_pcm16(bytes);
+            return;
+        }
+        self.push_stt_prebuffer(bytes);
+        if let Some(session) = &self.stt_session {
+            session.send_pcm16(bytes);
+        } else if self.stt_open_task.is_none() && self.can_enter_continuous() {
+            let turn_detection = self.stt.as_ref().and_then(|plan| plan.turn_detection);
+            if !self.start_streaming_stt(turn_detection) {
+                self.stt_continuous = false;
+                self.stt_prebuffer.clear();
             }
         }
+    }
+
+    /// Appends audio to the rolling window kept for a speech start that has
+    /// not claimed it yet, retaining at most [`STT_PREBUFFER_BYTES`].
+    fn push_stt_prebuffer(&mut self, bytes: &[u8]) {
+        self.stt_prebuffer.extend_from_slice(bytes);
+        if self.stt_prebuffer.len() > STT_PREBUFFER_BYTES {
+            let excess = self.stt_prebuffer.len() - STT_PREBUFFER_BYTES;
+            self.stt_prebuffer.drain(..excess);
+        }
+    }
+
+    /// Whether raw hands-free audio may open a persistent upstream-VAD
+    /// session for this conversation.
+    fn can_enter_continuous(&self) -> bool {
+        self.mode == "hands_free"
+            && !self.utterance.recording
+            && !self.stt_fallback
+            && !self.transcription_pending()
+            && self.stt_session.is_none()
+            && self
+                .stt
+                .as_ref()
+                .is_some_and(|plan| plan.streaming && plan.turn_detection.is_some())
     }
 
     /// Refuses the rest of an utterance and goes back to listening.
@@ -133,6 +202,12 @@ impl Conversation {
     /// session when the Model offers one.
     async fn on_start(&mut self, mode: Option<String>) {
         self.on_mode(mode);
+        if self.stt_continuous {
+            // The Space drives the utterances in continuous hands-free mode;
+            // a stray start neither opens a second dialogue nor replaces the
+            // persistent session.
+            return;
+        }
         // A new start must not throw away the previous utterance while its
         // transcription is still in flight. The client waits for that final;
         // this guard keeps a racing client from silently losing the first
@@ -151,7 +226,10 @@ impl Conversation {
             return;
         }
         self.utterance.recording = true;
-        self.start_streaming_stt();
+        // Manual utterances keep the start/stop/commit protocol even when
+        // the Model supports upstream VAD: only continuous sessions let the
+        // Provider end turns itself.
+        self.start_streaming_stt(None);
         self.settle_listening().await;
     }
 
@@ -165,7 +243,15 @@ impl Conversation {
     fn on_mode(&mut self, mode: Option<String>) {
         match mode.as_deref() {
             Some("hands_free") => self.mode = "hands_free",
-            Some("push_to_talk") => self.mode = "push_to_talk",
+            Some("push_to_talk") => {
+                self.mode = "push_to_talk";
+                if self.stt_continuous {
+                    // Push-to-talk returns to the explicit start/stop path.
+                    // The plan keeps its VAD setting so hands-free audio can
+                    // lazily enter continuous streaming again later.
+                    self.close_continuous_session();
+                }
+            }
             _ => {}
         }
     }
@@ -173,12 +259,17 @@ impl Conversation {
     /// Ends one utterance: a realtime session is committed, a recording goes
     /// to the transcription endpoint, and silence is dropped.
     async fn on_stop(&mut self) {
+        if self.stt_continuous {
+            // Upstream VAD owns speech boundaries; stop is a manual-protocol
+            // frame and must not end the persistent stream.
+            return;
+        }
         if !self.utterance.recording {
             return;
         }
         self.utterance.recording = false;
         if self.utterance.final_text.is_some() {
-            self.finish_streaming().await;
+            self.finish_streaming(false).await;
         } else if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES {
             // Nothing worth a Provider's while: no Message, no ledger row.
             self.cancel_utterance();
@@ -264,14 +355,38 @@ impl Conversation {
         }
     }
 
-    /// Forgets the utterance and the realtime session feeding it.
-    fn cancel_utterance(&mut self) {
+    /// Forgets the current utterance's audio, final text, and reservation
+    /// without touching the transcription session feeding it.
+    fn reset_utterance_state(&mut self) {
         self.finalizing = false;
-        self.cancel_stt_tasks();
-        // Dropping the session closes it; its forwarder then ends.
-        self.stt_session = None;
         self.fallback_unreserved = false;
         self.utterance.reset();
+    }
+
+    fn cancel_utterance(&mut self) {
+        self.stt_pending_speech = false;
+        self.reset_utterance_state();
+        // Continuous streaming owns one persistent session across utterances;
+        // cancelling or barging in must not close it or invalidate its events.
+        if !self.stt_continuous {
+            self.cancel_stt_tasks();
+            // Dropping the session closes it; its forwarder then ends.
+            self.stt_session = None;
+        }
+    }
+
+    /// Closes the persistent continuous session and releases its current
+    /// utterance. The plan's resolved turn detection stays, so hands-free
+    /// audio may open a fresh continuous session later.
+    fn close_continuous_session(&mut self) {
+        self.stt_continuous = false;
+        self.stt_prebuffer.clear();
+        self.stt_pending_speech = false;
+        self.reset_utterance_state();
+        self.cancel_stt_tasks();
+        if let Some(session) = self.stt_session.take() {
+            session.finish();
+        }
     }
 
     /// Aborts in-flight transcription work (a WAV request or a live
@@ -346,6 +461,7 @@ impl Conversation {
         };
         plan.target = fallback;
         plan.streaming = false;
+        plan.turn_detection = None;
         self.stt_fallback = true;
         // The new target may have a different scope, quota, or credit
         // admission; release the old reservation and admit the fallback's
@@ -371,15 +487,18 @@ impl Conversation {
 
     /// Starts the realtime transcription handshake without blocking the
     /// socket loop; its answer arrives as `LoopEvent::SttOpened`.
-    fn start_streaming_stt(&mut self) {
+    ///
+    /// `turn_detection` is `None` for a manual utterance (start/stop/commit)
+    /// and carries the plan's resolved VAD only for a continuous session.
+    fn start_streaming_stt(&mut self, turn_detection: Option<SttTurnDetection>) -> bool {
         let Some(plan) = self.stt.as_ref() else {
-            return;
+            return false;
         };
         if !plan.streaming || self.stt_fallback {
-            return;
+            return false;
         }
         let Some(kind) = streaming_transcribe_kind(&plan.target.model_name) else {
-            return;
+            return false;
         };
         let target = plan.target.clone();
         let language = plan.language.clone();
@@ -398,11 +517,13 @@ impl Conversation {
                 protocol: target.protocol,
                 dialect: SttDialect::from(kind),
                 language: language.as_deref(),
+                turn_detection,
             };
             let result = server.model.connect_realtime_stt(request).await;
             let _ = events.send(LoopEvent::SttOpened { generation, result });
         });
         self.stt_open_task = Some(task.abort_handle());
+        true
     }
 
     /// Accepts a realtime transcription handshake, or falls back to the
@@ -416,29 +537,52 @@ impl Conversation {
             return;
         }
         self.stt_open_task = None;
+        if self.stt_continuous {
+            match result {
+                Ok(session) => {
+                    // Audio kept while the handshake was in flight is the
+                    // session's opening audio; the rolling window stays so a
+                    // speech start can claim the audio before it too.
+                    if !self.stt_prebuffer.is_empty() {
+                        session.send_pcm16(&self.stt_prebuffer);
+                    }
+                    self.accept_streaming_session(session, generation);
+                }
+                Err(error) => {
+                    tracing::info!(
+                        target: "neha::voice",
+                        event = "voice.session.stt_fallback",
+                        error_kind = error.transport_kind().unwrap_or("upstream"),
+                        chat_id = %self.chat,
+                        "a continuous realtime transcription session did not open; the recording endpoint serves"
+                    );
+                    self.leave_continuous_for_failure().await;
+                    if self.enable_http_fallback() {
+                        // No utterance was open; the fallback serves the
+                        // client's future manual utterances.
+                        self.fallback_unreserved = false;
+                    } else {
+                        self.error(
+                            "stt_failed",
+                            "the speech-to-text Provider did not answer; try again",
+                        )
+                        .await;
+                    }
+                }
+            }
+            return;
+        }
         if !self.utterance.recording {
             return;
         }
         match result {
-            Ok(mut session) => {
+            Ok(session) => {
                 // Audio captured before the socket answered was buffered in
                 // the utterance; feed it now so the live transcript keeps it.
                 if !self.utterance.pcm.is_empty() {
                     session.send_pcm16(&self.utterance.pcm);
                 }
-                // The session's events reach the loop through a forwarder,
-                // so the loop keeps the session itself to feed audio.
-                let mut receiver =
-                    std::mem::replace(session.events(), mpsc::unbounded_channel::<SttEvent>().1);
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    while let Some(event) = receiver.recv().await {
-                        if events.send(LoopEvent::Stt { generation, event }).is_err() {
-                            break;
-                        }
-                    }
-                });
-                self.stt_session = Some(session);
+                self.accept_streaming_session(session, generation);
             }
             Err(error) => {
                 tracing::info!(
@@ -455,6 +599,24 @@ impl Conversation {
         }
     }
 
+    /// Spawns the forwarder that turns a session's events into loop events
+    /// and keeps the session itself so audio can be fed to it.
+    fn accept_streaming_session(&mut self, mut session: RealtimeSttSession, generation: u64) {
+        // The session's events reach the loop through a forwarder, so the
+        // loop keeps the session itself to feed audio.
+        let mut receiver =
+            std::mem::replace(session.events(), mpsc::unbounded_channel::<SttEvent>().1);
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if events.send(LoopEvent::Stt { generation, event }).is_err() {
+                    break;
+                }
+            }
+        });
+        self.stt_session = Some(session);
+    }
+
     /// Handles one event of the realtime transcription session. Events from
     /// an older generation, or after the session was already cleared, are
     /// ignored: the adapter always follows an Error with a Closed, and a new
@@ -463,8 +625,15 @@ impl Conversation {
         if generation != self.stt_generation || self.stt_session.is_none() {
             return;
         }
+        if self.stt_continuous {
+            self.on_continuous_stt(event).await;
+            return;
+        }
         match event {
-            SttEvent::Ready | SttEvent::SpeechStarted => {}
+            SttEvent::Ready
+            | SttEvent::SpeechStarted
+            | SttEvent::SpeechStopped
+            | SttEvent::ItemFailed => {}
             SttEvent::Partial(text) => {
                 // A partial that already reads like the Bot's own speech is
                 // not shown; the final is checked again before it is sent.
@@ -477,7 +646,7 @@ impl Conversation {
                 self.utterance.final_ms = duration_ms;
                 self.utterance.final_text = Some(text);
                 if self.finalizing {
-                    self.finish_streaming().await;
+                    self.finish_streaming(false).await;
                 }
             }
             SttEvent::Error(error) => {
@@ -516,11 +685,208 @@ impl Conversation {
         }
     }
 
+    /// Handles one event of the persistent continuous session.
+    async fn on_continuous_stt(&mut self, event: SttEvent) {
+        match event {
+            SttEvent::Ready => {}
+            SttEvent::SpeechStarted => self.on_continuous_speech_started().await,
+            SttEvent::SpeechStopped => {
+                // A speech stop does not release the utterance: its final or
+                // item failure does, and the next speech may already follow.
+            }
+            SttEvent::Partial(text) => {
+                // Transcript previews belong to the utterance the Provider
+                // heard; audio the Space ignored (a wait, echo without AEC)
+                // shows nothing.
+                if self.utterance.recording && !self.echo_guard.is_echo(&text, Instant::now()) {
+                    self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
+                        .await;
+                }
+            }
+            SttEvent::Final { text, duration_ms } => {
+                // A final with no recording utterance (an ignored speech
+                // start, or a duplicate) must not be billed or dispatched.
+                if !self.utterance.recording {
+                    return;
+                }
+                self.utterance.final_ms = duration_ms;
+                self.utterance.final_text = Some(text);
+                self.finish_streaming(true).await;
+                self.start_pending_continuous_speech().await;
+            }
+            SttEvent::ItemFailed => self.on_continuous_item_failed().await,
+            SttEvent::Error(error) => self.on_continuous_failure(Some(error)).await,
+            SttEvent::Closed => self.on_continuous_failure(None).await,
+        }
+    }
+
+    /// A Provider speech start opens one continuous utterance, or marks a
+    /// speech that began while the current utterance still recorded.
+    async fn on_continuous_speech_started(&mut self) {
+        if self.utterance.recording {
+            self.stt_pending_speech = true;
+            return;
+        }
+        // A screen-owned wait cannot be answered by voice; a Question can.
+        if self.has_blocking_wait() {
+            self.stt_pending_speech = false;
+            return;
+        }
+        let was_speaking = self.state == Some("speaking");
+        if was_speaking && !self.echo_guard.aec_active() {
+            // Without echo cancellation the client pauses PCM while the Bot
+            // speaks; speech heard anyway is the Bot's own voice.
+            self.stt_pending_speech = false;
+            return;
+        }
+        if was_speaking {
+            // Server-driven barge-in: stop the playback, keep the Run and
+            // its tool alive, and return to listening. The transcript that
+            // follows steers the active Run.
+            self.on_barge_in();
+            self.settle_listening().await;
+        }
+        self.open_continuous_utterance().await;
+    }
+
+    /// Reserves and opens the current continuous utterance from the rolling
+    /// prebuffer, which holds the audio before the Provider's speech start.
+    async fn open_continuous_utterance(&mut self) {
+        self.stt_pending_speech = false;
+        self.reset_utterance_state();
+        if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
+            return;
+        }
+        self.utterance.recording = true;
+        self.utterance.pcm = std::mem::take(&mut self.stt_prebuffer);
+        self.utterance.pcm.truncate(MAX_UTTERANCE_BYTES);
+        self.utterance.final_text = None;
+        self.utterance.final_ms = None;
+    }
+
+    /// Opens a speech that started while the previous utterance recorded,
+    /// once that utterance ended or failed.
+    async fn start_pending_continuous_speech(&mut self) {
+        if !self.stt_pending_speech {
+            return;
+        }
+        if !self.stt_continuous || self.stt_session.is_none() || self.utterance.recording {
+            self.stt_pending_speech = false;
+            return;
+        }
+        if self.has_blocking_wait() {
+            self.stt_pending_speech = false;
+            return;
+        }
+        let was_speaking = self.state == Some("speaking");
+        if was_speaking && !self.echo_guard.aec_active() {
+            self.stt_pending_speech = false;
+            return;
+        }
+        if was_speaking {
+            self.on_barge_in();
+            self.settle_listening().await;
+        }
+        self.open_continuous_utterance().await;
+    }
+
+    /// One item's transcription failed: release its reservation without
+    /// billing or a recording fallback, keep the session open, and open any
+    /// pending next speech.
+    async fn on_continuous_item_failed(&mut self) {
+        if self.utterance.recording {
+            self.reset_utterance_state();
+            self.acknowledge_empty_transcript().await;
+            self.settle_listening().await;
+        }
+        self.start_pending_continuous_speech().await;
+    }
+
+    /// Whether a screen wait voice cannot answer is active: any Approval,
+    /// credential request, or takeover blocks, while a single Question may
+    /// still be answered by the next transcript.
+    fn has_blocking_wait(&self) -> bool {
+        self.waiting
+            .entries
+            .values()
+            .any(|entry| !matches!(entry.waiting, Waiting::Question { .. }))
+    }
+
+    /// Leaves continuous streaming on a session failure: tells the client to
+    /// return to its local VAD before any error, and keeps the current
+    /// utterance's audio and reservation for the caller to salvage or release.
+    async fn leave_continuous_for_failure(&mut self) {
+        self.stt_continuous = false;
+        self.stt_prebuffer.clear();
+        self.stt_pending_speech = false;
+        if let Some(plan) = self.stt.as_mut() {
+            plan.turn_detection = None;
+        }
+        self.finalizing = false;
+        self.cancel_stt_tasks();
+        // Dropping the persistent session closes it; its forwarder ends.
+        self.stt_session = None;
+        self.send(text_frame(VoiceServerFrame::TurnDetection {
+            server_vad: false,
+        }))
+        .await;
+    }
+
+    /// A continuous session failed or closed. The client is told to fall
+    /// back to local VAD, then a meaningful current utterance is salvaged
+    /// through the HTTP fallback (or reported); a session failure between
+    /// utterances only switches future manual utterances to the fallback.
+    async fn on_continuous_failure(&mut self, error: Option<ModelError>) {
+        let active = self.utterance.recording;
+        let salvageable = active && self.utterance.pcm.len() >= MIN_UTTERANCE_BYTES;
+        match &error {
+            Some(error) => tracing::warn!(
+                target: "neha::voice",
+                event = "voice.session.stt_fallback",
+                error_kind = error.transport_kind().unwrap_or("upstream"),
+                chat_id = %self.chat,
+                "a continuous realtime transcription session failed; the recording endpoint serves"
+            ),
+            None => tracing::info!(
+                target: "neha::voice",
+                event = "voice.session.stt_fallback",
+                chat_id = %self.chat,
+                "a continuous realtime transcription session closed; the recording endpoint serves"
+            ),
+        }
+        self.leave_continuous_for_failure().await;
+        self.utterance.recording = false;
+        if salvageable {
+            if self.enable_http_fallback() {
+                self.start_recording_transcription().await;
+            } else {
+                self.fail_transcription().await;
+            }
+            return;
+        }
+        self.utterance.reset();
+        if active {
+            self.acknowledge_empty_transcript().await;
+            self.settle_listening().await;
+        }
+        if self.enable_http_fallback() {
+            // No WAV upload now: the fallback serves future manual
+            // utterances, whose `start` reserves its own meter.
+            self.fallback_unreserved = false;
+        } else {
+            self.error(
+                "stt_failed",
+                "the speech-to-text Provider did not answer; try again",
+            )
+            .await;
+        }
+    }
+
     /// Ends a realtime transcription that gave its final text, bills its
     /// measured audio, and hands the words to the Bot.
-    async fn finish_streaming(&mut self) {
+    async fn finish_streaming(&mut self, keep_session: bool) {
         self.finalizing = false;
-        if let Some(session) = self.stt_session.take() {
+        if !keep_session && let Some(session) = self.stt_session.take() {
             session.finish();
         }
         let Some(text) = self.utterance.final_text.take() else {

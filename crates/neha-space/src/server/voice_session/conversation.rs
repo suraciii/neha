@@ -46,6 +46,15 @@ pub(super) struct Conversation {
     /// Whether a realtime transcription attempt already failed in this
     /// conversation; the recording endpoint serves the rest of it.
     pub(super) stt_fallback: bool,
+    /// Whether raw hands-free audio entered continuous streaming: one
+    /// persistent upstream-VAD session drives every utterance.
+    pub(super) stt_continuous: bool,
+    /// The rolling audio kept while no utterance records, so a speech start
+    /// can claim the audio before it and the fallback has a usable window.
+    pub(super) stt_prebuffer: Vec<u8>,
+    /// Whether another Provider speech start arrived while the current
+    /// utterance still recorded; it opens as soon as that utterance ends.
+    pub(super) stt_pending_speech: bool,
     pub(super) stt_session: Option<RealtimeSttSession>,
     /// The in-flight recording-endpoint transcription, aborted when the
     /// utterance is cancelled or the conversation closes.
