@@ -1174,7 +1174,7 @@ async fn spaces(credential: HostCredential, json_out: bool) -> Result<()> {
                 escape_text(domain),
                 escape_text(&space.name),
                 escape_text(&space.owner_email),
-                escape_text(&space.status),
+                escape_text(space.status.as_str()),
                 deleted_at
             );
         } else {
@@ -1184,7 +1184,7 @@ async fn spaces(credential: HostCredential, json_out: bool) -> Result<()> {
                 escape_text(&space.address),
                 escape_text(&space.name),
                 escape_text(&space.owner_email),
-                escape_text(&space.status),
+                escape_text(space.status.as_str()),
                 deleted_at
             );
         }

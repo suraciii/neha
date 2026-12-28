@@ -296,7 +296,12 @@ async fn landing_invitations_validate_hmac_copy_and_register_into_the_board() {
         .expect("a token fragment");
     assert_eq!(token.len(), 43);
     assert_eq!(
-        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, invitation_id)
+        fixture
+            ._running
+            .hosting
+            .cp
+            .sealer()
+            .space_invitation_token(invitation_id)
             .expect("the derived token"),
         token,
         "a Link invitation derives its token from the Deployment key and id"
@@ -745,7 +750,12 @@ async fn directory_subject_auth_and_membership_checks_gate_invitation_access() {
         .strip_prefix(&format!("{ORIGIN}/space-invite#"))
         .expect("a root-origin link");
     assert_eq!(
-        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, created.id)
+        fixture
+            ._running
+            .hosting
+            .cp
+            .sealer()
+            .space_invitation_token(created.id)
             .expect("the derived token"),
         token
     );
@@ -984,9 +994,13 @@ async fn invitation_landing_acceptance_paths_never_downgrade_and_skip_lost_grant
         )
         .await
         .expect("a Board invitation");
-    let board_invite_token =
-        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, board_invite.id)
-            .expect("the derived token");
+    let board_invite_token = fixture
+        ._running
+        .hosting
+        .cp
+        .sealer()
+        .space_invitation_token(board_invite.id)
+        .expect("the derived token");
     let accepted = fixture
         .accept_space_invitation_named(&existing_root_cookie, &board_invite_token, None)
         .await;
@@ -1003,9 +1017,13 @@ async fn invitation_landing_acceptance_paths_never_downgrade_and_skip_lost_grant
         )
         .await
         .expect("a Group invitation");
-    let group_invite_token =
-        neha_host::store::space_invitation_token(&fixture._running.hosting.cp.key, group_invite.id)
-            .expect("the derived token");
+    let group_invite_token = fixture
+        ._running
+        .hosting
+        .cp
+        .sealer()
+        .space_invitation_token(group_invite.id)
+        .expect("the derived token");
     let accepted = fixture
         .accept_space_invitation_named(&existing_root_cookie, &group_invite_token, None)
         .await;
@@ -1158,11 +1176,13 @@ async fn invitation_landing_acceptance_paths_never_downgrade_and_skip_lost_grant
         .await
         .expect("the Session")
         .expect("the stored Session");
-    let invitee_token = neha_host::store::space_invitation_token(
-        &fixture._running.hosting.cp.key,
-        revoked_board_invite.id,
-    )
-    .expect("the invite token");
+    let invitee_token = fixture
+        ._running
+        .hosting
+        .cp
+        .sealer()
+        .space_invitation_token(revoked_board_invite.id)
+        .expect("the invite token");
     let accepted = fixture
         .accept_space_invitation_named(
             &format!("__Host-neha_host={invitee_session_token}"),
@@ -1221,11 +1241,13 @@ async fn archived_landing_target_is_skipped_without_blocking_entry() {
     let (member, member_root_cookie) = fixture
         .account_cookie("archive-member@example.com", 1)
         .await;
-    let token = neha_host::store::space_invitation_token(
-        &fixture._running.hosting.cp.key,
-        archived_invite.id,
-    )
-    .expect("the derived token");
+    let token = fixture
+        ._running
+        .hosting
+        .cp
+        .sealer()
+        .space_invitation_token(archived_invite.id)
+        .expect("the derived token");
     let accepted = fixture
         .accept_space_invitation(&member_root_cookie, &token)
         .await;
@@ -1949,7 +1971,7 @@ async fn demoted_creator_keeps_invitation_control_while_role_authority_follows_s
             1,
             None,
             None,
-            &fixture._running.hosting.cp.key,
+            &fixture._running.hosting.cp.sealer().key_bytes(),
         )
         .await
         .expect("an expired invitation");
@@ -2030,7 +2052,7 @@ async fn demoted_creator_keeps_invitation_control_while_role_authority_follows_s
             1,
             Some("board"),
             Some(secret_board),
-            &fixture._running.hosting.cp.key,
+            &fixture._running.hosting.cp.sealer().key_bytes(),
         )
         .await
         .expect("a cross-space landing invitation");
@@ -2113,7 +2135,7 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
     let owner_session = host
         .hosting
         .cp
-        .store
+        .store()
         .create_session(owner.id, "browser", "", &[7; 32])
         .await
         .expect("Owner session");
@@ -2147,14 +2169,14 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
     let admin_account = host
         .hosting
         .cp
-        .store
+        .store()
         .create_account("admin@example.com", "Admin", "unused", false, 1)
         .await
         .expect("Admin account");
     let (join_token, _) = host
         .hosting
         .cp
-        .store
+        .store()
         .create_space_invitation(
             owner.id,
             created.id,
@@ -2163,13 +2185,13 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
             1,
             None,
             None,
-            &host.hosting.cp.key,
+            &host.hosting.cp.sealer().key_bytes(),
         )
         .await
         .expect("Member join invitation");
     host.hosting
         .cp
-        .store
+        .store()
         .accept_space_invitation(&join_token, admin_account.id)
         .await
         .expect("Admin joins Host Space");
@@ -2216,7 +2238,7 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
     let (_inv_token, invitation) = host
         .hosting
         .cp
-        .store
+        .store()
         .create_space_invitation(
             admin_account.id,
             created.id,
@@ -2225,7 +2247,7 @@ async fn cluster_owner_remote_landing_forwards_through_owner_pod() {
             2,
             Some("group"),
             Some(group_id),
-            &host.hosting.cp.key,
+            &host.hosting.cp.sealer().key_bytes(),
         )
         .await
         .expect("Group-landing invitation");

@@ -731,7 +731,7 @@ impl Fixture {
             ._running
             .hosting
             .cp
-            .store
+            .store()
             .create_account(email, display_name, "unused-password-hash", false, quota)
             .await
             .expect("an account");
@@ -2908,7 +2908,7 @@ async fn a_drained_space_serves_until_release_then_answers_421_and_closes_socket
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space_by_address(&address)
         .await
         .expect("the directory lookup")
@@ -3050,7 +3050,7 @@ async fn a_stop_refuses_a_late_space_creation() {
     let hosting = Arc::clone(&fixture._running.hosting);
     let owner = hosting
         .cp
-        .store
+        .store()
         .create_account("creator@example.com", "Creator", "unused", false, 10)
         .await
         .expect("an account");
@@ -3085,7 +3085,7 @@ async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_comm
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space_by_address(&address)
         .await
         .expect("the directory lookup")

@@ -1321,7 +1321,7 @@ mod tests {
         let hosting = super::super::Hosting::for_test(test_config(root), store);
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
@@ -1719,17 +1719,17 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("owner@example.com", "Owner", "unused", true, 1)
             .await
             .unwrap();
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "direct-owner-test", "Direct", owner.id)
             .await
             .unwrap();
-        hosting.cp.store.activate_space(space.id).await.unwrap();
+        hosting.cp.spaces().activate_space(space.id).await.unwrap();
         let runtime = DirectRuntime::start(&hosting, DirectOptions::lan())
             .await
             .expect("the direct runtime starts in the Local test deployment");
@@ -1743,7 +1743,7 @@ mod tests {
         assert!(!minted.pair_id.is_empty());
         let stranger = hosting
             .cp
-            .store
+            .store()
             .create_account("other@example.com", "Other", "unused", true, 1)
             .await
             .unwrap();
@@ -1785,7 +1785,7 @@ mod tests {
         // long ago are all the same `404`.
         let stranger = hosting
             .cp
-            .store
+            .store()
             .create_account("other@example.com", "Other", "unused", true, 1)
             .await
             .unwrap();

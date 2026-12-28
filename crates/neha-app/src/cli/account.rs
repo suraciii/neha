@@ -8,7 +8,9 @@ use clap::Subcommand;
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use neha_host::{AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView};
+use neha_host::{
+    AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView, SpaceStatus,
+};
 use neha_record::state::UserView;
 use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
@@ -877,7 +879,7 @@ async fn finish_sign_in(
     } else if credential.space_id.is_none() {
         let active: Vec<_> = spaces
             .iter()
-            .filter(|space| space.space.status == "active")
+            .filter(|space| space.space.status == SpaceStatus::Active)
             .collect();
         if let Some(default) = config
             .default_space_id

@@ -14,7 +14,7 @@ use neha_host_api::routes::EnterDestination;
 use super::HostSpaceMember;
 use super::{
     HANDOFF_TTL, HostAccount, HostError, HostSession, Hosting, HostingError, MemberCleanupLock,
-    SpaceRuntime, control, store,
+    SpaceRuntime, SpaceStatus, control, store,
 };
 
 /// The only handoff destination a Space page understands. The URL carries a
@@ -102,12 +102,10 @@ impl Hosting {
         // arbitrary Space identifiers cannot grow the lock table.
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
         if space.owner_account_id == account.id {
             return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
@@ -116,7 +114,7 @@ impl Hosting {
         // directory must be readable now. An active Space is checked again
         // under its role lock in `depart_member`; a failed read there returns
         // `space_directory_unavailable` before any Host credential changes.
-        if space.status == "disabled" {
+        if space.status == SpaceStatus::Disabled {
             if !self
                 .cp
                 .space_backend
@@ -129,7 +127,7 @@ impl Hosting {
             self.refresh_directory_for(&space).await?;
             let space = self
                 .cp
-                .store
+                .store()
                 .space(id)
                 .await?
                 .ok_or(HostingError::NotFound("no such Space"))?;
@@ -139,7 +137,7 @@ impl Hosting {
         } else if let Ok(()) = self.refresh_directory_for(&space).await {
             let space = self
                 .cp
-                .store
+                .store()
                 .space(id)
                 .await?
                 .ok_or(HostingError::NotFound("no such Space"))?;
@@ -149,7 +147,7 @@ impl Hosting {
         }
         if !self
             .cp
-            .store
+            .store()
             .space_membership_exists(id, account.id)
             .await?
         {
@@ -169,24 +167,20 @@ impl Hosting {
     ) -> Result<(), HostingError> {
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
-        let caller_role = self.cp.store.space_role(id, owner.id).await?;
+        let caller_role = self.cp.store().space_role(id, owner.id).await?;
         if !matches!(caller_role.as_deref(), Some("owner" | "admin")) {
             return Err(HostingError::NotFound("no such Space"));
         }
@@ -194,7 +188,7 @@ impl Hosting {
             return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
         }
         if caller_role.as_deref() == Some("admin")
-            && self.cp.store.space_role(id, target_id).await?.as_deref() != Some("member")
+            && self.cp.store().space_role(id, target_id).await?.as_deref() != Some("member")
         {
             return Err(HostingError::Forbidden("an Admin removes only a Member"));
         }
@@ -231,15 +225,15 @@ impl Hosting {
     ) -> Result<neha_space::space_backend::DepartureImpact, HostingError> {
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .filter(|space| space.deleted_at.is_none() && space.status == SpaceStatus::Active)
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.refresh_directory_for(&space).await?;
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
@@ -250,12 +244,12 @@ impl Hosting {
             if space.owner_account_id == caller {
                 return Err(HostingError::Host(HostError::SpaceOwnerCannotLeave));
             }
-            if !self.cp.store.space_member_active(id, target_id).await? {
+            if !self.cp.store().space_member_active(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Space"));
             }
         } else {
             if !matches!(
-                self.cp.store.space_role(id, caller).await?.as_deref(),
+                self.cp.store().space_role(id, caller).await?.as_deref(),
                 Some("owner" | "admin")
             ) {
                 return Err(HostingError::NotFound("no such Space"));
@@ -263,12 +257,12 @@ impl Hosting {
             if target_id == space.owner_account_id {
                 return Err(HostingError::Forbidden("the Space Owner cannot be removed"));
             }
-            if self.cp.store.space_role(id, caller).await?.as_deref() == Some("admin")
-                && self.cp.store.space_role(id, target_id).await?.as_deref() != Some("member")
+            if self.cp.store().space_role(id, caller).await?.as_deref() == Some("admin")
+                && self.cp.store().space_role(id, target_id).await?.as_deref() != Some("member")
             {
                 return Err(HostingError::Forbidden("an Admin removes only a Member"));
             }
-            if !self.cp.store.space_member_present(id, target_id).await? {
+            if !self.cp.store().space_member_present(id, target_id).await? {
                 return Err(HostingError::NotFound("no such Member"));
             }
         }
@@ -318,21 +312,19 @@ impl Hosting {
     ) -> Result<Vec<HostSpaceMember>, HostingError> {
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
         self.sync_space(&space).await?;
         if !matches!(
-            self.cp.store.space_role(id, owner.id).await?.as_deref(),
+            self.cp.store().space_role(id, owner.id).await?.as_deref(),
             Some("owner" | "admin")
         ) {
             return Err(HostingError::NotFound("no such Space"));
         }
-        self.cp.store.space_members(id).await.map_err(Into::into)
+        self.cp.store().space_members(id).await.map_err(Into::into)
     }
 
     /// Returns the lifecycle lock for one Membership, dropping entries no
@@ -388,23 +380,21 @@ impl Hosting {
         // Keep it upgradeable so the offline branch adds the transfer and
         // directory locks to the same transaction instead of opening a second
         // connection from that pool while the first one is held.
-        let mut space_change = Some(self.cp.store.lock_space_lifecycle(space_id).await?);
+        let mut space_change = Some(self.cp.store().lock_space_lifecycle(space_id).await?);
         let cleanup_lock = self.member_lifecycle_lock(space_id, target_id).await;
         let _cleanup = cleanup_lock.lock().await;
         let space = self
             .cp
-            .store
+            .store()
             .space(space_id)
             .await?
-            .filter(|space| {
-                space.deleted_at.is_none() && matches!(space.status.as_str(), "active" | "disabled")
-            })
+            .filter(|space| space.deleted_at.is_none() && space.status.is_administrable())
             .ok_or(HostingError::NotFound("no such Space"))?;
         // Transfer and role changes take the Space role lock. Take the same
         // lock across the host commit so a Member cannot become Owner between
         // the host check and `UserTransferred`, or be removed after becoming
         // the only Owner.
-        let leave = if space.status == "active" && !self.placement.is_cluster() {
+        let leave = if space.status == SpaceStatus::Active && !self.placement.is_cluster() {
             let runtime = self
                 .open_runtime_for(&space)
                 .await
@@ -456,11 +446,11 @@ impl Hosting {
                         }
                     }
                     if self_leave {
-                        Ok(self.cp.store.leave_space(space_id, target_id).await?)
+                        Ok(self.cp.spaces().leave_space(space_id, target_id).await?)
                     } else {
                         Ok(self
                             .cp
-                            .store
+                            .spaces()
                             .remove_space_member(space_id, target_id)
                             .await?)
                     }
@@ -498,7 +488,7 @@ impl Hosting {
             };
             let outcome = self
                 .cp
-                .store
+                .spaces()
                 .sync_and_depart_space_member_locked(
                     directory_lock,
                     space_id,
@@ -532,7 +522,7 @@ impl Hosting {
             };
             // The departure committed and released the directory transaction;
             // hold the Space lifecycle lock again for the pending cleanup.
-            space_change = Some(self.cp.store.lock_space_lifecycle(space_id).await?);
+            space_change = Some(self.cp.store().lock_space_lifecycle(space_id).await?);
             leave
         };
         // Keep the Space lifecycle lock held through the cleanup below.
@@ -541,7 +531,7 @@ impl Hosting {
             return Ok(());
         }
         if self.placement.is_cluster() {
-            if leave.space.status == "disabled" {
+            if leave.space.status == SpaceStatus::Disabled {
                 return Err(departure_cleanup_pending(self_leave));
             }
             return match self
@@ -570,7 +560,7 @@ impl Hosting {
         // A frozen Space must not start Workers, Automation, or Run
         // recovery just to dispose of a Member. Its host credentials are
         // already gone; the Space-side cleanup stays pending until restore.
-        if leave.space.status == "disabled" {
+        if leave.space.status == SpaceStatus::Disabled {
             return Err(departure_cleanup_pending(self_leave));
         }
         let runtime = match self.open_runtime_for(&leave.space).await {
@@ -626,7 +616,7 @@ impl Hosting {
         // after this generation finished or was replaced by a re-invitation.
         if self
             .cp
-            .store
+            .store()
             .pending_member_cleanup_generation(space_id, account_id)
             .await?
             != Some(generation)
@@ -660,7 +650,7 @@ impl Hosting {
             }
         }
         self.cp
-            .store
+            .spaces()
             .complete_space_member_cleanup(space_id, account_id)
             .await?;
         Ok(())
@@ -675,7 +665,7 @@ impl Hosting {
         let mut failure = None;
         for (account_id, generation) in self
             .cp
-            .store
+            .store()
             .pending_space_member_cleanups(space_id)
             .await?
         {
@@ -703,13 +693,18 @@ impl Hosting {
     pub(crate) async fn retry_pending_member_cleanups(
         self: &Arc<Self>,
     ) -> Result<(), HostingError> {
-        for space_id in self.cp.store.spaces_with_pending_member_cleanups().await? {
-            let Some(space) = self.cp.store.space(space_id).await? else {
+        for space_id in self
+            .cp
+            .store()
+            .spaces_with_pending_member_cleanups()
+            .await?
+        {
+            let Some(space) = self.cp.store().space(space_id).await? else {
                 continue;
             };
             // Another compute pool's Member cleanup belongs to that pool's
             // Supervisor and open runtimes; this Pod must not drive it.
-            if space.status != "active"
+            if space.status != SpaceStatus::Active
                 || space.deleted_at.is_some()
                 || space.compute_pool != self.compute_pool
             {
@@ -718,7 +713,7 @@ impl Hosting {
             if self.placement.is_cluster() {
                 for (account_id, generation) in self
                     .cp
-                    .store
+                    .store()
                     .pending_space_member_cleanups(space_id)
                     .await?
                 {
@@ -1012,18 +1007,18 @@ impl Hosting {
         };
         let space = self
             .cp
-            .store
+            .store()
             .space(id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
-        if space.deleted_at.is_some() || space.status != "active" {
+        if space.deleted_at.is_some() || space.status != SpaceStatus::Active {
             return Err(HostingError::NotFound("no such Space"));
         }
         let lifecycle_lock = self.member_lifecycle_lock(space.id, account.id).await;
         let _lifecycle = lifecycle_lock.lock().await;
         if !self
             .cp
-            .store
+            .store()
             .space_membership_exists(space.id, account.id)
             .await?
         {
@@ -1040,7 +1035,12 @@ impl Hosting {
         }
         // Leave uses the same lifecycle lock. Recheck after the potentially
         // slow open so provisioning can never cross a committed leave.
-        let Some(role) = self.cp.store.space_membership(space.id, account.id).await? else {
+        let Some(role) = self
+            .cp
+            .store()
+            .space_membership(space.id, account.id)
+            .await?
+        else {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
@@ -1161,7 +1161,7 @@ impl Hosting {
         let expires = Timestamp::now().as_microseconds()
             + i64::try_from(HANDOFF_TTL.as_micros()).unwrap_or(120_000_000);
         self.cp
-            .store
+            .store()
             .create_handoff(&hash, id, account.id, session.id, expires)
             .await?;
 
@@ -1216,7 +1216,7 @@ impl Hosting {
     ) -> Result<(), HostingError> {
         if !self
             .cp
-            .store
+            .store()
             .account(account_id)
             .await?
             .is_some_and(|account| account.status == "active")
@@ -1225,7 +1225,7 @@ impl Hosting {
         }
         let role = self
             .cp
-            .store
+            .store()
             .space_membership(space_id, account_id)
             .await?
             .ok_or(HostingError::NotFound("no such Member"))?;
@@ -1391,7 +1391,10 @@ mod tests {
             .ensure_space_member(space.id, removed.id, "member")
             .await
             .unwrap();
-        store.set_space_status(space.id, "disabled").await.unwrap();
+        store
+            .set_space_status(space.id, SpaceStatus::Disabled)
+            .await
+            .unwrap();
 
         let hosting = Hosting::for_test(
             Config {
@@ -1442,7 +1445,7 @@ mod tests {
         assert!(
             !hosting
                 .cp
-                .store
+                .store()
                 .space_member_active(space.id, leaving.id)
                 .await
                 .unwrap()
@@ -1450,7 +1453,7 @@ mod tests {
         assert!(
             !hosting
                 .cp
-                .store
+                .store()
                 .space_member_active(space.id, removed.id)
                 .await
                 .unwrap()
@@ -1458,7 +1461,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()
@@ -1544,7 +1547,10 @@ mod tests {
             .ensure_space_member(space.id, member.id, "member")
             .await
             .unwrap();
-        store.set_space_status(space.id, "disabled").await.unwrap();
+        store
+            .set_space_status(space.id, SpaceStatus::Disabled)
+            .await
+            .unwrap();
 
         let backend = Arc::new(SequenceSpaceBackend {
             directories: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -1603,7 +1609,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space_role(space.id, member.id)
                 .await
                 .unwrap()
@@ -1613,7 +1619,7 @@ mod tests {
         assert!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()
@@ -1622,7 +1628,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space_role(space.id, admin.id)
                 .await
                 .unwrap()
@@ -1650,7 +1656,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space_role(space.id, member.id)
                 .await
                 .unwrap()
@@ -1660,7 +1666,7 @@ mod tests {
         assert!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()
@@ -1687,7 +1693,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space_role(space.id, member.id)
                 .await
                 .unwrap()
@@ -1697,7 +1703,7 @@ mod tests {
         assert!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()
@@ -1706,7 +1712,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space(space.id)
                 .await
                 .unwrap()
@@ -1720,7 +1726,7 @@ mod tests {
         //    after refresh and rejects removing the real Owner.
         hosting
             .cp
-            .store
+            .store()
             .apply_space_directory(
                 space.id,
                 owner.id,
@@ -1749,7 +1755,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .space_role(space.id, member.id)
                 .await
                 .unwrap()
@@ -1759,7 +1765,7 @@ mod tests {
         assert!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()
@@ -1814,7 +1820,10 @@ mod tests {
             .ensure_space_member(space.id, removed.id, "member")
             .await
             .unwrap();
-        store.set_space_status(space.id, "disabled").await.unwrap();
+        store
+            .set_space_status(space.id, SpaceStatus::Disabled)
+            .await
+            .unwrap();
 
         let hosting = Hosting::for_test(
             Config {
@@ -1879,7 +1888,7 @@ mod tests {
         assert_eq!(
             hosting
                 .cp
-                .store
+                .store()
                 .pending_space_member_cleanups(space.id)
                 .await
                 .unwrap()

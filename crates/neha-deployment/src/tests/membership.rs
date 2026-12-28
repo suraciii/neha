@@ -2268,7 +2268,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         ._running
         .hosting
         .cp
-        .store()
+        .spaces()
         .leave_space(space_key, member.id)
         .await
         .expect("the Membership leaves");
@@ -2474,7 +2474,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             ._running
             .hosting
             .cp
-            .store()
+            .spaces()
             .leave_space(space_key, member.id)
             .await
             .expect("the Membership leaves");

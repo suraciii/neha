@@ -192,17 +192,17 @@ async fn deployment_with_space_and_multi(
     );
     let owner = hosting
         .cp
-        .store
+        .store()
         .create_account("owner@example.com", "Owner", "unused", true, 1)
         .await
         .unwrap();
     let space = hosting
         .cp
-        .store
+        .store()
         .insert_space(Id::new(), address, "Test Space", owner.id)
         .await
         .unwrap();
-    hosting.cp.store.activate_space(space.id).await.unwrap();
+    hosting.cp.spaces().activate_space(space.id).await.unwrap();
     (directory, hosting, space)
 }
 
@@ -319,7 +319,7 @@ async fn space_for_reuses_its_row_and_throttles_the_pending_cleanup_check() {
     // request paths always pass the row they just read after activation.
     let space = hosting
         .cp
-        .store
+        .store()
         .space(space.id)
         .await
         .expect("the Space row")
@@ -330,47 +330,47 @@ async fn space_for_reuses_its_row_and_throttles_the_pending_cleanup_check() {
         .expect("the Space opens");
 
     // A cached open reads only the Space row, never a second time.
-    hosting.cp.store.reset_read_count_for_test();
+    hosting.cp.store().reset_read_count_for_test();
     let cached = hosting
         .open_runtime("space-for-throttle")
         .await
         .expect("the cached Space");
     assert!(Arc::ptr_eq(&cached, &runtime));
     assert_eq!(
-        hosting.cp.store.read_count_for_test(),
+        hosting.cp.store().read_count_for_test(),
         1,
         "a cached open reads the Space row once"
     );
 
     // The first request reads the pending-cleanup table once; the next
     // request inside the five-second window reads nothing.
-    hosting.cp.store.reset_read_count_for_test();
+    hosting.cp.store().reset_read_count_for_test();
     let first = hosting.space_for(&space).await.expect("the Space serves");
     assert!(Arc::ptr_eq(&first, &runtime));
     assert_eq!(
-        hosting.cp.store.read_count_for_test(),
+        hosting.cp.store().read_count_for_test(),
         1,
         "the first space_for reads the pending-cleanup table once"
     );
-    hosting.cp.store.reset_read_count_for_test();
+    hosting.cp.store().reset_read_count_for_test();
     let second = hosting.space_for(&space).await.expect("the Space serves");
     assert!(Arc::ptr_eq(&second, &runtime));
     assert_eq!(
-        hosting.cp.store.read_count_for_test(),
+        hosting.cp.store().read_count_for_test(),
         0,
         "the pending-cleanup check is throttled inside the window"
     );
     assert!(!hosting.member_cleanup_check_due(space.id));
 
     // `space(address)` reads the row once and reuses it for the open.
-    hosting.cp.store.reset_read_count_for_test();
+    hosting.cp.store().reset_read_count_for_test();
     let by_address = hosting
         .space("space-for-throttle")
         .await
         .expect("the Space serves by address");
     assert!(Arc::ptr_eq(&by_address, &runtime));
     assert_eq!(
-        hosting.cp.store.read_count_for_test(),
+        hosting.cp.store().read_count_for_test(),
         1,
         "space(address) reads the Space row once, not twice"
     );
@@ -605,7 +605,7 @@ async fn cancelling_first_caller_does_not_abort_in_flight_open_space() {
     );
     drop(runtime);
     hosting.stop_space_runtime(space.id).await;
-    hosting.cp.store.close().await;
+    hosting.cp.store().close().await;
     drop(hosting);
     drop(directory);
 }
@@ -658,7 +658,7 @@ async fn cancelling_only_caller_still_finishes_and_publishes_open_space() {
     drop(retry);
     drop(published);
     hosting.stop_space_runtime(space.id).await;
-    hosting.cp.store.close().await;
+    hosting.cp.store().close().await;
     drop(hosting);
     drop(directory);
 }
@@ -1025,17 +1025,17 @@ async fn a_stop_refuses_a_late_default_space_activation() {
     );
     let owner = hosting
         .cp
-        .store
+        .store()
         .create_account("owner@example.com", "Owner", "unused", true, 1)
         .await
         .unwrap();
     let space = hosting
         .cp
-        .store
+        .store()
         .reserve_space(Id::new(), "default", "Default", owner.id, 1, None)
         .await
         .unwrap();
-    assert_eq!(space.status, "creating");
+    assert_eq!(space.status, SpaceStatus::Creating);
     hosting.cp.begin_shutdown();
     assert!(hosting.ensure_default_space(&owner).await.is_err());
     assert!(hosting.spaces.read().await.is_empty());
@@ -1076,7 +1076,7 @@ async fn a_restart_drain_parks_workers_and_a_handoff_does_not() {
     // keep running for the Pod that claims the Space.
     let handoff = hosting
         .cp
-        .store
+        .store()
         .insert_space(
             Id::new(),
             "handoff-drain",
@@ -1087,7 +1087,7 @@ async fn a_restart_drain_parks_workers_and_a_handoff_does_not() {
         .expect("a second Space row");
     hosting
         .cp
-        .store
+        .spaces()
         .activate_space(handoff.id)
         .await
         .expect("an active second Space");
@@ -2173,7 +2173,7 @@ async fn start_with_plan_threads_resolved_plan_through_space_open_and_offline_ch
     let owner = running
         .hosting
         .cp
-        .store
+        .store()
         .create_account("owner@example.com", "Owner", "unused", true, 1)
         .await
         .unwrap();
@@ -2740,6 +2740,7 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
         task: Some(task),
         maintenance: Some(maintenance),
         channel_stop,
+        shutdown: tokio::sync::watch::channel(false).0,
         channel_task: None,
         setup_url: None,
         cluster_task,
@@ -2818,6 +2819,7 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
         task: Some(task),
         maintenance: Some(maintenance),
         channel_stop,
+        shutdown: tokio::sync::watch::channel(false).0,
         channel_task: None,
         setup_url: None,
         cluster_task: Some(swap),

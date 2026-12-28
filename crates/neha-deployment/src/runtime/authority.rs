@@ -108,7 +108,7 @@ impl SessionAuthority for DeploymentRuntime {
             if !self.cp.single_origin()
                 && let Some(resolved) = self
                     .cp
-                    .store
+                    .store()
                     .resolve_space_session_full(space, &token_hash)
                     .await
                     .map_err(|error| error.to_string())?
@@ -140,25 +140,25 @@ impl SessionAuthority for DeploymentRuntime {
             // handoff below, so their Origin and cookie isolation is unchanged.
             if let Some((account, session)) = self
                 .cp
-                .store
+                .store()
                 .authenticate(&token_hash)
                 .await
                 .map_err(|error| error.to_string())?
             {
                 let Some(space) = self
                     .cp
-                    .store
+                    .store()
                     .space(space)
                     .await
                     .map_err(|error| error.to_string())?
                 else {
                     return Ok(None);
                 };
-                if space.status != "active"
+                if space.status != SpaceStatus::Active
                     || space.deleted_at.is_some()
                     || self
                         .cp
-                        .store
+                        .store()
                         .space_membership(space.id, account.id)
                         .await
                         .map_err(|error| error.to_string())?
@@ -199,7 +199,7 @@ impl SessionAuthority for DeploymentRuntime {
             let hash = store::hash_token(code);
             let Some(handoff) = self
                 .cp
-                .store
+                .store()
                 .consume_handoff(&hash, space)
                 .await
                 .map_err(|error| error.to_string())?
@@ -208,7 +208,7 @@ impl SessionAuthority for DeploymentRuntime {
             };
             if !self
                 .cp
-                .store
+                .store()
                 .session_active(handoff.host_session_id)
                 .await
                 .map_err(|error| error.to_string())?
@@ -217,17 +217,17 @@ impl SessionAuthority for DeploymentRuntime {
             }
             let Some(space) = self
                 .cp
-                .store
+                .store()
                 .space(space)
                 .await
                 .map_err(|error| error.to_string())?
             else {
                 return Ok(None);
             };
-            if space.status != "active"
+            if space.status != SpaceStatus::Active
                 || self
                     .cp
-                    .store
+                    .store()
                     .space_membership(space.id, handoff.account_id)
                     .await
                     .map_err(|error| error.to_string())?
@@ -237,7 +237,7 @@ impl SessionAuthority for DeploymentRuntime {
             }
             let Some(account) = self
                 .cp
-                .store
+                .store()
                 .account(handoff.account_id)
                 .await
                 .map_err(|error| error.to_string())?
@@ -251,7 +251,7 @@ impl SessionAuthority for DeploymentRuntime {
             }
             let token = self
                 .cp
-                .store
+                .store()
                 .issue_space_session_from_handoff(
                     space.id,
                     account.id,
@@ -262,7 +262,7 @@ impl SessionAuthority for DeploymentRuntime {
                 .map_err(|error| error.to_string())?;
             let session = self
                 .cp
-                .store
+                .store()
                 .sessions_for(account.id)
                 .await
                 .map_err(|error| error.to_string())?
@@ -308,14 +308,14 @@ impl SessionAuthority for DeploymentRuntime {
             if !self.cp.single_origin() {
                 return self
                     .cp
-                    .store
+                    .store()
                     .live_space_sessions_for_account(space_id, account_id)
                     .await
                     .map_err(|error| error.to_string());
             }
             let sessions = self
                 .cp
-                .store
+                .store()
                 .sessions_for(account_id)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -334,7 +334,7 @@ impl SessionAuthority for DeploymentRuntime {
             if !self.cp.single_origin() {
                 return Ok(self
                     .cp
-                    .store
+                    .store()
                     .live_space_sessions(space_id)
                     .await
                     .map_err(|error| error.to_string())?
@@ -345,14 +345,14 @@ impl SessionAuthority for DeploymentRuntime {
             let mut sessions = Vec::new();
             for account in self
                 .cp
-                .store
+                .store()
                 .space_member_accounts(space_id)
                 .await
                 .map_err(|error| error.to_string())?
             {
                 sessions.extend(
                     self.cp
-                        .store
+                        .store()
                         .sessions_for(account)
                         .await
                         .map_err(|error| error.to_string())?
@@ -378,13 +378,13 @@ impl SessionAuthority for DeploymentRuntime {
             let account = match source {
                 neha_space::identity::DelegatedCredentialSource::HostSession => self
                     .cp
-                    .store
+                    .store()
                     .host_session_account(space_id, host_session_id)
                     .await
                     .map_err(|error| error.to_string())?,
                 neha_space::identity::DelegatedCredentialSource::SpaceSession => self
                     .cp
-                    .store
+                    .store()
                     .space_session_account(space_id, host_session_id)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -404,7 +404,7 @@ impl SessionAuthority for DeploymentRuntime {
             };
             if let Some(active) = self
                 .cp
-                .store
+                .store()
                 .member_active_by_subject(space_id, subject)
                 .await
                 .map_err(|error| error.to_string())?
@@ -421,7 +421,7 @@ impl SessionAuthority for DeploymentRuntime {
                 .map_err(|error| error.to_string())?;
             Ok(self
                 .cp
-                .store
+                .store()
                 .member_active_by_subject(space_id, subject)
                 .await
                 .map_err(|error| error.to_string())?
@@ -435,7 +435,7 @@ impl SessionAuthority for DeploymentRuntime {
     ) -> neha_space::server::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.cp
-                .store
+                .store()
                 .touch_session(session)
                 .await
                 .map_err(|error| error.to_string())
@@ -459,7 +459,7 @@ impl SessionAuthority for DeploymentRuntime {
             };
             let Some(space) = self
                 .cp
-                .store
+                .store()
                 .space(space_id)
                 .await
                 .map_err(|error| error.to_string())?
@@ -492,7 +492,7 @@ impl SessionAuthority for DeploymentRuntime {
                 .parse::<Id>()
                 .map_err(|_| "invalid Space id".to_owned())?;
             self.cp
-                .store
+                .store()
                 .revoke_space_session(space_id, host_session_id)
                 .await
                 .map_err(|error| error.to_string())
@@ -512,7 +512,7 @@ impl SessionAuthority for DeploymentRuntime {
             // out of the broadcast.
             let mut account = self
                 .cp
-                .store
+                .store()
                 .spaces_by_subject(subject)
                 .await
                 .map_err(|error| error.to_string())?
@@ -522,7 +522,7 @@ impl SessionAuthority for DeploymentRuntime {
             if account.is_none() {
                 let unbackfilled = self
                     .cp
-                    .store
+                    .store()
                     .spaces_with_unbackfilled_subjects()
                     .await
                     .map_err(|error| error.to_string())?;
@@ -539,7 +539,7 @@ impl SessionAuthority for DeploymentRuntime {
                 // cannot cause a false miss.
                 account = self
                     .cp
-                    .store
+                    .store()
                     .spaces_by_subject(subject)
                     .await
                     .map_err(|error| error.to_string())?
@@ -559,7 +559,7 @@ impl SessionAuthority for DeploymentRuntime {
                 .map_err(|error| error.to_string())?;
             let revoked = self
                 .cp
-                .store
+                .store()
                 .revoke_all_for_caller(account, caller)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -831,44 +831,44 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("owner@example.com", "Owner", "unused", true, 2)
             .await
             .expect("the Owner Account");
         let member = hosting
             .cp
-            .store
+            .store()
             .create_account("member@example.com", "Member", "unused", false, 2)
             .await
             .expect("the Member Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "delegated-auth", "Delegated Auth", owner.id)
             .await
             .expect("the Space row");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("an active Space");
         hosting
             .cp
-            .store
+            .spaces()
             .add_space_member(space.id, member.id)
             .await
             .expect("the Membership");
         let host_token = "native-bearer-token".to_owned();
         let session = hosting
             .cp
-            .store
+            .store()
             .create_session(member.id, "browser", "Web", &hash_token(&host_token))
             .await
             .expect("the Host Session");
         let space_token = hosting
             .cp
-            .store
+            .store()
             .issue_space_session(space.id, member.id, session.id)
             .await
             .expect("the Space credential");
@@ -891,7 +891,7 @@ mod tests {
         let fixture = subdomain_fixture().await;
         let space_id = fixture.space.id.to_string();
 
-        fixture.hosting.cp.store.reset_read_count_for_test();
+        fixture.hosting.cp.store().reset_read_count_for_test();
         let browser = fixture
             .hosting
             .resolve_token(&space_id, &fixture.space_token)
@@ -905,12 +905,12 @@ mod tests {
         assert_eq!(browser.host_account_id, fixture.member.id);
         assert_eq!(browser.host_session_id, fixture.session.id);
         assert_eq!(
-            fixture.hosting.cp.store.read_count_for_test(),
+            fixture.hosting.cp.store().read_count_for_test(),
             1,
             "the browser cookie path must resolve with one JOIN query"
         );
 
-        fixture.hosting.cp.store.reset_read_count_for_test();
+        fixture.hosting.cp.store().reset_read_count_for_test();
         let native = fixture
             .hosting
             .resolve_token(&space_id, &fixture.host_token)
@@ -923,7 +923,7 @@ mod tests {
         );
         assert_eq!(native.host_account_id, fixture.member.id);
         assert_eq!(
-            fixture.hosting.cp.store.read_count_for_test(),
+            fixture.hosting.cp.store().read_count_for_test(),
             4,
             "a native bearer token misses the Space query, then authenticates, reads its Space, and checks Membership"
         );
@@ -935,7 +935,7 @@ mod tests {
     async fn delegated_token_resolution_fails_closed_on_every_revocation() {
         let fixture = subdomain_fixture().await;
         let space_id = fixture.space.id.to_string();
-        let store = &fixture.hosting.cp.store;
+        let store = fixture.hosting.cp.store();
 
         // A token issued for another Space is not accepted here.
         let other_space = Id::new();
@@ -977,7 +977,7 @@ mod tests {
 
         // A disabled Space refuses a still-live credential until restored.
         store
-            .set_space_status(fixture.space.id, "disabled")
+            .set_space_status(fixture.space.id, SpaceStatus::Disabled)
             .await
             .expect("disable the Space");
         let live_token = store
@@ -993,7 +993,7 @@ mod tests {
                 .is_none()
         );
         store
-            .set_space_status(fixture.space.id, "active")
+            .set_space_status(fixture.space.id, SpaceStatus::Active)
             .await
             .expect("restore the Space");
         assert!(

@@ -450,7 +450,7 @@ impl DeploymentRuntime {
         // wake or unfreeze it, or command this pool's Supervisor. The refusal
         // is a bare 421 that names no other-pool owner or address.
         if let Some(id) = internal_space_id(request.uri().path()) {
-            match self.cp.store.space(id).await {
+            match self.cp.store().space(id).await {
                 Ok(Some(space)) if space.compute_pool != self.compute_pool => {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
                 }
@@ -525,8 +525,9 @@ impl DeploymentRuntime {
         let Ok(id) = raw_id.parse::<Id>() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        match self.cp.store.space(id).await {
-            Ok(Some(space)) if space.deleted_at.is_none() && space.status != "deleted" => {}
+        match self.cp.store().space(id).await {
+            Ok(Some(space))
+                if space.deleted_at.is_none() && space.status != SpaceStatus::Deleted => {}
             // A deleted or unknown Space never accepts another message; the
             // poller must not retry a delivery that can never succeed.
             Ok(_) => return StatusCode::NOT_FOUND.into_response(),
@@ -586,7 +587,7 @@ impl DeploymentRuntime {
         is_public_page: bool,
         request: Request<Body>,
     ) -> Response {
-        let default = match self.cp.store.space_by_address(address).await {
+        let default = match self.cp.store().space_by_address(address).await {
             Ok(Some(space)) => space,
             Ok(None) => {
                 if is_public_page {
@@ -608,7 +609,7 @@ impl DeploymentRuntime {
         if default.compute_pool != self.compute_pool {
             return StatusCode::MISDIRECTED_REQUEST.into_response();
         }
-        let active = default.deleted_at.is_none() && default.status == "active";
+        let active = default.deleted_at.is_none() && default.status == SpaceStatus::Active;
         if !active {
             if is_public_page {
                 return StatusCode::NOT_FOUND.into_response();
@@ -617,7 +618,7 @@ impl DeploymentRuntime {
                 return Self::setup_required_response();
             }
             if is_api {
-                if default.deleted_at.is_none() && default.status == "creating" {
+                if default.deleted_at.is_none() && default.status == SpaceStatus::Creating {
                     return Self::setup_required_api_response();
                 }
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -665,8 +666,12 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let space = match self.cp.store.space(space_id).await {
-            Ok(Some(space)) if space.status == "active" && space.deleted_at.is_none() => space,
+        let space = match self.cp.store().space(space_id).await {
+            Ok(Some(space))
+                if space.status == SpaceStatus::Active && space.deleted_at.is_none() =>
+            {
+                space
+            }
             Ok(_) => return StatusCode::NOT_FOUND.into_response(),
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
@@ -741,7 +746,7 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             #[cfg(feature = "postgres")]
             {
-                let space = match self.cp.store.space_by_address(address).await {
+                let space = match self.cp.store().space_by_address(address).await {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
@@ -787,7 +792,7 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             #[cfg(feature = "postgres")]
             {
-                let space = match self.cp.store.space_by_custom_host(host_name).await {
+                let space = match self.cp.store().space_by_custom_host(host_name).await {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
@@ -982,19 +987,19 @@ mod channel_inbound_route_tests {
         let hosting = Hosting::for_test(config(directory), store);
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "cluster-space", "Cluster Space", owner.id)
             .await
             .expect("the Space row");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("an active Space");
@@ -1352,19 +1357,19 @@ mod public_pages_route_tests {
         });
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), address, "Public Space", owner.id)
             .await
             .expect("the Space row");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("an active Space");
@@ -1395,7 +1400,7 @@ mod public_pages_route_tests {
             .expect("the public template snapshot");
         hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "pending", "Pending Space", owner.id)
             .await
             .expect("a Space that is not active");
@@ -1502,7 +1507,7 @@ mod public_pages_route_tests {
             let other = Id::new();
             let pending = hosting
                 .cp
-                .store
+                .store()
                 .space_by_address("pending")
                 .await
                 .expect("the pending Space lookup")

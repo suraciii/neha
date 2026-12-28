@@ -12,13 +12,33 @@ hosted-browser = { max-threads = 1 }
 # and run Postgres with max_connections=300 while keeping heavy multi-node PG
 # suites throttled to 6 concurrent processes.
 postgres-heavy = { max-threads = 6 }
+# Selection-only group for `just test-pg`: the packages and integration targets
+# that run the PostgreSQL suites. Group membership replaces the test-name
+# filter that used to live in the Justfile. Its max-threads leaves the
+# profile's test-threads as the real concurrency bound; the selected
+# `postgres-heavy` tests are moved to `postgres-selected-heavy` below.
+postgres = { max-threads = 256 }
+# The `postgres-heavy` tests that `just test-pg` selects keep the 6-process
+# PostgreSQL cap.
+postgres-selected-heavy = { max-threads = 6 }
 
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# The first matching override assigns a test's group, so the selected-heavy
+# partition comes before the broad heavy filter and the selection-only group.
+[[profile.default.overrides]]
+filter = '(package(neha-deployment) & binary(it) & test(postgres)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & binary(it) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
+test-group = "postgres-selected-heavy"
+
 [[profile.default.overrides]]
 filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
 test-group = "postgres-heavy"
+
+[[profile.default.overrides]]
+# `just test-pg` selects this group plus `postgres-selected-heavy`.
+filter = '(package(neha-space) & kind(lib)) | (package(neha-space) & binary(it) & test(postgres)) | (package(neha-sql) & kind(lib)) | (package(neha-record-sql) & (kind(lib) | binary(it))) | (package(neha-host) & kind(lib)) | (package(neha-deployment) & (kind(lib) | binary(host_contract))) | (package(neha-deployment) & binary(it) & test(postgres)) | (package(neha-app) & binary(it) & test(/migrate_db|gateway|cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls|hosted_setup_join_uses_separate_email_and_display_name_flags|a_passwordless_deployment|a_real_multi_space_deployment/)) | package(neha-gateway)'
+test-group = "postgres"
 
 [profile.ci]
 # Do not hide non-deterministic tests behind retries; fail loudly and fix them.
@@ -34,9 +54,18 @@ filter = 'package(neha-computer) & kind(test) & test(/^(screen::chromium_|screen
 test-group = "hosted-browser"
 threads-required = 4
 
+# Same first-match partition as the default profile.
+[[profile.ci.overrides]]
+filter = '(package(neha-deployment) & binary(it) & test(postgres)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & binary(it) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
+test-group = "postgres-selected-heavy"
+
 [[profile.ci.overrides]]
 filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|postgres::|runtime::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
 test-group = "postgres-heavy"
+
+[[profile.ci.overrides]]
+filter = '(package(neha-space) & kind(lib)) | (package(neha-space) & binary(it) & test(postgres)) | (package(neha-sql) & kind(lib)) | (package(neha-record-sql) & (kind(lib) | binary(it))) | (package(neha-host) & kind(lib)) | (package(neha-deployment) & (kind(lib) | binary(host_contract))) | (package(neha-deployment) & binary(it) & test(postgres)) | (package(neha-app) & binary(it) & test(/migrate_db|gateway|cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls|hosted_setup_join_uses_separate_email_and_display_name_flags|a_passwordless_deployment|a_real_multi_space_deployment/)) | package(neha-gateway)'
+test-group = "postgres"
 
 [profile.ci.junit]
 path = "junit.xml"

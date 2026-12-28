@@ -1226,7 +1226,7 @@ async fn discoverable_passkey_login_consumes_ceremony_and_enforces_replay_and_st
     let stored_rows = fixture
         .hosting
         .cp
-        .store
+        .store()
         .passkeys(account_id)
         .await
         .expect("stored passkeys");
@@ -1311,7 +1311,7 @@ async fn discoverable_passkey_login_consumes_ceremony_and_enforces_replay_and_st
     fixture
         .hosting
         .cp
-        .store
+        .store()
         .set_account_status(account_id, "disabled")
         .await
         .expect("disable account");

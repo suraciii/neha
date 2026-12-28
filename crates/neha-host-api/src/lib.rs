@@ -50,7 +50,7 @@ pub use routes::{
 pub use store::{
     HostAccount, HostAccountCreditGrant, HostDeploymentConfig, HostIdentity, HostInvitation,
     HostSpace, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationKind,
-    SpaceInvitationStatus,
+    SpaceInvitationStatus, SpaceStatus,
 };
 
 /// Who may register a new Account on a Deployment.

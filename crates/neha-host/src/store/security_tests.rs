@@ -2,7 +2,7 @@
 
 use neha::id::Id;
 
-use super::{DeviceLoginState, HostError, HostStore};
+use super::{DeviceLoginState, HostError, HostStore, SpaceStatus};
 
 fn unique_suffix() -> String {
     let id = Id::new().to_string();
@@ -193,7 +193,7 @@ pub async fn space_session_full_contract(store: &HostStore) {
         .await
         .expect("the Space row")
         .expect("the active Space");
-    assert_eq!(live_space.status, "active");
+    assert_eq!(live_space.status, SpaceStatus::Active);
     assert!(live_space.deleted_at.is_none());
     assert!(
         store
@@ -263,7 +263,7 @@ pub async fn space_session_full_contract(store: &HostStore) {
     // admits the still-live credential again.
     assert!(
         store
-            .set_space_status(space_id, "disabled")
+            .set_space_status(space_id, SpaceStatus::Disabled)
             .await
             .expect("disable")
     );
@@ -276,7 +276,7 @@ pub async fn space_session_full_contract(store: &HostStore) {
     );
     assert!(
         store
-            .set_space_status(space_id, "active")
+            .set_space_status(space_id, SpaceStatus::Active)
             .await
             .expect("enable")
     );

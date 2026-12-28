@@ -29,6 +29,7 @@ use crate::DeploymentRuntime;
 #[cfg(feature = "postgres")]
 use crate::runtime::control::Owner;
 use neha_host::HostingError;
+use neha_host::store::SpaceStatus;
 use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
@@ -366,7 +367,7 @@ impl Manager {
         }
         #[cfg(feature = "postgres")]
         if self.cross_space_scan != Some(false)
-            && let Some(pool) = hosting.cp.store.control_pool()
+            && let Some(pool) = hosting.cp.store().control_pool()
         {
             match self.reconcile_cross_space(hosting, &pool).await {
                 Ok(true) => return Ok(()),
@@ -385,13 +386,13 @@ impl Manager {
     ) -> Result<(), HostingError> {
         let spaces = tokio::time::timeout(
             neha_host::types::BACKGROUND_STEP_TIMEOUT,
-            hosting.cp.store.all_spaces(),
+            hosting.cp.store().all_spaces(),
         )
         .await
         .map_err(|_| HostingError::Message("the channel Space scan timed out".to_owned()))??
         .into_iter()
         .filter(|space| {
-            space.status == STATUS_ACTIVE
+            space.status == SpaceStatus::Active
                 && space.deleted_at.is_none()
                 && space.compute_pool == hosting.compute_pool
         })
@@ -990,7 +991,7 @@ impl Manager {
     async fn release_poller_leases(&mut self, hosting: &Arc<DeploymentRuntime>, pod_id: &str) {
         #[cfg(feature = "postgres")]
         if self.cross_space_scan != Some(false)
-            && let Some(pool) = hosting.cp.store.control_pool()
+            && let Some(pool) = hosting.cp.store().control_pool()
         {
             let query = tokio::time::timeout(
                 neha_host::types::BACKGROUND_STEP_TIMEOUT,
@@ -2436,7 +2437,7 @@ fn pod_is_draining(hosting: &DeploymentRuntime) -> bool {
 /// Pod's local clock.
 #[cfg(feature = "postgres")]
 pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<String>, Option<i64>) {
-    let Some(pool) = hosting.cp.store.control_pool() else {
+    let Some(pool) = hosting.cp.store().control_pool() else {
         return (Vec::new(), None);
     };
     // One statement returns both the elected Pods and the database clock, so
@@ -2947,7 +2948,7 @@ mod tests {
 
     use super::{Manager, PollSpec, PollTask};
     use crate::runtime::Hosting;
-    use neha_host::store::HostStore;
+    use neha_host::store::{HostStore, SpaceStatus};
     use neha_host::types::Config;
 
     /// A loopback iLink that keeps offering one message with a fixed cursor
@@ -3121,7 +3122,7 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("channel-owner@example.com", "Owner", "unused", true, 10)
             .await
             .expect("the Owner Account");
@@ -3138,8 +3139,8 @@ mod tests {
         hosting.stop_space_runtime(space_a.id).await;
         hosting
             .cp
-            .store
-            .set_space_status(space_a.id, "disabled")
+            .spaces()
+            .set_space_status(space_a.id, SpaceStatus::Disabled)
             .await
             .expect("the pool-a Space is disabled for the fixture");
         crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
@@ -3155,8 +3156,8 @@ mod tests {
         hosting.stop_space_runtime(space_b.id).await;
         hosting
             .cp
-            .store
-            .set_space_status(space_a.id, "active")
+            .spaces()
+            .set_space_status(space_a.id, SpaceStatus::Active)
             .await
             .expect("the pool-a Space is active again");
         crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
@@ -3221,19 +3222,19 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "channel-running", "Channel Space", owner.id)
             .await
             .expect("a Space");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("the Space is active");
@@ -3331,7 +3332,7 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("channel-owner@example.com", "Owner", "unused", true, 10)
             .await
             .expect("the Owner Account");
@@ -3422,19 +3423,19 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "channel-reopen", "Channel Space", owner.id)
             .await
             .expect("a Space");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("the Space is active");
@@ -3601,19 +3602,19 @@ mod tests {
         );
         let owner = hosting
             .cp
-            .store
+            .store()
             .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
             .await
             .expect("the Owner Account");
         let space = hosting
             .cp
-            .store
+            .store()
             .insert_space(Id::new(), "channel-stale", "Channel Space", owner.id)
             .await
             .expect("a Space");
         hosting
             .cp
-            .store
+            .spaces()
             .activate_space(space.id)
             .await
             .expect("the Space is active");

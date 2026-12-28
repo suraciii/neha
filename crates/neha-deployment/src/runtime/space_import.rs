@@ -252,7 +252,7 @@ impl ImportTarget {
         let mut cleaned = hosting.cleanup_creating_space_artifacts(space_id).await;
         // Keep the `creating` row when artifact cleanup failed transiently so
         // `forget_orphaned_creating_spaces` can retry purging leaked PG/S3 state.
-        if cleaned && let Err(error) = hosting.cp.store.forget_space(space_id).await {
+        if cleaned && let Err(error) = hosting.cp.spaces().forget_space(space_id).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.import.host_cleanup_failed",
@@ -294,7 +294,7 @@ impl ImportCleanupGuard {
                 let now = Timestamp::now().as_microseconds();
                 if let Err(error) = heartbeat_hosting
                     .cp
-                    .store
+                    .spaces()
                     .touch_creating_space(space_id, now)
                     .await
                 {
@@ -361,8 +361,8 @@ impl Drop for ImportCleanupGuard {
                 // Fail closed: only purge artifacts when the Host row is
                 // confirmed to still be `creating`, so a transient lookup error
                 // after `activate_space` committed can never wipe an active Space.
-                match hosting.cp.store.space(space_id).await {
-                    Ok(Some(row)) if row.status == "creating" => {
+                match hosting.cp.store().space(space_id).await {
+                    Ok(Some(row)) if row.status == SpaceStatus::Creating => {
                         let _ = target.cleanup(&hosting, space_id).await;
                     }
                     Ok(_) => {}
@@ -475,7 +475,7 @@ async fn import_space_inner(
     }
     let owner: HostAccount = hosting
         .cp
-        .store
+        .store()
         .account(owner_id)
         .await?
         .ok_or_else(|| ImportError::Host(HostApiError::not_found("no such Account")))?;
@@ -486,7 +486,7 @@ async fn import_space_inner(
     let address = match query.address.as_deref() {
         Some(raw) => address::validate(raw).map_err(ImportError::invalid)?,
         None => {
-            let known = hosting.cp.store.addresses().await?;
+            let known = hosting.cp.store().addresses().await?;
             address::suggest(&name, |candidate| {
                 known.iter().any(|known| known == candidate)
             })
@@ -494,18 +494,18 @@ async fn import_space_inner(
     };
     let mut active_owned: Vec<HostSpace> = hosting
         .cp
-        .store
+        .store()
         .spaces_for_owner(owner.id)
         .await?
         .into_iter()
-        .filter(|owned| owned.status == "active")
+        .filter(|owned| owned.status == SpaceStatus::Active)
         .collect();
     hosting.sync_spaces_batch(&mut active_owned).await?;
     hosting.ensure_compute_pool_allocation_is_safe().await?;
     let space_id = Id::new();
     let space = hosting
         .cp
-        .store
+        .spaces()
         .reserve_space_in_least_loaded_pool(
             space_id,
             &address,
@@ -581,7 +581,7 @@ async fn activate_imported_space(
             );
             ImportError::internal()
         })?;
-        hosting.cp.store.activate_space(space.id).await?;
+        hosting.cp.spaces().activate_space(space.id).await?;
         return Ok(());
     }
     let runtime = hosting.open_space(space).await.map_err(|error| {
@@ -598,7 +598,7 @@ async fn activate_imported_space(
         hosting.abort_stopped_hosted(space.id, &runtime).await;
         return Err(ImportError::internal());
     }
-    if let Err(error) = hosting.cp.store.activate_space(space.id).await {
+    if let Err(error) = hosting.cp.spaces().activate_space(space.id).await {
         runtime.abort().await;
         return Err(ImportError::from(error));
     }

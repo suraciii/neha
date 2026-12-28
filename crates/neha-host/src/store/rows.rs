@@ -18,7 +18,7 @@ use crate::store::{
     HostAccount, HostAccountCreditGrant, HostAccountCreditRecord, HostAuthenticator,
     HostDeploymentConfig, HostError, HostIdentity, HostInvitation, HostMcpOAuthClientRecord,
     HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings, HostProviderRecord,
-    HostSession, HostSpace, HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
+    HostSession, HostSpace, HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind, SpaceStatus,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::{HostComputeUsageRow, HostDeploymentUsageRow};
@@ -141,13 +141,21 @@ pub(crate) fn received_space_invitation_from_row(
 }
 
 pub(crate) fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
+    let status_text = row.get_str("status")?;
+    let status = SpaceStatus::parse(&status_text).ok_or_else(|| sqlx::Error::ColumnDecode {
+        index: "status".to_owned(),
+        source: Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unknown Space status `{status_text}`"),
+        )),
+    })?;
     Ok(HostSpace {
         id: row.get_id("id")?,
         address: row.get_str("address")?,
         custom_host: row.get_opt_str("custom_host")?,
         name: row.get_str("name")?,
         owner_account_id: row.get_id("owner_account_id")?,
-        status: row.get_str("status")?,
+        status,
         created_at: row.get_i64("created_at")?,
         deleted_at: row.get_opt_i64("deleted_at")?,
         directory_synced_seq: row

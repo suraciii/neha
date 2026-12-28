@@ -402,7 +402,7 @@ async fn plugin_and_oauth_mutations_serialize_without_leaving_a_stale_override()
     )
     .await
     .expect("an added OAuth client");
-    let hold = hold_plugin_write(&cp.store, PluginWriteHoldOp::OAuthReset)
+    let hold = hold_plugin_write(cp.store(), PluginWriteHoldOp::OAuthReset)
         .await
         .expect("the in-flight OAuth reset");
     let hosting = seeded.hosting.clone();
@@ -446,7 +446,7 @@ async fn plugin_and_oauth_mutations_serialize_without_leaving_a_stale_override()
     assert!(!snapshot.plugins.builtin_index);
     assert_eq!(snapshot.plugins.hidden_builtins, vec!["linear".to_owned()]);
     assert!(!snapshot.plugins.allow_custom_mcp_urls);
-    let stored = stored_plugin_snapshot(&cp.store)
+    let stored = stored_plugin_snapshot(cp.store())
         .await
         .expect("the store snapshot");
     let row = stored.settings.expect("the settings row");
@@ -480,7 +480,7 @@ async fn plugin_and_oauth_mutations_serialize_without_leaving_a_stale_override()
     // Hold the plugin write transaction open with a plugin override in
     // progress, then start an OAuth reset. The reset must wait for the
     // transaction and then clear only its own family.
-    let hold = hold_plugin_write(&cp.store, PluginWriteHoldOp::SavePluginOverride)
+    let hold = hold_plugin_write(cp.store(), PluginWriteHoldOp::SavePluginOverride)
         .await
         .expect("the in-flight plugin override");
     let hosting = seeded.hosting.clone();
@@ -512,7 +512,7 @@ async fn plugin_and_oauth_mutations_serialize_without_leaving_a_stale_override()
         .await
         .expect("the plugin settings");
     assert_eq!(settings.source, "console");
-    let stored = stored_plugin_snapshot(&cp.store)
+    let stored = stored_plugin_snapshot(cp.store())
         .await
         .expect("the store snapshot");
     let row = stored.settings.expect("the settings row");
@@ -564,7 +564,7 @@ async fn plugin_and_oauth_mutations_serialize_without_leaving_a_stale_override()
     assert!(!snapshot.plugins.builtin_index);
     assert_eq!(snapshot.plugins.hidden_builtins, vec!["linear".to_owned()]);
     assert!(!snapshot.plugins.allow_custom_mcp_urls);
-    let stored = stored_plugin_snapshot(&cp.store)
+    let stored = stored_plugin_snapshot(cp.store())
         .await
         .expect("the final store snapshot");
     let row = stored.settings.expect("the final settings row");
@@ -599,7 +599,7 @@ async fn oauth_client_override_materializes_seeds_and_keeps_omitted_secrets() {
     assert_eq!(clients[1].auth_method, "none");
     assert_eq!(clients[1].source, "config");
     assert!(
-        stored_plugin_snapshot(&cp.store)
+        stored_plugin_snapshot(cp.store())
             .await
             .expect("the store snapshot")
             .settings
@@ -655,7 +655,7 @@ async fn oauth_client_override_materializes_seeds_and_keeps_omitted_secrets() {
     assert_eq!(slack.scopes, None);
     assert!(!slack.send_resource);
 
-    let stored = stored_plugin_snapshot(&cp.store)
+    let stored = stored_plugin_snapshot(cp.store())
         .await
         .expect("the stored clients");
     let record = stored
@@ -666,8 +666,12 @@ async fn oauth_client_override_materializes_seeds_and_keeps_omitted_secrets() {
     let sealed = record.sealed_client_secret.expect("a sealed client secret");
     assert_ne!(sealed, b"seed-secret");
     assert_eq!(
-        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, &secret_aad(stored_id))
-            .expect("the sealed secret opens"),
+        neha_crypto::crypto::open(
+            &seeded.hosting.cp.sealer().key_bytes(),
+            &sealed,
+            &secret_aad(stored_id)
+        )
+        .expect("the sealed secret opens"),
         b"seed-secret"
     );
 
@@ -746,7 +750,7 @@ async fn creating_and_updating_oauth_clients_seals_secrets_and_clears_them_for_p
         "the Console view must never carry the secret: {serialized}"
     );
 
-    let records = stored_plugin_snapshot(&cp.store)
+    let records = stored_plugin_snapshot(cp.store())
         .await
         .expect("the stored clients")
         .oauth_clients;
@@ -757,13 +761,18 @@ async fn creating_and_updating_oauth_clients_seals_secrets_and_clears_them_for_p
     assert_ne!(sealed, b"top-secret");
     let aad = secret_aad(created_id);
     assert_eq!(
-        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, &aad)
+        neha_crypto::crypto::open(&seeded.hosting.cp.sealer().key_bytes(), &sealed, &aad)
             .expect("the sealed secret opens with the client's AAD"),
         b"  top-secret  ",
         "a client secret is opaque bytes, so its surrounding spaces stay part of it"
     );
     assert!(
-        neha_crypto::crypto::open(&seeded.hosting.cp.key, &sealed, b"wrong aad").is_err(),
+        neha_crypto::crypto::open(
+            &seeded.hosting.cp.sealer().key_bytes(),
+            &sealed,
+            b"wrong aad"
+        )
+        .is_err(),
         "the secret is bound to its client id"
     );
 
@@ -789,7 +798,7 @@ async fn creating_and_updating_oauth_clients_seals_secrets_and_clears_them_for_p
     assert_eq!(updated.scopes, None);
     assert!(updated.has_secret);
     assert_eq!(updated.created_at, created.created_at);
-    let records = stored_plugin_snapshot(&cp.store)
+    let records = stored_plugin_snapshot(cp.store())
         .await
         .expect("the updated clients")
         .oauth_clients;
@@ -824,7 +833,7 @@ async fn creating_and_updating_oauth_clients_seals_secrets_and_clears_them_for_p
     assert!(!public.has_secret);
     assert_eq!(public.auth_method, "none");
     assert!(
-        stored_plugin_snapshot(&cp.store)
+        stored_plugin_snapshot(cp.store())
             .await
             .expect("the stored clients")
             .oauth_clients[0]
@@ -1117,7 +1126,7 @@ async fn admin_plugin_and_oauth_routes_round_trip_for_hosted_operator() {
     assert!(created.get("client_secret").is_none());
     let client_id = created["id"].as_str().expect("a client id").to_owned();
     let parsed_id: Id = client_id.parse().expect("a client Id");
-    let record = stored_plugin_snapshot(&fixture._running.hosting.cp.store)
+    let record = stored_plugin_snapshot(fixture._running.hosting.cp.store())
         .await
         .expect("the stored clients")
         .oauth_clients
@@ -1128,7 +1137,7 @@ async fn admin_plugin_and_oauth_routes_round_trip_for_hosted_operator() {
     assert_ne!(sealed, b"route-secret");
     assert_eq!(
         neha_crypto::crypto::open(
-            &fixture._running.hosting.cp.key,
+            &fixture._running.hosting.cp.sealer().key_bytes(),
             &sealed,
             &secret_aad(parsed_id)
         )
@@ -1302,7 +1311,7 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
     assert!(!snapshot.plugins.builtin_index);
     assert_eq!(snapshot.plugins.hidden_builtins, vec!["linear".to_owned()]);
     assert!(!snapshot.plugins.allow_custom_mcp_urls);
-    let stored = stored_plugin_snapshot(&cp.store)
+    let stored = stored_plugin_snapshot(cp.store())
         .await
         .expect("the PostgreSQL store snapshot");
     let row = stored.settings.expect("the PostgreSQL settings row");

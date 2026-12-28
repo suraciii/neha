@@ -201,7 +201,10 @@ impl ControlPlane {
                 .all_space_rows()
                 .await?
                 .into_iter()
-                .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+                .filter(|space| {
+                    space.deleted_at.is_none()
+                        && space.status != crate::control_plane::SpaceStatus::Deleted
+                })
                 .map(|space| space.id)
                 .collect();
             control.notify_compute_policy_changed(&space_ids).await;

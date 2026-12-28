@@ -514,8 +514,10 @@ test-pg:
     export NEHA_TEST_DATABASE_URL="postgres://neha:neha@127.0.0.1:${port}/neha"
     export NEHA_TEST_REQUIRE_POSTGRES=1
     export NEHA_PG_MAX_CONNECTIONS=5
-    # Run the whole library suite: a PostgreSQL-only case does not always have
-    # "postgres" in its test name, and a name filter silently misses it.
+    # The PostgreSQL suite membership lives in `.config/nextest.toml`: the
+    # `postgres` and `postgres-selected-heavy` test groups select the packages
+    # and integration targets that run against PostgreSQL, so the runner
+    # configuration owns the selection instead of a filter in this recipe.
     # Host and Space futures grew with the compute-pool routing and archive
     # tests; keep the debug test threads off the default 2 MiB stack.
     # Process-per-test isolation through nextest avoids EMFILE on default
@@ -526,17 +528,7 @@ test-pg:
         -p neha-space -p neha-sql -p neha-record-sql -p neha-host \
         -p neha-deployment -p neha-app -p neha-gateway \
         --all-features --no-fail-fast \
-        -E '
-            (package(neha-space) & kind(lib))
-            | (package(neha-space) & binary(it) & test(postgres))
-            | (package(neha-sql) & kind(lib))
-            | (package(neha-record-sql) & (kind(lib) | binary(it)))
-            | (package(neha-host) & kind(lib))
-            | (package(neha-deployment) & (kind(lib) | binary(host_contract)))
-            | (package(neha-deployment) & binary(it) & test(postgres))
-            | (package(neha-app) & binary(it) & test(/migrate_db|gateway|cli::a_postgres_deployment_with_a_valid_kek_enforces_master_key_rls|hosted_setup_join_uses_separate_email_and_display_name_flags|a_passwordless_deployment|a_real_multi_space_deployment/))
-            | package(neha-gateway)
-        '
+        -E 'group(postgres) | group(postgres-selected-heavy)'
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.

@@ -17,7 +17,7 @@ use uuid::Uuid;
 #[cfg(feature = "postgres")]
 use sqlx::Row;
 
-use super::{Hosting, HostingError, SpaceRuntime};
+use super::{Hosting, HostingError, SpaceRuntime, SpaceStatus};
 
 #[cfg(any(test, feature = "test-support"))]
 type ControlPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
@@ -458,21 +458,21 @@ impl Hosting {
     async fn revoke_control_channels(&self, request: &ControlRequest) -> Result<(), HostingError> {
         match request {
             ControlRequest::Freeze { space_id, .. } => {
-                let Some(space) = self.cp.store.space(*space_id).await? else {
+                let Some(space) = self.cp.store().space(*space_id).await? else {
                     return Ok(());
                 };
                 // A retry after the Space became active again must not revoke
                 // the connection the User just created.
-                if space.status != "disabled" && space.deleted_at.is_none() {
+                if space.status != SpaceStatus::Disabled && space.deleted_at.is_none() {
                     return Ok(());
                 }
                 self.disable_space_channels(*space_id).await
             }
             ControlRequest::Delete { space_id, .. } => {
-                let Some(space) = self.cp.store.space(*space_id).await? else {
+                let Some(space) = self.cp.store().space(*space_id).await? else {
                     return Ok(());
                 };
-                if space.deleted_at.is_none() && space.status != "deleted" {
+                if space.deleted_at.is_none() && space.status != SpaceStatus::Deleted {
                     return Ok(());
                 }
                 self.disable_space_channels(*space_id).await
@@ -481,7 +481,7 @@ impl Hosting {
                 space_id,
                 account_id,
             } => {
-                let Some(account) = self.cp.store.account(*account_id).await? else {
+                let Some(account) = self.cp.store().account(*account_id).await? else {
                     return Ok(());
                 };
                 if account.status != "disabled" {
@@ -496,7 +496,7 @@ impl Hosting {
             } => {
                 if self
                     .cp
-                    .store
+                    .store()
                     .pending_member_cleanup_generation(*space_id, *account_id)
                     .await?
                     != Some(*generation)
@@ -737,14 +737,14 @@ impl Hosting {
             ControlRequest::Freeze { .. } | ControlRequest::Delete { .. } => {
                 let space = self
                     .cp
-                    .store
+                    .store()
                     .space(space_id)
                     .await?
                     .ok_or_else(|| HostingError::NotFound("no such Space"))?;
                 let expected = if matches!(request, ControlRequest::Delete { .. }) {
-                    "deleted"
+                    SpaceStatus::Deleted
                 } else {
-                    "disabled"
+                    SpaceStatus::Disabled
                 };
                 if space.status != expected && space.deleted_at.is_none() {
                     return Ok(StatusCode::CONFLICT);
@@ -810,7 +810,7 @@ impl Hosting {
             ControlRequest::AccountFreeze { account_id, .. } => {
                 let account = self
                     .cp
-                    .store
+                    .store()
                     .account(*account_id)
                     .await?
                     .ok_or_else(|| HostingError::NotFound("no such Account"))?;

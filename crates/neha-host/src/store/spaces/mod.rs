@@ -19,7 +19,7 @@ use sqlx::Row as _;
 use super::StorePool;
 use super::rows::space_from_row;
 use super::{
-    DEFAULT_COMPUTE_POOL, DELETED_SPACE_RETENTION, HostError, HostSpace, HostStore,
+    DEFAULT_COMPUTE_POOL, DELETED_SPACE_RETENTION, HostError, HostSpace, HostStore, SpaceStatus,
     valid_compute_pool,
 };
 
@@ -122,13 +122,13 @@ impl HostStore {
     }
 
     /// Returns the Spaces in one state.
-    pub async fn spaces_by_status(&self, status: &str) -> Result<Vec<HostSpace>, HostError> {
+    pub async fn spaces_by_status(&self, status: SpaceStatus) -> Result<Vec<HostSpace>, HostError> {
         let mut read = self.begin_read().await?;
         let mut exec = read.exec();
         let mut q = exec.sql();
         push_select_spaces(&mut q);
         q.push(" WHERE status = ")
-            .bind(status)
+            .bind(status.as_str())
             .push(" ORDER BY created_at");
         let rows = exec.fetch_all(q).await?;
         rows.iter()
@@ -238,8 +238,7 @@ impl HostStore {
                 .await?
                 .ok_or(HostError::SpaceNotFound)?;
             let mut space = space_from_row(&row)?;
-            if space.deleted_at.is_some() || !matches!(space.status.as_str(), "active" | "disabled")
-            {
+            if space.deleted_at.is_some() || !space.status.is_administrable() {
                 return Err(HostError::SpaceNotFound);
             }
             if space.owner_account_id != owner {
@@ -268,7 +267,7 @@ impl HostStore {
                 .push(") ON CONFLICT (address) DO NOTHING");
             exec.execute(seal).await?;
             super::push_relay::delete_push_relay_channels_for_space(&mut exec, id).await?;
-            space.status = "deleted".to_owned();
+            space.status = SpaceStatus::Deleted;
             space.deleted_at = Some(now);
             space.directory_synced_seq = None;
             Ok(space)
@@ -360,7 +359,7 @@ impl HostStore {
             exec.execute(del_invitations).await?;
             super::push_relay::delete_push_relay_channels_for_space(&mut exec, id).await?;
 
-            space.status = "active".to_owned();
+            space.status = SpaceStatus::Active;
             space.deleted_at = None;
             space.directory_synced_seq = None;
             Ok(space)
@@ -496,7 +495,7 @@ impl HostStore {
             .col("custom_host", custom_host)
             .col("name", name)
             .col("owner_account_id", owner)
-            .col("status", "creating")
+            .col("status", SpaceStatus::Creating.as_str())
             .col("created_at", created_at)
             .col("compute_pool", compute_pool)
             .finish();
@@ -532,7 +531,7 @@ impl HostStore {
             custom_host: custom_host.map(str::to_owned),
             name: name.to_owned(),
             owner_account_id: owner,
-            status: "creating".to_owned(),
+            status: SpaceStatus::Creating,
             created_at,
             deleted_at: None,
             directory_synced_seq: None,
@@ -941,8 +940,8 @@ impl HostStore {
     }
 
     /// Sets one Space's status, returning whether the Space exists.
-    pub async fn set_space_status(&self, id: Id, status: &str) -> Result<bool, HostError> {
-        if !matches!(status, "active" | "disabled") {
+    pub async fn set_space_status(&self, id: Id, status: SpaceStatus) -> Result<bool, HostError> {
+        if !status.is_administrable() {
             return Err(HostError::Invalid(
                 "a Space status must be active or disabled".to_owned(),
             ));
@@ -952,7 +951,7 @@ impl HostStore {
             let mut exec = tx.exec();
             let mut q = exec.sql();
             q.push("UPDATE host_spaces SET status = ")
-                .bind(status)
+                .bind(status.as_str())
                 .push(" WHERE id = ")
                 .bind(id)
                 .push(" AND deleted_at IS NULL");

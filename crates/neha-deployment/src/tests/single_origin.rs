@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+use neha_host::store::SpaceStatus;
+
 use super::*;
 
 pub(super) struct SingleFixture {
@@ -503,7 +505,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
         .expect("the default Space")
         .expect("the default row");
     assert_eq!(space.address, "default");
-    assert_eq!(space.status, "active");
+    assert_eq!(space.status, SpaceStatus::Active);
     assert_eq!(space.name, "Owner");
     assert_eq!(
         fixture
@@ -606,7 +608,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .expect("the default Space")
             .expect("the default row")
             .status,
-        "active"
+        SpaceStatus::Active
     );
     assert_eq!(
         fixture
@@ -802,7 +804,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             .expect("the restarted default Space")
             .expect("the default row")
             .status,
-        "active"
+        SpaceStatus::Active
     );
     let config = reqwest::Client::builder()
         .tls_certs_only(std::iter::empty())
@@ -832,7 +834,7 @@ async fn a_cold_space_public_page_host_is_checked_before_the_space_wakes() {
         ._running
         .hosting
         .cp
-        .store
+        .store()
         .space_by_address("default")
         .await
         .unwrap()
@@ -2169,7 +2171,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
             .unwrap()
             .unwrap()
             .status,
-        "active"
+        SpaceStatus::Active
     );
     assert!(
         space.space_server_for_test(space_id).await.is_none(),
@@ -2308,7 +2310,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             .unwrap()
             .unwrap()
             .status,
-        "creating"
+        SpaceStatus::Creating
     );
 
     let second_directory = tempfile::tempdir().unwrap();
@@ -2353,7 +2355,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             .unwrap()
             .unwrap()
             .status,
-        "active"
+        SpaceStatus::Active
     );
     assert!(space.space_server_for_test(space_id).await.is_none());
     second.shutdown().await;
@@ -2439,8 +2441,8 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
     .expect("concurrent cold creates do not exhaust the control pool");
     let one = one.unwrap().expect("the first cold Space is created");
     let two = two.unwrap().expect("the second cold Space is created");
-    assert_eq!(one.status, "active");
-    assert_eq!(two.status, "active");
+    assert_eq!(one.status, SpaceStatus::Active);
+    assert_eq!(two.status, SpaceStatus::Active);
     assert!(
         running
             .hosting
@@ -2565,7 +2567,7 @@ async fn single_origin_push_liveness_includes_every_members_host_sessions() {
         .expect("config");
     let space_id: Id =
         serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
-    let store = &fixture._running.hosting.cp.store;
+    let store = fixture._running.hosting.cp.store();
     let owner = store
         .all_accounts()
         .await
@@ -2880,7 +2882,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
             .await
             .expect("the reserved layout")[0]
             .status,
-        "creating"
+        SpaceStatus::Creating
     );
     let retry_hosting = Arc::clone(&fixture._running.hosting);
     let mut retry = tokio::spawn(async move { retry_hosting.ensure_default_space(&owner).await });
@@ -2905,7 +2907,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
         .await
         .expect("the final layout");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, "active");
+    assert_eq!(rows[0].status, SpaceStatus::Active);
     assert!(fixture._running.hosting.space_path(rows[0].id).is_dir());
     assert_eq!(fixture._running.hosting.spaces.read().await.len(), 1);
 }
@@ -2965,7 +2967,7 @@ async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
         if creating {
             assert_eq!(space.id, space_id);
         }
-        assert_eq!(space.status, "active");
+        assert_eq!(space.status, SpaceStatus::Active);
         assert_eq!(
             running
                 .hosting
@@ -3469,11 +3471,11 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
         .expect("fresh host store");
     let mut fresh_hosting =
         crate::Hosting::for_test(fixture._running.hosting.cp.config.clone(), fresh_store);
-    let key = fixture._running.hosting.cp.key;
+    let key = fixture._running.hosting.cp.sealer().key_bytes();
     let spaces = fixture._running.hosting.cp.root().join("spaces");
     crate::runtime::with_control_plane_mut(&mut fresh_hosting, |cp| {
-        cp.key = key;
-        cp.store.set_subject_key(key);
+        cp.replace_key_for_test(key);
+        cp.store().set_subject_key(key);
         cp.space_backend = Arc::new(neha_space::space_backend::SqliteSpaceBackend::new(spaces));
     });
     let space_row = fresh_hosting
