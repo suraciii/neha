@@ -49,6 +49,13 @@ export default function CompanionPicker() {
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [dragBox, setDragBox] = createSignal<CompanionRect | null>(null);
   let pointerAnchor: { x: number; y: number } | null = null;
+  let reportedDragging = false;
+
+  function reportDragging(active: boolean) {
+    if (reportedDragging === active) return;
+    reportedDragging = active;
+    void bridge?.act({ type: "setPickerDragging", active });
+  }
 
   onSettled(() => watchSystemTheme());
 
@@ -79,6 +86,7 @@ export default function CompanionPicker() {
   function resetDrag() {
     pointerAnchor = null;
     setDragBox(null);
+    reportDragging(false);
   }
 
   createEffect(
@@ -117,7 +125,7 @@ export default function CompanionPicker() {
     if (event.button === 2) {
       event.preventDefault();
       resetDrag();
-      void bridge?.act({ type: "closeBar" });
+      void bridge?.act({ type: "pickerCancel", closeIfEmpty: true });
       return;
     }
     if (event.button !== 0) return;
@@ -137,7 +145,9 @@ export default function CompanionPicker() {
   function handlePointerMove(event: PointerEvent) {
     if (pointerAnchor) {
       const rect = rectFromPoints(pointerAnchor.x, pointerAnchor.y, event.clientX, event.clientY);
-      setDragBox(rect.width >= DRAG_THRESHOLD_PX && rect.height >= DRAG_THRESHOLD_PX ? rect : null);
+      const dragging = rect.width >= DRAG_THRESHOLD_PX && rect.height >= DRAG_THRESHOLD_PX;
+      setDragBox(dragging ? rect : null);
+      reportDragging(dragging);
       return;
     }
     void bridge?.act({
@@ -164,6 +174,7 @@ export default function CompanionPicker() {
     }
     if (!start || event.button !== 0) return;
     const rect = rectFromPoints(start.x, start.y, event.clientX, event.clientY);
+    const keepOpen = event.shiftKey === true;
     if (rect.width >= DRAG_THRESHOLD_PX && rect.height >= DRAG_THRESHOLD_PX) {
       void bridge?.act({
         type: "pickerSelectRect",
@@ -173,6 +184,7 @@ export default function CompanionPicker() {
           width: rect.width,
           height: rect.height,
         },
+        ...(keepOpen ? { keepOpen: true } : {}),
       });
       return;
     }
@@ -180,6 +192,7 @@ export default function CompanionPicker() {
       type: "pickerSelect",
       x: origin.x + event.clientX,
       y: origin.y + event.clientY,
+      ...(keepOpen ? { keepOpen: true } : {}),
     });
   }
 
@@ -203,6 +216,21 @@ export default function CompanionPicker() {
     return hit.label || hit.windowTitle || hit.role;
   });
 
+  const scrimPath = createMemo(() => {
+    const outer = `M 0 0 H ${origin.width} V ${origin.height} H 0 Z`;
+    const drag = dragBox();
+    const hole = drag
+      ? { left: drag.x, top: drag.y, width: drag.width, height: drag.height }
+      : localTargetBox();
+    if (!hole) return outer;
+    const x1 = Math.max(0, Math.min(origin.width, hole.left));
+    const y1 = Math.max(0, Math.min(origin.height, hole.top));
+    const x2 = Math.max(x1, Math.min(origin.width, hole.left + hole.width));
+    const y2 = Math.max(y1, Math.min(origin.height, hole.top + hole.height));
+    if (x2 - x1 < 1 || y2 - y1 < 1) return outer;
+    return `${outer} M ${x1} ${y1} H ${x2} V ${y2} H ${x1} Z`;
+  });
+
   return (
     <div
       class="companion-picker"
@@ -216,9 +244,19 @@ export default function CompanionPicker() {
       onWheel={handleWheel}
       onContextMenu={(event) => {
         event.preventDefault();
-        void bridge?.act({ type: "closeBar" });
+        resetDrag();
+        void bridge?.act({ type: "pickerCancel", closeIfEmpty: true });
       }}
     >
+      <svg
+        class="companion-picker__scrim"
+        viewBox={`0 0 ${origin.width} ${origin.height}`}
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path class="companion-picker__scrim-path" fill-rule="evenodd" d={scrimPath()} />
+      </svg>
+
       <div class="companion-picker__hint">
         <Icon name="pointer" size="sm" />
         <span>{t("companion.picker.hint")}</span>

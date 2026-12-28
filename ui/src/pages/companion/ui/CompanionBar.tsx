@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
@@ -9,11 +18,12 @@ import {
   companionBridge,
 } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import { closeShortcutLayer, watchSystemTheme } from "@/shared/lib/interaction";
+import { closeShortcutLayer, createCopyFeedback, watchSystemTheme } from "@/shared/lib/interaction";
 import Banner, { type BannerTone } from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import Markdown from "@/shared/ui/Markdown";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import "./CompanionBar.css";
@@ -59,8 +69,13 @@ export default function CompanionBar() {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [spaceMenuOpen, setSpaceMenuOpen] = createSignal(false);
   const [sending, setSending] = createSignal(false);
-  const [dismissedRequestId, setDismissedRequestId] = createSignal<string | null>(null);
+  const [pendingAutoSubmit, setPendingAutoSubmit] = createSignal(false);
   let lastReportedDrafting = false;
+  let cleanupBarDrag: (() => void) | null = null;
+  let replyBodyRef: HTMLDivElement | undefined;
+  const replyCopy = createCopyFeedback({
+    fallbackElement: () => replyBodyRef,
+  });
 
   createEffect(
     () => ({ text: draft().trim(), isComposing: composing() }),
@@ -85,6 +100,8 @@ export default function CompanionBar() {
   );
 
   onCleanup(() => {
+    cleanupBarDrag?.();
+    cleanupBarDrag = null;
     if (lastReportedDrafting) {
       lastReportedDrafting = false;
       void bridge?.act({ type: "setBarDrafting", active: false });
@@ -171,10 +188,29 @@ export default function CompanionBar() {
         setSpaceMenuOpen(false);
         return;
       }
+      if (pickerState()?.active) {
+        void bridge?.act({ type: "pickerCancel", closeIfEmpty: false });
+        return;
+      }
+      if (isPinned()) {
+        inputRef?.blur();
+        return;
+      }
       void bridge?.act({ type: "closeBar" });
+    };
+    const onLinkClick = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (!target?.closest(".companion-bar__reply-body")) return;
+      const anchor = target.closest<HTMLAnchorElement>("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") ?? "";
+      if (!/^https?:\/\//i.test(href)) return;
+      event.preventDefault();
+      void bridge?.act({ type: "openExternal", url: anchor.href });
     };
     window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("click", onLinkClick);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver === "function" && shellRef) {
       observer = new ResizeObserver(() => syncWindowHeight());
@@ -185,6 +221,7 @@ export default function CompanionBar() {
       stopTheme();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onGlobalKeyDown);
+      window.removeEventListener("click", onLinkClick);
       observer?.disconnect();
     };
   });
@@ -192,6 +229,7 @@ export default function CompanionBar() {
   const bots = createMemo(() => state()?.bots ?? []);
   const contexts = createMemo(() => state()?.contexts ?? []);
   const pickerState = createMemo(() => state()?.picker ?? null);
+  const isPinned = createMemo(() => state()?.barPinned === true);
   const activeBot = createMemo(() => {
     const list = bots();
     if (list.length === 0) return null;
@@ -202,9 +240,31 @@ export default function CompanionBar() {
   const visibleReply = createMemo(() => {
     const reply = state()?.reply ?? null;
     if (!reply || reply.status === "idle") return null;
-    if (reply.requestId && reply.requestId === dismissedRequestId()) return null;
     return reply;
   });
+
+  createEffect(
+    () => visibleReply()?.requestId ?? null,
+    () => {
+      replyCopy.reset();
+    },
+  );
+
+  createEffect(
+    () => ({
+      capturing: pickerState()?.capturing === true,
+      pending: pendingAutoSubmit(),
+      error: pickerState()?.error ?? null,
+    }),
+    ({ capturing, pending, error }) => {
+      if (capturing || !pending) return;
+      setPendingAutoSubmit(false);
+      if (error) return;
+      untrack(() => {
+        void submit();
+      });
+    },
+  );
 
   const pickerNotice = createMemo(
     (): {
@@ -248,6 +308,7 @@ export default function CompanionBar() {
       [
         attachment(),
         contexts().length,
+        pickerState()?.capturing === true,
         pickerNotice(),
         menuOpen(),
         spaceMenuOpen(),
@@ -288,7 +349,7 @@ export default function CompanionBar() {
     }
     const requestId = `cmp-${Date.now()}`;
     setSending(true);
-    setDismissedRequestId(null);
+    setPendingAutoSubmit(false);
     // Dispatch `sendMessage` before clearing the local draft so the desktop
     // shell atomically transitions `barDrafting` -> `barSubmitting` without
     // broadcasting an empty gap frame to the companion orb.
@@ -321,15 +382,63 @@ export default function CompanionBar() {
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === "Tab") {
+    if (event.key === "Tab" && event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
       cycleBot(event.shiftKey ? -1 : 1);
       return;
     }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
+      if (pickerState()?.capturing === true) {
+        setPendingAutoSubmit(true);
+        return;
+      }
       void submit();
     }
+  }
+
+  function handleBarDragStart(event: PointerEvent) {
+    if (event.button !== 0 || !bridge) return;
+    if ((event.target as HTMLElement | null)?.closest("button")) return;
+    event.preventDefault();
+    cleanupBarDrag?.();
+    cleanupBarDrag = null;
+    let lastX = event.screenX;
+    let lastY = event.screenY;
+    void bridge.act({ type: "startBarDrag" });
+    const handle = event.currentTarget as HTMLElement | null;
+    try {
+      handle?.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointer id.
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.screenX - lastX;
+      const dy = moveEvent.screenY - lastY;
+      lastX = moveEvent.screenX;
+      lastY = moveEvent.screenY;
+      if (dx !== 0 || dy !== 0) {
+        void bridge.act({ type: "moveBar", dx, dy });
+      }
+    };
+
+    const detach = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      if (cleanupBarDrag === detach) cleanupBarDrag = null;
+    };
+
+    const finish = () => {
+      detach();
+      void bridge.act({ type: "endBarDrag" });
+    };
+
+    cleanupBarDrag = detach;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
   }
 
   async function handlePaste(event: ClipboardEvent) {
@@ -349,9 +458,9 @@ export default function CompanionBar() {
 
   const placeholder = createMemo(() => {
     const bot = activeBot();
-    return bot
-      ? t("companion.bar.placeholder", { bot: bot.name })
-      : t("companion.bar.placeholderEmpty");
+    if (!bot) return t("companion.bar.placeholderEmpty");
+    if (contexts().length > 0) return t("companion.bar.placeholderWithContext");
+    return t("companion.bar.placeholder", { bot: bot.name });
   });
 
   const canSend = createMemo(
@@ -364,7 +473,51 @@ export default function CompanionBar() {
   return (
     <main class="companion-bar">
       <div class="companion-bar__shell" ref={shellRef}>
-        <Show when={contexts().length > 0 || attachment() !== null}>
+        <div
+          class="companion-bar__head"
+          role="toolbar"
+          aria-label={t("companion.bar.dragHandle")}
+          onPointerDown={handleBarDragStart}
+        >
+          <div class="companion-bar__head-left">
+            <Show when={state()?.multiSpace && state()?.spaceLabel}>
+              <button
+                ref={spaceBtnRef}
+                type="button"
+                class="companion-bar__space-btn"
+                aria-label={t("companion.bar.spaceSwitch")}
+                aria-haspopup="menu"
+                aria-expanded={spaceMenuOpen() ? "true" : "false"}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setSpaceMenuOpen((open) => !open);
+                }}
+              >
+                <span>{state()?.spaceLabel}</span>
+                <Icon name="chevron-down" size="sm" />
+              </button>
+            </Show>
+          </div>
+          <span class="companion-bar__grip" aria-hidden="true" />
+          <div class="companion-bar__head-tools">
+            <IconButton
+              icon="pin"
+              label={isPinned() ? t("companion.bar.unpin") : t("companion.bar.pin")}
+              variant={isPinned() ? "soft" : "ghost"}
+              ariaPressed={isPinned()}
+              onClick={() => void bridge?.act({ type: "setBarPinned", pinned: !isPinned() })}
+            />
+            <IconButton
+              icon="x"
+              label={t("companion.bar.close")}
+              onClick={() => void bridge?.act({ type: "closeBar" })}
+            />
+          </div>
+        </div>
+
+        <Show
+          when={contexts().length > 0 || attachment() !== null || pickerState()?.capturing === true}
+        >
           <div class="companion-bar__chips">
             <For each={contexts()}>
               {(chip) => (
@@ -401,6 +554,12 @@ export default function CompanionBar() {
                 </span>
               )}
             </For>
+            <Show when={pickerState()?.capturing === true}>
+              <span class="companion-bar__chip">
+                <Spinner size="sm" />
+                <span class="companion-bar__chip-name">{t("companion.bar.capturing")}</span>
+              </span>
+            </Show>
             <Show when={attachment()}>
               {(att) => (
                 <span class="companion-bar__chip">
@@ -526,26 +685,6 @@ export default function CompanionBar() {
           )}
         </Show>
 
-        <Show when={state()?.multiSpace && state()?.spaceLabel}>
-          <div class="companion-bar__meta">
-            <button
-              ref={spaceBtnRef}
-              type="button"
-              class="companion-bar__space-btn"
-              aria-label={t("companion.bar.spaceSwitch")}
-              aria-haspopup="menu"
-              aria-expanded={spaceMenuOpen() ? "true" : "false"}
-              onClick={() => {
-                setMenuOpen(false);
-                setSpaceMenuOpen((open) => !open);
-              }}
-            >
-              <span>{state()?.spaceLabel}</span>
-              <Icon name="chevron-down" size="sm" />
-            </button>
-          </div>
-        </Show>
-
         <MenuPanel
           anchor={botBtnRef}
           open={menuOpen() && bots().length > 0}
@@ -643,6 +782,17 @@ export default function CompanionBar() {
                   </span>
                 </span>
                 <div class="companion-bar__reply-tools">
+                  <Show when={reply().text.trim() !== ""}>
+                    <IconButton
+                      icon={replyCopy.state() === "copied" ? "check" : "copy"}
+                      label={
+                        replyCopy.state() === "copied"
+                          ? t("companion.bar.copied")
+                          : t("companion.bar.copy")
+                      }
+                      onClick={() => void replyCopy.copy(reply().text)}
+                    />
+                  </Show>
                   <IconButton
                     icon="arrow-up-right"
                     label={t("companion.bar.openInNeha")}
@@ -655,16 +805,17 @@ export default function CompanionBar() {
                       })
                     }
                   />
-                  <IconButton
-                    icon="x"
-                    label={t("companion.bar.close")}
-                    onClick={() => setDismissedRequestId(reply().requestId ?? "__dismissed__")}
-                  />
                 </div>
               </div>
 
+              <span class="sr-only" aria-live="polite">
+                {replyCopy.state() === "copied" ? t("companion.bar.copied") : ""}
+              </span>
+
               <Show when={reply().text}>
-                <p class="companion-bar__reply-text">{reply().text}</p>
+                <div class="companion-bar__reply-body" ref={replyBodyRef}>
+                  <Markdown text={reply().text} headingBase={4} />
+                </div>
               </Show>
 
               <Show when={reply().error}>

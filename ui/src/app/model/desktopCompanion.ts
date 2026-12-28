@@ -5,7 +5,7 @@
 
 import { createEffect, createSignal, untrack } from "solid-js";
 
-import type { ChatState } from "@/pages/chat";
+import { type ChatState, liveActionSummary } from "@/pages/chat";
 import { api, type Chat, type Commands, type InFlightMode, type RecordEvent } from "@/shared/api";
 import {
   COMPANION_START_DICTATION_EVENT,
@@ -22,7 +22,10 @@ import {
 } from "@/shared/desktop";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
+import { actionLabel } from "@/shared/lib/tools";
 import type { ShellState } from "./store";
+
+const MAX_PENDING_RUN_EVENTS = 64;
 
 export interface DesktopCompanionDeps {
   commands: Commands;
@@ -127,6 +130,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let trackedRunId: string | null = null;
   let trackedChatId: string | null = null;
   let trackedBotId: string | null = null;
+  let awaitingRunId = false;
+  let pendingRunEvents: RecordEvent[] = [];
 
   function findChatForBot(botId: string): Chat | null {
     return deps.chatState.chats.find((chat) => chat.bot === botId) ?? null;
@@ -138,9 +143,29 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     setReply((current) => updater(current));
   }
 
-  function handleRecordEvent(event: RecordEvent): void {
+  function applyRecordEvent(event: RecordEvent): void {
     if (!trackedChatId) return;
     const data = (event.data ?? {}) as Record<string, unknown>;
+
+    if (event.kind === "neha.action.started") {
+      if (!trackedRunId || data.run !== trackedRunId) return;
+      const tool = typeof data.tool === "string" ? data.tool : "";
+      if (!tool) return;
+      const server =
+        typeof data.server === "string" && data.server.trim() !== "" ? data.server : null;
+      const summary =
+        liveActionSummary(tool, server, data.arguments) ?? actionLabel(tool, null, server !== null);
+      if (!summary) return;
+      updateTrackedReply((current) => {
+        if (!current) return current;
+        return {
+          ...current,
+          status: current.text ? "streaming" : "working",
+          activity: summary,
+        };
+      });
+      return;
+    }
 
     if (event.kind === "neha.run.reply") {
       if (!trackedRunId || data.run !== trackedRunId) return;
@@ -152,6 +177,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           ...current,
           status: "streaming",
           text: content,
+          activity: null,
         };
       });
       return;
@@ -232,6 +258,17 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     }
   }
 
+  function handleRecordEvent(event: RecordEvent): void {
+    if (!trackedChatId) return;
+    if (awaitingRunId && trackedRunId === null) {
+      if (pendingRunEvents.length < MAX_PENDING_RUN_EVENTS) {
+        pendingRunEvents.push(event);
+      }
+      return;
+    }
+    applyRecordEvent(event);
+  }
+
   async function ensureChatForBot(botId: string): Promise<Chat | null> {
     const existing = findChatForBot(botId);
     if (existing) return existing;
@@ -279,6 +316,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     trackedChatId = chat.id;
     trackedBotId = bot.id;
     trackedRunId = null;
+    awaitingRunId = true;
+    pendingRunEvents = [];
     setReply({
       requestId: command.requestId,
       botId: bot.id,
@@ -325,6 +364,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
           messageId: result.message ?? current.messageId,
         };
       });
+      const buffered = pendingRunEvents;
+      pendingRunEvents = [];
+      awaitingRunId = false;
+      for (const queued of buffered) {
+        applyRecordEvent(queued);
+      }
     } catch (reason) {
       setReply({
         requestId: command.requestId,
@@ -337,6 +382,9 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         pendingKind: null,
         error: reason instanceof Error ? reason.message : "Could not send message.",
       });
+    } finally {
+      awaitingRunId = false;
+      pendingRunEvents = [];
     }
   }
 
@@ -381,6 +429,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       trackedRunId = null;
       trackedChatId = null;
       trackedBotId = null;
+      awaitingRunId = false;
+      pendingRunEvents = [];
       setReply(null);
     },
   );

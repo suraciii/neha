@@ -67,7 +67,7 @@ describe("CompanionBar", () => {
     flush(() => setTheme("system"));
   });
 
-  it("cycles Bots with Tab, sends messages to the selected Bot, and displays streaming replies", async () => {
+  it("cycles Bots with Ctrl+Tab without hijacking bare Tab, sends messages, and displays streaming replies", async () => {
     const actions: CompanionAction[] = [];
     const listeners: Array<(next: CompanionState) => void> = [];
     const bridge: CompanionBridge = {
@@ -94,8 +94,12 @@ describe("CompanionBar", () => {
     if (!input) throw new Error("missing companion input");
     await waitFor(() => expect(input.placeholder).toContain("Neha"));
 
-    // Tab cycles to the next Bot without leaving the keyboard.
+    // Bare Tab stays free for standard keyboard navigation and never switches Bots.
     fireEvent.keyDown(input, { key: "Tab" });
+    expect(actions).not.toContainEqual({ type: "selectBot", botId: "b2" });
+
+    // Ctrl+Tab cycles to the next Bot explicitly.
+    fireEvent.keyDown(input, { key: "Tab", ctrlKey: true });
     await waitFor(() => expect(input.placeholder).toContain("Dev"));
     expect(actions).toContainEqual({ type: "selectBot", botId: "b2" });
 
@@ -146,11 +150,7 @@ describe("CompanionBar", () => {
         }),
       );
     }
-    await waitFor(() =>
-      expect(view.container.querySelector(".companion-bar__reply-text")?.textContent).toBe(
-        "All checks passed.",
-      ),
-    );
+    await view.findByText("All checks passed.");
 
     // Escape closes the bar calmly.
     fireEvent.keyDown(input, { key: "Escape" });
@@ -295,5 +295,115 @@ describe("CompanionBar", () => {
     } finally {
       device.restore();
     }
+  });
+
+  it("renders Markdown replies with Copy, safe external links, Pin toggle, and queued Enter while capturing", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners: Array<(next: CompanionState) => void> = [];
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const initial = sampleState({
+      barPinned: false,
+      picker: {
+        active: true,
+        permissions: { supported: true, accessibility: true, screenRecording: true },
+        target: null,
+        capturing: true,
+        error: null,
+      },
+      reply: {
+        requestId: "r-md",
+        botId: "b1",
+        chatId: "c1",
+        messageId: "m1",
+        status: "done",
+        text: "**Score: 9/12**\n\n- Formula correct (+4)\n- See [rubric](https://school.example/rubric)",
+        activity: null,
+        pendingKind: null,
+        error: null,
+      },
+    });
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => initial),
+      onState: (cb) => {
+        listeners.push(cb);
+        return () => {
+          const idx = listeners.indexOf(cb);
+          if (idx >= 0) listeners.splice(idx, 1);
+        };
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    await view.findByText("Score: 9/12");
+    expect(view.getByText("Capturing…")).toBeTruthy();
+
+    // Markdown link routes through openExternal instead of navigating the bar.
+    const link = view.getByRole("link", { name: "rubric" });
+    fireEvent.click(link);
+    expect(actions).toContainEqual({
+      type: "openExternal",
+      url: "https://school.example/rubric",
+    });
+
+    // Copy button writes the Markdown reply text and updates its label.
+    const copyBtn = view.getByRole("button", { name: "Copy reply" });
+    fireEvent.click(copyBtn);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(initial.reply?.text));
+    await view.findByRole("button", { name: "Copied" });
+
+    // Pin button dispatches setBarPinned.
+    fireEvent.click(view.getByRole("button", { name: "Pin on top" }));
+    expect(actions).toContainEqual({ type: "setBarPinned", pinned: true });
+
+    // Pressing Enter while capturing queues the send until capture finishes.
+    const input = view.getByRole("textbox");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(actions.some((a) => a.type === "sendMessage")).toBe(false);
+
+    for (const listener of listeners) {
+      listener(
+        sampleState({
+          barPinned: true,
+          picker: {
+            active: false,
+            permissions: { supported: true, accessibility: true, screenRecording: true },
+            target: null,
+            capturing: false,
+            error: null,
+          },
+          contexts: [
+            {
+              id: "ctx-exam",
+              appName: "Chrome",
+              windowTitle: "Exam #15",
+              role: "region",
+              label: "Exam #15",
+              url: null,
+              textPreview: "",
+              bounds: { x: 10, y: 10, width: 300, height: 200 },
+              image: null,
+            },
+          ],
+        }),
+      );
+    }
+    await waitFor(() => expect(actions.some((a) => a.type === "sendMessage")).toBe(true));
+
+    // Escape on a Pinned bar with picker closed does not close the bar.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(actions).not.toContainEqual({ type: "closeBar" });
   });
 });

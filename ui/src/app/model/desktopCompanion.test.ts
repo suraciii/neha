@@ -175,4 +175,107 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       dispose();
     }
   });
+
+  it("projects live action activity and buffers fast run events until message_send resolves", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+
+    let resolveSend!: (value: unknown) => void;
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSend = resolve;
+          }),
+      ),
+    } as unknown as Commands;
+
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+
+    try {
+      flush();
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q15", requestId: "cmp-fast" });
+      await Promise.resolve();
+
+      // Action starts before message_send returns its run ID.
+      controller.onRecordEvent({
+        seq: 1,
+        kind: "neha.action.started",
+        at: 1,
+        data: { run: "run-9", tool: "shell", arguments: { command: "python3 check.py" } },
+      } as never);
+
+      resolveSend({ message: "m1", targets: [{ run: "run-9" }] });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+
+      const afterAction = received[received.length - 1]?.reply;
+      expect(afterAction?.status).toBe("working");
+      expect(afterAction?.activity).toBeTruthy();
+
+      // Streaming text clears the tool activity label.
+      controller.onRecordEvent({
+        seq: 2,
+        kind: "neha.run.reply",
+        at: 2,
+        data: { run: "run-9", content: "**Score: 10/12**" },
+      } as never);
+      flush();
+
+      const streaming = received[received.length - 1]?.reply;
+      expect(streaming?.status).toBe("streaming");
+      expect(streaming?.activity).toBeNull();
+      expect(streaming?.text).toBe("**Score: 10/12**");
+    } finally {
+      dispose();
+    }
+  });
 });

@@ -127,6 +127,8 @@ export interface CompanionState {
   barDrafting?: boolean;
   /** True while a Quick Ask send has been dispatched and is awaiting Space acceptance. */
   barSubmitting?: boolean;
+  /** True while the Quick Ask bar is pinned to stay visible across focus changes. */
+  barPinned?: boolean;
   reply: CompanionReply | null;
   voice: CompanionVoice | null;
   picker?: CompanionPickerState;
@@ -143,9 +145,15 @@ export interface CompanionAttachment {
 }
 
 export type CompanionAction =
-  | { type: "openBar" }
+  | { type: "openBar"; startPicker?: boolean }
+  | { type: "toggleBarFromOrb" }
   | { type: "closeBar" }
   | { type: "setBarDrafting"; active: boolean }
+  | { type: "setBarPinned"; pinned: boolean }
+  | { type: "startBarDrag" }
+  | { type: "moveBar"; dx?: number; dy?: number }
+  | { type: "endBarDrag" }
+  | { type: "setPickerDragging"; active: boolean }
   | { type: "openOrbMenu" }
   | { type: "moveOrb"; dx: number; dy: number }
   | { type: "saveOrbPosition"; dx: number; dy: number }
@@ -160,13 +168,15 @@ export type CompanionAction =
     }
   | { type: "pickerStart" }
   | { type: "pickerStop"; keepContexts?: boolean }
+  | { type: "pickerCancel"; closeIfEmpty?: boolean }
   | { type: "pickerToggle" }
   | { type: "pickerHover"; x: number; y: number }
   | { type: "pickerStep"; delta: number; x?: number; y?: number }
-  | { type: "pickerSelect"; x?: number; y?: number }
-  | { type: "pickerSelectRect"; bounds: CompanionRect }
+  | { type: "pickerSelect"; x?: number; y?: number; keepOpen?: boolean }
+  | { type: "pickerSelectRect"; bounds: CompanionRect; keepOpen?: boolean }
   | { type: "pickerRemoveContext"; id: string }
   | { type: "pickerOpenSettings"; kind: "accessibility" | "screenRecording" }
+  | { type: "openExternal"; url: string }
   | { type: "openChat"; botId: string; chatId?: string | null; messageId?: string | null }
   | { type: "startVoice"; botId?: string }
   | { type: "startDictation"; botId?: string }

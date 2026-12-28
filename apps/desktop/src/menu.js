@@ -67,6 +67,7 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  *   onQuitOnClose?: (checked: boolean) => void,
  *   companionOrbVisible?: boolean,
  *   onQuickAsk?: () => void,
+ *   onPointAndChat?: () => void,
  *   onToggleCompanionOrb?: (visible: boolean) => void,
  * }} MenuTemplateOptions
  */
@@ -103,6 +104,7 @@ function buildMenuTemplate({
   onQuitOnClose,
   companionOrbVisible,
   onQuickAsk,
+  onPointAndChat,
   onToggleCompanionOrb,
 }) {
   const activeLocale = normalizeLocale(locale);
@@ -187,10 +189,15 @@ function buildMenuTemplate({
   };
   /** @type {import("electron").MenuItemConstructorOptions[]} */
   const companionMenuItems =
-    typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function"
+    typeof onQuickAsk === "function" ||
+    typeof onPointAndChat === "function" ||
+    typeof onToggleCompanionOrb === "function"
       ? [
           ...(typeof onQuickAsk === "function"
             ? [{ label: copy.companionQuickAsk, click: onQuickAsk }]
+            : []),
+          ...(typeof onPointAndChat === "function"
+            ? [{ label: copy.companionPointAndChat, click: onPointAndChat }]
             : []),
           ...(typeof onToggleCompanionOrb === "function"
             ? [

@@ -88,6 +88,11 @@ describe("CompanionPicker", () => {
     expect(view.container.querySelector(".companion-picker__title")?.textContent).toBe("Build()");
     expect(view.container.querySelector(".companion-picker__depth")?.textContent).toBe("2/4");
 
+    // SVG scrim renders an evenodd cutout path around the highlighted target.
+    const scrimPath = view.container.querySelector<SVGPathElement>("svg path[fill-rule='evenodd']");
+    expect(scrimPath).toBeTruthy();
+    expect(scrimPath?.getAttribute("d")).toContain("M 200 140 H 680 V 360 H 200 Z");
+
     // Hover forwards pointer coordinates.
     fireEvent.pointerMove(root, { clientX: 310, clientY: 220 });
     expect(actions).toContainEqual({ type: "pickerHover", x: 310, y: 220 });
@@ -101,21 +106,28 @@ describe("CompanionPicker", () => {
     fireEvent.pointerUp(root, { button: 0, clientX: 312, clientY: 221 });
     expect(actions).toContainEqual({ type: "pickerSelect", x: 312, y: 221 });
 
-    // Drag >= 8px crops a custom rectangle.
+    // Holding Shift keeps the picker open for multi-block selection.
+    fireEvent.pointerDown(root, { button: 0, clientX: 310, clientY: 220 });
+    fireEvent.pointerUp(root, { button: 0, clientX: 312, clientY: 221, shiftKey: true });
+    expect(actions).toContainEqual({ type: "pickerSelect", x: 312, y: 221, keepOpen: true });
+
+    // Drag >= 8px crops a custom rectangle and notifies bar-dodge state.
     fireEvent.pointerDown(root, { button: 0, clientX: 100, clientY: 80 });
     fireEvent.pointerMove(root, { clientX: 260, clientY: 200 });
     await waitFor(() =>
       expect(view.container.querySelector(".companion-picker__drag")).toBeTruthy(),
     );
+    expect(actions).toContainEqual({ type: "setPickerDragging", active: true });
     fireEvent.pointerUp(root, { button: 0, clientX: 260, clientY: 200 });
+    expect(actions).toContainEqual({ type: "setPickerDragging", active: false });
     expect(actions).toContainEqual({
       type: "pickerSelectRect",
       bounds: { x: 100, y: 80, width: 160, height: 120 },
     });
 
-    // Right click closes bar cleanly.
+    // Right click cancels picking without destroying a Pinned bar.
     fireEvent.contextMenu(root);
-    expect(actions).toContainEqual({ type: "closeBar" });
+    expect(actions).toContainEqual({ type: "pickerCancel", closeIfEmpty: true });
   });
 
   it("follows live OS theme changes while mounted and cleans up on unmount", () => {

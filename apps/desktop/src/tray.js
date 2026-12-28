@@ -30,6 +30,7 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   companionEnabled?: boolean,
  *   companionOrbVisible?: boolean,
  *   onQuickAsk?: () => void,
+ *   onPointAndChat?: () => void,
  *   onToggleCompanionOrb?: (visible: boolean) => void,
  *   quit?: () => void,
  * }} TrayOptions
@@ -63,6 +64,7 @@ function createTray({
   companionEnabled,
   companionOrbVisible,
   onQuickAsk,
+  onPointAndChat,
   onToggleCompanionOrb,
   quit,
 }) {
@@ -190,10 +192,15 @@ function createTray({
 
     const companionItems =
       currentCompanionEnabled &&
-      (typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function")
+      (typeof onQuickAsk === "function" ||
+        typeof onPointAndChat === "function" ||
+        typeof onToggleCompanionOrb === "function")
         ? [
             ...(typeof onQuickAsk === "function"
               ? [{ label: copy.companionQuickAsk, click: onQuickAsk }]
+              : []),
+            ...(typeof onPointAndChat === "function"
+              ? [{ label: copy.companionPointAndChat, click: onPointAndChat }]
               : []),
             ...(typeof onToggleCompanionOrb === "function"
               ? [
@@ -612,6 +619,10 @@ function createTrayShell({ ctx, electron, lib }) {
         ctx.companionSettingsView?.()?.supported && ctx.companionSettingsView?.()?.enabled
           ? () => ctx.openCompanionBar?.()
           : undefined,
+      onPointAndChat:
+        ctx.companionSettingsView?.()?.supported && ctx.companionSettingsView?.()?.enabled
+          ? () => ctx.openCompanionBar?.({ startPicker: true })
+          : undefined,
       onToggleCompanionOrb:
         ctx.companionSettingsView?.()?.supported && ctx.companionSettingsView?.()?.enabled
           ? (visible) => void ctx.setCompanionSettings?.({ orbVisible: visible })
@@ -704,6 +715,9 @@ function createTrayShell({ ctx, electron, lib }) {
       companionOrbVisible: ctx.companionSettingsView?.()?.orbVisible,
       onQuickAsk: ctx.companionSettingsView?.()?.supported
         ? () => ctx.openCompanionBar?.()
+        : undefined,
+      onPointAndChat: ctx.companionSettingsView?.()?.supported
+        ? () => ctx.openCompanionBar?.({ startPicker: true })
         : undefined,
       onToggleCompanionOrb: ctx.companionSettingsView?.()?.supported
         ? (visible) => void ctx.setCompanionSettings?.({ orbVisible: visible })
