@@ -60,6 +60,17 @@ function decodeBase64File(attachment: CompanionAttachment): File | null {
   }
 }
 
+function sanitizeSingleLine(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sanitizeHeaderSegment(value: string): string {
+  return sanitizeSingleLine(value).replace(/\]/g, ")");
+}
+
 /**
  * Formats Point-and-Chat dual-track accessibility context alongside the user's
  * message text so the Bot receives both cropped screenshots (uploaded as Files)
@@ -73,16 +84,21 @@ export function formatCompanionContextsPrompt(
   if (!contexts || contexts.length === 0) return userText;
   const blocks: string[] = [];
   for (const chip of contexts) {
-    const headerParts = [chip.appName, chip.windowTitle, chip.label].filter(
-      (part, index, list) => part.trim() !== "" && list.indexOf(part) === index,
-    );
+    const headerParts: string[] = [];
+    for (const rawPart of [chip.appName, chip.windowTitle, chip.label]) {
+      const part = sanitizeHeaderSegment(rawPart);
+      if (part !== "" && !headerParts.includes(part)) {
+        headerParts.push(part);
+      }
+    }
     const header = headerParts.length > 0 ? headerParts.join(" — ") : "Screen selection";
     const lines = [`[Screen context: ${header}]`];
-    if (chip.url) lines.push(`URL: ${chip.url}`);
+    const normalizedUrl = chip.url ? sanitizeSingleLine(chip.url) : "";
+    if (normalizedUrl !== "") lines.push(`URL: ${normalizedUrl}`);
     const normalizedText = chip.textPreview
-      .trim()
       .replace(/\r\n?/g, "\n")
-      .replace(/\n{2,}/g, "\n");
+      .replace(/\n[ \t]*\n+/g, "\n")
+      .trim();
     if (normalizedText !== "") {
       lines.push(normalizedText);
     }

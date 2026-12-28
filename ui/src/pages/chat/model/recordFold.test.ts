@@ -4,6 +4,7 @@ import { createAttentionRuntime } from "./attentionRuntime";
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
 import { createLiveRetention } from "./retention";
+import { createRunActivity } from "./runActivity";
 import { createRunRegistry } from "./runRegistry";
 import { type ChatState, emptyChatState } from "./store";
 
@@ -412,6 +413,229 @@ describe("Action started events", () => {
       null,
       "2 entries",
     );
+  });
+
+  it("propagates live process_start labels to process_read/write/stop and clears them on reuse or run end", () => {
+    const activity = createRunActivity({
+      activeId: () => "h1",
+      runChatOf: () => "h1",
+      botOf: () => "b1",
+      usageOf: () => null,
+    });
+    const startAction = vi.spyOn(activity, "startAction");
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      groupEvents: {},
+      automation: { applyEvent: () => false, loadHistory: vi.fn() },
+      registry: {
+        isSubagent: () => false,
+        chatOf: () => "h1",
+      },
+      background: {
+        isBackgroundRun: () => false,
+        applyBackground: vi.fn(),
+        holdChatRun: vi.fn(),
+      },
+      groups: { reconcileGroupAudience: vi.fn(), refreshGroups: vi.fn() },
+      run: {
+        keepsRun: () => true,
+        settleRacedWait: vi.fn(),
+        isQuiet: () => false,
+        isFollowing: () => false,
+        isSettled: () => true,
+        followed: () => null,
+      },
+      runUsage: { adopt: () => ({ usage: null }) },
+      activity,
+      chat: { computers: [], standing: { history: {} }, messages: [], activeGroup: null },
+      accountId: () => "u1",
+      isGroupConversation: () => false,
+      computers: {
+        noteSshAction: vi.fn(),
+        takeSshAction: vi.fn(() => false),
+        showsSshComputer: vi.fn(() => false),
+        refreshOpenComputers: vi.fn(),
+      },
+      scheduler: { queueRefresh: vi.fn() },
+    } as unknown as RecordHost;
+
+    // 1. Start and finish a labeled process_start in r1.
+    handleRecordEvent(
+      stub,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-start",
+        tool: "process_start",
+        arguments: { label: "运行测试", command: "cargo test" },
+      }),
+    );
+    handleRecordEvent(stub, {
+      seq: "7",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a-start",
+        tool: "process_start",
+        server: null,
+        status: "succeeded",
+        output: '{"session":"sess-1"}',
+        truncated: false,
+        omitted_bytes: 0,
+        error: null,
+        image: null,
+      },
+    } as unknown as RecordEvent);
+
+    // 2. Follow-up process_read / process_write / process_stop in r1 inherit the label.
+    for (const [idx, tool] of ["process_read", "process_write", "process_stop"].entries()) {
+      handleRecordEvent(
+        stub,
+        actionStartedEvent({
+          run: "r1",
+          action: `a-follow-${idx}`,
+          tool,
+          arguments: { session_id: "sess-1" },
+        }),
+      );
+      expect(startAction).toHaveBeenLastCalledWith(
+        "r1",
+        2,
+        `a-follow-${idx}`,
+        tool,
+        null,
+        "c1",
+        null,
+        "运行测试",
+        "2026-01-02T10:00:00.000Z",
+      );
+    }
+
+    // 3. Another Run never sees r1's label, and unknown session_id never leaks.
+    handleRecordEvent(
+      stub,
+      actionStartedEvent({
+        run: "r2",
+        action: "a-other-run",
+        tool: "process_read",
+        arguments: { session_id: "sess-1" },
+      }),
+    );
+    expect(startAction).toHaveBeenLastCalledWith(
+      "r2",
+      2,
+      "a-other-run",
+      "process_read",
+      null,
+      "c1",
+      null,
+      null,
+      "2026-01-02T10:00:00.000Z",
+    );
+
+    // 4. Failed / truncated / omitted_bytes > 0 process_start does not record a label.
+    for (const [idx, bad] of [
+      { status: "failed", truncated: false, omitted_bytes: 0 },
+      { status: "succeeded", truncated: true, omitted_bytes: 0 },
+      { status: "succeeded", truncated: false, omitted_bytes: 8 },
+    ].entries()) {
+      handleRecordEvent(
+        stub,
+        actionStartedEvent({
+          run: "r1",
+          action: `a-bad-${idx}`,
+          tool: "process_start",
+          arguments: { label: "Bad label", command: "sleep 1" },
+        }),
+      );
+      handleRecordEvent(stub, {
+        seq: `1${idx}`,
+        kind: "neha.action.finished",
+        version: 1,
+        at: "2026-01-02T10:00:02.000Z",
+        author: { kind: "bot", id: "b1" },
+        data: {
+          run: "r1",
+          step: 2,
+          action: `a-bad-${idx}`,
+          tool: "process_start",
+          server: null,
+          output: `{"session":"sess-bad-${idx}"}`,
+          error: null,
+          image: null,
+          ...bad,
+        },
+      } as unknown as RecordEvent);
+      expect(activity.processLabelsOf("r1")?.get(`sess-bad-${idx}`)).toBeUndefined();
+    }
+
+    // 5. Reusing sess-1 with an unlabeled process_start clears the stale label.
+    handleRecordEvent(
+      stub,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-unlabeled",
+        tool: "process_start",
+        arguments: { command: "sleep 1" },
+      }),
+    );
+    handleRecordEvent(stub, {
+      seq: "20",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:03.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a-unlabeled",
+        tool: "process_start",
+        server: null,
+        status: "succeeded",
+        output: '{"session":"sess-1"}',
+        truncated: false,
+        omitted_bytes: 0,
+        error: null,
+        image: null,
+      },
+    } as unknown as RecordEvent);
+    handleRecordEvent(
+      stub,
+      actionStartedEvent({
+        run: "r1",
+        action: "a-read-after-clear",
+        tool: "process_read",
+        arguments: { session_id: "sess-1" },
+      }),
+    );
+    expect(startAction).toHaveBeenLastCalledWith(
+      "r1",
+      2,
+      "a-read-after-clear",
+      "process_read",
+      null,
+      "c1",
+      null,
+      null,
+      "2026-01-02T10:00:00.000Z",
+    );
+
+    // 6. Finishing the Run forgets all tracked labels for that Run.
+    activity.recordProcessLabel("r1", "sess-cleanup", "Build");
+    expect(activity.processLabelsOf("r1")?.get("sess-cleanup")).toBe("Build");
+    handleRecordEvent(stub, {
+      seq: "21",
+      kind: "neha.run.finished",
+      version: 1,
+      at: "2026-01-02T10:00:04.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { run: "r1", status: "succeeded", error: null },
+    } as unknown as RecordEvent);
+    expect(activity.processLabelsOf("r1")).toBeUndefined();
   });
 });
 

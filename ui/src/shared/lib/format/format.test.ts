@@ -183,6 +183,41 @@ describe("plainPreview", () => {
       expect(plainPreview(sample)).toBe(markdownText(sample));
     }
   });
+
+  it("strips raw screen-context blocks and uses the clean user body or joined headers", () => {
+    const singleWithBody = [
+      "[Screen context: Chrome — Exam #15 — Q15]",
+      "URL: https://grading.example/q15",
+      "Student formula",
+      "",
+      "Please **grade** step 2",
+    ].join("\n");
+    expect(plainPreview(singleWithBody)).toBe("Please grade step 2");
+
+    const multiWithBody = [
+      "[Screen context: Chrome — Paper 1]",
+      "Text 1",
+      "",
+      "[Screen context: Chrome — Paper 2]",
+      "URL: https://grading.example/2",
+      "",
+      "Compare both",
+    ].join("\n");
+    expect(plainPreview(multiWithBody)).toBe("Compare both");
+
+    const singleNoBody = ["[Screen context: Preview — Exam #12]", "Formula snippet"].join("\n");
+    expect(plainPreview(singleNoBody)).toBe("Preview — Exam #12");
+
+    const multiNoBody = [
+      "[Screen context: Chrome — Paper 1]",
+      "",
+      "[Screen context: Chrome — Paper 2]",
+    ].join("\n");
+    expect(plainPreview(multiNoBody)).toBe("Chrome — Paper 1 · Chrome — Paper 2");
+
+    const bidiNoBody = "[Screen context: Chrome — \u202efdp.exe]";
+    expect(plainPreview(bidiNoBody)).toBe("Chrome — \\u{202e}fdp.exe");
+  });
 });
 
 function markdownText(source: string): string {

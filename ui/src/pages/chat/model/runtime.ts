@@ -968,6 +968,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     applyPlanRead,
     forgetPlan,
     cachedActionIntent,
+    recordProcessLabel: runActivity.recordProcessLabel,
+    forgetRunProcessLabels: runActivity.forgetRunProcessLabels,
     attachRunState: runActivity.attachRunState,
     noteStartedAt: runActivity.noteStartedAt,
     noteWaiting: runActivity.noteWaiting,

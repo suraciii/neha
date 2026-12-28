@@ -52,4 +52,86 @@ describe("parseScreenContextMessage", () => {
       body: "",
     });
   });
+
+  it("normalizes CRLF line endings and keeps chip-only messages with textPreview backward compatible", () => {
+    const raw = [
+      "[Screen context: Preview — Exam #12]",
+      "URL: https://grading.example/exam/12",
+      "Line 1",
+      "Line 2",
+    ].join("\r\n");
+
+    expect(parseScreenContextMessage(raw)).toEqual({
+      contexts: [
+        {
+          header: "Preview — Exam #12",
+          url: "https://grading.example/exam/12",
+          textPreview: "Line 1\nLine 2",
+        },
+      ],
+      body: "",
+    });
+
+    const withBody = ["[Screen context: Chrome — Doc]", "Captured line", "", "Explain this."].join(
+      "\r\n",
+    );
+    expect(parseScreenContextMessage(withBody)).toEqual({
+      contexts: [{ header: "Chrome — Doc", url: null, textPreview: "Captured line" }],
+      body: "Explain this.",
+    });
+  });
+
+  it("only promotes a URL line immediately after the header when it uses http or https", () => {
+    const spoofedScheme = [
+      "[Screen context: Notes — Snippet]",
+      "URL: javascript:alert(1)",
+      "Body snippet",
+      "",
+      "Check this",
+    ].join("\n");
+    expect(parseScreenContextMessage(spoofedScheme)).toEqual({
+      contexts: [
+        {
+          header: "Notes — Snippet",
+          url: null,
+          textPreview: "URL: javascript:alert(1)\nBody snippet",
+        },
+      ],
+      body: "Check this",
+    });
+
+    const spoofedLaterLine = [
+      "[Screen context: Notes — Snippet]",
+      "First preview line",
+      "URL: https://spoofed.example/path",
+      "",
+      "Check this",
+    ].join("\n");
+    expect(parseScreenContextMessage(spoofedLaterLine)).toEqual({
+      contexts: [
+        {
+          header: "Notes — Snippet",
+          url: null,
+          textPreview: "First preview line\nURL: https://spoofed.example/path",
+        },
+      ],
+      body: "Check this",
+    });
+
+    const validHttp = [
+      "[Screen context: Local — Dev]",
+      "URL: HTTP://localhost:3000/status",
+      "OK",
+    ].join("\n");
+    expect(parseScreenContextMessage(validHttp)).toEqual({
+      contexts: [
+        {
+          header: "Local — Dev",
+          url: "HTTP://localhost:3000/status",
+          textPreview: "OK",
+        },
+      ],
+      body: "",
+    });
+  });
 });

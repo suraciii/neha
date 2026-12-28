@@ -12,7 +12,7 @@ import {
 } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { usageFrom } from "@/shared/lib/usage";
-import { liveActionResultHint, liveActionSummary } from "./actionIntent";
+import { liveActionResultHint, liveActionSummary, processSessionFromOutput } from "./actionIntent";
 import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";
 import { applyGroupBoardEvent } from "./groupEvents";
@@ -962,7 +962,17 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const action = actionOf(event.data);
     const target = typeof event.data.computer === "string" ? event.data.computer : null;
     const intent = screenIntentOf(tool, server, event.data.arguments);
-    const summary = liveActionSummary(tool, server, event.data.arguments);
+    const summary = liveActionSummary(
+      tool,
+      server,
+      event.data.arguments,
+      host.activity.processLabelsOf?.(run),
+    );
+    // Remember pending `process_start` labels before the keepsRun gate so a
+    // replayed start still maps its session when `neha.action.finished` lands.
+    if (server === null && tool === "process_start") {
+      host.activity.rememberProcessStart?.(run, action, summary);
+    }
     // A reopened Chat can replay this start before its Run is followed, so
     // remember the safe intent before the keepsRun gate. A later ActionFinished
     // or RunFinished forgets it; an Unknown action with this evidence is the
@@ -987,21 +997,37 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
   }
   if (event.kind === "neha.action.finished" && run) {
-    host.activity.forgetActionIntent(run, actionOf(event.data));
+    const action = actionOf(event.data);
+    host.activity.forgetActionIntent(run, action);
     const tool = toolOf(event.data);
     const server = serverOf(event.data);
     const output = typeof event.data.output === "string" ? event.data.output : null;
     const error = typeof event.data.error === "string" ? event.data.error : null;
     const image = typeof event.data.image === "string" ? event.data.image : null;
     const status = actionStatusOf(event.data.status);
+    const truncated = event.data.truncated === true;
+    const omittedBytes =
+      typeof event.data.omitted_bytes === "number" ? event.data.omitted_bytes : null;
+    if (server === null && tool === "process_start") {
+      const startLabel = host.activity.takeProcessStart?.(run, action);
+      if (
+        startLabel !== undefined &&
+        event.data.status === "succeeded" &&
+        !truncated &&
+        (omittedBytes ?? 0) === 0
+      ) {
+        const session = processSessionFromOutput(output);
+        if (session !== null) host.activity.recordProcessLabel?.(run, session, startLabel);
+      }
+    }
     const shell = event.data.shell;
     const resultHint = liveActionResultHint({
       tool,
       server,
       status: typeof event.data.status === "string" ? event.data.status : null,
       output,
-      truncated: event.data.truncated === true,
-      omittedBytes: typeof event.data.omitted_bytes === "number" ? event.data.omitted_bytes : null,
+      truncated,
+      omittedBytes,
       exitCode: shell?.exit_code ?? null,
     });
     // A finished web tool's sources are the links the row shows: a search's
@@ -1015,7 +1041,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.activity.finishAction(
         run,
         stepOf(event.data),
-        actionOf(event.data),
+        action,
         status,
         error,
         image,
@@ -1026,7 +1052,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.activity.finishStoppedAction(
         run,
         stepOf(event.data),
-        actionOf(event.data),
+        action,
         status,
         error,
         image,
@@ -1038,8 +1064,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // link channel this page follows, so the panel could keep saying Ready
     // after a connection succeeded or failed. A Chat that shows one reads the
     // list again when its action settles.
-    const finished = actionOf(event.data);
-    const ranOnSsh = host.computers.takeSshAction(finished);
+    const ranOnSsh = host.computers.takeSshAction(action);
     if (ranOnSsh || host.computers.showsSshComputer()) {
       void host.computers.refreshOpenComputers({ coalesce: true });
     }

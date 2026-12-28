@@ -1694,4 +1694,31 @@ describe("ThreadView phone layout", () => {
     });
     expect(menu.classList.contains("message-sheet")).toBe(false);
   });
+
+  it("shows the user's question in the mobile Thread origin bar instead of raw screen-context markup", async () => {
+    const screenRoot: Message = {
+      ...root,
+      text: [
+        "[Screen context: Chrome — CI Run #42 — Failure summary]",
+        "URL: https://ci.example.test/runs/42",
+        "Error: ECONNREFUSED",
+        "",
+        "Why did CI fail?",
+      ].join("\n"),
+    };
+    const view = threadView({ mobile: true, messages: [screenRoot, reply] });
+    const bar = await waitFor(() => originBar(view.container));
+    expect(bar.textContent).toContain("Why did CI fail?");
+    expect(bar.textContent).not.toContain("[Screen context:");
+    view.unmount();
+
+    const contextOnlyRoot: Message = {
+      ...root,
+      text: ["[Screen context: Preview — Exam #12]", "Formula snippet"].join("\n"),
+    };
+    const contextOnly = threadView({ mobile: true, messages: [contextOnlyRoot, reply] });
+    const contextBar = await waitFor(() => originBar(contextOnly.container));
+    expect(contextBar.textContent).toContain("Preview — Exam #12");
+    expect(contextBar.textContent).not.toContain("[Screen context:");
+  });
 });

@@ -23,7 +23,7 @@ import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
-import { liveActionResultHint, liveActionSummary } from "./actionIntent";
+import { liveActionResultHint, liveActionSummary, processSessionFromOutput } from "./actionIntent";
 import {
   mergeRefreshedMessages,
   previewableMessage,
@@ -75,6 +75,8 @@ export interface RunDeps {
   applyPlanRead(entries: PlanEntry[], sent: PlanRead): void;
   forgetPlan(run: string): void;
   cachedActionIntent?: (run: string, action: string) => ScreenIntent | null;
+  recordProcessLabel?: (run: string, session: string, label: string | null) => void;
+  forgetRunProcessLabels?: (run: string) => void;
   // Stamps one activity with its Run's start clock and Subagent key nodes.
   attachRunState?: (activity: RunActivity) => RunActivity;
   // Notes a live Run's start time before its activity exists.
@@ -423,6 +425,7 @@ export function createRunRuntime(deps: RunDeps) {
     // the entry.
     const plan = deps.planOf(run);
     deps.forgetPlan(run);
+    deps.forgetRunProcessLabels?.(run);
     if (!wasFollowing) return;
     if (deps.chat.activeGroup && !outcome.failed) {
       deps.setGroupActivities((current) => {
@@ -537,6 +540,25 @@ export function createRunRuntime(deps: RunDeps) {
       const activities = webActivitiesOf(step.web_activities);
       if (activities.length > 0) webActivities.push({ step: step.index, activities });
     }
+    const restoredProcessLabels = new Map<string, string>();
+    const unfinished = isUnfinished(view.status);
+    for (const action of view.actions ?? []) {
+      if (
+        (action.server ?? null) === null &&
+        action.tool === "process_start" &&
+        action.status === "succeeded" &&
+        !action.truncated &&
+        (action.omitted_bytes ?? 0) === 0
+      ) {
+        const session = processSessionFromOutput(action.output);
+        if (session === null) continue;
+        const label =
+          action.summary?.trim() || liveActionSummary("process_start", null, action.arguments);
+        if (label) restoredProcessLabels.set(session, label);
+        else restoredProcessLabels.delete(session);
+        if (unfinished) deps.recordProcessLabel?.(view.id, session, label || null);
+      }
+    }
     const actions = (view.actions ?? []).map((action) => {
       // A reopened Chat's run_show can carry each action's arguments, so the
       // same safe intent the live event derives is available before any
@@ -546,7 +568,8 @@ export function createRunRuntime(deps: RunDeps) {
       const screen = buffered ?? screenIntentOf(action.tool, action.server, action.arguments);
       const status = actionStatusOf(action.status);
       const summary =
-        action.summary?.trim() || liveActionSummary(action.tool, action.server, action.arguments);
+        action.summary?.trim() ||
+        liveActionSummary(action.tool, action.server, action.arguments, restoredProcessLabels);
       const resultHint =
         action.result_hint?.trim() ||
         liveActionResultHint({

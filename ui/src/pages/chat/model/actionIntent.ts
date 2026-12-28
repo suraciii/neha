@@ -29,6 +29,8 @@ const MCP_VALUE_CHARS = 60;
 const MCP_FALLBACK_MAX_CHARS = 120;
 // The longest URL a `web_fetch` summary shows.
 const WEB_URL_SUMMARY_CHARS = 120;
+// The longest process session id read from a `process_start` output.
+const MAX_PROCESS_SESSION_CHARS = 128;
 
 // The broad built-in tools whose model intent phrase is the `summary`
 // argument. `process_start` reuses its own `label` field instead.
@@ -289,6 +291,25 @@ function mcpSummary(tool: string, argumentsValue: Record<string, unknown>): stri
 }
 
 /**
+ * Extracts the trimmed session identifier a complete `process_start` JSON
+ * output names, or `null` when the output is not JSON, withheld, blank, or
+ * overlong.
+ */
+export function processSessionFromOutput(output: string | null | undefined): string | null {
+  if (typeof output !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || typeof parsed.session !== "string") return null;
+  const session = parsed.session.trim();
+  if (session === "" || Array.from(session).length > MAX_PROCESS_SESSION_CHARS) return null;
+  return session;
+}
+
+/**
  * The client's lightweight reading of one action's intent, from its tool and
  * live arguments. The result is a bounded single line, or null when the
  * action has no deterministic description (the row then names the tool).
@@ -297,6 +318,7 @@ export function liveActionSummary(
   tool: string,
   server: string | null | undefined,
   argumentsValue: unknown,
+  processLabels?: ReadonlyMap<string, string>,
 ): string | null {
   if (!isRecord(argumentsValue)) return null;
   if (server !== null && server !== undefined) return mcpSummary(tool, argumentsValue);
@@ -340,6 +362,14 @@ export function liveActionSummary(
       const trimmed = oneLine(url.trim());
       if (trimmed === "") return null;
       return clippedText(trimmed, WEB_URL_SUMMARY_CHARS);
+    }
+    case "process_read":
+    case "process_write":
+    case "process_stop": {
+      if (!processLabels) return null;
+      const session = argumentString(argumentsValue, "session_id")?.trim() ?? "";
+      if (session === "") return null;
+      return processLabels.get(session) ?? null;
     }
     // A secret-typing tool never names its Vault entry or field, and a
     // process start without a label has no deterministic description.

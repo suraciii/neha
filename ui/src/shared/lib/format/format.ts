@@ -1,4 +1,5 @@
 import { type Locale, locale, t } from "@/shared/i18n";
+import { parseScreenContextMessage } from "./screenContext";
 import { effectiveTimeZone } from "./timeZone";
 
 export function tokenCount(value: number, language: Locale = locale()): string {
@@ -170,7 +171,13 @@ export function dayLabel(
 // Collapses a Message's Markdown source into one clean plain-text line for
 // compact roster previews without mutating the recorded source text.
 export function plainPreview(text: string): string {
-  const cleaned = text
+  const parsed = parseScreenContextMessage(text);
+  const source = parsed
+    ? parsed.body !== ""
+      ? parsed.body
+      : parsed.contexts.map((ctx) => escapeControls(ctx.header)).join(" · ")
+    : text;
+  const cleaned = source
     // Only a fence that opens a line is a fence: a triple backtick inside a
     // paragraph is inline code, and clipping from it to the line's end would
     // drop the rest of the preview.
@@ -204,7 +211,7 @@ export function plainPreview(text: string): string {
     .replace(/(?<=^|[\s([{])`{1,3}(?=\S)/gu, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned || text.trim();
+  return cleaned || source.trim();
 }
 
 // Everything but tab and newline: a carriage return or an escape sequence in

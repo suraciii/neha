@@ -1617,4 +1617,30 @@ describe("phone Group thread rows", () => {
     fireEvent.contextMenu(groupToggle);
     expect(groupView.queryByRole("menu")).toBeNull();
   });
+
+  it("escapes BiDi override and control characters in rendered screen-context metadata", async () => {
+    const spoofed = userMessage(
+      "m-ctx-bidi",
+      [
+        "[Screen context: Chrome — \u202efdp.exe]",
+        "URL: https://example.test/\u202ealert",
+        "Preview\u202e\u0007text",
+        "",
+        "Is this safe?",
+      ].join("\n"),
+    );
+
+    const view = renderTimeline({ messages: [spoofed] });
+
+    const toggle = await view.findByRole("button", {
+      name: "Chrome — \\u{202e}fdp.exe",
+    });
+    expect(toggle.textContent).not.toContain("\u202e");
+
+    flush(() => fireEvent.click(toggle));
+    expect(await view.findByText("https://example.test/\\u{202e}alert")).toBeTruthy();
+    expect(view.getByText("Preview\\u{202e}\\u{7}text")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("\u202e");
+    expect(view.container.textContent).not.toContain("\u0007");
+  });
 });
