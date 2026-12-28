@@ -96,6 +96,13 @@ clippy:
 check-postgres-build:
     cargo clippy --locked -p neha-app --features postgres -- -D warnings
 
+# Lint the workspace with default features: the desktop release configuration
+# (no `postgres`, no `test-support`). `clippy` proves the all-features matrix;
+# this proves the shipped configuration compiles without warnings.
+[group('check')]
+clippy-default-features:
+    cargo clippy --locked --workspace -- -D warnings
+
 # Regenerate the client's wire types from the Rust definitions and fail when
 # the committed files differ. The export runs in one process into a fresh
 # directory, so the comparison also catches a removed type's stale file and a
@@ -330,11 +337,13 @@ check-chaos-baseline:
 [group('check')]
 checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-release-prep check-chaos-baseline
 
-# Fast Rust formatting, architecture boundaries, dependency policy, and clippy lint checks.
+# Fast Rust formatting, architecture boundaries, dependency policy, and clippy
+# lint checks under both the all-features matrix and the default-feature
+# desktop release configuration.
 # `check-arch-metadata` runs every `check-arch` rule plus `--with-metadata`; `Preflight`
 # already runs `check-arch-tests` + `check-arch` + `check-test-hygiene`.
 [group('check')]
-checks-rust-lint: fmt check-arch-metadata check-test-hygiene deny clippy
+checks-rust-lint: fmt check-arch-metadata check-test-hygiene deny clippy clippy-default-features
 
 # Rust feature-matrix build check, wire type drift check, and rustdoc check.
 [group('check')]
@@ -417,6 +426,31 @@ test:
     leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' ! -name 'neha-test-pg-verified-*.stamp' -print)"
     if [ -n "$leaked" ]; then
         printf 'workspace tests leaked temporary paths:\n%s\n' "$leaked" >&2
+        find "$tmp" -mindepth 2 -maxdepth 3 -print >&2
+        exit 1
+    fi
+
+# Run the Host, Deployment, and App test suites with default features: the
+# desktop release configuration (no `postgres`, no `test-support`). Their
+# integration binaries declare `required-features = ["test-support"]`, so this
+# is the lib unit suites; `test` runs the full all-features workspace suite.
+# Same isolation and temporary-path leak gate as `test`.
+[group('test')]
+test-default-features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    tmp="$(mktemp -d "${base%/}/neha-test-default-features.XXXXXX")"
+    xdg="$(mktemp -d "${base%/}/neha-test-xdg.XXXXXX")"
+    trap 'rm -rf "$tmp" "$xdg"' EXIT
+    export TMPDIR="$tmp"
+    export XDG_CONFIG_HOME="$xdg"
+    export NEHA_CREDENTIAL="$xdg/neha/credential.json"
+    export RUST_MIN_STACK=8388608
+    cargo nextest run --locked -p neha-host -p neha-deployment -p neha-app
+    leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' ! -name 'neha-test-pg-verified-*.stamp' -print)"
+    if [ -n "$leaked" ]; then
+        printf 'default-feature tests leaked temporary paths:\n%s\n' "$leaked" >&2
         find "$tmp" -mindepth 2 -maxdepth 3 -print >&2
         exit 1
     fi
@@ -538,7 +572,7 @@ android-apk: android-deps android-ffi
 
 # The full gate. Pull requests and main run the same recipes.
 [group('ci')]
-ci: checks test
+ci: checks test test-default-features
 
 # Run a gate recipe and retain source provenance, output, and exit status.
 [group('ci')]

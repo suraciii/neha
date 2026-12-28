@@ -85,6 +85,7 @@ def recipes_for_domains(domains: dict[str, bool], *, checks_only: bool = False) 
         recipes.append("test-deploy")
     if domains.get("rust") and not checks_only:
         recipes.append("test")
+        recipes.append("test-default-features")
     return recipes
 
 

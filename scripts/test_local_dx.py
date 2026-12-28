@@ -199,6 +199,7 @@ def test_ci_changed_maps_domains_and_detects_working_tree_edits() -> None:
         "checks-docs",
         "checks-rust",
         "test",
+        "test-default-features",
     ]
     assert recipes_for_domains(classify_paths(["crates/neha/src/lib.rs"]), checks_only=True) == [
         "checks-docs",
@@ -209,6 +210,7 @@ def test_ci_changed_maps_domains_and_detects_working_tree_edits() -> None:
         "checks-rust",
         "ui-check",
         "test",
+        "test-default-features",
     ]
 
     with tempfile.TemporaryDirectory() as directory:
@@ -252,6 +254,7 @@ def test_ci_changed_maps_domains_and_detects_working_tree_edits() -> None:
         assert "checks-rust" in missing["recipes"]
         assert "ui-check" in missing["recipes"]
         assert "test" in missing["recipes"]
+        assert "test-default-features" in missing["recipes"]
 
 
 def main() -> int:

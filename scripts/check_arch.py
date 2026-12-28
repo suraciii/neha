@@ -5,7 +5,9 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 1. Workspace 3-layer metadata (`[package.metadata.arch]`), crate naming rules,
    and layer dependency matrix (`domain` / `infra` / `app`), plus optional
    transitive layer and heavy-I/O checks via `cargo metadata --all-features`
-   (`--with-metadata`).
+   (`--with-metadata`). `domain` peer dependencies are an explicit one-way
+   allowlist mirroring `CONTEXT.md`; only `engine = true` domain crates may
+   declare normal/build `tokio`, with features limited to the engine set.
 2. Workspace Cargo.toml forbidden dependency boundaries (including renamed
    packages), plus their transitive reachability under `--with-metadata`.
 3. `neha-host::control_plane` never references runtime/Space handles.
@@ -26,6 +28,10 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    `neha-gateway`, `neha-record-sql`, `neha-space`, and `neha-host` never query
    `information_schema.`; use `pg_catalog` with the existing privilege-aware
    schema helpers.
+7. Production code of every `domain` crate never touches filesystem,
+   environment, process, async I/O, or direct wall-clock tokens
+   (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process}`,
+   `SystemTime::now`, `Instant::now`) outside a shrinking allowlist.
 """
 
 from __future__ import annotations
@@ -43,7 +49,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 VALID_ARCH_LAYERS = frozenset({"domain", "infra", "app"})
-VALID_ARCH_KEYS = frozenset({"layer", "api", "base"})
+VALID_ARCH_KEYS = frozenset({"layer", "api", "base", "engine"})
 
 # Catch-all crate suffixes banned across the workspace; shared infrastructure
 # crates must be named after their concrete capability (for example `neha-net`,
@@ -105,6 +111,64 @@ HEAVY_IO_CRATES = frozenset({
 # removes the edge (stale entries fail). Empty since the migration completed.
 WORKSPACE_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
+# Explicit one-way peer dependencies between `domain` crates, mirroring the
+# context relationships in `CONTEXT.md`. A `domain` crate may depend only on
+# `neha` plus the peers listed for it; every other same-layer edge is a layer
+# violation.
+DOMAIN_PEER_ALLOWLIST: dict[str, frozenset[str]] = {
+    "neha": frozenset(),
+    "neha-loop": frozenset({"neha"}),
+    "neha-record": frozenset({"neha"}),
+    "neha-vault": frozenset({"neha", "neha-record"}),
+    "neha-bot": frozenset({"neha", "neha-loop", "neha-record", "neha-vault"}),
+}
+
+# `domain` crates marked `[package.metadata.arch].engine = true` are the only
+# `domain` crates allowed a normal/build `tokio` dependency. Their direct and
+# transitive `tokio` features stay inside this set; every other `domain` crate
+# keeps `tokio` in `[dev-dependencies]` only.
+ENGINE_TOKIO_ALLOWED_FEATURES: frozenset[str] = frozenset(
+    {"macros", "rt", "sync", "time"}
+)
+
+# Production-code token fences for every `domain` crate. Comments, strings,
+# and `#[cfg(test)]` / `test-support` code are stripped before scanning.
+DOMAIN_IO_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("std::fs", re.compile(r"\bstd\s*::\s*fs\b")),
+    ("std::env", re.compile(r"\bstd\s*::\s*env\b")),
+    ("std::process", re.compile(r"\bstd\s*::\s*process\b")),
+    ("tokio::fs", re.compile(r"\btokio\s*::\s*fs\b")),
+    ("tokio::net", re.compile(r"\btokio\s*::\s*net\b")),
+    ("tokio::process", re.compile(r"\btokio\s*::\s*process\b")),
+    ("SystemTime::now", re.compile(r"\bSystemTime\s*::\s*now\b")),
+    ("Instant::now", re.compile(r"\bInstant\s*::\s*now\b")),
+)
+DOMAIN_IO_TOKEN_NAMES = frozenset(token for token, _ in DOMAIN_IO_PATTERNS)
+
+# Shrinking ratchet of existing production environment, filesystem, process,
+# and direct-clock reads inside `domain` crates. Keys are
+# `(crate, token, workspace-relative file)`. Never add entries; delete each
+# entry in the PR that removes the access (stale entries fail). New code must
+# take an injected clock or route I/O through an `app`/`infra` adapter.
+DOMAIN_IO_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
+    ("neha", "SystemTime::now", "crates/neha/src/auth_state.rs"),
+    ("neha", "SystemTime::now", "crates/neha/src/cluster.rs"),
+    ("neha", "std::env", "crates/neha/src/client_downloads.rs"),
+    ("neha", "std::env", "crates/neha/src/compute_pool.rs"),
+    ("neha", "std::env", "crates/neha/src/config.rs"),
+    ("neha", "std::env", "crates/neha/src/deployment.rs"),
+    ("neha", "std::env", "crates/neha/src/diagnostics.rs"),
+    ("neha", "std::env", "crates/neha/src/workday_calendar.rs"),
+    ("neha", "std::fs", "crates/neha/src/client_downloads.rs"),
+    ("neha", "std::fs", "crates/neha/src/workday_calendar.rs"),
+    ("neha", "std::process", "crates/neha/src/computer.rs"),
+    ("neha-bot", "Instant::now", "crates/neha-bot/src/process_sessions.rs"),
+    ("neha-bot", "Instant::now", "crates/neha-bot/src/run/execute.rs"),
+    ("neha-bot", "Instant::now", "crates/neha-bot/src/run/queue.rs"),
+    ("neha-bot", "Instant::now", "crates/neha-bot/src/runtime.rs"),
+    ("neha-bot", "std::env", "crates/neha-bot/src/run/execute.rs"),
+})
+
 # Crates that may not depend on ANY sibling workspace member crate. Checked
 # dynamically against the current manifest set so new crates are covered
 # automatically; renamed and inherited `workspace = true` dependencies resolve
@@ -113,6 +177,12 @@ FORBIDDEN_SIBLING_CRATE_DEPS: dict[str, str] = {
     "neha": "keep `neha` pure domain/record/wire types with zero sibling crate dependencies",
 }
 
+# Workspace dependency edges that the 3-layer matrix does not already imply:
+# app-shell architectural exclusions, infra-adapter exclusions for specific
+# `domain` engines, and the relay's standalone transport boundary. Entries
+# implied by the layer matrix (a `domain` crate's infra/app targets, an
+# `infra` crate's app or sibling-adapter targets) were deleted; peer `domain`
+# edges are governed by `DOMAIN_PEER_ALLOWLIST`.
 FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
     "neha-space": (
         {
@@ -145,41 +215,9 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         },
         "keep `neha-host` the pure Control Plane; the Deployment runtime lives in `neha-deployment`",
     ),
-    "neha-loop": (
-        {"neha-bot"},
-        "keep `neha-loop` below the Bot domain; `neha-bot` already depends on `neha-loop`",
-    ),
-    "neha-bot": (
-        {
-            "neha-app",
-            "neha-blob",
-            "neha-channel",
-            "neha-computer",
-            "neha-crypto",
-            "neha-deployment",
-            "neha-gateway",
-            "neha-host",
-            "neha-host-api",
-            "neha-mcp",
-            "neha-model-client",
-            "neha-net",
-            "neha-record-sql",
-            "neha-sandbox",
-            "neha-space",
-            "neha-space-api",
-            "neha-sql",
-            "neha-ssh",
-            "neha-supervisor-client",
-            "neha-supervisor-docker",
-            "neha-supervisor-k8s",
-            "neha-telemetry",
-            "neha-wire",
-        },
-        "keep `neha-bot` a pure domain engine depending only on `neha`, `neha-loop`, `neha-record`, and `neha-vault`",
-    ),
     "neha-computer": (
-        {"neha-space", "neha-host", "neha-gateway", "neha-mcp", "neha-vault"},
-        "keep `neha-computer` isolated from Space, Control Plane, Gateway, and MCP",
+        {"neha-vault"},
+        "keep `neha-computer` an infra adapter below the Vault domain; wire credential lookups through its port",
     ),
     "neha-ssh": (
         {"neha-vault"},
@@ -193,54 +231,9 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {"neha-space", "neha-host"},
         "keep Kubernetes Supervisor decoupled from Space and Control Plane runtimes",
     ),
-    "neha-record": (
-        {
-            "neha-space",
-            "neha-space-api",
-            "neha-loop",
-            "neha-sql",
-            "neha-record-sql",
-            "neha-host",
-            "neha-host-api",
-            "neha-mcp",
-            "neha-channel",
-            "neha-computer",
-            "neha-blob",
-            "neha-ssh",
-            "neha-model-client",
-            "neha-supervisor-client",
-            "neha-app",
-            "neha-gateway",
-            "neha-wire",
-            "neha-vault",
-            "neha-bot",
-            "neha-deployment",
-        },
-        "keep `neha-record` pure domain with no SQL, app, or sibling infrastructure dependencies",
-    ),
     "neha-record-sql": (
-        {
-            "neha-app",
-            "neha-gateway",
-            "neha-host",
-            "neha-host-api",
-            "neha-space",
-            "neha-space-api",
-            "neha-loop",
-            "neha-bot",
-            "neha-supervisor-docker",
-            "neha-supervisor-k8s",
-            "neha-wire",
-            "neha-blob",
-            "neha-channel",
-            "neha-computer",
-            "neha-mcp",
-            "neha-model-client",
-            "neha-ssh",
-            "neha-supervisor-client",
-            "neha-vault",
-        },
-        "keep `neha-record-sql` an infra adapter below app shells; share only domain and base infra crates",
+        {"neha-loop", "neha-bot", "neha-vault"},
+        "keep `neha-record-sql` an infra adapter below the Bot, Loop, and Vault domain engines",
     ),
     "neha-relay": (
         {
@@ -255,36 +248,6 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "sqlx",
         },
         "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, Deployment, SQL, or SQLx dependency",
-    ),
-    "neha-vault": (
-        {
-            "neha-app",
-            "neha-blob",
-            "neha-bot",
-            "neha-channel",
-            "neha-computer",
-            "neha-crypto",
-            "neha-deployment",
-            "neha-gateway",
-            "neha-host",
-            "neha-host-api",
-            "neha-loop",
-            "neha-mcp",
-            "neha-model-client",
-            "neha-net",
-            "neha-record-sql",
-            "neha-sandbox",
-            "neha-space",
-            "neha-space-api",
-            "neha-sql",
-            "neha-ssh",
-            "neha-supervisor-client",
-            "neha-supervisor-docker",
-            "neha-supervisor-k8s",
-            "neha-telemetry",
-            "neha-wire",
-        },
-        "keep `neha-vault` a pure domain engine depending only on `neha` and `neha-record`",
     ),
 }
 
@@ -879,6 +842,249 @@ def _manifest_deps(
     return deps
 
 
+def _workspace_dependency_specs(root: Path) -> dict[str, object]:
+    """Return raw `[workspace.dependencies]` specs keyed by manifest alias."""
+    root_manifest = root / "Cargo.toml"
+    if not root_manifest.exists():
+        return {}
+    data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+    ws = data.get("workspace")
+    ws_deps = ws.get("dependencies") if isinstance(ws, dict) else None
+    if not isinstance(ws_deps, dict):
+        return {}
+    return {key: spec for key, spec in ws_deps.items() if isinstance(key, str)}
+
+
+def _spec_features(spec: object) -> frozenset[str]:
+    if not isinstance(spec, dict):
+        return frozenset()
+    features = spec.get("features")
+    if not isinstance(features, list):
+        return frozenset()
+    return frozenset(feature for feature in features if isinstance(feature, str))
+
+
+def _normal_build_dep_declarations(
+    data: dict[str, object],
+    workspace_specs: dict[str, object],
+) -> list[tuple[str, str, frozenset[str], bool]]:
+    """Return `(manifest_alias, package_name, features, optional)` declarations.
+
+    Covers normal and build dependencies in every table (including
+    target-specific tables), merges features inherited from
+    `[workspace.dependencies]`, resolves renamed packages, and intentionally
+    excludes dev-only dependencies.
+    """
+    declarations: list[tuple[str, str, frozenset[str], bool]] = []
+
+    def add_table(table: object) -> None:
+        if not isinstance(table, dict):
+            return
+        for key, spec in table.items():
+            if not isinstance(key, str):
+                continue
+            package = key
+            features: set[str] = set()
+            optional = False
+            if isinstance(spec, dict):
+                if isinstance(spec.get("package"), str):
+                    package = spec["package"]
+                elif spec.get("workspace") is True:
+                    workspace_spec = workspace_specs.get(key)
+                    if isinstance(workspace_spec, dict) and isinstance(
+                        workspace_spec.get("package"), str
+                    ):
+                        package = workspace_spec["package"]
+                features.update(_spec_features(spec))
+                if spec.get("workspace") is True:
+                    features.update(_spec_features(workspace_specs.get(key)))
+                optional = spec.get("optional") is True
+            elif not isinstance(spec, str):
+                continue
+            declarations.append((key, package, frozenset(features), optional))
+
+    add_table(data.get("dependencies"))
+    add_table(data.get("build-dependencies"))
+    target = data.get("target")
+    if isinstance(target, dict):
+        for target_cfg in target.values():
+            if isinstance(target_cfg, dict):
+                add_table(target_cfg.get("dependencies"))
+                add_table(target_cfg.get("build-dependencies"))
+    return declarations
+
+
+def _feature_table_tokio(
+    data: dict[str, object],
+    dep_aliases: dict[str, str],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return `(requested tokio features, enabled optional aliases)`.
+
+    Scans Cargo `[features]` forwarding entries (`dep:x`, `x/feature`,
+    `x?/feature`, and bare optional-dependency aliases) so a crate cannot hide
+    a `tokio` feature behind its own feature table. Every forwarding entry
+    counts conservatively, regardless of whether a dependent enables it.
+    """
+    requested: set[str] = set()
+    enabled_optional: set[str] = set()
+    features = data.get("features")
+    if not isinstance(features, dict):
+        return frozenset(), frozenset()
+    for values in features.values():
+        if not isinstance(values, list):
+            continue
+        for raw in values:
+            if not isinstance(raw, str):
+                continue
+            value = raw.strip()
+            if value.startswith("dep:"):
+                enabled_optional.add(value[4:].strip())
+                continue
+            if "/" in value:
+                dep_part, _, feature = value.partition("/")
+                gated = dep_part.endswith("?")
+                alias = dep_part[:-1] if gated else dep_part
+                if dep_aliases.get(alias) == "tokio":
+                    requested.add(feature)
+                    if not gated:
+                        enabled_optional.add(alias)
+                continue
+            if dep_aliases.get(value) == "tokio":
+                enabled_optional.add(value)
+    return frozenset(requested), frozenset(enabled_optional)
+
+
+def _engine_tokio_feature_origins(
+    crate_name: str,
+    manifests: dict[str, tuple[str, dict[str, object]]],
+    workspace_specs: dict[str, object],
+) -> dict[str, set[str]]:
+    """Collect `tokio` features requested across an engine's normal/build closure.
+
+    Reads Cargo.toml dependency declarations (never the merged
+    `cargo metadata --all-features` resolve feature set). Only workspace
+    members in the normal/build closure are traversed; the layer matrix keeps
+    `domain` crates' closure inside the domain.
+    """
+    origins: dict[str, set[str]] = {}
+    seen: set[str] = set()
+    queue: deque[str] = deque([crate_name])
+    while queue:
+        current = queue.popleft()
+        if current in seen:
+            continue
+        seen.add(current)
+        entry = manifests.get(current)
+        if entry is None:
+            continue
+        _, data = entry
+        declarations = _normal_build_dep_declarations(data, workspace_specs)
+        aliases = {alias: package for alias, package, _, _ in declarations}
+        requested, enabled_optional = _feature_table_tokio(data, aliases)
+        for feature in requested:
+            origins.setdefault(feature, set()).add(current)
+        for alias, package, features, optional in declarations:
+            if optional and alias not in enabled_optional:
+                continue
+            if package == "tokio":
+                for feature in features:
+                    origins.setdefault(feature, set()).add(current)
+            elif package in manifests:
+                queue.append(package)
+    return origins
+
+
+def check_domain_dependency_rules(
+    root: Path,
+    manifests: dict[str, tuple[str, dict[str, object]]],
+    arch: dict[str, tuple[str, bool, bool]],
+) -> list[str]:
+    """Enforce engine gating and `tokio` feature limits for `domain` crates."""
+    problems: list[str] = []
+    workspace_specs = _workspace_dependency_specs(root)
+    engine_crates = parse_engine_crates(manifests)
+    for name, (rel, data) in sorted(manifests.items()):
+        if name not in arch or arch[name][0] != "domain":
+            continue
+        declarations = _normal_build_dep_declarations(data, workspace_specs)
+        has_tokio = any(package == "tokio" for _, package, _, _ in declarations)
+        if name not in engine_crates:
+            if has_tokio:
+                problems.append(
+                    f"{rel}: non-engine `domain` crate `{name}` must not declare a normal/build "
+                    "`tokio` dependency (keep `tokio` in `[dev-dependencies]`; only a domain "
+                    "engine marked `[package.metadata.arch].engine = true` may use it)"
+                )
+            continue
+        origins = _engine_tokio_feature_origins(name, manifests, workspace_specs)
+        extras = sorted(set(origins) - ENGINE_TOKIO_ALLOWED_FEATURES)
+        if extras:
+            details = "; ".join(
+                f"`{feature}` from {', '.join(sorted(origins[feature]))}"
+                for feature in extras
+            )
+            problems.append(
+                f"{rel}: `engine` domain crate `{name}` must restrict normal/build `tokio` "
+                f"features to {sorted(ENGINE_TOKIO_ALLOWED_FEATURES)}; extra feature(s): {details}"
+            )
+    return problems
+
+
+def check_domain_io_fence(
+    root: Path,
+    arch: dict[str, tuple[str, bool, bool]],
+    allowlist: frozenset[tuple[str, str, str]] = DOMAIN_IO_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    """Reject production std/tokio I/O and direct-clock tokens in `domain` crates."""
+    problems: list[str] = []
+    seen_allowlisted: set[tuple[str, str, str]] = set()
+    cache = _cache or _ScanCache()
+    for crate in sorted(name for name, info in arch.items() if info[0] == "domain"):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        test_only = cache.test_only_files(src_dir)
+        for path in cache.rs_files(src_dir):
+            if is_test_path(path, src_dir, test_only):
+                continue
+            cleaned, _ = cache.stripped_no_strings(path)
+            rel = path.relative_to(root).as_posix()
+            starts = _line_starts(cleaned)
+            hits: dict[str, int] = {}
+            for token, pattern in DOMAIN_IO_PATTERNS:
+                match = pattern.search(cleaned)
+                if match is not None:
+                    hits[token] = _line_of(starts, match.start())
+            # Catch grouped imports such as `use std::{fs, env};` and
+            # `use tokio::{fs, net};` that a literal token scan would miss.
+            for use_match in re.finditer(r"\buse\s+([^;]+);", cleaned, re.S):
+                for path, _alias in _flatten_use_paths(use_match.group(1)):
+                    if len(path) < 2:
+                        continue
+                    token = f"{path[0]}::{path[1]}"
+                    if token in DOMAIN_IO_TOKEN_NAMES:
+                        hits.setdefault(token, _line_of(starts, use_match.start()))
+            for token, lineno in sorted(hits.items(), key=lambda item: item[1]):
+                key = (crate, token, rel)
+                if key in allowlist:
+                    seen_allowlisted.add(key)
+                    continue
+                problems.append(
+                    f"{rel}:{lineno}: `domain` crate `{crate}` production code must not use "
+                    f"`{token}` (take an injected clock or route I/O through an `app`/`infra` "
+                    "adapter; only existing legacy uses stay in DOMAIN_IO_ALLOWLIST)"
+                )
+    for stale_crate, stale_token, stale_file in sorted(allowlist - seen_allowlisted):
+        problems.append(
+            "scripts/check_arch.py: stale DOMAIN_IO_ALLOWLIST entry "
+            f"({stale_crate!r}, {stale_token!r}, {stale_file!r}) — production use is gone, "
+            "delete it to tighten the ratchet"
+        )
+    return problems
+
+
 def _renamed_dep_identifiers(
     data: dict[str, object],
     workspace_renames: dict[str, str] | None,
@@ -1048,12 +1254,16 @@ def parse_arch_metadata(
 
         api_raw = arch_tbl.get("api", False)
         base_raw = arch_tbl.get("base", False)
+        engine_raw = arch_tbl.get("engine", False)
         if not isinstance(api_raw, bool):
             problems.append(f"{rel}: `[package.metadata.arch].api` must be a boolean")
             api_raw = False
         if not isinstance(base_raw, bool):
             problems.append(f"{rel}: `[package.metadata.arch].base` must be a boolean")
             base_raw = False
+        if not isinstance(engine_raw, bool):
+            problems.append(f"{rel}: `[package.metadata.arch].engine` must be a boolean")
+            engine_raw = False
         if api_raw and layer != "app":
             problems.append(
                 f"{rel}: `[package.metadata.arch].api = true` is only valid on `layer = \"app\"`"
@@ -1061,6 +1271,10 @@ def parse_arch_metadata(
         if base_raw and layer != "infra":
             problems.append(
                 f"{rel}: `[package.metadata.arch].base = true` is only valid on `layer = \"infra\"`"
+            )
+        if engine_raw and layer != "domain":
+            problems.append(
+                f"{rel}: `[package.metadata.arch].engine = true` is only valid on `layer = \"domain\"`"
             )
 
         # Hard rule: an `-api` crate name and the `layer = "app"` +
@@ -1084,6 +1298,28 @@ def parse_arch_metadata(
     return arch, problems
 
 
+def parse_engine_crates(
+    manifests: dict[str, tuple[str, dict[str, object]]],
+) -> frozenset[str]:
+    """Return the `domain` engine crates marked `[package.metadata.arch].engine = true`.
+
+    Kept separate from the `(layer, api, base)` arch tuples so existing layer
+    consumers do not change shape.
+    """
+    engines: set[str] = set()
+    for name, (_, data) in sorted(manifests.items()):
+        pkg = data.get("package")
+        meta = pkg.get("metadata") if isinstance(pkg, dict) else None
+        arch_tbl = meta.get("arch") if isinstance(meta, dict) else None
+        if (
+            isinstance(arch_tbl, dict)
+            and arch_tbl.get("layer") == "domain"
+            and arch_tbl.get("engine") is True
+        ):
+            engines.add(name)
+    return frozenset(engines)
+
+
 def _layer_edge_violation(
     src: str,
     src_arch: tuple[str, bool, bool],
@@ -1098,6 +1334,16 @@ def _layer_edge_violation(
             return (
                 f"`domain` crate `{src}` must not depend on `{dst_layer}` crate `{dst}` "
                 f"(invert via a `domain` port trait wired in `app`)"
+            )
+        if src in FORBIDDEN_SIBLING_CRATE_DEPS:
+            # `FORBIDDEN_SIBLING_CRATE_DEPS` already rejects every sibling edge
+            # with a dedicated diagnostic; do not report the same edge twice.
+            return None
+        if dst not in DOMAIN_PEER_ALLOWLIST.get(src, frozenset()):
+            return (
+                f"`domain` crate `{src}` must not depend on peer `domain` crate `{dst}` "
+                f"(peer domain relationships are one-way; see CONTEXT.md relationships "
+                f"and `DOMAIN_PEER_ALLOWLIST` in scripts/check_arch.py)"
             )
         return None
 
@@ -1458,12 +1704,92 @@ def check_control_plane_isolation(
     return problems
 
 
-def parse_neha_space_tiers(
+_TOP_LEVEL_USE_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\b"
+)
+_TOP_LEVEL_MOD_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*(?:;|\{)"
+)
+
+
+def _brace_group_end(src: str, start: int) -> int:
+    """Return the index of the `}` matching the `{` at `start`."""
+    depth = 0
+    for index in range(start, len(src)):
+        if src[index] == "{":
+            depth += 1
+        elif src[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(src)
+
+
+def _flatten_use_paths(
+    tree: str, prefix: tuple[str, ...] = ()
+) -> list[tuple[tuple[str, ...], str | None]]:
+    """Flatten a Rust `use` tree into `(path_segments, alias)` leaves."""
+    text = tree.strip()
+    if text.startswith("::"):
+        text = text[2:].lstrip()
+    alias: str | None = None
+    alias_match = re.search(r"\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", text)
+    if alias_match:
+        alias = alias_match.group(1)
+        text = text[: alias_match.start()].strip()
+    brace = text.find("{")
+    if brace != -1:
+        head = text[:brace].strip()
+        if head.endswith("::"):
+            head = head[:-2].strip()
+        head_parts = (
+            tuple(part for part in re.split(r"\s*::\s*", head) if part)
+            if head
+            else ()
+        )
+        end = _brace_group_end(text, brace)
+        leaves: list[tuple[tuple[str, ...], str | None]] = []
+        for part in _split_top_level_commas(text[brace + 1 : end]):
+            leaves.extend(_flatten_use_paths(part, prefix + head_parts))
+        return leaves
+    parts = tuple(part for part in re.split(r"\s*::\s*", text) if part)
+    if not parts:
+        return []
+    return [(prefix + parts, alias)]
+
+
+def _external_alias_module(
+    path: tuple[str, ...],
+    alias: str | None,
+    tiers: dict[str, int],
+) -> str | None:
+    """Return the root module alias created by an external `use <crate>::<module>`."""
+    if len(path) != 2:
+        return None
+    head, tail = path
+    if head in ("crate", "self", "super") or head in tiers:
+        return None
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", tail) is None:
+        return None
+    return alias or tail
+
+
+def _parse_neha_space_root(
     lib_path: Path, *, _cache: _ScanCache | None = None
-) -> tuple[dict[str, int], list[str]]:
+) -> tuple[dict[str, int], dict[str, str], set[str], set[str], list[str]]:
+    """Parse `lib.rs` tiers, use-alias modules, and top-level re-exports.
+
+    Returns `(tiers, local_reexports, external_reexports, known_modules, problems)`:
+    - `tiers` maps top-level modules and external `use` alias modules to tiers.
+    - `local_reexports` maps a re-exported item to its tiered source module.
+    - `external_reexports` holds items re-exported from other crates, which do
+      not create an intra-crate tier edge.
+    - `known_modules` records every declared module/alias, including ones
+      already reported for a missing or invalid tier header.
+    """
     raw = _cache.raw_text(lib_path) if _cache is not None else lib_path.read_text(encoding="utf-8")
     # Extract `// Tier N` markers by line number from raw source, while tracking
-    # brace depth and top-level `mod` declarations on comment/string/cfg-stripped code.
+    # brace depth and top-level declarations on comment/string/cfg-stripped code.
     tier_by_line: dict[int, int] = {}
     for lineno, line in enumerate(raw.splitlines(), 1):
         tier_match = re.match(r"^\s*//\s*Tier\s+(\d+)\b", line)
@@ -1475,11 +1801,17 @@ def parse_neha_space_tiers(
         if _cache is not None
         else strip_cfg_test_items(strip_comments_and_strings(raw))
     )
+    lines = cleaned.splitlines()
     tiers: dict[str, int] = {}
+    known_modules: set[str] = set()
     problems: list[str] = []
+    use_statements: list[tuple[int, str, int]] = []
     current_tier = 0
     depth = 0
-    for lineno, line in enumerate(cleaned.splitlines(), 1):
+    index = 0
+    while index < len(lines):
+        lineno = index + 1
+        line = lines[index]
         if depth == 0 and lineno in tier_by_line:
             tier = tier_by_line[lineno]
             if tier not in VALID_NEHA_SPACE_TIERS:
@@ -1491,12 +1823,10 @@ def parse_neha_space_tiers(
             else:
                 current_tier = tier
         if depth == 0:
-            mod_match = re.match(
-                r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*(?:;|\{)",
-                line,
-            )
+            mod_match = _TOP_LEVEL_MOD_RE.match(line)
             if mod_match:
                 name = mod_match.group(1)
+                known_modules.add(name)
                 if current_tier == 0:
                     problems.append(
                         f"crates/neha-space/src/lib.rs:{lineno}: top-level module `{name}` "
@@ -1504,7 +1834,87 @@ def parse_neha_space_tiers(
                     )
                 elif current_tier > 0:
                     tiers[name] = current_tier
+                depth += line.count("{") - line.count("}")
+                index += 1
+                continue
+            if _TOP_LEVEL_USE_RE.match(line):
+                statement = line
+                while ";" not in statement and index + 1 < len(lines):
+                    index += 1
+                    statement += "\n" + lines[index]
+                tree_match = re.match(
+                    r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+(.*?);", statement, re.S
+                )
+                if tree_match:
+                    use_statements.append(
+                        (lineno, tree_match.group(1).strip(), current_tier)
+                    )
+                index += 1
+                continue
         depth += line.count("{") - line.count("}")
+        index += 1
+
+    # First record external `use <crate>::<module>` aliases, which make the
+    # module addressable as `crate::<module>` at the current tier.
+    for lineno, tree, tier in use_statements:
+        for path, alias in _flatten_use_paths(tree):
+            if path and path[-1] == "self":
+                path = path[:-1]
+            if not path or path[-1] == "*":
+                continue
+            alias_name = _external_alias_module(path, alias, tiers)
+            if alias_name is None:
+                continue
+            known_modules.add(alias_name)
+            if tier == 0:
+                problems.append(
+                    f"crates/neha-space/src/lib.rs:{lineno}: top-level use alias module "
+                    f"`{alias_name}` must sit under a `// Tier 1`..`// Tier 3` header"
+                )
+            elif tier > 0:
+                tiers[alias_name] = tier
+
+    root_exports: dict[str, str] = {}
+    external_exports: set[str] = set()
+    for lineno, tree, tier in use_statements:
+        for path, alias in _flatten_use_paths(tree):
+            if path and path[-1] == "*":
+                continue
+            if path and path[-1] == "self":
+                path = path[:-1]
+            if not path:
+                continue
+            exported = alias or path[-1]
+            head = path[0]
+            if head == "crate":
+                rest = path[1:]
+                if not rest:
+                    continue
+                source = rest[0]
+                if source in tiers:
+                    root_exports[exported] = source
+                elif source not in known_modules:
+                    problems.append(
+                        f"crates/neha-space/src/lib.rs:{lineno}: unclassified crate-root "
+                        f"re-export source module `{source}`"
+                    )
+                continue
+            if head in ("self", "super"):
+                continue
+            if head in tiers:
+                root_exports[exported] = head
+                continue
+            if _external_alias_module(path, alias, tiers) is not None:
+                continue
+            external_exports.add(exported)
+
+    return tiers, root_exports, external_exports, known_modules, problems
+
+
+def parse_neha_space_tiers(
+    lib_path: Path, *, _cache: _ScanCache | None = None
+) -> tuple[dict[str, int], list[str]]:
+    tiers, _, _, _, problems = _parse_neha_space_root(lib_path, _cache=_cache)
     return tiers, problems
 
 
@@ -1520,7 +1930,9 @@ def check_neha_space_layering(
     if not lib_path.exists():
         return problems
 
-    tiers, tier_problems = parse_neha_space_tiers(lib_path, _cache=_cache)
+    tiers, root_exports, external_exports, known_modules, tier_problems = (
+        _parse_neha_space_root(lib_path, _cache=_cache)
+    )
     problems.extend(tier_problems)
     space_manifest_path = root / "crates" / "neha-space" / "Cargo.toml"
     space_manifest: dict[str, object] = {}
@@ -1600,8 +2012,33 @@ def check_neha_space_layering(
                     "(Tier 1-2 modules and `vault` stay below `neha-bot`; route Bot work through Tier 3 app)"
                 )
         reported_edges: set[tuple[str, str]] = set()
-        for lineno, dst_mod in extract_root_targets(cleaned, super_hops):
-            if dst_mod not in tiers or dst_mod == src_mod:
+        for lineno, target in extract_root_targets(cleaned, super_hops):
+            if target in tiers:
+                dst_mod = target
+            elif target in root_exports:
+                dst_mod = root_exports[target]
+                if dst_mod not in tiers:
+                    if dst_mod not in known_modules:
+                        problems.append(
+                            f"{rel}:{lineno}: unclassified crate-root target `{target}` "
+                            f"(re-export source module `{dst_mod}` has no tier in lib.rs)"
+                        )
+                    continue
+            elif target in known_modules:
+                # The module or alias exists but its tier header is missing or
+                # invalid; that declaration problem is already reported.
+                continue
+            elif target in external_exports:
+                # Re-exported foreign items add no intra-crate tier edge; the
+                # external crate dependency is governed by the Cargo.toml rules.
+                continue
+            else:
+                problems.append(
+                    f"{rel}:{lineno}: unclassified crate-root target `{target}` "
+                    "(declare it as a tiered module/use alias or a `pub use` re-export in lib.rs)"
+                )
+                continue
+            if dst_mod == src_mod:
                 continue
             dst_tier = tiers[dst_mod]
             edge = (rel, dst_mod)
@@ -1728,6 +2165,7 @@ def run_checks(
     *,
     with_metadata: bool = False,
     information_schema_allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
+    domain_io_allowlist: frozenset[tuple[str, str, str]] = DOMAIN_IO_ALLOWLIST,
 ) -> list[str]:
     problems: list[str] = []
     cache = _ScanCache()
@@ -1735,6 +2173,8 @@ def run_checks(
         root, layer_allowlist
     )
     problems.extend(layer_problems)
+    problems.extend(check_domain_dependency_rules(root, manifests, arch))
+    problems.extend(check_domain_io_fence(root, arch, domain_io_allowlist, _cache=cache))
     if with_metadata:
         problems.extend(
             check_workspace_metadata(root, manifests, arch, layer_allowlist)

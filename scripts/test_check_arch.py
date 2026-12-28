@@ -19,6 +19,17 @@ import check_arch  # noqa: E402
 CHECKER = Path(__file__).resolve().with_name("check_arch.py")
 
 
+def run_checks(
+    root: Path,
+    allowlist: frozenset[tuple[str, str]] = frozenset(),
+    layer_allowlist: frozenset[tuple[str, str]] = frozenset(),
+    **kwargs: object,
+) -> list[str]:
+    """Run the checker on a synthetic repo without the real-world IO allowlist."""
+    kwargs.setdefault("domain_io_allowlist", frozenset())
+    return check_arch.run_checks(root, allowlist, layer_allowlist, **kwargs)
+
+
 def write(root: Path, relative: str, content: str) -> None:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +78,36 @@ def clean_repo(root: Path) -> None:
     )
 
 
+def write_allowlisted_domain_tokens(root: Path) -> None:
+    """Materialize every real DOMAIN_IO_ALLOWLIST key for the CLI smoke test."""
+    snippets = {
+        "std::env": 'pub fn legacy() { let _ = std::env::var_os("NEHA_TEST"); }\n',
+        "std::fs": 'pub fn legacy() { let _ = std::fs::metadata("x"); }\n',
+        "std::process": (
+            "pub fn legacy() -> usize { std::mem::size_of::<std::process::ExitStatus>() }\n"
+        ),
+        "SystemTime::now": (
+            "pub fn legacy() -> std::time::SystemTime { std::time::SystemTime::now() }\n"
+        ),
+        "Instant::now": (
+            "pub fn legacy() -> std::time::Instant { std::time::Instant::now() }\n"
+        ),
+    }
+    files: dict[str, list[str]] = {}
+    for crate, token, relative in sorted(check_arch.DOMAIN_IO_ALLOWLIST):
+        manifest = root / "crates" / crate / "Cargo.toml"
+        if not manifest.exists():
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                '[package.metadata.arch]\nlayer = "domain"\n',
+            )
+        files.setdefault(relative, []).append(token)
+    for relative, tokens in files.items():
+        write(root, relative, "".join(snippets[token] for token in tokens))
+
+
 def test_clean_repo_and_ignores_tests_comments_strings() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -96,7 +137,7 @@ def test_clean_repo_and_ignores_tests_comments_strings() -> None:
             "crates/neha-space/src/ssh/contract.rs",
             "use crate::commands;\nuse crate::vault;\nuse neha_vault::VaultSelection;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert problems == [], problems
 
 
@@ -120,7 +161,7 @@ def test_cfg_test_field_never_blanks_following_production_code() -> None:
             "    pub fn prod_bad() { let _ = crate::commands::x; }\n"
             "}\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "Tier 1 `store` must not depend upward on Tier 3 `commands`" in joined, joined
 
@@ -151,7 +192,7 @@ def test_multiline_nested_groups_mod_rs_super_and_char_literals() -> None:
             "#[cfg(any(test, unix))]\n"
             "pub fn bad() { let _ = crate::vault::x; }\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "workers/mod.rs:3: Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
         assert "workers/mod.rs:5: Tier 2 `workers` must not import `board`" in joined, joined
@@ -178,7 +219,7 @@ def test_forbidden_crate_dependencies_including_renamed_packages() -> None:
             '[package.metadata.arch]\nlayer = "domain"\n'
             '[dependencies]\nneha-space = { path = "../neha-space" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "forbidden dependency `neha-host`" in joined, joined
         assert "forbidden dependency `kube`" in joined, joined
@@ -209,7 +250,7 @@ def test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment() -> N
             'neha = { path = "../neha" }\n'
             'neha-deployment = { path = "../neha-deployment" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         for bad in ("neha-space", "neha-channel", "neha-record-sql", "neha-mcp"):
             assert f"crates/neha-host/Cargo.toml: forbidden dependency `{bad}`" in joined, joined
@@ -231,7 +272,7 @@ def test_space_cannot_depend_on_push_relay() -> None:
             'neha = { path = "../neha" }\n'
             'neha-push-relay = { path = "../neha-push-relay" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert (
             "crates/neha-space/Cargo.toml: forbidden dependency `neha-push-relay`"
@@ -399,7 +440,7 @@ def test_control_plane_isolation_including_super_and_group_imports() -> None:
             "crates/neha-host/src/control_plane/routes.rs",
             "use crate::{auth, runtime};\npub fn bad(_: SpaceServer) {}\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "control_plane/mod.rs:1: control_plane must not reference `crate::runtime`" in joined, joined
         assert "control_plane/routes.rs:1: control_plane must not reference `crate::runtime`" in joined, joined
@@ -416,7 +457,7 @@ def test_board_vault_upward_edges() -> None:
             "crates/neha-space/src/ssh.rs",
             "#[cfg(not(test))]\nuse crate::vault;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "Tier 2 `workers` must not import `board`" in joined, joined
         assert "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
@@ -443,7 +484,7 @@ def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
             "use crate::server;\nuse crate::commands;\n",
         )
         write(root, "crates/neha-space/src/server.rs", "use crate::commands;\n")
-        problems = check_arch.run_checks(root)
+        problems = run_checks(root)
         assert problems == [], problems
 
         # The reverse directions are forbidden, whether written with `crate::`
@@ -460,7 +501,7 @@ def test_tier3_spine_forbidden_edges_and_allowed_downward_edges() -> None:
             "use super::super::super::space;\n",
         )
         write(root, "crates/neha-space/src/server.rs", "use super::space;\n")
-        problems = check_arch.run_checks(root)
+        problems = run_checks(root)
         joined = "\n".join(problems)
         assert len(problems) == 4, problems
         assert "Tier 3 `commands` must not import `server`" in joined, joined
@@ -479,7 +520,7 @@ def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
             ("crates/neha-space/src/billing.rs", "commands"),
             ("crates/neha-space/src/store.rs", "workers"),
         })
-        problems = check_arch.run_checks(root, allow, frozenset())
+        problems = run_checks(root, allow, frozenset())
         assert len(problems) == 1, problems
         assert "stale NEHA_SPACE_UPWARD_ALLOWLIST entry" in problems[0], problems[0]
         assert "crates/neha-space/src/store.rs" in problems[0], problems[0]
@@ -495,7 +536,7 @@ def test_default_layer_allowlists_are_empty_and_reject_new_edges() -> None:
         # A new upward edge in neha-space must fail under the production
         # (default) allowlist without passing an explicit empty set.
         write(root, "crates/neha-space/src/workers.rs", "use crate::commands;\n")
-        problems = check_arch.run_checks(root)
+        problems = run_checks(root)
         assert any(
             "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in problem
             for problem in problems
@@ -516,7 +557,7 @@ def test_default_layer_allowlists_are_empty_and_reject_new_edges() -> None:
             '[package.metadata.arch]\nlayer = "domain"\n'
             '[dependencies]\nneha-host = { path = "../neha-host" }\n',
         )
-        problems = check_arch.run_checks(root)
+        problems = run_checks(root)
         assert any(
             "`domain` crate `neha-loop` must not depend on `app` crate `neha-host`" in problem
             for problem in problems
@@ -555,7 +596,7 @@ def test_api_crate_name_and_app_api_metadata_are_equivalent() -> None:
             '[package]\nname = "neha-widget"\n'
             '[package.metadata.arch]\nlayer = "app"\napi = true\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert len(problems) == 4, problems
         assert "crates/neha-good-api/Cargo.toml" not in joined, joined
@@ -609,7 +650,7 @@ def test_neha_forbids_any_sibling_workspace_crate_dependency() -> None:
             'renamed_alias = { package = "neha-extra", path = "../neha-extra" }\n'
             "ws_alias.workspace = true\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert len(problems) == 3, problems
         guidance = (
             "keep `neha` pure domain/record/wire types with zero sibling crate dependencies"
@@ -647,7 +688,7 @@ def test_workspace_layer_metadata_naming_and_matrix() -> None:
             '[package.metadata.arch]\nlayer = "app"\napi = true\n'
             '[dependencies]\nneha = { path = "../neha" }\n',
         )
-        assert check_arch.run_checks(root, frozenset(), frozenset()) == []
+        assert run_checks(root, frozenset(), frozenset()) == []
 
         # Root workspace dependency rename + unlisted member + extra member outside crates/.
         write(
@@ -724,7 +765,7 @@ def test_workspace_layer_metadata_naming_and_matrix() -> None:
             '[package.metadata.arch]\nlayer = "app"\napi = true\n'
             '[dependencies]\nneha-net = { path = "../neha-net" }\nreqwest = "0.13"\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "crates/neha-orphan/Cargo.toml: crate under `crates/` is missing from root `[workspace].members`" in joined, joined
         assert "forbidden catch-all crate name `neha-common`" in joined, joined
@@ -768,7 +809,7 @@ def test_workspace_layer_ratchet_and_transitive_metadata_graph() -> None:
             ("neha-loop", "neha-computer"),
             ("neha-loop", "neha-space"),
         })
-        problems = check_arch.run_checks(root, frozenset(), allow)
+        problems = run_checks(root, frozenset(), allow)
         assert len(problems) == 1, problems
         assert "stale WORKSPACE_LAYER_ALLOWLIST entry" in problems[0], problems[0]
 
@@ -916,20 +957,23 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
             'neha-record = { path = "../neha-record" }\n'
             'neha-record-sql = { path = "../neha-record-sql" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert (
             "`domain` crate `neha-record` must not depend on heavy I/O crate `sqlx`"
             in joined
         ), joined
         assert (
-            "crates/neha-record/Cargo.toml: forbidden dependency `neha-space`" in joined
+            "crates/neha-record/Cargo.toml: `domain` crate `neha-record` must not depend on "
+            "`app` crate `neha-space`" in joined
         ), joined
         assert (
-            "crates/neha-record/Cargo.toml: forbidden dependency `neha-loop`" in joined
+            "crates/neha-record/Cargo.toml: `domain` crate `neha-record` must not depend on "
+            "peer `domain` crate `neha-loop`" in joined
         ), joined
         assert (
-            "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-space`"
+            "crates/neha-record-sql/Cargo.toml: `infra` crate `neha-record-sql` must not "
+            "depend on `app` crate `neha-space`"
             in joined
         ), joined
         assert (
@@ -1030,15 +1074,25 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
             "use vault::VaultSelection;\n"
             "use neha_vault::VaultSelection;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
-        for crate in ("neha-ssh", "neha-computer", "neha-record", "neha-record-sql"):
+        for crate in ("neha-ssh", "neha-computer", "neha-record-sql"):
             assert (
                 f"crates/{crate}/Cargo.toml: forbidden dependency `neha-vault`" in joined
             ), joined
-        for crate in ("neha-space", "neha-record-sql", "neha-ssh", "neha-computer"):
+        assert (
+            "crates/neha-record/Cargo.toml: `domain` crate `neha-record` must not depend on "
+            "peer `domain` crate `neha-vault`" in joined
+        ), joined
+        for crate, layer in (
+            ("neha-space", "app"),
+            ("neha-record-sql", "infra"),
+            ("neha-ssh", "infra"),
+            ("neha-computer", "infra"),
+        ):
             assert (
-                f"crates/neha-vault/Cargo.toml: forbidden dependency `{crate}`" in joined
+                f"crates/neha-vault/Cargo.toml: `domain` crate `neha-vault` must not depend "
+                f"on `{layer}` crate `{crate}`" in joined
             ), joined
         assert (
             "crates/neha-vault/Cargo.toml: forbidden dependency `neha`" not in joined
@@ -1157,7 +1211,7 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
             "use vault_alias::VaultSelection;\n"
             "use neha_vault::z;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert len(problems) == 9, problems
         joined = "\n".join(problems)
         for expected in (
@@ -1206,7 +1260,7 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
             "use neha_vault::VaultSelection;\n"
             "use bot_kit::VaultSelection;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert len(problems) == 2, problems
         joined = "\n".join(problems)
         assert (
@@ -1225,6 +1279,7 @@ def test_cli_entry_passes_on_synthetic_repo() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
+        write_allowlisted_domain_tokens(root)
         result = subprocess.run(
             [sys.executable, str(CHECKER), "--root", str(root)],
             capture_output=True,
@@ -1266,7 +1321,7 @@ def test_information_schema_guard_rejects_production_sql() -> None:
             "crates/neha-gateway/src/postgres.rs",
             'pub const SQL: &str = "SELECT * FROM information_schema.tables";\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert len(problems) == 4, problems
         assert (
             "crates/neha-deployment/src/postgres/probe.rs:1: production code must not query "
@@ -1320,7 +1375,7 @@ def test_information_schema_guard_ignores_comments_and_test_only_files() -> None
             "crates/neha-space/src/workers.rs",
             "// information_schema.columns only in a comment\npub fn ok() {}\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         assert problems == [], problems
 
 
@@ -1396,26 +1451,28 @@ def test_bot_domain_dependency_boundaries() -> None:
             'neha-bot = { path = "../neha-bot" }\n',
         )
         write(root, "crates/neha-bot/src/lib.rs", "pub fn ok() {}\n")
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert (
-            "crates/neha-loop/Cargo.toml: forbidden dependency `neha-bot`" in joined
+            "crates/neha-loop/Cargo.toml: `domain` crate `neha-loop` must not depend on "
+            "peer `domain` crate `neha-bot`" in joined
         ), joined
-        for crate in ("neha-space", "neha-computer", "neha-app"):
+        for crate, layer in (
+            ("neha-space", "app"),
+            ("neha-computer", "infra"),
+            ("neha-app", "app"),
+        ):
             assert (
-                f"crates/neha-bot/Cargo.toml: forbidden dependency `{crate}`" in joined
+                f"`domain` crate `neha-bot` must not depend on `{layer}` crate `{crate}`"
+                in joined
             ), joined
-        assert (
-            "`domain` crate `neha-bot` must not depend on `app` crate `neha-space`"
-            in joined
-        ), joined
-        assert (
-            "`domain` crate `neha-bot` must not depend on `infra` crate `neha-computer`"
-            in joined
-        ), joined
         assert (
             "`domain` crate `neha-bot` must not depend on heavy I/O crate `sqlx`"
             in joined
+        ), joined
+        assert (
+            "crates/neha-bot/Cargo.toml: `domain` crate `neha-bot` must not depend on peer"
+            not in joined
         ), joined
         for crate in ("neha", "neha-loop", "neha-record", "neha-vault"):
             assert (
@@ -1471,7 +1528,7 @@ def test_relay_dependency_boundaries() -> None:
             '[package.metadata.arch]\nlayer = "app"\n'
             '[dependencies]\nneha-relay = { path = "../neha-relay" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         for bad in (
             "neha-space",
@@ -1512,7 +1569,7 @@ def test_relay_dependency_boundaries() -> None:
             '[package.metadata.arch]\nlayer = "app"\n'
             '[dependencies]\nneha-relay = { path = "../neha-relay" }\n',
         )
-        assert check_arch.run_checks(root, frozenset(), frozenset()) == []
+        assert run_checks(root, frozenset(), frozenset()) == []
 
 
 def test_invalid_space_tier_headers_are_rejected_without_inheriting() -> None:
@@ -1541,7 +1598,7 @@ def test_invalid_space_tier_headers_are_rejected_without_inheriting() -> None:
             "mod board;\n",
         )
         write(root, "crates/neha-space/src/stray.rs", "pub fn ok() {}\n")
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert len(problems) == 2, problems
         assert "lib.rs:1: invalid tier `// Tier 0`" in joined, joined
@@ -1587,7 +1644,7 @@ def test_isolated_tier3_leaves_and_closed_vault_bot_fences() -> None:
             "use crate::board;\n"
             "use neha_bot::run::RunQueue;\n",
         )
-        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        problems = run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         expected = (
             "crates/neha-space/src/channel.rs:1: `channel` must not import `vault`",
@@ -1606,6 +1663,516 @@ def test_isolated_tier3_leaves_and_closed_vault_bot_fences() -> None:
             assert line in joined, joined
         assert "board.rs:2" not in joined, joined
         assert "vault.rs:3" not in joined, joined
+
+
+def write_domain_engine_fixture(root: Path) -> None:
+    clean_repo(root)
+    write(
+        root,
+        "crates/neha-loop/Cargo.toml",
+        '[package]\nname = "neha-loop"\n'
+        '[package.metadata.arch]\nlayer = "domain"\n'
+        '[dependencies]\nneha = { path = "../neha" }\n'
+        '[dev-dependencies]\n'
+        'tokio = { version = "1", features = ["macros", "rt-multi-thread"] }\n',
+    )
+    write(
+        root,
+        "crates/neha-record/Cargo.toml",
+        '[package]\nname = "neha-record"\n'
+        '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+        '[dependencies]\n'
+        'neha = { path = "../neha" }\n'
+        'tokio = { version = "1", features = ["rt", "sync", "time"] }\n'
+        '[dev-dependencies]\n'
+        'tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }\n',
+    )
+    write(
+        root,
+        "crates/neha-vault/Cargo.toml",
+        '[package]\nname = "neha-vault"\n'
+        '[package.metadata.arch]\nlayer = "domain"\n'
+        '[dependencies]\n'
+        'neha = { path = "../neha" }\n'
+        'neha-record = { path = "../neha-record" }\n'
+        '[dev-dependencies]\n'
+        'tokio = { version = "1", features = ["fs", "macros", "rt"] }\n',
+    )
+    write(
+        root,
+        "crates/neha-bot/Cargo.toml",
+        '[package]\nname = "neha-bot"\n'
+        '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+        '[dependencies]\n'
+        'neha = { path = "../neha" }\n'
+        'neha-loop = { path = "../neha-loop" }\n'
+        'neha-record = { path = "../neha-record" }\n'
+        'neha-vault = { path = "../neha-vault" }\n'
+        'tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }\n'
+        '[dev-dependencies]\n'
+        'tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }\n',
+    )
+
+
+def test_engine_arch_flag_validation() -> None:
+    assert "engine" in check_arch.VALID_ARCH_KEYS
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-host/Cargo.toml",
+            '[package]\nname = "neha-host"\n'
+            '[package.metadata.arch]\nlayer = "app"\nengine = true\n',
+        )
+        write(
+            root,
+            "crates/neha-net/Cargo.toml",
+            '[package]\nname = "neha-net"\n'
+            '[package.metadata.arch]\nlayer = "infra"\nbase = true\nengine = true\n',
+        )
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = "yes"\n',
+        )
+        write(
+            root,
+            "crates/neha-loop/Cargo.toml",
+            '[package]\nname = "neha-loop"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = true\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        for crate in ("neha-host", "neha-net"):
+            assert (
+                f"crates/{crate}/Cargo.toml: `[package.metadata.arch].engine = true` "
+                'is only valid on `layer = "domain"`' in joined
+            ), joined
+        assert (
+            "crates/neha-record/Cargo.toml: `[package.metadata.arch].engine` must be a boolean"
+            in joined
+        ), joined
+        assert "crates/neha-loop/Cargo.toml" not in joined, joined
+        manifests, _ = check_arch.load_workspace_manifests(root)
+        arch, _ = check_arch.parse_arch_metadata(manifests)
+        # `engine` stays out of the existing `(layer, api, base)` tuple.
+        assert arch["neha-loop"] == ("domain", False, False)
+        assert check_arch.parse_engine_crates(manifests) == frozenset({"neha-loop"})
+
+
+def test_domain_tokio_dependency_rules() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        write_domain_engine_fixture(root)
+        # Allowed baseline: engines use only the permitted features; the other
+        # domain crates keep tokio in dev-dependencies only.
+        problems = run_checks(root)
+        assert problems == [], problems
+
+        # A non-engine domain crate may not declare normal/build tokio.
+        write(
+            root,
+            "crates/neha-vault/Cargo.toml",
+            '[package]\nname = "neha-vault"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-record = { path = "../neha-record" }\n'
+            'tokio = { version = "1", features = ["rt"] }\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-vault/Cargo.toml: non-engine `domain` crate `neha-vault` must not "
+            "declare a normal/build `tokio` dependency" in joined
+        ), joined
+        assert "crates/neha-record/Cargo.toml: `engine`" not in joined, joined
+        assert "crates/neha-bot/Cargo.toml: `engine`" not in joined, joined
+
+        # Target-specific normal tokio dependencies count too.
+        write(
+            root,
+            "crates/neha-vault/Cargo.toml",
+            '[package]\nname = "neha-vault"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-record = { path = "../neha-record" }\n'
+            "[target.'cfg(unix)'.dependencies]\n"
+            'tokio = { version = "1", features = ["rt"] }\n',
+        )
+        problems = run_checks(root)
+        assert (
+            "crates/neha-vault/Cargo.toml: non-engine `domain` crate `neha-vault` must not "
+            "declare a normal/build `tokio` dependency"
+            in "\n".join(problems)
+        ), problems
+
+        # An engine crate's direct and transitive normal/build closure may not
+        # add a tokio feature outside {macros, rt, sync, time}.
+        write_domain_engine_fixture(root)
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'tokio = { version = "1", features = ["rt", "sync", "time", "fs"] }\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        for crate in ("neha-record", "neha-bot"):
+            assert (
+                f"crates/{crate}/Cargo.toml: `engine` domain crate `{crate}` must restrict "
+                "normal/build `tokio` features to" in joined
+            ), joined
+        assert "`fs` from neha-record" in joined, joined
+        assert "crates/neha-vault/Cargo.toml" not in joined, joined
+
+        # Workspace-inherited tokio features merge into the engine's closure.
+        write_domain_engine_fixture(root)
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace.dependencies]\n"
+            'tokio = { version = "1", features = ["net"] }\n',
+        )
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'tokio = { workspace = true, features = ["rt", "sync", "time"] }\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert "`net` from neha-record" in joined, joined
+        assert "crates/neha-bot/Cargo.toml: `engine`" in joined, joined
+
+        # A crate feature table cannot forward a disallowed tokio feature.
+        (root / "Cargo.toml").unlink()
+        write_domain_engine_fixture(root)
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+            '[features]\nleak = ["tokio/process"]\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'tokio = { version = "1", features = ["rt", "sync", "time"] }\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert "`process` from neha-record" in joined, joined
+        assert "crates/neha-bot/Cargo.toml: `engine`" in joined, joined
+
+
+def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
+    token_snippets = (
+        ("std::fs", 'let _ = std::fs::metadata("x");'),
+        ("std::env", 'let _ = std::env::var_os("X");'),
+        ("std::process", "let _ = std::mem::size_of::<std::process::ExitStatus>();"),
+        ("tokio::fs", 'let _ = tokio::fs::metadata("x");'),
+        ("tokio::net", 'let _ = tokio::net::TcpStream::connect("x");'),
+        ("tokio::process", 'let _ = tokio::process::Command::new("x");'),
+        ("SystemTime::now", "let _ = std::time::SystemTime::now();"),
+        ("Instant::now", "let _ = std::time::Instant::now();"),
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha/src/lib.rs",
+            "mod production;\nmod conditional;\nmod grouped;\nmod inline_only;\n"
+            "#[cfg(test)]\nmod helper;\n",
+        )
+        production_body = "".join(
+            f"    {snippet}\n" for _, snippet in token_snippets
+        )
+        write(
+            root,
+            "crates/neha/src/production.rs",
+            "// std::fs and std::env in comments are ignored.\n"
+            'pub const NOTE: &str = "std::fs::metadata and tokio::net";\n'
+            "pub fn production() {\n"
+            f"{production_body}"
+            "}\n"
+            "pub fn sanctioned_clock() -> neha::time::Timestamp {\n"
+            "    neha::time::Timestamp::now()\n"
+            "}\n"
+            "#[cfg(feature = \"test-support\")]\n"
+            'fn support() { let _ = std::env::var_os("X"); }\n',
+        )
+        write(
+            root,
+            "crates/neha/src/conditional.rs",
+            "#[cfg(any(test, unix))]\n"
+            "pub fn unix_production() {\n"
+            '    let _ = tokio::net::TcpStream::connect("x");\n'
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha/src/grouped.rs",
+            "use std::{fs, env};\n",
+        )
+        write(
+            root,
+            "crates/neha/src/inline_only.rs",
+            "pub fn ok() {}\n"
+            "#[cfg(test)]\n"
+            "mod inline_tests {\n"
+            '    fn t() { let _ = std::fs::metadata("x"); }\n'
+            "}\n"
+            "#[cfg(feature = \"test-support\")]\n"
+            'fn support() { let _ = std::env::var_os("X"); }\n',
+        )
+        test_only_body = "".join(
+            f"pub fn test_helper() {{ {snippet} }}\n" for _, snippet in token_snippets
+        )
+        write(root, "crates/neha/src/helper.rs", test_only_body)
+        write(root, "crates/neha/src/tests/fixture.rs", test_only_body)
+        write(root, "crates/neha/src/production_tests.rs", test_only_body)
+
+        problems = run_checks(root, domain_io_allowlist=frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 11, problems
+        assert joined.count("crates/neha/src/production.rs:") == 8, joined
+        assert joined.count("crates/neha/src/conditional.rs:") == 1, joined
+        assert joined.count("crates/neha/src/grouped.rs:") == 2, joined
+        for token, _ in token_snippets:
+            assert f"must not use `{token}`" in joined, joined
+        for ignored in (
+            "crates/neha/src/helper.rs",
+            "crates/neha/src/tests/fixture.rs",
+            "crates/neha/src/production_tests.rs",
+            "crates/neha/src/inline_only.rs",
+        ):
+            assert ignored not in joined, joined
+
+        allowlist = frozenset(
+            [("neha", token, "crates/neha/src/production.rs") for token, _ in token_snippets]
+            + [("neha", "tokio::net", "crates/neha/src/conditional.rs")]
+            + [
+                ("neha", "std::fs", "crates/neha/src/grouped.rs"),
+                ("neha", "std::env", "crates/neha/src/grouped.rs"),
+            ]
+        )
+        assert run_checks(root, domain_io_allowlist=allowlist) == []
+
+        stale = allowlist | {
+            ("neha", "std::fs", "crates/neha/src/removed.rs"),
+            ("neha", "std::fs", "crates/neha/src/helper.rs"),
+        }
+        problems = run_checks(root, domain_io_allowlist=stale)
+        assert len(problems) == 2, problems
+        joined = "\n".join(problems)
+        assert "stale DOMAIN_IO_ALLOWLIST entry" in joined, joined
+        assert "crates/neha/src/removed.rs" in joined, joined
+        assert "crates/neha/src/helper.rs" in joined, joined
+
+
+def test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/lib.rs",
+            "// Tier 1 (base)\n"
+            "mod store;\n"
+            "mod home;\n"
+            "mod config;\n"
+            "mod transfer;\n"
+            "pub(crate) use neha_net::net;\n"
+            "pub use home::{Home, HomeError as HomeFailure};\n"
+            "pub use config::{Config, ConfigError};\n"
+            "\n"
+            "// Tier 2 (subsystems)\n"
+            "mod channel;\n"
+            "pub use neha_mcp::plugins;\n"
+            "pub(crate) use neha_mcp::package_index;\n"
+            "pub use neha_model_client::catalog;\n"
+            "\n"
+            "// Tier 3 (app)\n"
+            "mod commands;\n"
+            "mod server;\n"
+            "mod space;\n"
+            "pub use server::{SpaceServer, ServerError};\n"
+            "pub use space::{Running, Startup};\n"
+            "pub use neha_record::state::{State, BotView};\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "use crate::net;\n"
+            "use crate::Home;\n"
+            "use crate::Config;\n"
+            "use crate::State;\n"
+            "use crate::plugins;\n"
+            "use crate::catalog;\n"
+            "use crate::SpaceServer;\n"
+            "use crate::{Home as RootHome, Running};\n"
+            "use crate::HomeFailure;\n"
+            "use crate::Bogus;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/transfer.rs",
+            "use crate::plugins::digest;\n",
+        )
+        write(root, "crates/neha-space/src/home.rs", "pub fn ok() {}\n")
+        write(root, "crates/neha-space/src/config.rs", "pub fn ok() {}\n")
+        write(
+            root,
+            "crates/neha-space/src/channel.rs",
+            "use crate::net;\nuse crate::plugins;\nuse crate::Home;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/server.rs",
+            "use crate::{plugins, catalog, Home, SpaceServer, State};\n",
+        )
+        write(root, "crates/neha-space/src/commands.rs", "pub fn ok() {}\n")
+        write(root, "crates/neha-space/src/space.rs", "pub fn ok() {}\n")
+
+        tiers, tier_problems = check_arch.parse_neha_space_tiers(
+            root / "crates/neha-space/src/lib.rs"
+        )
+        assert tier_problems == [], tier_problems
+        assert tiers["net"] == 1
+        assert tiers["plugins"] == 2
+        assert tiers["package_index"] == 2
+        assert tiers["catalog"] == 2
+        assert tiers["store"] == 1
+        assert tiers["space"] == 3
+
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert len(problems) == 6, problems
+        assert (
+            "crates/neha-space/src/store.rs:5: Tier 1 `store` must not depend upward on "
+            "Tier 2 `plugins`" in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:6: Tier 1 `store` must not depend upward on "
+            "Tier 2 `catalog`" in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:7: Tier 1 `store` must not depend upward on "
+            "Tier 3 `server`" in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:8: Tier 1 `store` must not depend upward on "
+            "Tier 3 `space`" in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:10: unclassified crate-root target `Bogus`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/transfer.rs:1: Tier 1 `transfer` must not depend upward "
+            "on Tier 2 `plugins`" in joined
+        ), joined
+        assert "HomeFailure" not in joined, joined
+        assert "`State`" not in joined, joined
+        assert "home.rs" not in joined and "channel.rs" not in joined, joined
+
+        # The production fix: call the owning external crate directly instead
+        # of reusing the Tier 2 alias from Tier 1.
+        write(
+            root,
+            "crates/neha-space/src/transfer.rs",
+            "use neha_mcp::plugins::digest;\n",
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert len(problems) == 5, problems
+        assert "transfer.rs" not in joined, joined
+        assert "Bogus" in joined, joined
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/lib.rs",
+            "pub use neha_mcp::plugins;\n"
+            "// Tier 1 (base)\n"
+            "mod store;\n",
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert (
+            "top-level use alias module `plugins` must sit under a "
+            "`// Tier 1`..`// Tier 3` header" in joined
+        ), joined
+
+
+def test_domain_peer_allowlist_and_cleaned_forbidden_deps() -> None:
+    assert check_arch.DOMAIN_PEER_ALLOWLIST == {
+        "neha": frozenset(),
+        "neha-loop": frozenset({"neha"}),
+        "neha-record": frozenset({"neha"}),
+        "neha-vault": frozenset({"neha", "neha-record"}),
+        "neha-bot": frozenset({"neha", "neha-loop", "neha-record", "neha-vault"}),
+    }
+    # Domain peer edges now live in DOMAIN_PEER_ALLOWLIST and the domain
+    # entries implied by the layer matrix are gone; only infra->domain
+    # exclusions and non-domain entries remain.
+    for removed in ("neha-loop", "neha-record", "neha-vault", "neha-bot"):
+        assert removed not in check_arch.FORBIDDEN_CRATE_DEPS
+    assert check_arch.FORBIDDEN_CRATE_DEPS["neha-computer"][0] == {"neha-vault"}
+    assert check_arch.FORBIDDEN_CRATE_DEPS["neha-ssh"][0] == {"neha-vault"}
+    assert check_arch.FORBIDDEN_CRATE_DEPS["neha-record-sql"][0] == {
+        "neha-loop",
+        "neha-bot",
+        "neha-vault",
+    }
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+
+        def write_domain(crate: str, deps: tuple[str, ...]) -> None:
+            dep_lines = "".join(f'{dep} = {{ path = "../{dep}" }}\n' for dep in deps)
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                '[package.metadata.arch]\nlayer = "domain"\n'
+                f"[dependencies]\n{dep_lines}",
+            )
+
+        write_domain("neha-loop", ("neha",))
+        write_domain("neha-record", ("neha",))
+        write_domain("neha-vault", ("neha", "neha-record"))
+        write_domain("neha-bot", ("neha", "neha-loop", "neha-record", "neha-vault"))
+        problems = run_checks(root)
+        assert problems == [], problems
+
+        write_domain("neha-loop", ("neha", "neha-vault"))
+        write_domain("neha-record", ("neha", "neha-bot"))
+        write_domain("neha-vault", ("neha", "neha-record", "neha-loop"))
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        for src, dst in (
+            ("neha-loop", "neha-vault"),
+            ("neha-record", "neha-bot"),
+            ("neha-vault", "neha-loop"),
+        ):
+            assert (
+                f"crates/{src}/Cargo.toml: `domain` crate `{src}` must not depend on "
+                f"peer `domain` crate `{dst}`" in joined
+            ), joined
+        assert "neha-bot/Cargo.toml" not in joined, joined
 
 
 def main() -> int:
@@ -1638,6 +2205,11 @@ def main() -> int:
         test_information_schema_allowlist_ratchet,
         test_relay_dependency_boundaries,
         test_cli_entry_passes_on_synthetic_repo,
+        test_engine_arch_flag_validation,
+        test_domain_tokio_dependency_rules,
+        test_domain_io_token_fence_allowlist_and_stale_ratchet,
+        test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix,
+        test_domain_peer_allowlist_and_cleaned_forbidden_deps,
     )
     for test in tests:
         test()

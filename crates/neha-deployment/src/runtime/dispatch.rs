@@ -1002,6 +1002,7 @@ mod channel_inbound_route_tests {
     }
 
     /// Makes one Hosting answer the signed internal surface as a Space Pod.
+    #[cfg(feature = "postgres")]
     fn serve_internal_control(hosting: &mut Arc<DeploymentRuntime>) {
         crate::runtime::with_runtime_mut(hosting, |runtime| {
             runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
@@ -1086,6 +1087,7 @@ mod channel_inbound_route_tests {
         );
     }
 
+    #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn a_cluster_space_pod_checks_the_signature_and_maps_channel_inbound_statuses() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1280,7 +1282,7 @@ mod computer_peer_router_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres"))]
 mod public_pages_route_tests {
     use std::net::SocketAddr;
     use std::path::Path;
