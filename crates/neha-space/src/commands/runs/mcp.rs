@@ -1404,6 +1404,7 @@ pub(crate) async fn discover_tools(
     run_token: Option<&str>,
     mcp: &dyn RunMcpCapabilities,
     context_window: u32,
+    interactive_widgets: bool,
 ) -> OfferedTools {
     let (mut tools, skills) = run_tools_and_skills_with_budget(
         state,
@@ -1416,6 +1417,7 @@ pub(crate) async fn discover_tools(
         chat,
         links,
         context_window,
+        interactive_widgets,
     );
     // A Primary Bot loads the Space-management tools from the built-in
     // `neha` group; a Subagent never gets that group, even under a Primary
@@ -1535,6 +1537,7 @@ pub(crate) async fn discover_tools(
         mcp,
         unavailable_mcps,
         screens,
+        interactive_widgets,
     }
 }
 

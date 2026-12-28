@@ -973,6 +973,16 @@ impl RedactingRuntime<'_> {
                     "this Run cannot present a widget for another Bot or User".to_owned(),
                 );
             }
+            let flag = neha::flags::FeatureFlag::InteractiveWidgets;
+            if !plane
+                .effective_flags()
+                .is_enabled(flag, state.labs_override_for(log.acting, flag.as_key()))
+            {
+                return ActionResult::failed(
+                    "interactive views are disabled; enable the experimental feature in Settings"
+                        .to_owned(),
+                );
+            }
             let thread = state
                 .is_threaded_container(log.chat)
                 .then(|| state.run_thread_id(run))

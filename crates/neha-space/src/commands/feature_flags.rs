@@ -422,6 +422,12 @@ mod tests {
                 .code(),
             ErrorCode::Forbidden
         );
+        assert_eq!(
+            require_flag(&ctx, FeatureFlag::InteractiveWidgets, &owner)
+                .unwrap_err()
+                .code(),
+            ErrorCode::Forbidden
+        );
 
         let owner_view = resolve_feature_flags(&ctx, &owner);
         assert!(!owner_view.flags.contains_key("test_wip"));
@@ -430,6 +436,7 @@ mod tests {
         assert_eq!(owner_view.flags.get("channel_telegram"), Some(&true));
         assert_eq!(owner_view.flags.get("voice_realtime"), Some(&false));
         assert_eq!(owner_view.flags.get("local_app_control"), Some(&false));
+        assert_eq!(owner_view.flags.get("interactive_widgets"), Some(&false));
         let owner_space_lab = owner_view
             .labs
             .iter()

@@ -3695,6 +3695,9 @@ const app: Record<AppKey, string> = {
   "settings.labs.desktopCompanion.title": "桌面入口与点选对话",
   "settings.labs.desktopCompanion.description":
     "在本机启用桌面 Bot 图标、全局随手问按键与屏幕点选对话。",
+  "settings.labs.interactiveWidgets.title": "动态视图",
+  "settings.labs.interactiveWidgets.description":
+    "允许 Bot 在聊天中直接生成可操作的计算器、图表和可视化视图。",
   "settings.labs.localAppControl.title": "本地应用控制",
   "settings.labs.localAppControl.description": "允许 Bot 在已配对的本地电脑上查看并操作桌面应用。",
   "settings.labs.voiceRealtime.title": "实时语音对话",

@@ -96,6 +96,9 @@ pub enum FeatureFlag {
     /// Enables Local Computer native app control tools (`app_windows`,
     /// `app_observe`, `app_act`).
     LocalAppControl,
+    /// Enables inline interactive HTML/SVG/chart views (`present_widget`)
+    /// and the `visual-page` guide.
+    InteractiveWidgets,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -117,6 +120,7 @@ impl FeatureFlag {
         Self::ChannelTelegram,
         Self::VoiceRealtime,
         Self::LocalAppControl,
+        Self::InteractiveWidgets,
         #[cfg(any(test, feature = "test-support"))]
         Self::TestWip,
         #[cfg(any(test, feature = "test-support"))]
@@ -164,6 +168,16 @@ impl FeatureFlag {
                 owner: "computer",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
+            },
+            Self::InteractiveWidgets => FlagMeta {
+                key: "interactive_widgets",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::User,
+                },
+                default: false,
+                owner: "ui",
+                introduced_in: "2026.12",
+                review_by: Some("2027.03"),
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestWip => FlagMeta {
