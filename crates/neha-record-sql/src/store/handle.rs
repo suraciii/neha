@@ -279,10 +279,11 @@ impl Store {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
         result: serde_json::Value,
     ) -> Result<(), StoreError> {
         self.backend()
-            .record_command_result(command, fingerprint.into(), result)
+            .record_command_result(command, fingerprint.into(), actor, result)
             .await
     }
 
@@ -374,9 +375,10 @@ impl Store {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
     ) -> Result<Option<CommandRecord>, StoreError> {
         self.backend()
-            .claim_command(command, fingerprint.into())
+            .claim_command(command, fingerprint.into(), actor)
             .await
     }
 
@@ -580,10 +582,11 @@ impl Store {
         write: QuotaPolicyWrite,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
         result: serde_json::Value,
     ) -> Result<Option<CommandRecord>, StoreError> {
         self.backend()
-            .set_quota_policy_with_command(write, command, fingerprint.into(), result)
+            .set_quota_policy_with_command(write, command, fingerprint.into(), actor, result)
             .await
     }
 
@@ -600,10 +603,11 @@ impl Store {
         write: MemberQuotaWrite,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
         result: serde_json::Value,
     ) -> Result<Option<CommandRecord>, StoreError> {
         self.backend()
-            .set_member_quota_with_command(write, command, fingerprint.into(), result)
+            .set_member_quota_with_command(write, command, fingerprint.into(), actor, result)
             .await
     }
 }

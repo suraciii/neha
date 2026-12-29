@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use neha_record::state::BotView;
-use neha_space::commands::responses::BotShowResult;
+use neha_space_api::responses::BotShowResult;
 
 use super::owns_bot;
 use crate::client::Credential;

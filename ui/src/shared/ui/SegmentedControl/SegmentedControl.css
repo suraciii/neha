@@ -54,6 +54,30 @@
     cursor: not-allowed;
   }
 
+  .segmented__dot {
+    display: inline-block;
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .segmented__dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  @media (forced-colors: active) {
+    .segmented__dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .segmented__dot--waiting {
+      background: Highlight;
+    }
+  }
+
   @media (max-width: 900px) {
     /* 44px outer track with 2px inset keeps every inner segment at the full
        40px touch target floor. */

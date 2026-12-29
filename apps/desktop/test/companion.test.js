@@ -1816,3 +1816,134 @@ test("screen point bounds, display lookup fallback, resizeBar dedup, and explici
   assert.equal(screen.listenerCount("display-removed"), 0);
   assert.equal(screen.listenerCount("display-metrics-changed"), 0);
 });
+
+test("companion shell reports live voice to the bar/tray and routes stopVoice to the Space holding the call", () => {
+  const sent = [];
+  const trayUpdates = [];
+  const localView = {
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ key: selection.LOCAL_KEY, channel, payload }),
+    },
+  };
+  const hostedKey = "https://hosted.example";
+  const hostedView = {
+    webContents: {
+      isDestroyed: () => false,
+      send: (channel, payload) => sent.push({ key: hostedKey, channel, payload }),
+    },
+  };
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "launcher",
+    activeKey: selection.LOCAL_KEY,
+    model: selection.emptyModel(),
+    spaces: new Map([
+      [selection.LOCAL_KEY, { key: selection.LOCAL_KEY, view: localView }],
+      [hostedKey, { key: hostedKey, view: hostedView }],
+    ]),
+    tray: {
+      update: (patch) => trayUpdates.push(patch),
+    },
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: (key) => (key === selection.LOCAL_KEY ? "This computer" : "Hosted"),
+    writeModel(next) {
+      this.model = next;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: class {},
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister() {} },
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+
+  const voice = {
+    active: true,
+    botId: "b1",
+    phase: "speaking",
+    muted: true,
+    canVoice: true,
+    canDictate: true,
+  };
+  shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+    signedIn: true,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+  });
+  assert.deepEqual(trayUpdates, [], "an idle snapshot keeps the existing tray menu and tooltip");
+
+  shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+    signedIn: true,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+    voice,
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
+  assert.deepEqual(shell.companionStateView().voice, voice);
+
+  // With calls in two Spaces, the active Space owns the tray indicator and
+  // the hang-up action; the bar sees its own Space's real voice fields.
+  shell.updateCompanionSnapshot(hostedKey, {
+    signedIn: true,
+    bots: [{ id: "b2", name: "Scout", primary: true }],
+    voice: { ...voice, botId: "b2", phase: "listening", muted: false },
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
+
+  // Ending the local call hands the tray indicator to the hosted call.
+  shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+    signedIn: true,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+    voice: { ...voice, active: false, botId: null, phase: "idle", muted: false },
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Scout" } });
+  assert.equal(shell.companionStateView().voice?.active, false);
+
+  // stopVoice from any companion surface targets the calling Space, not the
+  // active Space (which has no call).
+  sent.length = 0;
+  assert.deepEqual(shell.handleCompanionAction({ type: "stopVoice" }), { ok: true });
+  assert.deepEqual(
+    sent.map((entry) => ({ key: entry.key, channel: entry.channel, payload: entry.payload })),
+    [{ key: hostedKey, channel: CHANNELS.companionCommand, payload: { type: "stopVoice" } }],
+  );
+
+  // Removing the Space holding the call clears the tray; with no live call,
+  // stopVoice falls back to the active Space and stays idempotent.
+  shell.updateCompanionSnapshot(hostedKey, {
+    signedIn: true,
+    bots: [{ id: "b2", name: "Scout", primary: true }],
+    voice: { ...voice, active: true, botId: "b2" },
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Scout" } });
+  shell.forgetCompanionSnapshot(hostedKey);
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: null });
+  sent.length = 0;
+  assert.deepEqual(shell.handleCompanionAction({ type: "stopVoice" }), { ok: true });
+  assert.deepEqual(
+    sent.map((entry) => ({ key: entry.key, channel: entry.channel, payload: entry.payload })),
+    [
+      {
+        key: selection.LOCAL_KEY,
+        channel: CHANNELS.companionCommand,
+        payload: { type: "stopVoice" },
+      },
+    ],
+  );
+});

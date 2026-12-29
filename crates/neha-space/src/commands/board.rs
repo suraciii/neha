@@ -10,6 +10,7 @@ use neha::record::{
     BoardGrantSet, BoardUpdated, EventDraft, EventKind, FileDeleted, GroupMemberRef,
     GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
+use neha_space_api::responses::{BoardResult, TaskCreateResult, TaskStateResult, TaskUpdateResult};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 

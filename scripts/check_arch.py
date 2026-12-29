@@ -39,6 +39,11 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    `sqlx` tokens are allowed only in the SQL-boundary crates
    (`NORMAL_SQLX_ALLOWED_CRATES`); `[dev-dependencies]`, `#[cfg(test)]`,
    `#[cfg(feature = "test-support")]`, and test-only files are exempt.
+10. Command domains inside `crates/neha-space/src/commands/`: a module of one
+    domain never imports another domain's module, with a shrinking allowlist
+    of the cross-domain edges that exist today (`use` trees, `super::` chains,
+    and inline qualified paths; comments, strings, and test-only items are
+    ignored).
 """
 
 from __future__ import annotations
@@ -290,6 +295,91 @@ NEHA_SPACE_FORBIDDEN_T3_EDGES: frozenset[tuple[str, str]] = frozenset(
 # Empty since PR 4.2: every upward edge is gone, and the empty set keeps
 # rejecting any new one.
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
+
+# The command domains under `crates/neha-space/src/commands/`: every top-level
+# module named here belongs to one domain. A module left out is shared support
+# (`context`, `plane`, `admission`, the `dispatch` router, loops, fixtures,
+# tests) that any domain may import. The domains are the ones
+# `commands/dispatch` routes to, so a new domain module must be added here
+# with its dispatcher.
+COMMAND_DOMAIN_MODULES: dict[str, str] = {
+    "accounts": "accounts",
+    "billing": "accounts",
+    "feature_flags": "accounts",
+    "web_search": "accounts",
+    "preferences": "preferences",
+    "notifications": "preferences",
+    "read_state": "preferences",
+    "approvals": "approvals",
+    "approval_exceptions": "approvals",
+    "questions": "approvals",
+    "control": "approvals",
+    "bots": "bots",
+    "bot_capabilities": "bots",
+    "bot_template": "bots",
+    "bot_template_fetch": "bots",
+    "bot_template_import": "bots",
+    "bot_template_link": "bots",
+    "bot_temp_chat_link": "bots",
+    "chats": "chats",
+    "search": "chats",
+    "board": "board",
+    "page": "page",
+    "computers": "computers",
+    "processes": "computers",
+    "process_sessions_loop": "computers",
+    "providers": "providers",
+    "provider_metadata": "providers",
+    "mcp": "mcp",
+    "mcp_app": "mcp",
+    "mcp_tools": "mcp",
+    "oauth_client": "mcp",
+    "oauth_sign_in": "mcp",
+    "skill": "skill",
+    "skill_save": "skill",
+    "plugins": "plugins",
+    "attention": "attention",
+    "suggestions": "attention",
+    "runs": "runs",
+    "subagents": "runs",
+    "automation": "automation",
+    "automation_loop": "automation",
+    "memory": "memory",
+    "vault": "vault",
+}
+
+# Shrinking ratchet of cross-domain imports between command domains, as
+# `(source domain, imported domain)`. Never add a pair: route the need through
+# a shared support module or the orchestration root instead. Remove a pair in
+# the PR that removes its last import (stale entries fail).
+COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("accounts", "providers"),
+    ("approvals", "runs"),
+    ("attention", "computers"),
+    ("automation", "chats"),
+    ("board", "bots"),
+    ("board", "computers"),
+    ("board", "runs"),
+    ("bots", "accounts"),
+    ("bots", "computers"),
+    ("bots", "page"),
+    ("bots", "plugins"),
+    ("bots", "runs"),
+    ("chats", "board"),
+    ("chats", "bots"),
+    ("chats", "computers"),
+    ("chats", "runs"),
+    ("computers", "bots"),
+    ("computers", "runs"),
+    ("mcp", "plugins"),
+    ("mcp", "runs"),
+    ("plugins", "bots"),
+    ("plugins", "mcp"),
+    ("preferences", "providers"),
+    ("runs", "automation"),
+    ("runs", "computers"),
+    ("runs", "skill"),
+})
 
 # Shrinking ratchet of documented migration/diagnostic exceptions to the
 # production `information_schema.` ban. Entries are workspace-relative file
@@ -2370,6 +2460,130 @@ def check_event_table_reads(
     return problems
 
 
+def _commands_module_depth(rel_in_commands: Path) -> int:
+    """Return how many `super::` hops reach `commands` from one file under it."""
+    return len(rel_in_commands.parts) - (1 if rel_in_commands.name == "mod.rs" else 0)
+
+
+def _commands_import_heads(
+    cleaned: str, depth: int
+) -> dict[str, set[int]]:
+    """Map each `commands::<head>` a cleaned module names to its lines.
+
+    `use` trees are flattened (so `crate::commands::{a, b::c}` names both `a`
+    and `b`), `super::` chains count exactly `depth` hops, and inline
+    qualified paths (`crate::commands::x::y`, `super::super::x::y`) count the
+    same way. `self::` and paths that stop before `commands` name nothing.
+    """
+    starts = _line_starts(cleaned)
+    heads: dict[str, set[int]] = {}
+
+    def record(head: str, offset: int) -> None:
+        heads.setdefault(head, set()).add(_line_of(starts, offset))
+
+    for use_tree in re.finditer(r"\buse\b([^;]*);", cleaned, re.DOTALL):
+        for leaf, _alias in _flatten_use_paths(use_tree.group(1)):
+            segments = list(leaf)
+            if not segments:
+                continue
+            if segments[0] == "crate":
+                if len(segments) >= 3 and segments[1] == "commands":
+                    record(segments[2], use_tree.start(1))
+                continue
+            if segments[0] == "self":
+                continue
+            hops = 0
+            while segments and segments[0] == "super":
+                hops += 1
+                segments = segments[1:]
+            if hops == depth and segments:
+                record(segments[0], use_tree.start(1))
+    for match in re.finditer(
+        r"\bcrate\s*::\s*commands\s*::\s*([A-Za-z_][A-Za-z0-9_]*)", cleaned
+    ):
+        record(match.group(1), match.start())
+    for match in re.finditer(
+        r"((?:\bsuper\s*::\s*)+)([A-Za-z_][A-Za-z0-9_]*)", cleaned
+    ):
+        if len(re.findall(r"\bsuper\b", match.group(1))) == depth:
+            record(match.group(2), match.start())
+    return heads
+
+
+def check_command_domain_fences(
+    root: Path,
+    allowlist: frozenset[tuple[str, str]] = COMMAND_CROSS_DOMAIN_ALLOWLIST,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    """Fail every import from one command domain's module into another's.
+
+    Scans production files under `crates/neha-space/src/commands/` whose
+    top-level module `COMMAND_DOMAIN_MODULES` places in a domain. The
+    orchestration root (`commands.rs`) and the `dispatch` router are not
+    domain modules. Allowlisted pairs are today's edges; a pair whose last
+    import is gone is stale and fails.
+    """
+    problems: list[str] = []
+    commands_dir = root / "crates" / "neha-space" / "src" / "commands"
+    if not commands_dir.is_dir():
+        return problems
+    src_dir = commands_dir.parent
+    test_only = (
+        _cache.test_only_files(src_dir) if _cache is not None else collect_test_only_files(src_dir)
+    )
+    rs_files = (
+        _cache.rs_files(commands_dir) if _cache is not None else sorted(commands_dir.rglob("*.rs"))
+    )
+    seen_allowlisted: set[tuple[str, str]] = set()
+    reported: set[tuple[str, str, int]] = set()
+    for path in rs_files:
+        rel_in_commands = path.relative_to(commands_dir)
+        if rel_in_commands.parts[0] in ("mod.rs", "dispatch"):
+            continue
+        if is_test_path(path, src_dir, test_only):
+            continue
+        top = (
+            rel_in_commands.parts[0][:-3]
+            if len(rel_in_commands.parts) == 1
+            else rel_in_commands.parts[0]
+        )
+        source_domain = COMMAND_DOMAIN_MODULES.get(top)
+        if source_domain is None:
+            continue
+        cleaned, _ = (
+            _cache.stripped_no_strings(path)
+            if _cache is not None
+            else strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
+        )
+        rel = path.relative_to(root).as_posix()
+        for head, lines in sorted(
+            _commands_import_heads(cleaned, _commands_module_depth(rel_in_commands)).items()
+        ):
+            target_domain = COMMAND_DOMAIN_MODULES.get(head)
+            if target_domain is None or target_domain == source_domain:
+                continue
+            edge = (source_domain, target_domain)
+            if edge in allowlist:
+                seen_allowlisted.add(edge)
+                continue
+            for lineno in sorted(lines):
+                if (rel, head, lineno) in reported:
+                    continue
+                reported.add((rel, head, lineno))
+                problems.append(
+                    f"{rel}:{lineno}: commands::{source_domain} must not import "
+                    f"commands::{head} ({target_domain}); route the need through a shared "
+                    "support module or the orchestration root"
+                )
+    for stale_src, stale_dst in sorted(allowlist - seen_allowlisted):
+        problems.append(
+            "scripts/check_arch.py: stale COMMAND_CROSS_DOMAIN_ALLOWLIST entry "
+            f"({stale_src!r}, {stale_dst!r}) — the last import is gone, delete it to tighten the ratchet"
+        )
+    return problems
+
+
 def run_checks(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
@@ -2380,6 +2594,7 @@ def run_checks(
     domain_io_allowlist: frozenset[tuple[str, str, str]] = DOMAIN_IO_ALLOWLIST,
     event_read_allowlist: frozenset[str] = EVENT_READ_ALLOWLIST,
     normal_sqlx_allowed: frozenset[str] = NORMAL_SQLX_ALLOWED_CRATES,
+    command_domain_allowlist: frozenset[tuple[str, str]] = COMMAND_CROSS_DOMAIN_ALLOWLIST,
 ) -> list[str]:
     problems: list[str] = []
     cache = _ScanCache()
@@ -2396,6 +2611,9 @@ def run_checks(
     problems.extend(check_crate_deps(root, manifests, workspace_renames))
     problems.extend(check_control_plane_isolation(root, _cache=cache))
     problems.extend(check_neha_space_layering(root, allowlist, _cache=cache))
+    problems.extend(
+        check_command_domain_fences(root, command_domain_allowlist, _cache=cache)
+    )
     problems.extend(
         check_no_information_schema(root, information_schema_allowlist, _cache=cache)
     )

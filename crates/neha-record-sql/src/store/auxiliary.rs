@@ -696,7 +696,7 @@ pub async fn command(
     command_id: Id,
 ) -> Result<Option<CommandRecord>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
+    q.push("SELECT fingerprint, actor_id, last_seq, result FROM commands WHERE ")
         .where_space()
         .push("command_id = ")
         .bind(command_id);
@@ -704,6 +704,10 @@ pub async fn command(
         return Ok(None);
     };
     let fingerprint = row.get_str("fingerprint")?;
+    let actor_id = row
+        .get_opt_str("actor_id")?
+        .map(|actor| actor.parse::<Id>().map_err(|_| corrupt("command actor")))
+        .transpose()?;
     let last = row.get_i64("last_seq")?;
     let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
     let stored = row.get_opt_str("result")?;
@@ -712,21 +716,107 @@ pub async fn command(
         .transpose()?;
     Ok(Some(CommandRecord {
         fingerprint,
+        actor_id,
         last_seq,
         result,
     }))
 }
 
+/// Names a legacy receipt's actor when the caller knows it and the row has none.
+///
+/// A pre-78 row carries its actor only inside the result JSON, so a retry by
+/// the same User against the new build heals the column here. A value another
+/// writer already stored is never replaced.
+async fn heal_command_actor(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+    actor: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE commands SET actor_id = ")
+        .bind(actor)
+        .push(" WHERE ")
+        .where_space()
+        .push("command_id = ")
+        .bind(command_id)
+        .push(" AND actor_id IS NULL");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Seeds each pre-78 command receipt's `actor_id` from its legacy
+/// `result["user"]` marker.
+///
+/// A pre-78 writer recorded the acting User only inside the result JSON. This
+/// copies that marker into the schema 78 column so a reader authorizes the
+/// replay from the column alone. A row whose marker is absent or is not a
+/// valid `Id` keeps `NULL` (its replay stays refused, as it was before), and
+/// the update is guarded by `actor_id IS NULL` so it never overwrites a value
+/// a newer writer stored. SQLite calls this inside its schema 78 upgrade
+/// transaction; PostgreSQL calls it at contract and offline migration, after
+/// the old writers drained. It is idempotent.
+pub async fn backfill_command_actor_ids(exec: &mut DbExec<'_>) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT command_id, result FROM commands WHERE ")
+        .where_space()
+        .push("actor_id IS NULL AND result IS NOT NULL");
+    let rows = exec.fetch_all(q).await?;
+    let mut backfilled = 0_u64;
+    for row in rows {
+        let command_id = row.get_str("command_id")?;
+        let Some(stored) = row.get_opt_str("result")? else {
+            continue;
+        };
+        let Some(actor) = legacy_result_actor(&stored) else {
+            continue;
+        };
+        let mut update = exec.sql();
+        update
+            .push("UPDATE commands SET actor_id = ")
+            .bind(actor)
+            .push(" WHERE ")
+            .where_space()
+            .push("command_id = ")
+            .bind(command_id)
+            .push(" AND actor_id IS NULL");
+        exec.execute(update).await?;
+        backfilled += 1;
+    }
+    Ok(backfilled)
+}
+
+/// Reads the pre-78 `result["user"]` marker of one stored command result.
+///
+/// Only that one field is read: the result is never deserialized into a
+/// response type, and a malformed document yields `None` instead of failing
+/// the migration.
+fn legacy_result_actor(stored: &str) -> Option<Id> {
+    let result: serde_json::Value = serde_json::from_str(stored).ok()?;
+    result
+        .get("user")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|user| user.parse::<Id>().ok())
+}
+
 /// Records a command's result without appending events.
+///
+/// `actor` is the User who ran the command; it is written with the receipt so
+/// an idempotent replay is authorized from the column alone. An existing
+/// receipt with a matching fingerprint keeps its result and only gains `actor`
+/// when a pre-78 row has none.
 pub async fn record_command_result(
     exec: &mut DbExec<'_>,
     command_id: Id,
     fingerprint: &str,
+    actor: Id,
     result: &serde_json::Value,
 ) -> Result<(), StoreError> {
     if let Some(existing) = command(exec, command_id).await? {
         if existing.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
+        }
+        if existing.actor_id.is_none() {
+            heal_command_actor(exec, command_id, actor).await?;
         }
         return Ok(());
     }
@@ -734,6 +824,7 @@ pub async fn record_command_result(
     let mut q = exec.sql();
     q.insert("commands")
         .col("command_id", command_id)
+        .col("actor_id", actor)
         .col("fingerprint", fingerprint)
         .col("first_seq", 0_i64)
         .col("last_seq", 0_i64)
@@ -1904,20 +1995,29 @@ pub(crate) async fn prune_invisible_library_pins_for_board(
 ///
 /// Returns `Ok(None)` when this call inserted the claim, or `Ok(Some(record))`
 /// when the command was already recorded with a matching fingerprint.
+///
+/// `actor` is the User who ran the command; the claim writes it with the
+/// receipt, and a pre-78 row without one gains it on the replayed claim.
 pub async fn claim_command(
     exec: &mut DbExec<'_>,
     command_id: Id,
     fingerprint: &str,
+    actor: Id,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = command(exec, command_id).await? {
         if record.fingerprint != fingerprint {
             return Err(StoreError::IdempotencyConflict(command_id));
+        }
+        if record.actor_id.is_none() {
+            heal_command_actor(exec, command_id, actor).await?;
+            return command(exec, command_id).await;
         }
         return Ok(Some(record));
     }
     let mut q = exec.sql();
     q.insert("commands")
         .col("command_id", command_id)
+        .col("actor_id", actor)
         .col("fingerprint", fingerprint)
         .col("first_seq", 0_i64)
         .col("last_seq", 0_i64)

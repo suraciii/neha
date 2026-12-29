@@ -499,8 +499,6 @@ const PRIVATE_BADGE_NAMES = new Set([
   "host__badge",
   "automation__status",
   "automation__outcome",
-  "task-card__state",
-  "task-card__tag",
   "task-list__tag",
   "screen__state",
   "roster__badge",
@@ -1590,14 +1588,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     value: "56px",
     media: [""],
     reason: "two-line suggestion row hit area",
-  },
-  {
-    path: "pages/chat/ui/ChatView.css",
-    selector: ".group-threads__row",
-    prop: "min-height",
-    value: "44px",
-    media: [""],
-    reason: "thread list row hit area",
   },
   {
     path: "pages/library/ui/LibraryPage.css",

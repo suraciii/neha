@@ -29,13 +29,13 @@ use crate::postgres::schema::{
 use crate::postgres::{self, PostgresError};
 use crate::schema::{
     BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
-    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
-    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
-    V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES,
-    V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES,
-    V77_TABLES,
+    BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
+    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION,
+    V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
+    V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES,
+    V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
+    V76_TABLES, V77_TABLES,
 };
 use crate::store::{StoreError, sqlite};
 use neha_record::config::WorkspaceArchivePolicy;
@@ -258,6 +258,12 @@ impl SpaceSource {
     /// starts it empty, exactly as a rebuild would leave an event-fed table.
     pub fn can_copy_v77(&self) -> bool {
         self.schema_version >= EVENT_FACTS_SCHEMA_VERSION
+    }
+    /// A source older than schema 78 has no `commands.actor_id` column; the
+    /// migrate path backfills each copied receipt's actor from its legacy
+    /// `result["user"]` marker.
+    pub fn can_copy_v78(&self) -> bool {
+        self.schema_version >= COMMAND_ACTOR_SCHEMA_VERSION
     }
     /// Loads and validates one stopped source Space from SQLite.
     pub async fn load(database: &Path, expected: Option<Id>) -> Result<Self, MigrationSqlError> {
@@ -1138,8 +1144,9 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 22] = [
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 23] = [
     ("bots", "starter_prompts_json"),
+    ("commands", "actor_id"),
     ("commands", "created_at"),
     ("messages", "files_json"),
     ("messages", "source_channel"),
@@ -1418,7 +1425,8 @@ pub async fn verify_target_space_version(
 /// schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy,
 /// schema 69 usage-total objects, schema 70 reservation table, schema 71
 /// conversation columns, schema 72/73/74 objects, schema 76 memory
-/// tombstones, and schema 77 event-fact columns and run-steers table present.
+/// tombstones, schema 77 event-fact columns and run-steers table, and the
+/// schema 78 command actor column present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1446,10 +1454,11 @@ pub async fn verify_target_space_objects(
         || !postgres::v75_schema_present(connection).await?
         || !postgres::v76_schema_present(connection).await?
         || !postgres::v77_schema_present(connection).await?
+        || !postgres::v78_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read watermarks, schema 75 background process origin, schema 76 memory tombstones, schema 77 event facts) or valid clean indexes; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} is missing schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects (schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read watermarks, schema 75 background process origin, schema 76 memory tombstones, schema 77 event facts, schema 78 command actors) or valid clean indexes; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1869,6 +1878,27 @@ async fn backfill_event_facts_in_transaction(
     crate::projection::backfill_event_facts(&mut exec).await?;
     crate::projection::backfill_run_steers(&mut exec).await?;
     Ok(())
+}
+
+/// Backfills the schema 78 `commands.actor_id` column on the PostgreSQL
+/// target from the copied receipts' legacy `result["user"]` markers when the
+/// source predates it, and proves the pass left no nameable receipt behind.
+///
+/// The caller runs this inside its Space-scoped transaction, after `commands`
+/// landed.
+async fn backfill_command_actors_in_transaction(
+    connection: &mut PgConnection,
+    space: Id,
+) -> Result<(), MigrationSqlError> {
+    let mut exec = neha_sql::db::DbExec::Postgres {
+        conn: connection,
+        space_id: Some(*space.as_uuid()),
+    };
+    crate::store::backfill_command_actor_ids(&mut exec).await?;
+    let missed = crate::store::backfill_command_actor_ids(&mut exec).await?;
+    require(missed == 0, || {
+        format!("Space {space} command actor backfill left {missed} receipt(s) unnamed")
+    })
 }
 
 async fn count_target_spaces(
@@ -2454,6 +2484,9 @@ pub async fn migrate_space_tables(
     // A schema 77 source carries its event-fact columns and run_steers rows;
     // an older source is backfilled from the copied record.
     let backfill_event_facts = !source.can_copy_v77();
+    // A schema 78 source carries each receipt's actor and a direct copy lands
+    // it; an older source is backfilled from the copied `result["user"]` markers.
+    let backfill_command_actors = !source.can_copy_v78();
     let atomic_small_resume = resume && source.total_source_rows() <= RESUME_ATOMIC_ROW_LIMIT;
     let counts = if atomic_small_resume {
         let mut transaction = owner.begin().await?;
@@ -2503,6 +2536,9 @@ pub async fn migrate_space_tables(
         }
         if backfill_event_facts {
             backfill_event_facts_in_transaction(&mut transaction, source.id).await?;
+        }
+        if backfill_command_actors {
+            backfill_command_actors_in_transaction(&mut transaction, source.id).await?;
         }
         let counts = verify_space_in_transaction(
             source,
@@ -2571,6 +2607,9 @@ pub async fn migrate_space_tables(
                 }
                 if backfill_event_facts {
                     backfill_event_facts_in_transaction(&mut tx, source.id).await?;
+                }
+                if backfill_command_actors {
+                    backfill_command_actors_in_transaction(&mut tx, source.id).await?;
                 }
                 tx.commit().await?;
             }

@@ -8,8 +8,45 @@ import { parseScreenContextMessage } from "@/shared/lib/format";
 import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
 import { emptyShellState, type ShellState } from "./store";
 
+type TestVoiceCall = {
+  active: boolean;
+  phase:
+    | "idle"
+    | "connecting"
+    | "listening"
+    | "thinking"
+    | "speaking"
+    | "working"
+    | "waiting"
+    | "failed"
+    | "closed";
+  muted: boolean;
+  chatId: string | null;
+};
+
+const voiceTest = vi.hoisted(
+  (): {
+    read: () => { active: boolean; phase: string; muted: boolean; chatId: string | null };
+    stopVoice: () => void;
+  } => ({
+    read: () => ({ active: false, phase: "idle", muted: false, chatId: null }),
+    stopVoice: () => {},
+  }),
+);
+
+vi.mock("@/shared/voice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/voice")>();
+  return {
+    ...actual,
+    voiceCallSummary: () => voiceTest.read(),
+    stopVoiceSession: () => voiceTest.stopVoice(),
+  };
+});
+
 afterEach(() => {
   Reflect.deleteProperty(window, "nehaDesktop");
+  voiceTest.read = () => ({ active: false, phase: "idle", muted: false, chatId: null });
+  voiceTest.stopVoice = () => {};
 });
 
 function fakeCommands(): Commands {
@@ -1425,6 +1462,235 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       ]);
       expect(received.at(-1)?.reply?.requestId).toBe("cmp-2");
       expect(received.at(-1)?.reply?.status).toBe("working");
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("desktop companion voice state and stopVoice", () => {
+  it("reports live voice active, phase, mute, and bot through the companion snapshot", () => {
+    const received: CompanionSnapshotPayload[] = [];
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+      },
+    });
+    const [call, setCall] = createSignal<TestVoiceCall>({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
+    voiceTest.read = call;
+    const commands = {
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+      command: vi.fn(async () => ({})),
+      connectionRevision: () => 0,
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true },
+        { id: "b2", name: "Planner", primary: false },
+      ] as unknown as ChatState["bots"],
+      chats: [
+        { id: "c1", bot: "b1" },
+        { id: "c2", bot: "b2" },
+      ] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      featureFlags: { voice_realtime: true },
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    try {
+      flush();
+      expect(received.at(-1)?.voice).toEqual({
+        active: false,
+        botId: null,
+        phase: "idle",
+        muted: false,
+        canVoice: true,
+        canDictate: true,
+      });
+
+      setCall({ active: true, phase: "connecting", muted: false, chatId: "c2" });
+      flush();
+      expect(received.at(-1)?.voice).toEqual({
+        active: true,
+        botId: "b2",
+        phase: "connecting",
+        muted: false,
+        canVoice: true,
+        canDictate: true,
+      });
+
+      setCall({ active: true, phase: "speaking", muted: true, chatId: "c2" });
+      flush();
+      expect(received.at(-1)?.voice).toEqual({
+        active: true,
+        botId: "b2",
+        phase: "speaking",
+        muted: true,
+        canVoice: true,
+        canDictate: true,
+      });
+      // Existing snapshot fields stay intact while the voice state moves.
+      expect(received.at(-1)?.signedIn).toBe(true);
+      expect(received.at(-1)?.bots).toHaveLength(2);
+      expect(received.at(-1)?.reply).toBeNull();
+
+      setCall({ active: true, phase: "closed", muted: true, chatId: "c2" });
+      flush();
+      expect(received.at(-1)?.voice).toEqual({
+        active: false,
+        botId: null,
+        phase: "idle",
+        muted: false,
+        canVoice: true,
+        canDictate: true,
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("stops the active voice call idempotently without cancelling a Run or waiting cards", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const [call, setCall] = createSignal<TestVoiceCall>({
+      active: true,
+      phase: "listening",
+      muted: false,
+      chatId: "c1",
+    });
+    voiceTest.read = call;
+    let stops = 0;
+    voiceTest.stopVoice = () => {
+      stops += 1;
+      if (call().active) {
+        setCall({ active: false, phase: "idle", muted: false, chatId: null });
+      }
+    };
+    const commandCalls: Array<[string, unknown]> = [];
+    const commands = {
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+      connectionRevision: () => 0,
+      command: vi.fn(async (name: string, args: unknown) => {
+        commandCalls.push([name, args]);
+        if (name === "message_send") {
+          return { message: "m1", targets: [{ run: "run-1" }] };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+      runs: {
+        c1: { active: { "run-1": "running" }, last: null },
+      } as unknown as ChatState["runs"],
+      pending: { a1: { chat: "c1" } } as unknown as ChatState["pending"],
+      questions: {
+        q1: { chat: "c1", decision: null, expired: false, closed: false },
+      } as unknown as ChatState["questions"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      featureFlags: { voice_realtime: true },
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+
+    const dispose = createRoot((disposeRoot) => {
+      installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    try {
+      flush();
+      relay.send?.({ type: "send", botId: "b1", text: "Keep working", requestId: "cmp-voice-run" });
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      const replyBefore = received.at(-1)?.reply;
+      expect(replyBefore?.requestId).toBe("cmp-voice-run");
+
+      relay.send?.({ type: "stopVoice" });
+      await Promise.resolve();
+      flush();
+      expect(stops).toBe(1);
+      expect(commandCalls.map(([name]) => name)).toEqual(["message_send"]);
+      expect(received.at(-1)?.voice?.active).toBe(false);
+      expect(received.at(-1)?.reply).toEqual(replyBefore);
+      expect(chatState.runs.c1?.active["run-1"]).toBe("running");
+      expect(Object.keys(chatState.pending)).toEqual(["a1"]);
+      expect(chatState.questions.q1?.closed).toBe(false);
+      const afterStop = received.length;
+
+      // Stopping again with no live call is quiet and leaves Run state alone.
+      relay.send?.({ type: "stopVoice" });
+      await Promise.resolve();
+      flush();
+      expect(stops).toBe(2);
+      expect(received).toHaveLength(afterStop);
+      expect(commandCalls.map(([name]) => name)).toEqual(["message_send"]);
     } finally {
       dispose();
     }

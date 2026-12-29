@@ -47,6 +47,7 @@ pub use approval::{
     minimal_prompts_may_skip, plan_approval_async, plan_approval_bound,
 };
 pub use approval_card::ReasoningRedactor;
+pub(crate) use compaction::SummaryOutcome;
 #[cfg(any(test, feature = "test-support"))]
 pub use compaction::snapshot_bot_replied_since;
 pub use compaction::{

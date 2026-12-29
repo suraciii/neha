@@ -820,14 +820,10 @@ fn notify_stop_scope(
     owner_key: Option<&str>,
     session: Option<&str>,
 ) {
-    let Some(link) = links.link(computer) else {
+    let Some(channel) = links.channel(computer) else {
         return;
     };
-    link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
-        bot: bot.to_owned(),
-        owner_key: owner_key.map(ToOwned::to_owned),
-        session: session.map(ToOwned::to_owned),
-    });
+    channel.stop_process_scope(bot, owner_key, session);
 }
 
 impl BotLinksPort for crate::computer_link::ComputerLinks {

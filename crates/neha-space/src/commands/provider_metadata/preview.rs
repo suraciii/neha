@@ -2,6 +2,9 @@
 //! serve before its Models are recorded.
 
 use super::*;
+use neha_space_api::responses::{
+    PreviewModel, ProviderPreviewResult, ProviderTestResult, ProviderTestStatus,
+};
 
 /// Shows what a catalog vendor would write, without writing.
 pub(in crate::commands) async fn catalog_show(
@@ -31,17 +34,12 @@ pub(in crate::commands) async fn catalog_show(
             )
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
-    Ok(Outcome {
-        committed: None,
-        result: json!({
-            "vendor": vendor,
-            "protocol": protocol,
-            "base_url": provider.base_url(),
-            "models": models.iter().map(preview_model).collect::<Vec<Value>>(),
-            "default_model": provider.default_model_name(),
-        }),
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(neha_space_api::responses::CatalogPreview {
+        vendor,
+        protocol,
+        base_url: provider.base_url(),
+        models: models.iter().map(preview_model).collect(),
+        default_model: provider.default_model_name(),
     })
 }
 
@@ -79,13 +77,7 @@ pub(in crate::commands) async fn catalog_search(
             thinking: hit.thinking,
         })
         .collect();
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(hits)
-            .map_err(|_| ApiError::internal("failed to encode catalog search matches"))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(hits)
 }
 
 /// Resolves a catalog vendor or custom connection without writing it.
@@ -146,25 +138,15 @@ pub(in crate::commands) async fn provider_preview(
         )
         .await?
     };
-    let mut result = json!({
-        "protocol": plan.protocol,
-        "base_url": plan.base_url,
-        "metadata_vendor": plan.metadata_vendor,
-        "discovery_mode": plan.discovery_mode,
-        "models": plan.models.iter().map(preview_model).collect::<Vec<Value>>(),
-        "default_model": plan.default_model,
-    });
-    if let Some(vendor) = plan.vendor {
-        result["vendor"] = json!(vendor);
-    }
-    if let Some(suggested) = plan.suggested_base_url {
-        result["suggested_base_url"] = json!(suggested);
-    }
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(ProviderPreviewResult {
+        vendor: plan.vendor,
+        protocol: plan.protocol,
+        base_url: plan.base_url,
+        metadata_vendor: plan.metadata_vendor,
+        discovery_mode: plan.discovery_mode,
+        models: plan.models.iter().map(preview_model).collect(),
+        default_model: plan.default_model,
+        suggested_base_url: plan.suggested_base_url,
     })
 }
 
@@ -287,7 +269,7 @@ pub(in crate::commands) async fn provider_test(
                     Ok(models) => {
                         outcome = ProbeOutcome {
                             ok: false,
-                            status: "missing_v1".to_owned(),
+                            status: ProviderTestStatus::MissingV1,
                             http_status: Some(404),
                             model_count: Some(models.len()),
                             models: probe_model_names(&models),
@@ -302,7 +284,7 @@ pub(in crate::commands) async fn provider_test(
                     Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => {
                         outcome = ProbeOutcome {
                             ok: false,
-                            status: "missing_v1".to_owned(),
+                            status: ProviderTestStatus::MissingV1,
                             http_status: Some(code),
                             model_count: None,
                             models: Vec::new(),
@@ -321,41 +303,23 @@ pub(in crate::commands) async fn provider_test(
         }
     }
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let mut result = json!({
-        "ok": outcome.ok,
-        "status": outcome.status,
-        "latency_ms": latency_ms,
-    });
-    if let Some(status) = outcome.http_status {
-        result["http_status"] = json!(status);
-    }
-    if let Some(count) = outcome.model_count {
-        result["model_count"] = json!(count);
-    }
-    if !outcome.models.is_empty() {
-        result["models"] = json!(outcome.models);
-    }
-    if let Some(found) = outcome.model_found {
-        result["model_found"] = json!(found);
-    }
-    if let Some(suggested) = &outcome.suggested_base_url {
-        result["suggested_base_url"] = json!(suggested);
-    }
-    if let Some(message) = &outcome.message {
-        result["message"] = json!(message);
-    }
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(ProviderTestResult {
+        ok: outcome.ok,
+        status: outcome.status,
+        http_status: outcome.http_status,
+        latency_ms,
+        model_count: outcome.model_count,
+        models: (!outcome.models.is_empty()).then_some(outcome.models),
+        model_found: outcome.model_found,
+        suggested_base_url: outcome.suggested_base_url,
+        message: outcome.message,
     })
 }
 
 /// The structured answer one listing probe produced.
 struct ProbeOutcome {
     ok: bool,
-    status: String,
+    status: ProviderTestStatus,
     http_status: Option<u16>,
     model_count: Option<usize>,
     models: Vec<String>,
@@ -386,7 +350,7 @@ fn unsupported_probe(http_status: Option<u16>) -> ProbeOutcome {
         // list. That is not a failed connection, and a manual Model still
         // connects.
         ok: true,
-        status: "unsupported_listing".to_owned(),
+        status: ProviderTestStatus::UnsupportedListing,
         http_status,
         model_count: None,
         models: Vec::new(),
@@ -404,20 +368,22 @@ fn probe_outcome(
     result: Result<Vec<DiscoveredModel>, DiscoveryError>,
     model: Option<&str>,
 ) -> ProbeOutcome {
-    let status = |status: &str, http_status: Option<u16>, message: Option<&str>| ProbeOutcome {
-        ok: false,
-        status: status.to_owned(),
-        http_status,
-        model_count: None,
-        models: Vec::new(),
-        model_found: None,
-        suggested_base_url: None,
-        message: message.map(str::to_owned),
+    let status = |status: ProviderTestStatus, http_status: Option<u16>, message: Option<&str>| {
+        ProbeOutcome {
+            ok: false,
+            status,
+            http_status,
+            model_count: None,
+            models: Vec::new(),
+            model_found: None,
+            suggested_base_url: None,
+            message: message.map(str::to_owned),
+        }
     };
     match result {
         Ok(models) => ProbeOutcome {
             ok: true,
-            status: "ok".to_owned(),
+            status: ProviderTestStatus::Ok,
             http_status: None,
             model_count: Some(models.len()),
             models: probe_model_names(&models),
@@ -426,32 +392,32 @@ fn probe_outcome(
             message: None,
         },
         Err(DiscoveryError::HttpStatus(code @ (401 | 403))) => status(
-            "auth_failed",
+            ProviderTestStatus::AuthFailed,
             Some(code),
             Some("the API key was rejected; check it and try again"),
         ),
         Err(DiscoveryError::HttpStatus(404)) => status(
-            "not_found",
+            ProviderTestStatus::NotFound,
             Some(404),
             Some("the endpoint answered 404 for its Model list; check the base URL"),
         ),
         Err(DiscoveryError::HttpStatus(code)) if code >= 500 => status(
-            "server_error",
+            ProviderTestStatus::ServerError,
             Some(code),
             Some("the Provider failed; retry later or check its status"),
         ),
         Err(DiscoveryError::HttpStatus(code)) => status(
-            "not_found",
+            ProviderTestStatus::NotFound,
             Some(code),
             Some("the Provider refused the Model list"),
         ),
         Err(DiscoveryError::Transport | DiscoveryError::AddressNotAllowed) => status(
-            "unreachable",
+            ProviderTestStatus::Unreachable,
             None,
             Some("the endpoint could not be reached; check the address, network, or proxy"),
         ),
         Err(DiscoveryError::InvalidBaseUrl) => status(
-            "unreachable",
+            ProviderTestStatus::Unreachable,
             None,
             Some("the Provider base URL is not a valid HTTP(S) address"),
         ),
@@ -471,34 +437,23 @@ fn model_found(models: &[DiscoveredModel], model: Option<&str>) -> Option<bool> 
     Some(models.iter().any(|entry| entry.name == model))
 }
 
-fn preview_model(model: &ResolvedModel) -> Value {
-    let mut value = json!({
-        "name": model.name,
-        "context_limit": model.context_limit,
-        "max_output": model.max_output,
-        "reads_images": model.reads_images,
-        "thinks": model.thinks(),
-        "tools": model.tools,
-        "thinking": model.thinking,
-        "thinking_levels": legacy_thinking_levels(model.thinking.as_ref()),
-        "source": model.source,
-        "metadata_unavailable": model.metadata_unavailable,
-        "field_sources": model.field_sources,
-    });
-    if !model.overrides.is_empty() {
-        value["overrides"] = serde_json::to_value(&model.overrides).unwrap_or(Value::Null);
+fn preview_model(model: &ResolvedModel) -> PreviewModel {
+    PreviewModel {
+        name: model.name.clone(),
+        context_limit: model.context_limit,
+        max_output: model.max_output,
+        reads_images: model.reads_images,
+        thinks: model.thinks(),
+        tools: model.tools,
+        thinking: model.thinking.clone(),
+        thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
+        source: Some(model.source.clone()),
+        metadata_unavailable: Some(model.metadata_unavailable),
+        field_sources: Some(model.field_sources.clone()),
+        overrides: (!model.overrides.is_empty()).then(|| model.overrides.clone()),
+        display_name: model.display_name.clone(),
+        status: model.status.clone(),
+        release_date: model.release_date.clone(),
+        pricing: model.pricing.clone(),
     }
-    if let Some(display_name) = &model.display_name {
-        value["display_name"] = json!(display_name);
-    }
-    if let Some(status) = &model.status {
-        value["status"] = json!(status);
-    }
-    if let Some(release_date) = &model.release_date {
-        value["release_date"] = json!(release_date);
-    }
-    if let Some(pricing) = &model.pricing {
-        value["pricing"] = json!(pricing);
-    }
-    value
 }

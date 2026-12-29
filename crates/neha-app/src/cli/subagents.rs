@@ -7,7 +7,7 @@ use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_record::state::{ChatListEntry, GroupView};
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     BotListEntry, SubagentListResult, SubagentShowResult, SubagentStopResult,
 };
 
@@ -262,9 +262,7 @@ mod tests {
     use clap::Parser as _;
     use neha::id::Id;
     use neha::record::RunStatus;
-    use neha_space::commands::responses::{
-        SubagentListItem, SubagentListResult, SubagentShowResult,
-    };
+    use neha_space_api::responses::{SubagentListItem, SubagentListResult, SubagentShowResult};
 
     use super::super::{Cli, Top};
     use super::{SubagentCommand, write_list, write_show};

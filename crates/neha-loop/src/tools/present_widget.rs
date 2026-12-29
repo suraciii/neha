@@ -34,8 +34,8 @@ pub fn present_widget_spec() -> ToolSpec {
         name: PRESENT_WIDGET.to_owned(),
         description: "Show an inline interactive HTML/SVG/JS widget (calculator, simulator, \
                       filterable explorer, live chart, or custom diagram) in a zero-network \
-                      sandbox. Read `neha:doc` `visual-page` first for CSS tokens, bundled \
-                      libs, and `window.neha`. Max 2/Run."
+                      sandbox. Read `neha:doc` `visual-page` first for craft rules, CSS \
+                      primitives/tokens, libs, and `window.neha`. Max 2/Run."
             .to_owned(),
         parameters: json!({
             "type": "object",

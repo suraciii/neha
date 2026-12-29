@@ -532,6 +532,7 @@ fn is_known_responses_event(kind: &str) -> bool {
     matches!(
         kind,
         "response.output_text.delta"
+            | "response.reasoning_summary_text.delta"
             | "response.function_call_arguments.delta"
             | "response.output_item.done"
             | "response.output_item.added"
@@ -828,7 +829,7 @@ fn responses_reasoning(items: &[Value], reasoning_tokens: u64) -> Option<Reasoni
             }
         }
     }
-    if text.is_empty() {
+    if text.trim().is_empty() {
         (reasoning_tokens > 0).then_some(ReasoningCapture {
             text: None,
             redacted: true,

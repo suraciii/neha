@@ -17,7 +17,7 @@ use super::ddl::{
     BASELINE_SPACE_DDL_SQL, BASELINE_SPACE_INDEXES_SQL, FRESH_BASELINE_INDEX_NAMES,
     FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
     V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
-    V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA,
+    V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
 };
 use super::indexes::{
     CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX, all_concurrent_space_indexes_valid,
@@ -137,12 +137,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
         || !v77_schema_present(connection).await?
+        || !v78_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, schema 78 command actor column, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -171,6 +172,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
     ensure_v77_schema(connection).await?;
+    ensure_v78_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -216,6 +218,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
     ensure_v77_schema(connection).await?;
+    ensure_v78_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -246,6 +249,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v75_schema(connection).await?;
     ensure_v76_schema(connection).await?;
     ensure_v77_schema(connection).await?;
+    ensure_v78_schema(connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_INDEXES_SQL.as_str()))
         .execute(&mut *connection)
         .await
@@ -393,7 +397,7 @@ pub async fn current_space_schema_converged_in_tx(
         return Ok(false);
     }
 
-    // 2. Additive rollout probes v63..v77.
+    // 2. Additive rollout probes v63..v78.
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
@@ -409,6 +413,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
         || !v77_schema_present(connection).await?
+        || !v78_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -1166,4 +1171,30 @@ pub async fn v77_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(valid_indexes == 2)
+}
+
+/// Adds the nullable schema 78 `commands.actor_id` column without changing
+/// the physical baseline version.
+///
+/// Only the column is installed: an N-1 writer may still insert receipts
+/// without it, so the backfill from the legacy `result["user"]` marker runs at
+/// contract and offline migration, never here.
+pub(crate) async fn ensure_v78_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "commands").await? {
+        return Ok(());
+    }
+    for statement in V78_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 78 `commands.actor_id` column is present and
+/// accessible to the active role.
+pub async fn v78_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(table_exists(connection, "commands").await?
+        && existing_column_count(connection, "commands", &["actor_id"]).await? == 1)
 }

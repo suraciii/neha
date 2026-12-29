@@ -6,9 +6,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use neha::id::Id;
 use neha::record::McpScope;
 use neha::surface::{CommandCall, McpSignInStart};
-use neha_space::commands::responses::{
-    McpSignInStartResult, McpSignInState, McpSignInStatusResult,
-};
+use neha_space_api::responses::{McpSignInStartResult, McpSignInState, McpSignInStatusResult};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -650,7 +648,7 @@ mod tests {
     use neha::id::Id;
     use neha::record::McpScope;
     use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
-    use neha_space::commands::responses::{McpSignInState, McpSignInStatusResult};
+    use neha_space_api::responses::{McpSignInState, McpSignInStatusResult};
     use serde_json::json;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::Message;

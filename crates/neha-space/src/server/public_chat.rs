@@ -1594,9 +1594,9 @@ mod tests {
     use tower::ServiceExt as _;
 
     use crate::commands::execute;
-    use crate::commands::responses::BotTempChatStatusResult;
     use crate::home::Home;
     use crate::identity::{Account, Session};
+    use neha_space_api::responses::BotTempChatStatusResult;
 
     const PUBLIC_HOST: &str = "pages.example.com";
     const PUBLIC_ORIGIN: &str = "https://pages.example.com";

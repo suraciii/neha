@@ -1558,6 +1558,110 @@ describe("phone Group thread rows", () => {
     ).toBeNull();
   });
 
+  it("marks a failed phone Group row with a danger dot and the failure word", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-failed", "Failed root", { chat: "g1", seq: "t-failed" });
+    const view = renderTimeline({
+      group,
+      threadSummaries: [threadSummary("t-failed", { replies: 1, status: "failed" })],
+      messages: [root],
+    });
+    const row = await waitFor(() => threadRow(view.container));
+    expect(row.dataset.threadState).toBe("failed");
+    expect(row.textContent).toContain("Failed");
+    expect(row.getAttribute("aria-label")).toContain("Failed");
+    const failedDot = [...row.querySelectorAll("span[aria-hidden='true']")].find((span) =>
+      span.getAttribute("class")?.includes("group-thread-root__dot--failed"),
+    );
+    expect(failedDot).toBeTruthy();
+  });
+
+  it("shows desktop running coding inline without a static coding entry and keeps ended ones hidden", async () => {
+    stubMatchMedia({ width: 1200 });
+    const root = userMessage("t-running", "Running root", { chat: "g1", seq: "t-running" });
+    const onOpenThread = vi.fn();
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [threadSummary("t-running", { replies: 3, status: "working" })],
+      codingThread: (thread) => (thread === "t-running" ? { running: 2, bot: "b1" } : null),
+      onOpenThread,
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "button[data-thread-state]"),
+    );
+    expect(row.dataset.threadState).toBe("running");
+    expect(row.textContent).toContain("×2");
+    expect(row.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
+    expect(
+      [...view.getAllByRole("button")].some((button) =>
+        button.classList.contains("coding-entry--message"),
+      ),
+    ).toBe(false);
+    flush(() => fireEvent.click(row));
+    expect(onOpenThread).toHaveBeenCalledWith("t-running");
+
+    cleanup();
+    const endedRoot = userMessage("t-ended", "Ended root", { chat: "g1", seq: "t-ended" });
+    const ended = renderTimeline({
+      group,
+      messages: [endedRoot],
+      threadSummaries: [threadSummary("t-ended", { replies: 1, status: "idle" })],
+      codingThread: (thread) => (thread === "t-ended" ? { running: 0, bot: "b1" } : null),
+    });
+    await waitFor(() =>
+      expect(ended.container.querySelector("button[data-thread-state]")).toBeTruthy(),
+    );
+    expect(
+      [...ended.getAllByRole("button")].some((button) =>
+        button.classList.contains("coding-entry--message"),
+      ),
+    ).toBe(false);
+    cleanup();
+    const endedOnly = renderTimeline({
+      group,
+      messages: [userMessage("t-ended-only", "Only ended", { chat: "g1", seq: "t-ended-only" })],
+      codingThread: (thread) => (thread === "t-ended-only" ? { running: 0, bot: "b1" } : null),
+    });
+    await waitFor(() => expect(endedOnly.container.querySelector("article")).toBeTruthy());
+    expect(endedOnly.container.querySelector("button[data-thread-state]")).toBeNull();
+  });
+
+  it("shows a desktop failed Group row from the bound Task state", async () => {
+    stubMatchMedia({ width: 1200 });
+    const root = userMessage("t-task-failed", "Task failed root", {
+      chat: "g1",
+      seq: "t-task-failed",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      tasks: [
+        {
+          task: "tk1",
+          group: "g1",
+          root_message: "t-task-failed",
+          thread: "t-task-failed",
+          title: "Failed task",
+          owner: "u1",
+          assignee: "b1",
+          tags: [],
+          needs: [],
+          state: "failed",
+          active_run: null,
+          claimed_by: null,
+          created: "2026-01-01T09:00:00.000Z",
+          changed_seq: "1",
+        },
+      ],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "button[data-thread-state]"),
+    );
+    expect(row.dataset.threadState).toBe("failed");
+    expect(row.textContent).toContain("Failed");
+  });
+
   it("folds Point-and-Chat screen context in user bubbles, copies clean user text, and guards bubble menus", async () => {
     const clipboard = stubClipboard();
     const withBody = userMessage(

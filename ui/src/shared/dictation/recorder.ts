@@ -4,6 +4,7 @@
 // to drive the composer's waveform and refuse a silent take before upload.
 
 import { setVoiceMicDeviceId, voiceMicDeviceId } from "./preferences";
+import { resampleLinear } from "./resample";
 
 export type DictationRecorderFailure = "unsupported" | "permission" | "silent" | "recording";
 
@@ -61,10 +62,31 @@ export interface DictationRecorder {
   stop(): Promise<DictationTake>;
   cancel(): Promise<void>;
   dispose(): void;
+  // Whether the recorder is emitting 16 kHz mono Int16LE PCM to onPcm. A
+  // browser without ScriptProcessor still records the MediaRecorder Blob for
+  // the POST path.
+  readonly pcmAvailable?: boolean;
+}
+
+export const DICTATION_PCM_SAMPLE_RATE = 16000;
+
+// Quantizes mono float samples into the raw 16 kHz Int16LE PCM the streaming
+// dictation channel expects.
+export function encodePcm16(samples: Float32Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buffer);
+  for (let index = 0; index < samples.length; index += 1) {
+    const value = Math.max(-1, Math.min(1, samples[index] ?? 0));
+    view.setInt16(index * 2, Math.round(value < 0 ? value * 0x8000 : value * 0x7fff), true);
+  }
+  return buffer;
 }
 
 export interface DictationRecorderOptions {
   onLevel?: (level: number) => void;
+  // Receives 16 kHz mono Int16LE PCM chunks once local speech is confirmed;
+  // a quiet take never reaches this callback.
+  onPcm?: (pcm: ArrayBuffer) => void;
   // An AudioContext the caller already created and resumed inside the tap's
   // gesture stack. The recorder takes ownership and closes it on release.
   audioContext?: AudioContext;
@@ -229,6 +251,12 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
   let audioContext: AudioContext | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
+  let pcmProcessor: ScriptProcessorNode | null = null;
+  let pcmGain: GainNode | null = null;
+  let pcmSource: MediaStreamAudioSourceNode | null = null;
+  let pcmAvailable = false;
+  let pcmGateOpen = false;
+  let pcmFrames: ArrayBuffer[] = [];
   let sampleTimer: ReturnType<typeof setInterval> | null = null;
   let chunks: Blob[] = [];
   let samples: DictationLevelSample[] = [];
@@ -272,6 +300,34 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
       }
       analyser = null;
     }
+    if (pcmProcessor) {
+      try {
+        pcmProcessor.onaudioprocess = null;
+        pcmProcessor.disconnect();
+      } catch {
+        // Disconnecting a released processor is harmless.
+      }
+      pcmProcessor = null;
+    }
+    if (pcmGain) {
+      try {
+        pcmGain.disconnect();
+      } catch {
+        // Disconnecting a released gain is harmless.
+      }
+      pcmGain = null;
+    }
+    if (pcmSource) {
+      try {
+        pcmSource.disconnect();
+      } catch {
+        // Disconnecting a released source is harmless.
+      }
+      pcmSource = null;
+    }
+    pcmFrames = [];
+    pcmGateOpen = false;
+    pcmAvailable = false;
     stopStream(stream);
     stream = null;
     if (audioContext) {
@@ -297,6 +353,7 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
     samples.push({ rms, durationMs: elapsed });
     const level = Math.min(1, Math.max(0, rms));
     options.onLevel?.(level);
+    maybeOpenPcmGate();
   };
 
   const startSampling = () => {
@@ -309,6 +366,98 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
   const analyzeStartedAt = () => {
     // Recorded separately so a stopped take measures its own duration.
     startedAt = now();
+  };
+
+  const emitPcm = (pcm: ArrayBuffer) => {
+    if (!options.onPcm) return;
+    try {
+      options.onPcm(pcm);
+    } catch {
+      // A broken downstream callback must not stop the recording.
+    }
+  };
+
+  const maybeOpenPcmGate = () => {
+    if (!pcmAvailable || pcmGateOpen || !options.onPcm || !analysisAvailable) return;
+    const durationMs = Math.max(0, Math.round(now() - startedAt));
+    if (isSilentTake(samples, durationMs)) return;
+    pcmGateOpen = true;
+    const buffered = pcmFrames;
+    pcmFrames = [];
+    for (const pcm of buffered) emitPcm(pcm);
+  };
+
+  const setupPcmCapture = (mediaStream: MediaStream, context: AudioContext | undefined) => {
+    pcmAvailable = false;
+    if (!context || !options.onPcm) return;
+    if (
+      typeof context.createScriptProcessor !== "function" ||
+      typeof context.createGain !== "function"
+    ) {
+      return;
+    }
+    let processor: ScriptProcessorNode | null = null;
+    let gain: GainNode | null = null;
+    try {
+      processor = context.createScriptProcessor(4096, 1, 1);
+      gain = context.createGain();
+      try {
+        gain.gain.value = 0;
+      } catch {
+        // A fixed gain still silences the processor's output.
+      }
+      const source = sourceNode ?? context.createMediaStreamSource(mediaStream);
+      if (!sourceNode) pcmSource = source;
+      source.connect(processor);
+      processor.connect(gain);
+      gain.connect(context.destination);
+      processor.onaudioprocess = (event) => {
+        if (state !== "recording" || cancelled || !pcmAvailable) return;
+        const input = event?.inputBuffer?.getChannelData?.(0);
+        if (!input || input.length === 0) return;
+        const rate = context.sampleRate > 0 ? context.sampleRate : 48_000;
+        const resampled = resampleLinear(input, rate, DICTATION_PCM_SAMPLE_RATE);
+        const pcm = encodePcm16(resampled);
+        if (pcm.byteLength === 0) return;
+        if (pcmGateOpen) emitPcm(pcm);
+        else pcmFrames.push(pcm);
+      };
+      pcmProcessor = processor;
+      pcmGain = gain;
+      pcmAvailable = true;
+      // Without an analyser there is no local speech evidence to gate with;
+      // preserve the existing non-silent fallback policy and let the streaming
+      // client's own RMS gate keep quiet audio off the wire.
+      pcmGateOpen = !analysisAvailable;
+    } catch {
+      if (processor) {
+        try {
+          processor.onaudioprocess = null;
+          processor.disconnect();
+        } catch {
+          // A partially built graph needs no second disconnect.
+        }
+      }
+      if (gain) {
+        try {
+          gain.disconnect();
+        } catch {
+          // A partially built graph needs no second disconnect.
+        }
+      }
+      if (pcmSource) {
+        try {
+          pcmSource.disconnect();
+        } catch {
+          // A partially built graph needs no second disconnect.
+        }
+      }
+      pcmAvailable = false;
+      pcmGateOpen = false;
+      pcmProcessor = null;
+      pcmGain = null;
+      pcmSource = null;
+    }
   };
 
   const setupAnalyser = (mediaStream: MediaStream, context: AudioContext | undefined) => {
@@ -416,6 +565,7 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
         if (event.data && event.data.size > 0) chunks.push(event.data);
       };
       setupAnalyser(stream, audioContext ?? undefined);
+      setupPcmCapture(stream, audioContext ?? undefined);
       startedAt = now();
       try {
         active.start(100);
@@ -509,5 +659,13 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
     void cancel();
   }
 
-  return { start, stop, cancel, dispose };
+  return {
+    start,
+    stop,
+    cancel,
+    dispose,
+    get pcmAvailable() {
+      return pcmAvailable;
+    },
+  };
 }

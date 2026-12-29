@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::{BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, CommandCall};
-use neha_space::commands::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
+use neha_space_api::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 
 use super::super::resolve::resolve_bot;
 use super::super::visible_text;

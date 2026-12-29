@@ -2,12 +2,12 @@ use neha::id::Id;
 use neha::record::{ApprovalReason, Caution};
 use neha::time::Timestamp;
 use neha_record::state::{ChatListEntry, MessageView, QuestionView, ThreadSummary};
-use neha_space::commands::responses::{
+use neha_space_api::channel::ChannelSummary;
+use neha_space_api::responses::{
     ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult,
     ApprovalDecisionStatus, ApprovalScopeDisplay, BotListEntry, QuestionDecideResult,
     QuestionDecideStatus, Rule, RuleAddResult, RunShowResult, VaultSubmitResult,
 };
-use neha_space_api::channel::ChannelSummary;
 use serde_json::{Value, json};
 
 /// Builds one typed fixture from a JSON literal that names the fields a test
@@ -1336,7 +1336,7 @@ fn an_expired_credential_submission_is_an_error() {
         request: Id::new(),
         run: Id::new(),
         user: Id::new(),
-        status: neha_space::commands::responses::VaultExpiredStatus::Expired,
+        status: neha_space_api::responses::VaultExpiredStatus::Expired,
     };
     let error = super::submitted_line(&answer, Id::new()).unwrap_err();
     assert!(
@@ -4257,11 +4257,11 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
     };
     assert!(all && json);
 
-    let empty = neha_space::commands::responses::FeatureFlagsResult {
+    let empty = neha_space_api::responses::FeatureFlagsResult {
         revision: 0,
         flags: std::collections::BTreeMap::from([("channel_weixin".to_owned(), true)]),
         labs: Vec::new(),
-        details: vec![neha_space::commands::responses::FeatureFlagDetailView {
+        details: vec![neha_space_api::responses::FeatureFlagDetailView {
             key: "channel_weixin".to_owned(),
             stage: neha::flags::FlagStage::Ops,
             enabled: true,
@@ -4278,13 +4278,13 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
         "channel_weixin\tops\ton\tdefault\n"
     );
 
-    let with_labs = neha_space::commands::responses::FeatureFlagsResult {
+    let with_labs = neha_space_api::responses::FeatureFlagsResult {
         revision: 2,
         flags: std::collections::BTreeMap::from([
             ("channel_weixin".to_owned(), false),
             ("demo_lab".to_owned(), true),
         ]),
-        labs: vec![neha_space::commands::responses::LabFlagView {
+        labs: vec![neha_space_api::responses::LabFlagView {
             key: "demo_lab".to_owned(),
             scope: neha::flags::LabsScope::Space,
             enabled: true,
@@ -4294,7 +4294,7 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
             locked_off: false,
             reason: neha::flags::FlagReason::LabsOptIn,
         }],
-        details: vec![neha_space::commands::responses::FeatureFlagDetailView {
+        details: vec![neha_space_api::responses::FeatureFlagDetailView {
             key: "channel_weixin".to_owned(),
             stage: neha::flags::FlagStage::Ops,
             enabled: false,
@@ -4348,9 +4348,9 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
         .to_string();
     assert!(err.contains("--space"), "{err}");
 
-    let set_result = neha_space::commands::responses::LabsSetResult {
+    let set_result = neha_space_api::responses::LabsSetResult {
         revision: 1,
-        lab: neha_space::commands::responses::LabFlagView {
+        lab: neha_space_api::responses::LabFlagView {
             key: "demo_lab".to_owned(),
             scope: neha::flags::LabsScope::User,
             enabled: true,

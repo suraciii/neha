@@ -12,7 +12,7 @@ use neha::surface::{
 use neha::template::{
     MAX_BOT_TEMPLATE_BYTES, TemplateSecretHit, TemplateSecretRule, TemplateSecretSeverity,
 };
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     BotTemplateExportResult, BotTemplateImportResult, BotTemplatePluginState,
     BotTemplatePluginStatus, BotTemplatePreviewResult, BotTemplatePublishResult,
     BotTemplateRevokeResult, BotTemplateStatusResult,

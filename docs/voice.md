@@ -21,12 +21,14 @@ still appear as ordinary Messages.
    without holding.
 2. Speak. The pill becomes an in-place recording strip with **Dictating**, a
    monochrome level meter, a timer, **Cancel dictation**, and **Finish
-   dictation**. A calm line above says **Dictation writes to your draft only.
-   It does not send.**, so dictation stays distinct from the live conversation
-   that sends what you say.
+   dictation**. When the Space supports streaming dictation, the words
+   recognized so far appear in faint ink while you are still recording; a
+   silent take sends no audio and is discarded. A calm line above says
+   **Dictation writes to your draft only. It does not send.**, so dictation
+   stays distinct from the live conversation that sends what you say.
 3. Select **Finish dictation** to stop recording. The strip reads
-   **Transcribing…** while the Space sends the recording to the
-   speech-to-text Model.
+   **Transcribing…** (and the tidy status when tidy-up is on) while the
+   recording is finished and tidied.
 4. The transcript lands at the caret. Existing draft text, attachments,
    Group mentions, and the reply target stay in place. Edit it like any other
    draft, then send it as usual.
@@ -101,6 +103,15 @@ chosen for read-aloud speaks.
 
 The Space validates every override. A dictation request names the Provider and
 Model it wants; the Space refuses a Model the acting User cannot use.
+
+When streaming dictation is available, the composer keeps a same-origin
+dictation socket open while you speak and shows the provider's partial words
+only after local speech is detected, so a silent take never uploads audio. If
+that socket is unavailable, the Space refuses it, or a recoverable failure
+happens before the final transcript, the original recording falls back to the
+existing upload path once; a finished transcript is never uploaded twice. The
+realtime speech channel does not carry the context prompt; the fallback upload
+and the tidy pass still do.
 
 The Space also sends the speech-to-text Model a short prompt of up to 30 terms
 drawn from the last three turns of the Chat being written to, and gives the same
@@ -340,6 +351,27 @@ microphone access, the Dock adds a **Microphone** menu and **Settings → Models
 this device for both voice conversations and dictation; choosing another input
 during a call switches capture without ending the conversation. The default
 follows the system input.
+
+In Neha Desktop, a live voice call is reflected in the menu-bar/tray menu: the
+tray names the Bot when it knows it and adds **Hang up voice** (or the localized
+equivalent) to the menu. Hanging up from the tray uses the same companion
+command as **Switch to keyboard** and **Hang up** in the Dock: it ends the call
+without stopping the Bot's work or answering a pending card. With no call
+active, the tray menu is unchanged. The Companion Bar receives the live voice
+snapshot for its existing voice and dictation availability, but it does not
+itself show a call indicator or a separate hang-up control.
+
+In the Neha Android app, a live voice call starts a microphone foreground service
+with an ongoing call notification and a **Hang up** action on it. The
+service keeps the WebView's capture and connection running when the app is
+backgrounded or the screen is locked, and the notification action ends the call
+through the same close path as the in-app Hang up. The WebView is given only a
+write-only, origin-limited voice signal channel; it receives no native file,
+system, or token capability. If Android refuses the foreground service (for
+example, a background-start restriction or a denied microphone permission), the
+call stays in the foreground and background continuation is not guaranteed.
+Android 13+ also requires notification permission for the call notification and
+its Hang up action to be visible.
 
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a

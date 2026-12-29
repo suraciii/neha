@@ -71,7 +71,7 @@ pub(crate) async fn bot_sharing(
         // command id answered by the record rather than by an empty write.
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -91,6 +91,7 @@ pub(crate) async fn bot_sharing(
     )];
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -251,7 +252,7 @@ pub(crate) async fn bot_grant_landing(
         // cannot re-grant revoked Bot access.
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -271,6 +272,7 @@ pub(crate) async fn bot_grant_landing(
     )];
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -476,7 +478,7 @@ async fn bot_update_inner(
         // a retry keeps it without writing an unchanged event.
         context
             .store()
-            .record_command_result(command_id, fingerprint.clone(), result.clone())
+            .record_command_result(command_id, fingerprint.clone(), account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -493,6 +495,7 @@ async fn bot_update_inner(
     }
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,

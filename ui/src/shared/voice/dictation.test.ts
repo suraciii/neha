@@ -12,6 +12,7 @@ import {
   type DictationOptions,
   hasActiveDictation,
 } from "./dictation";
+import type { StreamingDictationSocket } from "./streamingDictation";
 
 const recorderMocks = vi.hoisted(() => ({
   create: vi.fn(),
@@ -76,6 +77,77 @@ function installRecorder(overrides: Partial<FakeRecorder> = {}): FakeRecorder {
   return recorder;
 }
 
+class FakeDictateSocket implements StreamingDictationSocket {
+  url = "";
+  binaryType = "";
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: Array<string | ArrayBuffer> = [];
+  closeCalls = 0;
+
+  send(data: string | ArrayBuffer): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closeCalls += 1;
+    this.readyState = 3;
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+
+  frame(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  closeFromServer(): void {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+
+  jsonFrames(): Array<Record<string, unknown>> {
+    return this.sent
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => JSON.parse(entry) as Record<string, unknown>);
+  }
+
+  binaryFrames(): ArrayBuffer[] {
+    return this.sent.filter((entry): entry is ArrayBuffer => entry instanceof ArrayBuffer);
+  }
+}
+
+function installSocket() {
+  const socket = new FakeDictateSocket();
+  return {
+    socket,
+    createSocket: (url: string) => {
+      socket.url = url;
+      return socket;
+    },
+  };
+}
+
+function pcmFrame(tag: number, rms: number): ArrayBuffer {
+  const samples = new Int16Array(320);
+  samples.fill(Math.round(rms * 0x7fff));
+  samples[0] = tag;
+  return samples.buffer;
+}
+
+function emitRecorderPcm(frame: ArrayBuffer): void {
+  const options = recorderMocks.create.mock.calls.at(-1)?.[0] as
+    | { onPcm?: (pcm: ArrayBuffer) => void }
+    | undefined;
+  if (!options?.onPcm) throw new Error("the recorder did not receive onPcm");
+  options.onPcm(frame);
+}
+
 class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
   resume = vi.fn(async () => {});
@@ -113,6 +185,9 @@ beforeEach(() => {
   localStorage.clear();
   recorderMocks.create.mockReset();
   FakeAudioContext.instances = [];
+  // Existing tests exercise the POST path; streaming tests supply their own
+  // socket through the controller seam.
+  vi.stubGlobal("WebSocket", undefined);
 });
 
 afterEach(() => {
@@ -426,5 +501,362 @@ describe("the dictation controller", () => {
     expect(third.dictation.phase()).toBe("failed");
     expect(third.dictation.retryPending()).toBe(false);
     expect(hasActiveDictation()).toBe(false);
+  });
+
+  it("streams Start, PCM, Partial, and Final without calling POST", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    expect(socket.socket.url).toBe("ws://localhost:3000/api/voice/dictate");
+    socket.socket.open();
+    expect(socket.socket.jsonFrames()).toEqual([
+      {
+        type: "start",
+        stt_provider: "p1",
+        stt_model: "m1",
+        chat: "chat-1",
+        polish: true,
+      },
+    ]);
+    expect(socket.socket.jsonFrames()[0]).not.toHaveProperty("language");
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+
+    const quiet1 = pcmFrame(1, 0);
+    const quiet2 = pcmFrame(2, 0);
+    const loud = Array.from({ length: 6 }, (_, index) => pcmFrame(10 + index, 0.2));
+    for (const frame of [quiet1, quiet2, ...loud]) emitRecorderPcm(frame);
+    expect(socket.socket.binaryFrames()).toEqual([quiet1, quiet2, ...loud]);
+
+    socket.socket.frame({ type: "partial", text: "hello" });
+    socket.socket.frame({ type: "partial", text: "hello world" });
+    flush();
+    expect(dictation.partial()).toBe("hello world");
+
+    const stopping = dictation.stop();
+    await Promise.resolve();
+    flush();
+    expect(socket.socket.jsonFrames().at(-1)).toEqual({ type: "finish" });
+    expect(dictation.phase()).toBe("transcribing");
+    expect(dictation.partial()).toBe("");
+    socket.socket.frame({
+      type: "final",
+      text: "Hello, world.",
+      raw_text: "hello world",
+      polished: true,
+    });
+    await stopping;
+    expect(inserted).toEqual([
+      { text: "Hello, world.", info: { rawText: "hello world", polished: true } },
+    ]);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(dictation.phase()).toBe("idle");
+    expect(dictation.failure()).toBeNull();
+    expect(dictation.retryPending()).toBe(false);
+    expect(socket.socket.closeCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("cancels a silent take without sending PCM or Finish", async () => {
+    installRecorder({ stop: vi.fn(async () => take({ silent: true })) });
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0));
+    emitRecorderPcm(pcmFrame(2, 0.001));
+    await dictation.stop();
+    expect(socket.socket.binaryFrames()).toEqual([]);
+    expect(socket.socket.jsonFrames().some((frame) => frame.type === "finish")).toBe(false);
+    expect(socket.socket.jsonFrames().at(-1)).toEqual({ type: "cancel" });
+    expect(socket.socket.closeCalls).toBeGreaterThanOrEqual(1);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(inserted).toEqual([]);
+    expect(dictation.phase()).toBe("idle");
+    expect(dictation.failure()).toMatchObject({ kind: "silent", retryable: false });
+  });
+
+  it("turns a streaming Empty into the existing empty failure and POST Retry", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "second take",
+      text: "Second take.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    const stopping = dictation.stop();
+    await Promise.resolve();
+    socket.socket.frame({ type: "empty" });
+    await stopping;
+    expect(dictation.phase()).toBe("failed");
+    expect(dictation.failure()).toMatchObject({ kind: "empty", retryable: true });
+    expect(dictation.retryPending()).toBe(true);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(inserted).toEqual([]);
+
+    await dictation.retry();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(inserted).toEqual([
+      { text: "Second take.", info: { rawText: "second take", polished: true } },
+    ]);
+    expect(dictation.phase()).toBe("idle");
+  });
+
+  it("keeps recording after a recoverable streaming Error and POSTs the Blob once on Finish", async () => {
+    const blob = new Blob(["the full take"], { type: "audio/webm" });
+    const recorder = installRecorder({ stop: vi.fn(async () => take({ blob })) });
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "after the cap",
+      text: "After the cap.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    socket.socket.frame({ type: "partial", text: "still speaking" });
+    flush();
+    expect(dictation.partial()).toBe("still speaking");
+
+    // The Space reports the 130 s utterance cap as recoverable (invalid_argument
+    // + recoverable:true). The code must not outrank recoverable: recording
+    // continues and the retained Blob finishes through POST.
+    socket.socket.frame({
+      type: "error",
+      code: "invalid_argument",
+      message: "The dictation exceeded the maximum length.",
+      recoverable: true,
+    });
+    flush();
+    expect(dictation.phase()).toBe("recording");
+    expect(dictation.failure()).toBeNull();
+    expect(dictation.retryPending()).toBe(false);
+    expect(dictation.partial()).toBe("");
+    expect(socket.socket.closeCalls).toBeGreaterThanOrEqual(1);
+    expect(recorder.stop).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+
+    // Audio arriving after the Error neither breaks the recording nor opens a
+    // second utterance on the closed socket.
+    emitRecorderPcm(pcmFrame(1, 0.2));
+    expect(socket.socket.binaryFrames()).toEqual([]);
+
+    await dictation.stop();
+    expect(recorder.stop).toHaveBeenCalledTimes(1);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(transcribe.mock.calls[0]?.[0]).toBe(blob);
+    expect(inserted).toEqual([
+      { text: "After the cap.", info: { rawText: "after the cap", polished: true } },
+    ]);
+    expect(dictation.phase()).toBe("idle");
+    expect(dictation.failure()).toBeNull();
+    expect(dictation.retryPending()).toBe(false);
+    expect(socket.socket.jsonFrames().some((frame) => frame.type === "finish")).toBe(false);
+  });
+
+  it("falls back to POST when a recoverable streaming Error arrives before Final", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "fallback text",
+      text: "Fallback text.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    socket.socket.frame({ type: "partial", text: "draft" });
+    flush();
+    expect(dictation.partial()).toBe("draft");
+    socket.socket.frame({
+      type: "error",
+      code: "stt_failed",
+      message: "The streaming Provider failed.",
+      recoverable: true,
+    });
+    flush();
+    expect(dictation.partial()).toBe("");
+
+    await dictation.stop();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(transcribe.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
+    expect(inserted).toEqual([
+      { text: "Fallback text.", info: { rawText: "fallback text", polished: true } },
+    ]);
+    expect(dictation.phase()).toBe("idle");
+  });
+
+  it("falls back to POST when a recoverable Start Error arrives before Ready", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "posted",
+      text: "Posted.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({
+      type: "error",
+      code: "rate_limited",
+      message: "Try the HTTP endpoint.",
+      recoverable: true,
+    });
+    await dictation.stop();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(inserted).toEqual([{ text: "Posted.", info: { rawText: "posted", polished: true } }]);
+    expect(dictation.phase()).toBe("idle");
+  });
+
+  it("shows a non-recoverable Error after Finish and allows a POST Retry without duplicates", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "retried",
+      text: "Retried.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    const stopping = dictation.stop();
+    await Promise.resolve();
+    socket.socket.frame({
+      type: "error",
+      code: "stt_failed",
+      message: "Streaming ended.",
+      recoverable: false,
+    });
+    await stopping;
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(dictation.phase()).toBe("failed");
+    expect(dictation.failure()).toMatchObject({ kind: "upstream", retryable: true });
+    expect(dictation.retryPending()).toBe(true);
+    expect(inserted).toEqual([]);
+
+    await dictation.retry();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(inserted).toEqual([{ text: "Retried.", info: { rawText: "retried", polished: true } }]);
+    expect(dictation.phase()).toBe("idle");
+  });
+
+  it("keeps authorization Errors non-retryable and never POSTs them again", async () => {
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    for (const code of ["unauthorized", "forbidden"]) {
+      recorderMocks.create.mockReset();
+      installRecorder();
+      const socket = installSocket();
+      const { dictation, inserted } = await recordingDictation({
+        createDictateSocket: socket.createSocket,
+      });
+      socket.socket.open();
+      socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+      const stopping = dictation.stop();
+      await Promise.resolve();
+      socket.socket.frame({
+        type: "error",
+        code,
+        message: "Not allowed.",
+        recoverable: false,
+      });
+      await stopping;
+      expect(dictation.phase()).toBe("failed");
+      expect(dictation.failure()).toMatchObject({ kind: "rejected", retryable: false });
+      expect(dictation.retryPending()).toBe(false);
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(inserted).toEqual([]);
+
+      await dictation.retry();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(inserted).toEqual([]);
+      expect(dictation.phase()).toBe("failed");
+    }
+  });
+
+  it("falls back to POST when the socket drops after Finish or cannot be created", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "dropped", text: "Dropped." });
+    const first = await recordingDictation({ createDictateSocket: socket.createSocket });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    const stopping = first.dictation.stop();
+    await Promise.resolve();
+    socket.socket.closeFromServer();
+    await stopping;
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(first.inserted).toEqual([
+      { text: "Dropped.", info: { rawText: "dropped", polished: true } },
+    ]);
+
+    transcribe.mockClear();
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const second = await recordingDictation({
+      createDictateSocket: () => {
+        throw new Error("no streaming socket");
+      },
+    });
+    await second.dictation.stop();
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(second.inserted).toEqual([
+      { text: "Dropped.", info: { rawText: "dropped", polished: true } },
+    ]);
+  });
+
+  it("closes the socket and drops late results when cancelled during Finish or recording", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio");
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    socket.socket.frame({ type: "partial", text: "unfinished" });
+    const stopping = dictation.stop();
+    await Promise.resolve();
+    flush();
+    await dictation.cancel();
+    flush();
+    expect(dictation.phase()).toBe("idle");
+    expect(dictation.partial()).toBe("");
+    expect(dictation.failure()).toBeNull();
+    expect(socket.socket.jsonFrames().at(-1)).toEqual({ type: "cancel" });
+    expect(socket.socket.closeCalls).toBeGreaterThanOrEqual(1);
+    socket.socket.frame({
+      type: "final",
+      text: "late",
+      raw_text: "late",
+      polished: false,
+    });
+    await stopping;
+    expect(inserted).toEqual([]);
+    expect(transcribe).not.toHaveBeenCalled();
+
+    recorderMocks.create.mockReset();
+    installRecorder();
+    const secondSocket = installSocket();
+    const second = await recordingDictation({
+      createDictateSocket: secondSocket.createSocket,
+    });
+    secondSocket.socket.open();
+    secondSocket.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    second.dictation.dispose();
+    expect(secondSocket.socket.closeCalls).toBeGreaterThanOrEqual(1);
   });
 });

@@ -374,6 +374,18 @@ async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
     assert_eq!(saved.result["user"], json!(owner.id));
     assert!(saved.committed.is_some());
     assert_eq!(
+        space
+            .plane
+            .store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner.id),
+        "the receipt names the User who ran the command"
+    );
+    assert_eq!(
         vault_value(&space, entry).await.as_deref(),
         Some("sk-live-value")
     );

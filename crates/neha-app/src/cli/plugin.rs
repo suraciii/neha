@@ -11,10 +11,10 @@ use neha::plugin::{
     UrlInstallRequest, UrlPluginInput, UrlPreviewRequest, UrlPreviewView,
 };
 use neha::surface::CommandCall;
-use neha_space::commands::responses::{
+use neha_space::plugins::{PluginServerView, PluginView, builtin_update_needed, newer_version};
+use neha_space_api::responses::{
     InstalledPlugin, PluginEnabledResult, PluginInstallResult, PluginRemoveResult,
 };
-use neha_space::plugins::{PluginServerView, PluginView, builtin_update_needed, newer_version};
 
 use super::{CleanupStyle, escape_text, print_cleanup};
 use crate::client::{self, Credential};
@@ -522,7 +522,7 @@ fn package_server_reach(server: &PluginServerView) -> String {
 }
 
 /// The way one install answer's server states where it is reached.
-fn install_server_reach(server: &neha_space::commands::responses::PluginInstallServer) -> String {
+fn install_server_reach(server: &neha_space_api::responses::PluginInstallServer) -> String {
     let transport = server.transport;
     if transport != Some(neha::record::McpTransport::Stdio) {
         return escape_text(server.url.as_deref().unwrap_or_default());
@@ -1090,11 +1090,11 @@ mod tests {
     use neha::plugin::{DirectoryEntryView, DirectorySearchView, UrlPluginInput, UrlPreviewView};
     use neha::plugin::{IndexEntryView, PluginBrowseView, PluginIndexView};
     use neha::surface::CommandCall;
-    use neha_space::commands::responses::{
+    use neha_space::plugins::{PluginServerView, PluginSkillView, PluginView};
+    use neha_space_api::responses::{
         InstalledPlugin, InstalledPluginServer, InstalledPluginSkill, PluginInstallResult,
         PluginInstallServer, PluginInstallSkill,
     };
-    use neha_space::plugins::{PluginServerView, PluginSkillView, PluginView};
     use serde_json::json;
 
     use super::super::Cli;
@@ -1452,7 +1452,7 @@ mod tests {
 
     #[test]
     fn the_cli_reads_each_plugin_command_answer_as_its_declared_type() {
-        use neha_space::commands::responses::CommandResultMap;
+        use neha_space_api::responses::CommandResultMap;
 
         for (command, ty) in [
             ("plugin_browse", std::any::type_name::<PluginBrowseView>()),

@@ -20,8 +20,13 @@ pub(crate) use neha_record::commit::ephemeral_vault_deletes;
 #[cfg(test)]
 pub(crate) use neha_record::commit::{ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta};
 
+/// Appends one command's events and records `actor` as the User who ran it.
+///
+/// The actor travels with the receipt (`commands.actor_id`), so an idempotent
+/// replay is authorized from the column alone and never from the result JSON.
 pub(crate) async fn append(
     store: &ProjectedStore,
+    actor: Id,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
@@ -30,6 +35,7 @@ pub(crate) async fn append(
 ) -> Result<AppendResult, ApiError> {
     append_confirming(
         store,
+        actor,
         command,
         fingerprint,
         drafts,
@@ -42,14 +48,16 @@ pub(crate) async fn append(
 /// Appends one command's events with Vault value changes in the same transaction.
 pub(crate) async fn append_with_vault(
     store: &ProjectedStore,
+    actor: Id,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
     result: Option<Value>,
     vault_writes: Vec<VaultValueWrite>,
 ) -> Result<AppendResult, ApiError> {
-    let mut request =
-        AppendRequest::new(command, fingerprint, drafts).with_vault_writes(vault_writes);
+    let mut request = AppendRequest::new(command, fingerprint, drafts)
+        .with_actor(actor)
+        .with_vault_writes(vault_writes);
     if let Some(result) = result {
         request = request.with_result(result);
     }
@@ -59,14 +67,16 @@ pub(crate) async fn append_with_vault(
 /// Appends one command's events with auxiliary secret changes in the same transaction.
 pub(crate) async fn append_with_secrets(
     store: &ProjectedStore,
+    actor: Id,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
     result: Option<Value>,
     secret_writes: Vec<SecretWrite>,
 ) -> Result<AppendResult, ApiError> {
-    let mut request =
-        AppendRequest::new(command, fingerprint, drafts).with_secret_writes(secret_writes);
+    let mut request = AppendRequest::new(command, fingerprint, drafts)
+        .with_actor(actor)
+        .with_secret_writes(secret_writes);
     if let Some(result) = result {
         request = request.with_result(result);
     }
@@ -76,13 +86,14 @@ pub(crate) async fn append_with_secrets(
 /// Appends a command's events and settles other commands' results with them.
 pub(crate) async fn append_confirming(
     store: &ProjectedStore,
+    actor: Id,
     command: Id,
     fingerprint: String,
     drafts: Vec<EventDraft>,
     result: Option<Value>,
     confirmations: Vec<(Id, Value)>,
 ) -> Result<AppendResult, ApiError> {
-    let mut request = AppendRequest::new(command, fingerprint, drafts);
+    let mut request = AppendRequest::new(command, fingerprint, drafts).with_actor(actor);
     if let Some(result) = result {
         request = request.with_result(result);
     }

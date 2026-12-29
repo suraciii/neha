@@ -139,33 +139,12 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             sessions.reconcile(computer, run, &checked, &listed.sessions);
             continue;
         }
-        let Some(link) = plane.links.link(computer) else {
+        let Some(channel) = plane.links.channel(computer) else {
             continue;
         };
-        let id = plane
-            .links
-            .ids()
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let request = link.request(
-            id,
-            neha_computer::HostFrame::ProcessList {
-                id,
-                bot: bot.to_string(),
-                run: run.to_string(),
-                owner_key: None,
-                include_all_background: false,
-            },
-        );
-        let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
-            tokio::time::timeout(plane.links.frame_timeout(), request).await
-        else {
-            continue;
-        };
-        if result.status != neha_computer::ActionStatus::Succeeded {
-            continue;
-        }
-        let Ok(listed) =
-            serde_json::from_str::<neha_computer::ProcessListReply>(&result.output.text)
+        let Some(listed) = channel
+            .list_processes(&bot.to_string(), &run.to_string(), None, false)
+            .await
         else {
             continue;
         };
@@ -205,33 +184,12 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             }
             continue;
         }
-        let Some(link) = plane.links.link(computer) else {
+        let Some(channel) = plane.links.channel(computer) else {
             continue;
         };
-        let id = plane
-            .links
-            .ids()
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let request = link.request(
-            id,
-            neha_computer::HostFrame::ProcessList {
-                id,
-                bot: bot.to_string(),
-                run: String::new(),
-                owner_key: Some(owner.clone()),
-                include_all_background: true,
-            },
-        );
-        let Ok(crate::computer_link::Answer::ActionResult { result, .. }) =
-            tokio::time::timeout(plane.links.frame_timeout(), request).await
-        else {
-            continue;
-        };
-        if result.status != neha_computer::ActionStatus::Succeeded {
-            continue;
-        }
-        let Ok(listed) =
-            serde_json::from_str::<neha_computer::ProcessListReply>(&result.output.text)
+        let Some(listed) = channel
+            .list_processes(&bot.to_string(), "", Some(&owner), true)
+            .await
         else {
             continue;
         };
@@ -263,16 +221,13 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
             });
             continue;
         }
-        let Some(link) = plane.links.link(computer) else {
+        let Some(channel) = plane.links.channel(computer) else {
             continue;
         };
         // The notice must arrive: a Run's sessions must not outlive it, and a
         // bounded queue that refuses it closes the channel instead, which makes
         // the Computer end everything it started.
-        link.notify_reliably(neha_computer::HostFrame::ProcessStopRun {
-            bot: bot.to_string(),
-            run: run.to_string(),
-        });
+        channel.stop_process_run(&bot.to_string(), &run.to_string());
     }
 }
 

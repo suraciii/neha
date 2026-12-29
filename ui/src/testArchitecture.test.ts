@@ -209,7 +209,6 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "pages/chat/ui/ScreenPanel.test.tsx": 316,
   "pages/chat/ui/ScreenPopover.test.tsx": 1,
   "pages/chat/ui/SidebarSchedule.test.tsx": 12,
-  "pages/chat/ui/TaskCard/TaskCard.test.tsx": 13,
   "pages/chat/ui/ThreadView.test.tsx": 80,
   "pages/chat/ui/botPanel/BotPanelRules.test.tsx": 3,
   "pages/chat/ui/botPanel/BotSettings.test.tsx": 56,

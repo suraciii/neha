@@ -10,6 +10,8 @@ use crate::identity::Account;
 use neha_bot::automation::{AutomationOps, next_due_text};
 use neha_record::state::State;
 
+use neha_space_api::responses::AutomationRemoveResult;
+
 use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
 use neha_bot::run::RunLog;
 
@@ -228,11 +230,10 @@ pub(crate) async fn remove(
     ops(context)
         .remove(account.id, command, fingerprint, work)
         .await?;
-    Ok(Outcome {
-        committed: None,
-        result: json!({"user": account.id, "work": work, "removed": true}),
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(AutomationRemoveResult {
+        user: account.id,
+        work,
+        removed: true,
     })
 }
 

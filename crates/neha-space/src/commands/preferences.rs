@@ -11,10 +11,15 @@ use serde_json::json;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{ModelView, ProviderView};
+use neha_space_api::responses::{
+    EffectiveReviewModel, PreferenceApprovalModeSetResult, PreferenceListResult,
+    PreferenceSetResult, ReviewModelSource, SpaceReviewModelSetResult,
+};
 
 use super::authority::require_still_administers;
 use super::{
-    CommandContext, Outcome, append, existing, existing_outcome, recorded_outcome, replay_owned,
+    CommandContext, Outcome, append, existing, existing_outcome, json_error, recorded_outcome,
+    replay_owned,
 };
 
 /// Reads the caller's sending preferences.
@@ -45,25 +50,23 @@ pub(super) async fn preference_list(
     .await;
     let auto_review_available = resolution.target.is_some();
     let review_model_configured = resolution.configured;
-    let review_model_effective = resolution.effective.map(|effective| {
-        json!({
-            "id": effective.id,
-            "name": effective.name,
-            "source": effective.source.as_str(),
-        })
+    let review_model_effective = resolution.effective.map(|effective| EffectiveReviewModel {
+        id: effective.id,
+        name: effective.name,
+        source: match effective.source {
+            neha_bot::run::auto_review::ReviewModelSource::Space => ReviewModelSource::Space,
+            neha_bot::run::auto_review::ReviewModelSource::Config => ReviewModelSource::Config,
+            neha_bot::run::auto_review::ReviewModelSource::Default => ReviewModelSource::Default,
+            neha_bot::run::auto_review::ReviewModelSource::Personal => ReviewModelSource::Personal,
+        },
     });
-    Ok(Outcome {
-        committed: None,
-        result: json!({
-            "in_flight_mode": mode,
-            "approval_mode": approval_mode,
-            "approval_exceptions": approval_exceptions,
-            "auto_review_available": auto_review_available,
-            "review_model_configured": review_model_configured,
-            "review_model_effective": review_model_effective,
-        }),
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(PreferenceListResult {
+        in_flight_mode: mode,
+        approval_mode,
+        approval_exceptions,
+        auto_review_available,
+        review_model_configured,
+        review_model_effective,
     })
 }
 
@@ -169,9 +172,10 @@ pub(super) async fn space_review_model_set(
     if let Some(model) = model {
         validate_review_model(context, model).await?;
     }
-    let result = json!({"model": model});
+    let result = serde_json::to_value(SpaceReviewModelSetResult { model }).map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -205,9 +209,14 @@ pub(super) async fn preference_set(
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let result = json!({"user": account.id, "in_flight_mode": in_flight_mode});
+    let result = serde_json::to_value(PreferenceSetResult {
+        user: account.id,
+        in_flight_mode,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -241,9 +250,14 @@ pub(super) async fn preference_set_approval_mode(
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let result = json!({"user": account.id, "approval_mode": approval_mode});
+    let result = serde_json::to_value(PreferenceApprovalModeSetResult {
+        user: account.id,
+        approval_mode,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(

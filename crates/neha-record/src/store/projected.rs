@@ -251,11 +251,12 @@ impl ProjectedStore {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
         result: serde_json::Value,
     ) -> Result<(), StoreError> {
         self.inner
             .record
-            .record_command_result(command, fingerprint.into(), result)
+            .record_command_result(command, fingerprint.into(), actor, result)
             .await
     }
 
@@ -406,10 +407,11 @@ impl ProjectedStore {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
     ) -> Result<Option<CommandRecord>, StoreError> {
         self.inner
             .record
-            .claim_command(command, fingerprint.into())
+            .claim_command(command, fingerprint.into(), actor)
             .await
     }
 
@@ -1060,11 +1062,12 @@ impl ProjectedStore {
         write: crate::store::QuotaPolicyWrite,
         command: neha::id::Id,
         fingerprint: impl Into<String>,
+        actor: neha::id::Id,
         result: serde_json::Value,
     ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
         self.inner
             .record
-            .set_quota_policy_with_command(write, command, fingerprint.into(), result)
+            .set_quota_policy_with_command(write, command, fingerprint.into(), actor, result)
             .await
     }
 
@@ -1082,11 +1085,12 @@ impl ProjectedStore {
         write: crate::store::MemberQuotaWrite,
         command: neha::id::Id,
         fingerprint: impl Into<String>,
+        actor: neha::id::Id,
         result: serde_json::Value,
     ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
         self.inner
             .record
-            .set_member_quota_with_command(write, command, fingerprint.into(), result)
+            .set_member_quota_with_command(write, command, fingerprint.into(), actor, result)
             .await
     }
 }

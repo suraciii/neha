@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_record::state::{ComputerView, ProviderView};
-use neha_space::commands::responses::{BotListEntry, McpServer, Skill};
+use neha_space_api::responses::{BotListEntry, McpServer, Skill};
 
 use crate::client::{self, Credential};
 

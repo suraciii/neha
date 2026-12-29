@@ -21,6 +21,7 @@ import type {
   RunActivity,
   ThinkingLevel,
   ThreadSummary,
+  UnreadThreadSummary,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -306,6 +307,7 @@ interface Overrides {
   computer?: Computer | null | Accessor<Computer | null>;
   localComputerId?: string | null;
   messages?: Message[] | Accessor<Message[]>;
+  unreadThreads?: Record<string, UnreadThreadSummary>;
   approvals?: Approval[] | Accessor<Approval[]>;
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
@@ -399,6 +401,7 @@ function view(overrides: Overrides = {}) {
           : overrides.computer,
     localComputerId: overrides.localComputerId,
     messages: [],
+    unreadThreads: overrides.unreadThreads,
     files: overrides.files ?? {},
     approvals: overrides.approvals ?? [],
     approvalSeqs: overrides.approvalSeqs ?? {},
@@ -483,6 +486,7 @@ function view(overrides: Overrides = {}) {
       messages={
         typeof overrides.messages === "function" ? overrides.messages() : (overrides.messages ?? [])
       }
+      unreadThreads={overrides.unreadThreads}
       approvals={
         typeof overrides.approvals === "function"
           ? overrides.approvals()
@@ -5693,6 +5697,87 @@ function canvasOf(
   };
 }
 
+describe("ChatView Group views", () => {
+  it("hides the switcher on a quiet Group and marks waiting over unread on Threads", async () => {
+    const quiet = view({
+      conversationId: "g1",
+      group: testGroup(),
+      messages: [],
+      commands: threadCommands(),
+    });
+    await waitFor(() =>
+      expect(quiet.container.querySelector('[aria-label="Group view"]')).toBeNull(),
+    );
+    cleanup();
+
+    const root = {
+      ...message("Ship it", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const unread = view({
+      conversationId: "g1",
+      group: testGroup(),
+      messages: [root],
+      commands: threadCommands(),
+      unreadThreads: {
+        m1: {
+          thread: "m1",
+          root_preview: "Ship it",
+          reply_count: 1,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T09:05:00.000Z",
+          latest_author: { kind: "bot", id: "b1" },
+          latest_preview: "Reply",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
+    });
+    const unreadSwitch = await waitFor(() => {
+      const control = unread.container.querySelector<HTMLFieldSetElement>(
+        '[aria-label="Group view"]',
+      );
+      if (!control) throw new Error("no Group view switch");
+      return control;
+    });
+    expect(
+      [...unreadSwitch.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+    ).toEqual(["Chat", "Threads"]);
+    expect(unread.getByRole("button", { name: "Threads — New replies" })).toBeTruthy();
+    cleanup();
+
+    const waiting = view({
+      conversationId: "g1",
+      group: testGroup(),
+      messages: [root],
+      commands: threadCommands(),
+      questions: {
+        q1: {
+          question: "q1",
+          answer: null,
+          message: "m1",
+          run: "r1",
+          chat: "g1",
+          bot: "b1",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "ask",
+          input: { text: "Ship it?", options: ["Yes", "No"] },
+          decision: null,
+          expired: false,
+          expires_at: null,
+          closed: false,
+          seq: "2",
+        },
+      },
+    });
+    expect(waiting.getByRole("button", { name: "Threads — Waiting" })).toBeTruthy();
+  });
+});
+
 // The Chat's own commands are unrelated to the Canvas; these answer the reads a
 // mounted Group view always makes, and hand the Canvas save/show to the test.
 function canvasCommands(
@@ -7170,27 +7255,23 @@ describe("ChatView coding conversations", () => {
       messages: [root, otherRoot],
       commands,
     });
-    await waitFor(() =>
-      expect(element<HTMLElement>(screen.container, ".coding-summary").textContent).toContain(
-        "3 running",
-      ),
+    const summary = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, ".coding-summary"),
     );
-    const rootEntry = await waitFor(() =>
-      element<HTMLButtonElement>(
-        screen.container,
-        'article[data-message="m1"] .coding-entry--message',
-      ),
-    );
-    expect(rootEntry.textContent).toContain("Coding chat");
-    flush(() => fireEvent.click(rootEntry));
+    expect(summary.textContent).toContain("3 running");
+    expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
+    const rootRow = await waitFor(() => screen.getByRole("button", { name: /Plan the release/ }));
+    expect(rootRow.textContent).toContain("×2");
+    expect(rootRow.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
+    flush(() => fireEvent.click(summary));
 
     const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
-    expect(element<HTMLElement>(directory, ".dialog__title").textContent).toBe("Plan the release");
-    expect(directory.querySelector(".coding-dir__group-title")).toBeNull();
+    expect(element<HTMLElement>(directory, ".dialog__title").textContent).toBe("Coding chats");
     const rows = [...directory.querySelectorAll<HTMLButtonElement>(".coding-dir__row")];
     expect(rows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
       "First work",
       "Second work",
+      "Other work",
     ]);
 
     fireEvent.click(rows[0]!);
@@ -7212,6 +7293,7 @@ describe("ChatView coding conversations", () => {
     expect(pickerRows.map((row) => row.querySelector(".coding-dir__title")?.textContent)).toEqual([
       "First work",
       "Second work",
+      "Other work",
     ]);
     fireEvent.click(pickerRows[1]!);
     await waitFor(() =>
@@ -7553,7 +7635,7 @@ describe("ChatView coding conversations", () => {
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
   });
 
-  it("closes both reader and underlying directory on Close while Back returns to the directory, and preserves Group root coding buttons beside an open Thread", async () => {
+  it("closes both reader and underlying directory on Close while Back returns to the directory, and keeps live Group root coding counts beside an open Thread", async () => {
     const group: Group = {
       id: "g1",
       name: "Launch",
@@ -7593,19 +7675,12 @@ describe("ChatView coding conversations", () => {
       messages: [root1, root2],
       commands,
     });
-    // Both roots show coding entry even with 0 replies.
-    await waitFor(() =>
-      expect(
-        screen.container.querySelector(
-          'article[data-message="m1"] button[aria-label*="coding chat"]',
-        ),
-      ).toBeTruthy(),
-    );
-    expect(
-      screen.container.querySelector(
-        'article[data-message="m2"] button[aria-label*="coding chat"]',
-      ),
-    ).toBeTruthy();
+    // Both roots show a live coding count inline even with 0 replies, and no
+    // static coding button.
+    const firstRoot = await waitFor(() => screen.getByRole("button", { name: /Topic one/ }));
+    expect(firstRoot.textContent).toContain("×1");
+    expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
+    expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
 
     // Open directory from summary bar -> select row -> Back (←) returns to the directory,
     // then select again -> Close (×) closes BOTH reader and directory.
@@ -7639,7 +7714,8 @@ describe("ChatView coding conversations", () => {
     fireEvent.click(readerClose);
     await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0));
 
-    // Open desktop side-by-side Thread for m1: Group root m2 still keeps its coding entry.
+    // Open desktop side-by-side Thread for m1: Group root m2 keeps its live
+    // coding count and still has no static coding button.
     const replyBtn = screen.container.querySelector<HTMLButtonElement>(
       'article[data-message="m1"] button[aria-label*="Reply"]',
     );
@@ -7648,11 +7724,8 @@ describe("ChatView coding conversations", () => {
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Reply in this Thread" })).toBeTruthy(),
     );
-    expect(
-      screen.container.querySelector(
-        'article[data-message="m2"] button[aria-label*="coding chat"]',
-      ),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
+    expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
   });
 
   it("returns from Board view back to the Group stream and locates the origin message, and keeps Switch current on late session id", async () => {

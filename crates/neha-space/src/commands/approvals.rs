@@ -14,20 +14,23 @@ use crate::identity::Account;
 use neha_bot::approval::{
     DerivedRule, persistable_grant_for, recorded_derived_rule, screen_answer_rules,
 };
-use neha_record::state::{RunStatus, State};
+use neha_record::state::{RunStatus, State, StateAccess};
 
 use crate::commands::runs::offered_tools;
 use crate::commands::{
     CommandContext, CommandEnvelope, Outcome, append, can_use_bot_or_not_found, grants_with_for,
-    json_error, recorded_outcome, replay_owned, store_error,
+    json_error, read, recorded_outcome, replay_owned, store_error,
 };
+use neha_record::state::RuleView;
 
 mod decide;
 mod list;
 
 pub(crate) use decide::approval_decide;
+#[cfg(test)]
 pub(crate) use list::approval_cards_in;
+pub(crate) use list::approval_list_command;
 
 mod rules;
 
-pub(crate) use rules::{RuleInput, rule_add, rule_remove};
+pub(crate) use rules::{RuleInput, rule_add, rule_list_command, rule_remove};

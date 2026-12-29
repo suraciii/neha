@@ -1344,8 +1344,19 @@ impl Voice {
         }
     }
 
+    /// Sends a WebSocket close frame and waits for the server's close
+    /// handshake/EOF so the server has dropped both the sink registration and
+    /// the Chat slot before the caller continues.
     async fn close(mut self) {
         self.socket.close(None).await.ok();
+        let deadline = wait_deadline();
+        loop {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
+                Ok(Some(Ok(_))) => {}
+                Ok(None | Some(Err(_))) => break,
+                Err(_) => panic!("the voice socket never finished closing"),
+            }
+        }
     }
 }
 

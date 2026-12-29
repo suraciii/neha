@@ -441,6 +441,10 @@ pub async fn finish_recovered_final(
     };
     if current.status != RunStatus::Running {
         runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
+        if run.subagent.is_none() {
+            runs.flush_pending_background_compaction(store, run.bot, run.chat, run.thread_id)
+                .await;
+        }
         return Ok(Finished::Cancelled);
     }
     // Match `finish_completion`: both a successful reply and a recovered
@@ -508,7 +512,35 @@ pub async fn finish_recovered_final(
         .await
         .map_err(BotError::from_store_error)?;
     runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
+    if run.subagent.is_none() {
+        runs.flush_pending_background_compaction(store, run.bot, run.chat, run.thread_id)
+            .await;
+    }
     Ok(Finished::Completed(Vec::new()))
+}
+
+/// Clears the lane's active Run marker and flushes any staged background
+/// compaction while holding the Bot's gate so no concurrent Run start or
+/// background staging can race the transition.
+async fn release_active_run_and_flush_pending(
+    store: &ProjectedStore,
+    runs: &RunQueue,
+    bot: Id,
+    chat: Id,
+    thread_id: Option<Id>,
+    run: Id,
+    subagent: Option<Id>,
+) {
+    if subagent.is_some() {
+        runs.clear_active_run(bot, chat, thread_id, run, subagent);
+        return;
+    }
+    let _gate = runs.gate(bot).await;
+    runs.clear_active_run(bot, chat, thread_id, run, None);
+    if runs.active_run(bot, chat, thread_id).is_none() {
+        runs.flush_pending_background_compaction(store, bot, chat, thread_id)
+            .await;
+    }
 }
 
 /// Writes the wait one standing-aside run records.
@@ -588,33 +620,42 @@ pub async fn finish_completion(
             error,
         } => (text, usage, succeeded, error_code, error),
         RunOutcome::Waiting { .. } => {
-            runs.clear_active_run(
+            release_active_run_and_flush_pending(
+                store,
+                runs,
                 pending.bot.id,
                 pending.chat.id(),
                 pending.thread_id,
                 pending.run,
                 pending.subagent,
-            );
+            )
+            .await;
             return Ok(Finished::Waiting);
         }
         RunOutcome::StandingAside { .. } => {
-            runs.clear_active_run(
+            release_active_run_and_flush_pending(
+                store,
+                runs,
                 pending.bot.id,
                 pending.chat.id(),
                 pending.thread_id,
                 pending.run,
                 pending.subagent,
-            );
+            )
+            .await;
             return Ok(Finished::Waiting);
         }
         RunOutcome::Cancelled => {
-            runs.clear_active_run(
+            release_active_run_and_flush_pending(
+                store,
+                runs,
                 pending.bot.id,
                 pending.chat.id(),
                 pending.thread_id,
                 pending.run,
                 pending.subagent,
-            );
+            )
+            .await;
             return Ok(Finished::Cancelled);
         }
         RunOutcome::Draining => {
@@ -639,6 +680,15 @@ pub async fn finish_completion(
             pending.run,
             pending.subagent,
         );
+        if pending.subagent.is_none() {
+            runs.flush_pending_background_compaction(
+                store,
+                pending.bot.id,
+                pending.chat.id(),
+                pending.thread_id,
+            )
+            .await;
+        }
         return Ok(Finished::Cancelled);
     }
     // The same guard as recovery: a successful answer (or a pre-steer empty /
@@ -700,14 +750,21 @@ pub async fn finish_completion(
         pending.subagent,
     );
     // The lane is idle under the same gate: a background summary staged while
-    // this Run was active can commit before the next Run reads its history.
-    runs.flush_pending_background_compaction(
-        store,
-        pending.bot.id,
-        pending.chat.id(),
-        pending.thread_id,
-    )
-    .await;
+    // this Main-lane Run was active can commit before the next Run reads its
+    // history. A finishing Subagent never flushes its parent Main lane.
+    if pending.subagent.is_none()
+        && runs
+            .active_run(pending.bot.id, pending.chat.id(), pending.thread_id)
+            .is_none()
+    {
+        runs.flush_pending_background_compaction(
+            store,
+            pending.bot.id,
+            pending.chat.id(),
+            pending.thread_id,
+        )
+        .await;
+    }
 
     Ok(Finished::Completed(completion.events))
 }
@@ -1763,7 +1820,7 @@ fn maybe_spawn_background_compaction(
         return;
     };
     let runs = Arc::clone(&deps.plane.runs);
-    if runs.draining() || deps.is_closed() {
+    if runs.draining() || *runs.stop_changes().borrow() || deps.is_closed() {
         return;
     }
     // The lane must have no queued Run waiting behind this one, so the
@@ -1817,7 +1874,7 @@ fn maybe_spawn_background_compaction(
         tainted: recorder.tainted,
         cache_key: recorder.compactor.cache_key.clone(),
         skills: offered.skills.clone(),
-        mcp_catalog: offered.mcp.prompt_catalog(),
+        mcp_catalog: recorder.mcp.prompt_catalog(),
         unavailable_mcps: offered.unavailable_mcps.clone(),
         web_tools: web_offered_tools(pending, &offered.tools),
         locale: pending.locale.clone(),
@@ -1937,14 +1994,25 @@ async fn background_compaction_inner(
     {
         return Skipped;
     }
-    let prior_seq = snapshot
+    let prior_after = snapshot
         .compactions
         .iter()
         .find(|view| {
             view.bot == job.bot && view.thread == job.thread && view.up_to_seq < snapshot.cutoff
         })
-        .map(|view| view.seq);
-    let bot_replied = match prior_seq {
+        // A staged background compaction flushed immediately after this Run's
+        // completion carries `view.seq > snapshot.cutoff` even though its
+        // summarized span ended at `view.up_to_seq` on an earlier turn; anchor
+        // the Bot-reply check at `view.up_to_seq` in that case instead of
+        // inverting `after > upto`.
+        .map(|view| {
+            if view.seq >= snapshot.cutoff {
+                view.up_to_seq
+            } else {
+                view.seq
+            }
+        });
+    let bot_replied = match prior_after {
         None => true,
         Some(seq) => store
             .reader()
@@ -2113,11 +2181,15 @@ async fn background_compaction_inner(
         }
     }
     let system_message = LoopMessage::system(system);
-    let Some(summary) = compactor
-        .summarize(Some(&system_message), &plan.span, &job.web_tools)
+    let summary = match compactor
+        .summarize_outcome(Some(&system_message), &plan.span, &job.web_tools)
         .await
-    else {
-        return Failed(Some(plan.up_to_seq));
+    {
+        crate::run::journal::SummaryOutcome::Produced(summary) => summary,
+        crate::run::journal::SummaryOutcome::SkippedLowBudget => return Skipped,
+        crate::run::journal::SummaryOutcome::Failed => {
+            return Failed(Some(plan.up_to_seq));
+        }
     };
     let summary = compactor.bound_summary(summary);
     let summary = append_compacted_references(
@@ -2610,6 +2682,9 @@ pub async fn execute_run<R: RunActionRuntime>(
         }
         // The loop's future is large in a debug build. Boxing it keeps the
         // worker's stack for the resumed Run, not for one await point.
+        // Drop `loop_future` (which may hold `runs.gate(bot)` across an await
+        // inside `RunLog`) before awaiting `release_active_run_and_flush_pending`
+        // so cancellation can never self-deadlock on the Bot's gate.
         let loop_result = {
             let mut loop_future = Box::pin(neha_loop::run(
                 &runtime,
@@ -2619,45 +2694,55 @@ pub async fn execute_run<R: RunActionRuntime>(
             ));
             tokio::select! {
                 biased;
-                outcome = loop_future.as_mut() => outcome,
+                outcome = loop_future.as_mut() => Some(outcome),
                 // A stop that landed while a Model request or Action waited
                 // already recorded this Run's end and every unfinished Action;
                 // drop the loop as it stands instead of waiting for a timeout.
-                _ = cancel.cancelled() => {
-                    runs.clear_active_run(
-                        pending.bot.id,
-                        pending.chat.id(),
-                        pending.thread_id,
-                        pending.run,
-                        pending.subagent,
-                    );
-                    return Ok(Finished::Cancelled);
-                }
+                _ = cancel.cancelled() => None,
             }
+        };
+        let Some(loop_result) = loop_result else {
+            release_active_run_and_flush_pending(
+                store,
+                runs,
+                pending.bot.id,
+                pending.chat.id(),
+                pending.thread_id,
+                pending.run,
+                pending.subagent,
+            )
+            .await;
+            return Ok(Finished::Cancelled);
         };
         let outcome = match loop_result {
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
-                runs.clear_active_run(
+                release_active_run_and_flush_pending(
+                    store,
+                    runs,
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                );
+                )
+                .await;
                 return Ok(Finished::Waiting);
             }
             // The stop command already recorded the end; the loop wrote
             // nothing after it.
             Ok(RunOutcome::Cancelled) => {
-                runs.clear_active_run(
+                release_active_run_and_flush_pending(
+                    store,
+                    runs,
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                );
+                )
+                .await;
                 return Ok(Finished::Cancelled);
             }
             // The Pod is draining: the Model attempt or Action that already
@@ -2683,13 +2768,16 @@ pub async fn execute_run<R: RunActionRuntime>(
                 if !recorder.recorded_control_request_wait {
                     record_standing_aside(store, state, &pending, &reason, &skipped).await?;
                 }
-                runs.clear_active_run(
+                release_active_run_and_flush_pending(
+                    store,
+                    runs,
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                );
+                )
+                .await;
                 return Ok(Finished::Waiting);
             }
             Ok(RunOutcome::Reply {
@@ -2708,13 +2796,16 @@ pub async fn execute_run<R: RunActionRuntime>(
             // An append the stop overtook reports the same thing as the
             // check.
             Err(LoopError::Cancelled) => {
-                runs.clear_active_run(
+                release_active_run_and_flush_pending(
+                    store,
+                    runs,
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                );
+                )
+                .await;
                 return Ok(Finished::Cancelled);
             }
             // An approval path (Auto review or a first-use claim) saw the Pod

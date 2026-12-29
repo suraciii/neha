@@ -78,8 +78,13 @@ pub(crate) async fn enqueue_wakes(server: &SpaceServer, wakes: Vec<DeferredCompu
         let Some(draft) = ready_wake_draft(&wake, command) else {
             continue;
         };
-        match crate::commit::append(&server.store, command, fingerprint, vec![draft], None, None)
-            .await
+        // A Computer that became ready is the Space's own wakeup, not a User's
+        // command, so the receipt names no actor.
+        match crate::commit::append_request(
+            &server.store,
+            neha_record_sql::store::AppendRequest::new(command, fingerprint, vec![draft]),
+        )
+        .await
         {
             Ok(appended) => {
                 if !appended.existing {

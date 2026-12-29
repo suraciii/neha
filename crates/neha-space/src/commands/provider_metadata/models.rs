@@ -146,6 +146,7 @@ pub(in crate::commands) async fn model_set_enabled(
     let _commit = context.locks().provider_commit().await;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(

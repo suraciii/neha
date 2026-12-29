@@ -597,6 +597,7 @@ pub trait UsageLedger: Send + Sync {
         write: QuotaPolicyWrite,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
 
@@ -623,6 +624,7 @@ pub trait UsageLedger: Send + Sync {
         write: MemberQuotaWrite,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
 
@@ -997,6 +999,7 @@ pub trait RecordBackend:
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
@@ -1145,6 +1148,7 @@ pub trait RecordBackend:
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
 
     fn settle_command(

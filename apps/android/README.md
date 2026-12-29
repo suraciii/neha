@@ -29,10 +29,27 @@ Space's session and a provider sign-in still work.
 - **A plain Space WebView.** The remote page gets no Capacitor bridge and no
   privileged JavaScript interface; it may use its own client and session, not
   the shell's native operations. Only the active Space's exact origin may use
-  one write-only `nehaExportDownload` channel that saves generated files to
-  Downloads; it cannot reach saved Spaces or shell controls. A local Space's
-  first canonical redirect falls back to `data:` links until the next
-  navigation.
+  two write-only channels: `nehaExportDownload`, which saves generated files to
+  Downloads and cannot reach saved Spaces or shell controls, and
+  `nehaVoiceCall`, which accepts nothing but `{"event":"started"}` and
+  `{"event":"ended"}` (`VoiceCallSignal`). A local Space's first canonical
+  redirect falls back to `data:` links until the next navigation.
+- **Voice conversations keep going in the background.** When the Space page
+  opens a live voice conversation it tells the shell over `nehaVoiceCall`, and
+  the shell starts a `microphone` foreground service (`VoiceCallService`) with
+  a quiet ongoing notification on its own low-importance channel. While the
+  conversation is live `onPause` leaves the Space WebView and a direct Space's
+  bridge running, so the microphone and the Space's socket survive switching
+  apps or locking the screen; ending the conversation applies the pause that
+  was skipped. The notification's **Hang up** action returns to the app, stops
+  the service, and tells the page through a `neha:voice-call-stop` event; its
+  intent carries a token only the process knows, so another app cannot forge
+  it. The service starts only while the app is in the foreground and
+  `RECORD_AUDIO` is granted (Android 12+ refuses a background start and
+  Android 14+ throws without the permission); a refused start leaves the
+  conversation running without keep-alive. A new document in the WebView, a
+  Space switch, or leaving the Space ends the conversation's keep-alive as
+  well, and the service never carries conversation content.
 - **Saved Spaces**, up to 20, with one active Space at a time. Android's cookie
   jar is scoped by hostname rather than port or scheme, so another address for
   the same hostname is refused rather than silently replacing the saved origin.
@@ -228,6 +245,13 @@ origin change and saves the canonical address.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.
+- The voice call keep-alive holds the process up; it cannot stop Android or an
+  OEM battery manager from throttling a background WebView, and a Direct Space
+  still depends on its computer being awake. On Android 13+ without the
+  notification permission the service runs but shows no notification, so there
+  is no Hang up action; the page's own Hang up still works. A user who stops
+  the service from the system's active-apps list keeps the conversation in the
+  foreground, and the next resume asks for the service again.
 - Downloads take the name the Space sends in `Content-Disposition` (a valid
   RFC 8187 `filename*` wins over `filename`), falling back to the URL's name
   when the header names no file.

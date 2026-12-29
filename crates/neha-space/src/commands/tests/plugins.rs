@@ -8376,7 +8376,7 @@ async fn builtin_sync_reapplies_a_content_change_after_a_replayed_command() {
     space
         .plane
         .store
-        .record_command_result(command_id, fingerprint, json!({"user": owner.id}))
+        .record_command_result(command_id, fingerprint, owner.id, json!({"synced": true}))
         .await
         .unwrap();
     let context = space.context();

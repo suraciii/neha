@@ -1936,6 +1936,10 @@ const app = {
   "group.composer.writeGroup": "Write a Group message",
   "group.composer.groupAria": "Return to the Group and edit its message",
   "group.composer.groupDraftAria": "Return to the Group and continue its draft",
+  "group.composer.threadStub": "Start a new Thread",
+  "group.composer.threadDraft": "Thread draft",
+  "group.composer.threadStubAria": "Return to Threads and edit the new Thread",
+  "group.composer.threadDraftAria": "Return to Threads and continue the draft",
   "group.delete.action": "Delete Group",
   "group.delete.confirm":
     "This ends the Group for everyone. Its Runs and waiting requests stop, and no member can read the Group again.",
@@ -2066,6 +2070,7 @@ const app = {
   "group.threads.status.idle": "Idle",
   "group.threads.title": "Threads of {name}",
   "group.threads.newReplies": "New replies",
+  "group.threads.newPlaceholder": "Start a new Thread…",
   "group.threads.markAllRead": "Mark all read",
   "group.threads.offscreen.one": "New replies in “{preview}”",
   "group.threads.offscreen.other": "{count} Threads have new replies",

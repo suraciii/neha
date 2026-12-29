@@ -1321,21 +1321,23 @@ async fn the_same_command_returns_its_recorded_events() {
 async fn a_claim_reserves_an_idempotent_command_until_it_settles() {
     let (_dir, _home, store) = open().await;
     let command = Id::new();
+    let actor = Id::new();
     let fingerprint = "v1:reset";
     assert!(
         store
-            .claim_command(command, fingerprint)
+            .claim_command(command, fingerprint, actor)
             .await
             .unwrap()
             .is_none(),
         "the first claim reserves the command"
     );
     let pending = store
-        .claim_command(command, fingerprint)
+        .claim_command(command, fingerprint, actor)
         .await
         .unwrap()
         .expect("the second claim sees the reservation");
     assert!(pending.result.is_none(), "the reservation is unsettled");
+    assert_eq!(pending.actor_id, Some(actor), "the claim names its actor");
 
     store
         .settle_command(command, serde_json::json!({"computer": Id::new()}))
@@ -1344,7 +1346,7 @@ async fn a_claim_reserves_an_idempotent_command_until_it_settles() {
     let settled = store.command(command).await.unwrap().unwrap();
     assert!(settled.result.is_some());
 
-    let conflict = store.claim_command(command, "v1:other").await;
+    let conflict = store.claim_command(command, "v1:other", actor).await;
     assert!(matches!(conflict, Err(StoreError::IdempotencyConflict(_))));
 }
 

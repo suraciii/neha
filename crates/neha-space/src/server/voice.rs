@@ -643,33 +643,15 @@ async fn execute_transcribe(
         let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
         let meter = make_transcribe_meter(server, acting, &target, bot.as_ref());
         let reservation = reserve_transcribe_attempt(&meter, &target).await?;
-        let provider = target.provider_id.to_string();
-        let reply = match transcribe_with_fallback(
+        let reply = transcribe_dictation_http(
             server,
             &target,
-            &provider,
             media_type,
             bytes.as_ref(),
             request_verbose,
             hints,
         )
-        .await
-        {
-            Ok(reply) => reply,
-            Err((api_error, kind, status)) => {
-                tracing::warn!(
-                    target: "neha::voice",
-                    event = "voice.transcribe",
-                    ok = false,
-                    error_kind = kind,
-                    status = status,
-                    provider_scope = target.scope.as_str(),
-                    model = %target.model_name,
-                    "voice transcription failed"
-                );
-                return Err(api_error);
-            }
-        };
+        .await?;
         (target, meter, reservation, reply)
     };
     let TranscribeReply {
@@ -691,12 +673,15 @@ async fn execute_transcribe(
     // An empty transcript is a successful answer with no text: the Provider
     // call is billed, and the composer decides how to ask for another take.
     let raw_text = text.trim().to_owned();
-    let text = if polish && !raw_text.is_empty() {
-        polish_transcript(server, acting, query.chat, &raw_text, &context_terms).await
-    } else {
-        raw_text.clone()
-    };
-    let polished = text != raw_text;
+    let (text, polished) = polish_if_requested(
+        server,
+        acting,
+        query.chat,
+        &raw_text,
+        polish,
+        &context_terms,
+    )
+    .await;
     tracing::info!(
         target: "neha::voice",
         event = "voice.transcribe",
@@ -844,7 +829,7 @@ fn make_transcribe_meter(
     }
 }
 
-async fn reserve_transcribe_attempt(
+pub(super) async fn reserve_transcribe_attempt(
     meter: &RunUsageMeter,
     target: &Target,
 ) -> Result<Option<neha::billing::ReservationGuard>, ApiError> {
@@ -873,9 +858,9 @@ async fn reserve_transcribe_attempt(
 
 /// Optional language and hotword prompt shared by both HTTP attempts.
 #[derive(Clone, Copy)]
-struct TranscribeHints<'a> {
-    language: Option<&'a str>,
-    prompt: Option<&'a str>,
+pub(super) struct TranscribeHints<'a> {
+    pub(super) language: Option<&'a str>,
+    pub(super) prompt: Option<&'a str>,
 }
 
 /// Tries `verbose_json` across Auto-selected candidates when timestamps were
@@ -1030,6 +1015,36 @@ async fn transcribe_with_fallback(
         .transcribe(&build(false))
         .await
         .map_err(|error| voice_error(error, TRANSCRIPTION))
+}
+
+/// Sends one recording to the configured HTTP transcription endpoint with the
+/// same verbose-to-plain retry rule as the HTTP dictation endpoint.
+pub(super) async fn transcribe_dictation_http(
+    server: &SpaceServer,
+    target: &Target,
+    media_type: &str,
+    audio: &[u8],
+    timestamps: bool,
+    hints: TranscribeHints<'_>,
+) -> Result<TranscribeReply, ApiError> {
+    let provider = target.provider_id.to_string();
+    transcribe_with_fallback(
+        server, target, &provider, media_type, audio, timestamps, hints,
+    )
+    .await
+    .map_err(|(api_error, kind, status)| {
+        tracing::warn!(
+            target: "neha::voice",
+            event = "voice.transcribe",
+            ok = false,
+            error_kind = kind,
+            status = status,
+            provider_scope = target.scope.as_str(),
+            model = %target.model_name,
+            "voice transcription failed"
+        );
+        api_error
+    })
 }
 
 /// Reads one reply aloud and streams the audio back.
@@ -1206,6 +1221,52 @@ pub(super) async fn http_transcription_target(
         Err(error) if error.code() == ErrorCode::InvalidArgument => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// One transcription target selected for a streaming dictation, together
+/// with the HTTP-capable target that serves its final recording when it does
+/// not stream (or its live session fails).
+pub(super) struct DictationPlan {
+    pub(super) target: Target,
+    pub(super) streaming: bool,
+    pub(super) http_target: Option<Target>,
+}
+
+/// Resolves one dictation's selected speech-to-text target.
+///
+/// The candidate order includes Realtime STT Models so a live-only Model can
+/// serve the socket; a live-only selection gets a separate HTTP-capable
+/// fallback target from the plain-request audience.
+pub(super) async fn resolve_dictation_plan(
+    server: &SpaceServer,
+    account: Id,
+    stt_provider: Option<Id>,
+    stt_model: Option<Id>,
+) -> Result<DictationPlan, ApiError> {
+    let selection = match (stt_provider, stt_model) {
+        (Some(provider), Some(model)) => Some((provider, model)),
+        (None, None) => None,
+        _ => {
+            return Err(ApiError::invalid_argument(
+                "a voice Model override needs both provider and model",
+            ));
+        }
+    };
+    let (transcribe, _) = conversation_candidates(server, account).await?;
+    let candidate = choose_candidate(transcribe, selection, NO_TRANSCRIPTION_MODEL)?;
+    let streaming = candidate.streams_transcription();
+    let live_only = candidate.live_only_transcription();
+    let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
+    let http_target = if streaming && live_only {
+        http_transcription_target(server, account).await?
+    } else {
+        Some(target.clone())
+    };
+    Ok(DictationPlan {
+        target,
+        streaming,
+        http_target,
+    })
 }
 
 /// Builds both roles' ordered candidates for one audience from one read.
@@ -2298,7 +2359,11 @@ struct QuotedContextSpan {
 
 /// Reads the latest three turns of a Chat and extracts safe dictation
 /// hotwords. Any permission or store failure degrades to no terms.
-async fn recent_context_terms(server: &SpaceServer, account: Id, chat: Option<Id>) -> Vec<String> {
+pub(super) async fn recent_context_terms(
+    server: &SpaceServer,
+    account: Id,
+    chat: Option<Id>,
+) -> Vec<String> {
     let Some(chat) = chat else {
         return Vec::new();
     };
@@ -3002,8 +3067,27 @@ fn collect_ascii_context_token<'a>(
 }
 
 /// Builds the optional transcription prompt from selected context terms.
-fn context_terms_prompt(terms: &[String]) -> Option<String> {
+pub(super) fn context_terms_prompt(terms: &[String]) -> Option<String> {
     (!terms.is_empty()).then(|| format!("Terms: {}", terms.join(", ")))
+}
+
+/// Applies the optional tidy pass and reports whether it changed the raw
+/// transcript, the same rule the HTTP dictation endpoint uses.
+pub(super) async fn polish_if_requested(
+    server: &SpaceServer,
+    account: Id,
+    chat: Option<Id>,
+    raw_text: &str,
+    polish: bool,
+    context_terms: &[String],
+) -> (String, bool) {
+    let text = if polish && !raw_text.is_empty() {
+        polish_transcript(server, account, chat, raw_text, context_terms).await
+    } else {
+        raw_text.to_owned()
+    };
+    let polished = text != raw_text;
+    (text, polished)
 }
 
 /// Tidies one transcript through the assist path, falling back to the raw text.

@@ -3,39 +3,40 @@
 //! failed append leaves.
 
 use super::*;
+use crate::commands::recorded_actor;
 
 /// Returns a recorded Bot create's outcome, but only to the account that
 /// created the Bot.
 ///
-/// A result written before the top-level `user` existed names its creator as
-/// `bot.owner`; the command fingerprint has already matched, so the fallback
-/// can only replay the same create to that owner. Another account is refused
-/// either way.
+/// The receipt's actor is authoritative. A row written before it names its
+/// creator as the legacy `user` marker or, older still, as `bot.owner`; both
+/// fallbacks can only replay the same create, whose fingerprint already
+/// matched, to that owner. Another account is refused either way.
 async fn replay_owned_bot_create(
     store: &neha_record_sql::store::ProjectedStore,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(record) = existing(store, command_id, fingerprint).await? else {
+    let Some(record) = store.command(command_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let owner = record
-        .result
-        .as_ref()
-        .and_then(|result| {
-            result.get("user").and_then(Value::as_str).or_else(|| {
-                result
-                    .get("bot")
-                    .and_then(|bot| bot.get("owner"))
-                    .and_then(Value::as_str)
-            })
-        })
-        .and_then(|owner| owner.parse::<Id>().ok());
+    let owner = recorded_actor(&record, |result| {
+        result
+            .get("bot")
+            .and_then(|bot| bot.get("owner"))
+            .and_then(Value::as_str)
+            .and_then(|owner| owner.parse::<Id>().ok())
+    })?;
     if owner != Some(account.id) {
         return Err(ApiError::forbidden(
             "a recorded command belongs to another User",
         ));
+    }
+    if record.fingerprint != fingerprint {
+        return Err(ApiError::idempotency_conflict(format!(
+            "command {command_id} was reused with different parameters"
+        )));
     }
 
     Ok(Some(existing_outcome(store, command_id, record).await?))
@@ -576,6 +577,7 @@ async fn bot_create_inner(
     drafts.extend(component_drafts);
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint.clone(),
         drafts,
@@ -770,6 +772,7 @@ pub async fn ensure_primary_bot(
         };
         let appended = match append(
             context.store(),
+            account.id,
             command,
             fingerprint,
             drafts.clone(),

@@ -9,7 +9,7 @@ use neha::id::Id;
 use neha::record::PageAccess;
 use neha::surface::{CommandCall, LibraryPinKind, PageLibraryView};
 use neha_record::state::PageView;
-use neha_space::commands::responses::{LibraryPinSetResult, PageWriteResult};
+use neha_space_api::responses::{LibraryPinSetResult, PageWriteResult};
 
 use super::escape_text;
 use super::resolve::{confirm_destructive, resolve_bot};
@@ -389,7 +389,7 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
         }
         PageCommand::Delete { page, yes } => {
             confirm_destructive(yes, &format!("Delete Page {page}?"))?;
-            let _: neha_space::commands::responses::PageDeleteResult =
+            let _: neha_space_api::responses::PageDeleteResult =
                 client::command_typed(&credential, CommandCall::PageDelete { page }).await?;
             println!("Deleted Page {page}.");
         }

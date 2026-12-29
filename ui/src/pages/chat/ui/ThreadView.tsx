@@ -1330,14 +1330,14 @@ export default function ThreadView(props: ThreadViewProps) {
                   {t("task.setState.toReady")}
                 </Button>
               </Show>
-              <Show when={boundTaskPermissions()?.canReopen === true && task().state === "failed"}>
+              <Show when={boundTaskPermissions()?.canReopen === true}>
                 <Button
-                  variant="primary"
+                  variant={task().state === "failed" ? "primary" : "quiet"}
                   size="sm"
                   disabled={taskBusy()}
                   onClick={() => void retryBoundTask()}
                 >
-                  {t("task.retry")}
+                  {task().state === "failed" ? t("task.retry") : t("task.reopen")}
                 </Button>
               </Show>
               <Show

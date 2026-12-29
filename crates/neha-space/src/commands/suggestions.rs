@@ -41,11 +41,11 @@ use neha::time::Timestamp;
 use serde::Serialize;
 
 use crate::assist_llm::{AssistKind, AssistPrompt, fingerprint};
-use crate::commands::responses::ChatSuggestionsResult;
 use crate::commands::{CommandContext, Outcome, json_error};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{BoardView, BotView, State, StateAccess, TaskView};
+use neha_space_api::responses::ChatSuggestionsResult;
 
 /// The most approximate tokens one context input may spend.
 ///
@@ -867,12 +867,7 @@ pub(crate) async fn chat_suggestions(
 
 /// Wraps one answer in the read-only command outcome.
 fn answer(result: ChatSuggestionsResult) -> Result<Outcome, ApiError> {
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Builds the redacted context from the projection and Store.

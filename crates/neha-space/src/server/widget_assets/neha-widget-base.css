@@ -1,7 +1,7 @@
 /* Neha Paper-and-Ink base stylesheet for inline widgets and promoted Pages.
  * Matches ui/src/shared/styles/tokens.css so Bot-authored interactive visuals
- * inherit Neha's neutral surface, ink, typography, and chart palette in both
- * light and dark themes with zero external network requests. */
+ * inherit Neha's neutral surface, ink, typography, diagram tint, and chart
+ * palettes in both light and dark themes with zero external network requests. */
 
 :root,
 :root[data-neha-theme="light"] {
@@ -12,10 +12,13 @@
   --ground: #ffffff;
   --bg: #ffffff;
   --raised: #ffffff;
+  --surface: #f7f7f7;
+  --surface-hover: #f0f0f0;
   --sunken: #ebebeb;
   --sunk: #f3f3f3;
   --sidebar: #f7f7f7;
   --desk: #f2f2f2;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.04);
 
   --ink: #0a0a0a;
   --ink-2: #3c3c3c;
@@ -44,6 +47,25 @@
   --danger-line: #f2c9c4;
   --focus: #0877e5;
 
+  --tint-blue-bg: #eff5fd;
+  --tint-blue-line: #bdd6f7;
+  --tint-blue-ink: #174ea6;
+  --tint-teal-bg: #edf8f6;
+  --tint-teal-line: #a8ddd5;
+  --tint-teal-ink: #0e5a54;
+  --tint-green-bg: #eaf6ee;
+  --tint-green-line: #bde5ca;
+  --tint-green-ink: #166f30;
+  --tint-amber-bg: #fff5ed;
+  --tint-amber-line: #fac89e;
+  --tint-amber-ink: #9a3a00;
+  --tint-rose-bg: #fbe9e7;
+  --tint-rose-line: #f2c9c4;
+  --tint-rose-ink: #a51d16;
+  --tint-purple-bg: #f4f0fd;
+  --tint-purple-line: #d5c4f9;
+  --tint-purple-ink: #5621b5;
+
   --chart-1: #0a0a0a;
   --chart-2: #525252;
   --chart-3: #1e66c7;
@@ -63,10 +85,13 @@
   --ground: #0a0a0a;
   --bg: #0d0d0d;
   --raised: #1a1a1a;
+  --surface: #151515;
+  --surface-hover: #1e1e1e;
   --sunken: #242424;
   --sunk: #1f1f1f;
   --sidebar: #121212;
   --desk: #0d0d0d;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
 
   --ink: #f5f5f5;
   --ink-2: #c8c8c8;
@@ -95,6 +120,25 @@
   --danger-line: #5b2a24;
   --focus: #65afff;
 
+  --tint-blue-bg: #132136;
+  --tint-blue-line: #28456e;
+  --tint-blue-ink: #8ec2ff;
+  --tint-teal-bg: #112624;
+  --tint-teal-line: #224f4a;
+  --tint-teal-ink: #5eead4;
+  --tint-green-bg: #132919;
+  --tint-green-line: #264d32;
+  --tint-green-ink: #6ee787;
+  --tint-amber-bg: #2a180a;
+  --tint-amber-line: #693710;
+  --tint-amber-ink: #ffb86c;
+  --tint-rose-bg: #331a17;
+  --tint-rose-line: #5b2a24;
+  --tint-rose-ink: #fca5a5;
+  --tint-purple-bg: #211736;
+  --tint-purple-line: #463072;
+  --tint-purple-ink: #c4b5fd;
+
   --chart-1: #f5f5f5;
   --chart-2: #a3a3a3;
   --chart-3: #58a6ff;
@@ -111,10 +155,13 @@
     --ground: #0a0a0a;
     --bg: #0d0d0d;
     --raised: #1a1a1a;
+    --surface: #151515;
+    --surface-hover: #1e1e1e;
     --sunken: #242424;
     --sunk: #1f1f1f;
     --sidebar: #121212;
     --desk: #0d0d0d;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
     --ink: #f5f5f5;
     --ink-2: #c8c8c8;
     --ink-3: #a3a3a3;
@@ -138,6 +185,24 @@
     --danger-soft: #331a17;
     --danger-line: #5b2a24;
     --focus: #65afff;
+    --tint-blue-bg: #132136;
+    --tint-blue-line: #28456e;
+    --tint-blue-ink: #8ec2ff;
+    --tint-teal-bg: #112624;
+    --tint-teal-line: #224f4a;
+    --tint-teal-ink: #5eead4;
+    --tint-green-bg: #132919;
+    --tint-green-line: #264d32;
+    --tint-green-ink: #6ee787;
+    --tint-amber-bg: #2a180a;
+    --tint-amber-line: #693710;
+    --tint-amber-ink: #ffb86c;
+    --tint-rose-bg: #331a17;
+    --tint-rose-line: #5b2a24;
+    --tint-rose-ink: #fca5a5;
+    --tint-purple-bg: #211736;
+    --tint-purple-line: #463072;
+    --tint-purple-ink: #c4b5fd;
     --chart-1: #f5f5f5;
     --chart-2: #a3a3a3;
     --chart-3: #58a6ff;
@@ -160,12 +225,12 @@ html, body {
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
 
 body {
-  padding: 16px;
+  padding: 14px 16px;
   overflow-x: hidden;
 }
 
@@ -183,6 +248,26 @@ p {
 
 code, pre {
   font-family: var(--font-mono);
+}
+
+:not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--sunk);
+  border: 1px solid var(--line-soft);
+  color: var(--ink);
+  font-size: 0.88em;
+}
+
+pre {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .tabular, [data-tabular] {
@@ -211,7 +296,7 @@ button {
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 button:hover {
@@ -281,15 +366,31 @@ svg, canvas, img {
   max-width: 100%;
 }
 
+svg text.mono {
+  font-family: var(--font-mono);
+}
+
+.diagram {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .muted {
   color: var(--ink-3);
 }
 
 .panel {
-  background: var(--raised);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 12px 14px;
+}
+
+.panel--raised {
+  background: var(--raised);
+  border-color: transparent;
+  box-shadow: var(--shadow-sm);
 }
 
 .row {
@@ -302,6 +403,212 @@ svg, canvas, img {
 .grid {
   display: grid;
   gap: 12px;
+}
+
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--sunk);
+  border: 1px solid var(--line-soft);
+  max-width: 100%;
+}
+
+.seg > button {
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.seg > button:hover {
+  background: transparent;
+  color: var(--ink);
+}
+
+.seg > button[aria-pressed="true"],
+.seg > button[aria-selected="true"],
+.seg > button.is-active {
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.callout {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.callout strong,
+.callout .callout-title {
+  color: inherit;
+  font-weight: 600;
+}
+
+.callout--info {
+  background: var(--tint-blue-bg);
+  border-color: var(--tint-blue-line);
+  color: var(--tint-blue-ink);
+}
+
+.callout--success {
+  background: var(--tint-green-bg);
+  border-color: var(--tint-green-line);
+  color: var(--tint-green-ink);
+}
+
+.callout--warning {
+  background: var(--tint-amber-bg);
+  border-color: var(--tint-amber-line);
+  color: var(--tint-amber-ink);
+}
+
+.callout--danger {
+  background: var(--tint-rose-bg);
+  border-color: var(--tint-rose-line);
+  color: var(--tint-rose-ink);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--sunk);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.badge--blue {
+  background: var(--tint-blue-bg);
+  border-color: var(--tint-blue-line);
+  color: var(--tint-blue-ink);
+}
+
+.badge--teal {
+  background: var(--tint-teal-bg);
+  border-color: var(--tint-teal-line);
+  color: var(--tint-teal-ink);
+}
+
+.badge--green {
+  background: var(--tint-green-bg);
+  border-color: var(--tint-green-line);
+  color: var(--tint-green-ink);
+}
+
+.badge--amber {
+  background: var(--tint-amber-bg);
+  border-color: var(--tint-amber-line);
+  color: var(--tint-amber-ink);
+}
+
+.badge--rose {
+  background: var(--tint-rose-bg);
+  border-color: var(--tint-rose-line);
+  color: var(--tint-rose-ink);
+}
+
+.badge--purple {
+  background: var(--tint-purple-bg);
+  border-color: var(--tint-purple-line);
+  color: var(--tint-purple-ink);
+}
+
+.bench {
+  display: grid;
+  gap: 10px;
+}
+
+.bench-row {
+  display: grid;
+  grid-template-columns: clamp(72px, 30%, 148px) 1fr clamp(48px, 16%, 76px);
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+@supports (grid-template-columns: subgrid) {
+  .bench {
+    grid-template-columns: minmax(72px, 34%) 1fr minmax(48px, auto);
+    column-gap: 10px;
+  }
+
+  .bench-row {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+}
+
+.bench-label {
+  min-width: 0;
+  color: var(--ink-2);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.bench-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--sunk);
+  overflow: hidden;
+}
+
+.bench-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.bench-value {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.timeline {
+  display: grid;
+  gap: 12px;
+  padding-left: 16px;
+  border-left: 2px solid var(--line);
+}
+
+.timeline-item {
+  position: relative;
+  display: grid;
+  gap: 2px;
+}
+
+.timeline-item::before {
+  content: "";
+  position: absolute;
+  left: -22px;
+  top: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ground);
+  border: 2px solid var(--accent);
 }
 
 .kpi-label {
@@ -317,8 +624,36 @@ svg, canvas, img {
   color: var(--ink);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
+
 @media (forced-colors: active) {
-  button, input, select, textarea, .panel {
+  button,
+  input,
+  select,
+  textarea,
+  .panel,
+  .seg,
+  .callout,
+  .badge,
+  .bench-track {
     border: 1px solid ButtonText;
+  }
+
+  .seg > button[aria-pressed="true"],
+  .seg > button[aria-selected="true"],
+  .seg > button.is-active {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .bench-fill {
+    background: Highlight;
+    forced-color-adjust: none;
   }
 }

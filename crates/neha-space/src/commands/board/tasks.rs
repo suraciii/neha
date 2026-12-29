@@ -661,7 +661,12 @@ async fn create_task(
             attached_file_ids.push(target_id);
         }
     }
-    let mut result = json!({"task": task, "message": message, "state": state, "user": account.id});
+    let mut result = serde_json::to_value(TaskCreateResult {
+        task,
+        message,
+        state,
+    })
+    .map_err(json_error)?;
     let card_for_source_chat = if bot_origin.is_none()
         && let Some(source_chat) = source_chat
     {
@@ -678,6 +683,8 @@ async fn create_task(
             state,
         })
         .map_err(json_error)?;
+        // The staged card's Message id rides beside the declared result so a
+        // client can scroll to it; it is not part of `TaskCreateResult`.
         if let Some(object) = result.as_object_mut() {
             object.insert("card_message".to_owned(), json!(card_message));
         }
@@ -815,6 +822,7 @@ async fn create_task(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1034,7 +1042,12 @@ pub(in crate::commands) async fn task_promote(
         };
         (task_id, effective_state, data)
     };
-    let result = json!({"task": task_id, "message": message, "state": state});
+    let result = serde_json::to_value(TaskCreateResult {
+        task: task_id,
+        message,
+        state,
+    })
+    .map_err(json_error)?;
     let mut drafts = vec![task_created_event_draft(
         Author::User(account.id),
         None,
@@ -1058,6 +1071,7 @@ pub(in crate::commands) async fn task_promote(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1249,7 +1263,7 @@ pub(in crate::commands) async fn task_update(
         tags,
         needs,
     };
-    let result = json!({"task": task_id});
+    let result = serde_json::to_value(TaskUpdateResult { task: task_id }).map_err(json_error)?;
     let mut drafts = vec![task_updated_event_draft(
         Author::User(account.id),
         None,
@@ -1288,6 +1302,7 @@ pub(in crate::commands) async fn task_update(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1461,9 +1476,14 @@ async fn task_state(
         }
         (view.group, view.thread)
     };
-    let result = json!({"task": task_id, "state": state});
+    let result = serde_json::to_value(TaskStateResult {
+        task: task_id,
+        state,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1574,7 +1594,11 @@ pub(in crate::commands) async fn task_cancel(
         // record must name every participant and the Run that opened it
         // before anything is written.
         let chain = resolve_claim(context.store(), context.state(), &binding_task).await?;
-        let result = json!({"task": task_id, "state": TaskState::Canceled});
+        let result = serde_json::to_value(TaskStateResult {
+            task: task_id,
+            state: TaskState::Canceled,
+        })
+        .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
             crate::commands::runs::stop_end_events(context, run).await?
         } else {
@@ -1637,6 +1661,7 @@ pub(in crate::commands) async fn task_cancel(
         );
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             drafts,
@@ -1777,7 +1802,11 @@ pub(in crate::commands) async fn task_set_state(
             } else {
                 TaskState::Waiting
             };
-            let result = json!({"task": task_id, "state": effective});
+            let result = serde_json::to_value(TaskStateResult {
+                task: task_id,
+                state: effective,
+            })
+            .map_err(json_error)?;
             let mut drafts = Vec::new();
             if let Some(title) = title.clone() {
                 drafts.push(task_updated_event_draft(
@@ -1808,6 +1837,7 @@ pub(in crate::commands) async fn task_set_state(
             )?);
             let appended = append(
                 context.store(),
+                account.id,
                 command_id,
                 fingerprint,
                 drafts,
@@ -1849,7 +1879,11 @@ pub(in crate::commands) async fn task_set_state(
             (view.active_run, bot)
         };
         let (Some(run_id), Some(bot)) = (run_id, bot) else {
-            let result = json!({"task": task_id, "state": TaskState::Draft});
+            let result = serde_json::to_value(TaskStateResult {
+                task: task_id,
+                state: TaskState::Draft,
+            })
+            .map_err(json_error)?;
             let mut drafts = Vec::new();
             if let Some(title) = title.clone() {
                 drafts.push(task_updated_event_draft(
@@ -1880,6 +1914,7 @@ pub(in crate::commands) async fn task_set_state(
             )?);
             let appended = append(
                 context.store(),
+                account.id,
                 command_id,
                 fingerprint,
                 drafts,
@@ -1917,7 +1952,11 @@ pub(in crate::commands) async fn task_set_state(
             continue;
         }
         let chain = resolve_claim(context.store(), context.state(), &binding_task).await?;
-        let result = json!({"task": task_id, "state": TaskState::Draft});
+        let result = serde_json::to_value(TaskStateResult {
+            task: task_id,
+            state: TaskState::Draft,
+        })
+        .map_err(json_error)?;
         let mut drafts = if let Some(run) = &active {
             crate::commands::runs::stop_end_events(context, run).await?
         } else {
@@ -1988,6 +2027,7 @@ pub(in crate::commands) async fn task_set_state(
         prefix.extend(drafts);
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             prefix,

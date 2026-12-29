@@ -1988,6 +1988,10 @@ impl SpaceServer {
             )
             .route("/api/voice/config", get(crate::server::voice::config))
             .route(
+                "/api/voice/dictate",
+                get(crate::server::voice_dictate::dictate),
+            )
+            .route(
                 "/api/voice/session",
                 get(crate::server::voice_session::session),
             )

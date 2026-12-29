@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::McpScope;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::commands::runs::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
@@ -18,6 +18,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::McpTool;
 use crate::vault::SecretSet;
+use neha_space_api::responses::{McpTool as McpToolResponse, McpToolsResult};
 
 use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
 use crate::commands::runs::CommandMcp;
@@ -456,12 +457,13 @@ pub(super) async fn mcp_tools(
                 neha::record::McpTransport::StreamableHttp => "http",
                 neha::record::McpTransport::Stdio => "stdio",
             });
-            return Ok(read_outcome(json!({
-                "server": server,
-                "connected": false,
-                "reason": error.reason(),
-                "tools": [],
-            })));
+            return Outcome::read(McpToolsResult {
+                server,
+                connected: false,
+                tools: Vec::new(),
+                reason: Some(error.reason().to_owned()),
+                truncated: None,
+            });
         }
     };
     let mut tools = Vec::new();
@@ -474,11 +476,13 @@ pub(super) async fn mcp_tools(
         .iter()
         .map(|tool| cached_tool(tool, &secrets))
         .collect();
-    let mut result = json!({
-        "server": server,
-        "connected": true,
-        "tools": [],
-    });
+    let mut result = McpToolsResult {
+        server,
+        connected: true,
+        tools: Vec::new(),
+        reason: None,
+        truncated: None,
+    };
     let base_bytes = serde_json::to_vec(&result)
         .map_err(|_| ApiError::internal("bad command result"))?
         .len();
@@ -498,7 +502,10 @@ pub(super) async fn mcp_tools(
         }
         let (description, description_truncated) = bounded_description(tool.description.clone());
         truncated |= description_truncated;
-        let shown = json!({"name": &tool.name, "description": description});
+        let shown = McpToolResponse {
+            name: tool.name.clone(),
+            description: Some(description),
+        };
         let shown_bytes = serde_json::to_vec(&shown)
             .map_err(|_| ApiError::internal("bad command result"))?
             .len();
@@ -510,23 +517,24 @@ pub(super) async fn mcp_tools(
         used_bytes += separator + shown_bytes;
         tools.push(shown);
     }
-    result["tools"] = Value::Array(tools);
+    result.tools = tools;
     if truncated {
-        result["truncated"] = json!(true);
+        result.truncated = Some(true);
     }
+    let outcome = Outcome::read(result)?;
     ensure_result_size(
-        &result,
+        &outcome.result,
         "the MCP tool list is too large to show in one response",
     )?;
     context.mcp_tools().put(
         key,
         generation,
-        result.clone(),
+        outcome.result.clone(),
         declared_tools,
         discovered.credential.token().map(str::to_owned),
     );
 
-    Ok(read_outcome(result))
+    Ok(outcome)
 }
 
 /// Bounds one description without splitting a UTF-8 character.

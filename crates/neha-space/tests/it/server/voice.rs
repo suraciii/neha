@@ -1,15 +1,20 @@
 //! Voice dictation and read-aloud endpoints through the real HTTP server and
 //! scripted STT, TTS, and chat Providers.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::State as AxumState;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, State as AxumState};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{SinkExt as _, StreamExt as _};
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     AccountCreditSummary, BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit,
@@ -28,7 +33,11 @@ use neha_space::seam::{
 use neha_space::server::test_support::{TestSessionAuthority, TestSpaceDirectory};
 use neha_space::server::{DelegatedSpaceOptions, SpaceOptions};
 use neha_space::{DeploymentMode, DeploymentPolicy};
+use neha_space_api::voice::{VoiceDictateClientFrame, VoiceDictateServerFrame};
 use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::Message as ClientMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request as ClientRequest;
 
 use super::*;
 
@@ -64,11 +73,30 @@ struct Hold {
     release: Arc<Notify>,
 }
 
+/// What the fake realtime transcription endpoint does for one session.
+#[derive(Clone, Default)]
+struct RealtimeScript {
+    partial: String,
+    final_text: String,
+    refuse: bool,
+    fail_mid: bool,
+    fail_final: bool,
+}
+
 #[derive(Clone)]
 struct SttState {
     requests: Arc<std::sync::Mutex<Vec<RecordedStt>>>,
     reply: Arc<std::sync::Mutex<SttReply>>,
     hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    realtime: Arc<std::sync::Mutex<RealtimeScript>>,
+    realtime_hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    realtime_attempts: Arc<AtomicUsize>,
+    realtime_sessions: Arc<AtomicUsize>,
+    realtime_appends: Arc<AtomicUsize>,
+    realtime_audio_bytes: Arc<AtomicUsize>,
+    realtime_commits: Arc<AtomicUsize>,
+    realtime_closed: Arc<AtomicUsize>,
+    realtime_attempted: Arc<Notify>,
 }
 
 struct FakeStt {
@@ -76,6 +104,14 @@ struct FakeStt {
     requests: Arc<std::sync::Mutex<Vec<RecordedStt>>>,
     reply: Arc<std::sync::Mutex<SttReply>>,
     hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    realtime: Arc<std::sync::Mutex<RealtimeScript>>,
+    realtime_hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    realtime_attempts: Arc<AtomicUsize>,
+    realtime_sessions: Arc<AtomicUsize>,
+    realtime_appends: Arc<AtomicUsize>,
+    realtime_audio_bytes: Arc<AtomicUsize>,
+    realtime_commits: Arc<AtomicUsize>,
+    realtime_attempted: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -91,9 +127,20 @@ impl FakeStt {
             requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             reply: Arc::new(std::sync::Mutex::new(reply)),
             hold: Arc::new(std::sync::Mutex::new(None)),
+            realtime: Arc::new(std::sync::Mutex::new(RealtimeScript::default())),
+            realtime_hold: Arc::new(std::sync::Mutex::new(None)),
+            realtime_attempts: Arc::new(AtomicUsize::new(0)),
+            realtime_sessions: Arc::new(AtomicUsize::new(0)),
+            realtime_appends: Arc::new(AtomicUsize::new(0)),
+            realtime_audio_bytes: Arc::new(AtomicUsize::new(0)),
+            realtime_commits: Arc::new(AtomicUsize::new(0)),
+            realtime_closed: Arc::new(AtomicUsize::new(0)),
+            realtime_attempted: Arc::new(Notify::new()),
         };
         let app = Router::new()
             .route("/v1/audio/transcriptions", post(stt_handler))
+            .route("/v1/realtime", get(realtime_handler))
+            .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -105,6 +152,14 @@ impl FakeStt {
             requests: state.requests,
             reply: state.reply,
             hold: state.hold,
+            realtime: state.realtime,
+            realtime_hold: state.realtime_hold,
+            realtime_attempts: state.realtime_attempts,
+            realtime_sessions: state.realtime_sessions,
+            realtime_appends: state.realtime_appends,
+            realtime_audio_bytes: state.realtime_audio_bytes,
+            realtime_commits: state.realtime_commits,
+            realtime_attempted: state.realtime_attempted,
             task,
         }
     }
@@ -129,6 +184,61 @@ impl FakeStt {
 
     fn request_count(&self) -> usize {
         self.requests.lock().unwrap().len()
+    }
+
+    fn set_realtime(&self, partial: &str, final_text: &str) {
+        let mut script = self.realtime.lock().unwrap();
+        script.partial = partial.to_owned();
+        script.final_text = final_text.to_owned();
+        script.refuse = false;
+        script.fail_mid = false;
+        script.fail_final = false;
+    }
+
+    fn refuse_realtime(&self) {
+        self.realtime.lock().unwrap().refuse = true;
+    }
+
+    fn hold_realtime(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.realtime_hold.lock().unwrap() = Some(Arc::new(Hold {
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        }));
+        (arrived, release)
+    }
+
+    fn fail_realtime_mid(&self) {
+        self.realtime.lock().unwrap().fail_mid = true;
+    }
+
+    fn fail_realtime_final(&self) {
+        self.realtime.lock().unwrap().fail_final = true;
+    }
+
+    fn realtime_attempts(&self) -> usize {
+        self.realtime_attempts.load(Ordering::SeqCst)
+    }
+
+    fn realtime_sessions(&self) -> usize {
+        self.realtime_sessions.load(Ordering::SeqCst)
+    }
+
+    fn realtime_appends(&self) -> usize {
+        self.realtime_appends.load(Ordering::SeqCst)
+    }
+
+    fn realtime_commits(&self) -> usize {
+        self.realtime_commits.load(Ordering::SeqCst)
+    }
+
+    fn realtime_audio_bytes(&self) -> usize {
+        self.realtime_audio_bytes.load(Ordering::SeqCst)
+    }
+
+    async fn wait_realtime_attempt(&self) {
+        self.realtime_attempted.notified().await;
     }
 }
 
@@ -160,6 +270,107 @@ async fn stt_handler(
             (StatusCode::from_u16(status).unwrap(), body).into_response()
         }
     }
+}
+
+async fn realtime_handler(AxumState(state): AxumState<SttState>, ws: WebSocketUpgrade) -> Response {
+    state.realtime_attempts.fetch_add(1, Ordering::SeqCst);
+    state.realtime_attempted.notify_one();
+    if state.realtime.lock().unwrap().refuse {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let hold = state.realtime_hold.lock().unwrap().take();
+    if let Some(hold) = hold {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
+    state.realtime_sessions.fetch_add(1, Ordering::SeqCst);
+    ws.on_upgrade(move |socket| realtime_session(socket, state))
+}
+
+/// One OpenAI Realtime Transcription session: the first append earns a
+/// partial, every commit a final transcript.
+async fn realtime_session(mut socket: WebSocket, state: SttState) {
+    let mut appended = false;
+    while let Some(Ok(WsMessage::Text(text))) = socket.recv().await {
+        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        let script = state.realtime.lock().unwrap().clone();
+        match frame["type"].as_str().unwrap_or_default() {
+            "transcription_session.update" | "session.update" => {
+                let _ = socket
+                    .send(WsMessage::Text(
+                        json!({ "type": "session.updated" }).to_string().into(),
+                    ))
+                    .await;
+            }
+            "input_audio_buffer.append" => {
+                state.realtime_appends.fetch_add(1, Ordering::SeqCst);
+                if let Some(audio) = frame["audio"]
+                    .as_str()
+                    .and_then(|audio| STANDARD.decode(audio).ok())
+                {
+                    state
+                        .realtime_audio_bytes
+                        .fetch_add(audio.len(), Ordering::SeqCst);
+                }
+                if !appended {
+                    appended = true;
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "conversation.item.input_audio_transcription.delta",
+                                "delta": script.partial,
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    if script.fail_mid {
+                        let _ = socket
+                            .send(WsMessage::Text(
+                                json!({
+                                    "type": "error",
+                                    "error": {"message": "the Provider failed mid-utterance"},
+                                })
+                                .to_string()
+                                .into(),
+                            ))
+                            .await;
+                        break;
+                    }
+                }
+            }
+            "input_audio_buffer.commit" => {
+                state.realtime_commits.fetch_add(1, Ordering::SeqCst);
+                if script.fail_final {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "error",
+                                "error": {"message": "the Provider failed the final transcript"},
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    break;
+                }
+                let _ = socket
+                    .send(WsMessage::Text(
+                        json!({
+                            "type": "conversation.item.input_audio_transcription.completed",
+                            "transcript": script.final_text,
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+            }
+            _ => {}
+        }
+    }
+    state.realtime_closed.fetch_add(1, Ordering::SeqCst);
 }
 
 #[derive(Clone)]
@@ -3874,6 +4085,978 @@ async fn auto_timestamp_transcription_prefers_whisper_and_falls_back_across_cand
     socket.close(None).await.unwrap();
     running.shutdown().await;
     drop(directory);
+}
+
+// ---------------------------------------------------------------------------
+// Streaming dictation: real `/api/voice/dictate` WebSocket
+// ---------------------------------------------------------------------------
+
+/// A tone of 16 kHz 16-bit mono PCM, `milliseconds` long.
+fn dictate_pcm(milliseconds: usize) -> Vec<u8> {
+    (0..milliseconds * 32)
+        .map(|index| (index % 251) as u8)
+        .collect()
+}
+
+/// One streaming-dictation socket, read frame by frame.
+struct Dictate {
+    socket: Socket,
+}
+
+impl Dictate {
+    async fn send(&mut self, frame: VoiceDictateClientFrame) {
+        self.socket
+            .send(ClientMessage::Text(
+                serde_json::to_string(&frame).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    async fn send_pcm(&mut self, pcm: &[u8]) {
+        for chunk in pcm.chunks(640) {
+            self.socket
+                .send(ClientMessage::Binary(chunk.to_vec().into()))
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn next(&mut self) -> Option<VoiceDictateServerFrame> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
+                Err(_) => panic!("the dictation socket went quiet"),
+                Ok(None) => return None,
+                Ok(Some(Err(error))) => panic!("the dictation socket failed: {error}"),
+                Ok(Some(Ok(ClientMessage::Text(text)))) => {
+                    return Some(serde_json::from_str(text.as_str()).unwrap());
+                }
+                Ok(Some(Ok(ClientMessage::Close(_)))) => return None,
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+}
+
+fn dictation_request(running: &Running, token: &str) -> ClientRequest {
+    let mut request = format!("ws://{}/api/voice/dictate", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+async fn connect_dictation(running: &Running, token: &str) -> Dictate {
+    let (socket, _) = tokio_tungstenite::connect_async(dictation_request(running, token))
+        .await
+        .unwrap();
+    Dictate {
+        socket: Socket::from_stream(socket),
+    }
+}
+
+fn start_frame(
+    provider: Id,
+    model: Id,
+    language: Option<&str>,
+    chat: Option<Id>,
+    polish: bool,
+) -> VoiceDictateClientFrame {
+    VoiceDictateClientFrame::Start {
+        stt_provider: Some(provider),
+        stt_model: Some(model),
+        language: language.map(str::to_owned),
+        chat,
+        polish,
+    }
+}
+
+async fn expect_ready(dictate: &mut Dictate, model: &str, streaming: bool) {
+    match dictate.next().await.expect("a Ready frame") {
+        VoiceDictateServerFrame::Ready {
+            stt,
+            streaming: live,
+        } => {
+            assert_eq!(stt.as_deref(), Some(model));
+            assert_eq!(live, streaming);
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+}
+
+async fn expect_final(dictate: &mut Dictate) -> (String, String, bool) {
+    match dictate.next().await.expect("a Final frame") {
+        VoiceDictateServerFrame::Final {
+            text,
+            raw_text,
+            polished,
+        } => (text, raw_text, polished),
+        other => panic!("expected Final, got {other:?}"),
+    }
+}
+
+async fn expect_error(dictate: &mut Dictate) -> (String, String, bool) {
+    match dictate.next().await.expect("an Error frame") {
+        VoiceDictateServerFrame::Error {
+            code,
+            message,
+            recoverable,
+        } => (code, message, recoverable),
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+async fn transcribe_rows(running: &Running, owner: Id) -> Vec<UsageRecordRow> {
+    ledger_rows(running, owner)
+        .await
+        .into_iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect()
+}
+
+fn stt_json(text: &str) -> SttReply {
+    SttReply::Json(json!({
+        "text": text,
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_sent_before_the_realtime_session_opens_is_buffered_and_forwarded() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("buffered partial", "buffered final");
+    let (arrived, release) = stt.hold_realtime();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Buffered Live Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    // Ready arrives while the upstream handshake is still held.
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    arrived.notified().await;
+    // A silent frame is not forwarded, whether it arrives before or after
+    // the live session opens.
+    dictate
+        .socket
+        .send(ClientMessage::Binary(vec![0_u8; 640].into()))
+        .await
+        .unwrap();
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    release.notify_one();
+    match dictate.next().await.expect("a Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "buffered partial"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "buffered final");
+    assert_eq!(raw_text, "buffered final");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+    assert!(stt.realtime_appends() >= 1);
+    let forwarded_bytes = stt.realtime_audio_bytes();
+    assert!(
+        (400 * 48 - 4..=400 * 48).contains(&forwarded_bytes),
+        "the silent 20 ms frame was not forwarded to the live session: {forwarded_bytes}"
+    );
+    assert_eq!(stt.realtime_commits(), 1);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_requires_authentication() {
+    let (_directory, running, _socket, _token, _owner) = owner_setup().await;
+    let request = format!("ws://{}/api/voice/dictate", running.addr)
+        .into_client_request()
+        .unwrap();
+    match tokio_tungstenite::connect_async(request).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(refusal)) => {
+            assert_eq!(refusal.status().as_u16(), 401);
+        }
+        Err(error) => panic!("unexpected handshake failure: {error}"),
+        Ok(_) => panic!("a dictation socket without a sign-in must be refused"),
+    }
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_dictation_sends_partials_final_and_one_ledger_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("hello wor", "hello world");
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Stream Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, Some("en"), None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    match dictate.next().await.expect("a Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "hello wor"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "hello world");
+    assert_eq!(raw_text, "hello world");
+    assert!(!polished);
+    assert!(
+        dictate.next().await.is_none(),
+        "the socket closes after Final"
+    );
+
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].model_name, "gpt-4o-transcribe");
+    assert_eq!(stt.realtime_sessions(), 1);
+    assert_eq!(stt.realtime_commits(), 1);
+    assert!(stt.realtime_appends() >= 1);
+    assert_eq!(stt.request_count(), 0, "live dictation does not post WAV");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_only_dictation_readies_without_streaming_and_finishes_over_wav() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("whisper words")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Plain Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, Some("en"), None, false))
+        .await;
+    expect_ready(&mut dictate, "whisper-1", false).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "whisper words");
+    assert_eq!(raw_text, "whisper words");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].model_name, "whisper-1");
+    assert_eq!(rows[0].usage.uncached_input, 10);
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(stt.realtime_sessions(), 0);
+    let request = stt.requests().pop().unwrap();
+    assert_eq!(
+        multipart_field(&request.body, "model").as_deref(),
+        Some("whisper-1")
+    );
+    assert_eq!(
+        multipart_field(&request.body, "language").as_deref(),
+        Some("en")
+    );
+    assert!(
+        request.body.windows(9).any(|window| window == b"audio/wav"),
+        "the fallback posts a WAV recording"
+    );
+    assert!(
+        request.body.windows(4).any(|window| window == b"RIFF"),
+        "the uploaded WAV starts with its RIFF header"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_realtime_dictation_falls_back_to_http_with_one_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("fallback words")).await;
+    stt.refuse_realtime();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Refused Live Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    stt.wait_realtime_attempt().await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "fallback words");
+    assert_eq!(raw_text, "fallback words");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].model_name, "gpt-4o-transcribe");
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(stt.realtime_attempts(), 1);
+    assert_eq!(stt.realtime_sessions(), 0);
+    assert_eq!(stt.realtime_commits(), 0);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_stream_realtime_failure_falls_back_without_a_second_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("fallback after failure")).await;
+    stt.set_realtime("partial words", "not reached");
+    stt.fail_realtime_mid();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Failing Live Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    match dictate.next().await.expect("the early partial") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "partial words"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "fallback after failure");
+    assert_eq!(raw_text, "fallback after failure");
+    assert!(!polished);
+    assert!(dictate.next().await.is_none());
+
+    let rows = transcribe_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].model_name, "gpt-4o-transcribe");
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(stt.realtime_sessions(), 1);
+    assert_eq!(stt.realtime_commits(), 0);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_and_silent_dictations_are_empty_without_a_ledger_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("should not run")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Silent Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut empty = connect_dictation(&running, &token).await;
+    empty
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut empty, "whisper-1", false).await;
+    empty.send(VoiceDictateClientFrame::Finish).await;
+    assert!(matches!(
+        empty.next().await.expect("Empty frame"),
+        VoiceDictateServerFrame::Empty
+    ));
+    assert!(empty.next().await.is_none());
+
+    let mut silent = connect_dictation(&running, &token).await;
+    silent
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut silent, "whisper-1", false).await;
+    silent.send_pcm(&vec![0_u8; 400 * 32]).await;
+    silent.send(VoiceDictateClientFrame::Finish).await;
+    assert!(matches!(
+        silent.next().await.expect("Empty frame"),
+        VoiceDictateServerFrame::Empty
+    ));
+    assert!(silent.next().await.is_none());
+
+    assert_eq!(stt.request_count(), 0);
+    assert_eq!(stt.realtime_sessions(), 0);
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_drops_the_dictation_without_finalizing_or_billing() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("partial words", "final words");
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Cancel Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    match dictate.next().await.expect("a Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "partial words"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Cancel).await;
+    assert!(
+        dictate.next().await.is_none(),
+        "the socket closes on Cancel"
+    );
+    assert_eq!(stt.realtime_commits(), 0);
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_dictation_while_one_is_in_flight_is_rate_limited() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Busy Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut first = connect_dictation(&running, &token).await;
+    first
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut first, "whisper-1", false).await;
+
+    let mut second = connect_dictation(&running, &token).await;
+    second
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    let (code, message, recoverable) = expect_error(&mut second).await;
+    assert_eq!(code, "rate_limited");
+    assert!(!message.is_empty());
+    assert!(recoverable);
+    assert!(second.next().await.is_none());
+
+    first.send(VoiceDictateClientFrame::Cancel).await;
+    assert!(first.next().await.is_none());
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_validates_models_language_and_chat() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("no chat words")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Validated Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    // A provider without its model is refused before any provider call.
+    let mut mismatch = connect_dictation(&running, &token).await;
+    mismatch
+        .send(VoiceDictateClientFrame::Start {
+            stt_provider: Some(provider),
+            stt_model: None,
+            language: None,
+            chat: None,
+            polish: false,
+        })
+        .await;
+    let (code, _, recoverable) = expect_error(&mut mismatch).await;
+    assert_eq!(code, "invalid_argument");
+    assert!(!recoverable);
+    assert!(mismatch.next().await.is_none());
+
+    // An invalid language shape is refused before admission.
+    let mut bad_language = connect_dictation(&running, &token).await;
+    bad_language
+        .send(VoiceDictateClientFrame::Start {
+            stt_provider: None,
+            stt_model: None,
+            language: Some("zh CN!".to_owned()),
+            chat: None,
+            polish: false,
+        })
+        .await;
+    let (code, _, recoverable) = expect_error(&mut bad_language).await;
+    assert_eq!(code, "invalid_argument");
+    assert!(
+        !recoverable,
+        "a real language error is not POST-recoverable"
+    );
+    assert!(bad_language.next().await.is_none());
+
+    // An unknown Model id is refused as unavailable.
+    let mut unknown = connect_dictation(&running, &token).await;
+    unknown
+        .send(VoiceDictateClientFrame::Start {
+            stt_provider: Some(Id::new()),
+            stt_model: Some(Id::new()),
+            language: None,
+            chat: None,
+            polish: false,
+        })
+        .await;
+    let (code, _, recoverable) = expect_error(&mut unknown).await;
+    assert_eq!(code, "invalid_argument");
+    assert!(!recoverable, "an unavailable Model is not POST-recoverable");
+    assert!(unknown.next().await.is_none());
+
+    // An unreadable Chat degrades to no hotword prompt, not a refusal.
+    let mut unreadable_chat = connect_dictation(&running, &token).await;
+    unreadable_chat
+        .send(start_frame(provider, model, None, Some(Id::new()), false))
+        .await;
+    expect_ready(&mut unreadable_chat, "whisper-1", false).await;
+    unreadable_chat.send_pcm(&dictate_pcm(400)).await;
+    unreadable_chat.send(VoiceDictateClientFrame::Finish).await;
+    let (text, _, _) = expect_final(&mut unreadable_chat).await;
+    assert_eq!(text, "no chat words");
+    assert!(unreadable_chat.next().await.is_none());
+    let request = stt.requests().pop().unwrap();
+    assert!(
+        multipart_field(&request.body, "prompt").is_none(),
+        "an unreadable Chat must not leak context"
+    );
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_http_provider_failure_is_not_client_recoverable() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Failing HTTP Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    stt.set_reply(SttReply::Status(500, "upstream failed".to_owned()));
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "whisper-1", false).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        !recoverable,
+        "a failed finalize must not invite a second POST of the same recording"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 1, "the Provider was called once");
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_finalize_provider_failure_is_not_client_recoverable() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("live partial", "not reached");
+    stt.fail_realtime_final();
+    stt.set_reply(SttReply::Status(500, "fallback failed".to_owned()));
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Failing Live Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    match dictate.next().await.expect("a Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "live partial"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        !recoverable,
+        "a failed live finalize and HTTP fallback must not invite another POST"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.realtime_commits(), 1);
+    assert_eq!(
+        stt.request_count(),
+        1,
+        "only the server's fallback POST ran"
+    );
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_admission_quota_refusal_stays_client_recoverable() {
+    let (_directory, running, mut socket, _owner_token, _owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Quota Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let (_member, member_token) = add_joined_member(&running, "Member").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &member_token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "quota");
+    assert!(!message.is_empty());
+    assert!(
+        recoverable,
+        "a Start quota refusal before transcription may fall back to POST"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, _member).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_uses_chat_hotwords_and_polishes_final_text() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("raw text")).await;
+    let chat = FakeChat::start(ChatReply::Sse("Tidied text.".to_owned())).await;
+    add_chat_default(&mut socket, &chat.base_url).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Polish Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Research Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+            description: None,
+        }),
+    )
+    .await;
+    let chat_id: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let draft = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::User(owner),
+        json!({
+            "message": Id::new(),
+            "chat": chat_id,
+            "text": "Use “Project Aurora” with voice.toml and config_alpha.",
+            "run": null,
+        }),
+    );
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "dictation-context",
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(
+            provider,
+            model,
+            Some("en"),
+            Some(chat_id),
+            true,
+        ))
+        .await;
+    expect_ready(&mut dictate, "whisper-1", false).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut dictate).await;
+    assert_eq!(text, "Tidied text.");
+    assert_eq!(raw_text, "raw text");
+    assert!(polished);
+    assert!(dictate.next().await.is_none());
+
+    let request = stt.requests().pop().unwrap();
+    let prompt = multipart_field(&request.body, "prompt").expect("hotword prompt");
+    for term in ["Project Aurora", "voice.toml", "config_alpha"] {
+        assert!(
+            prompt.contains(term),
+            "hotword prompt missing {term}: {prompt}"
+        );
+    }
+    let polish_requests = chat.requests();
+    assert_eq!(polish_requests.len(), 1);
+    let user = polish_requests[0]["messages"][1]["content"]
+        .as_str()
+        .unwrap();
+    assert!(user.contains("Names: Research Bot"), "{user}");
+    let context = user
+        .lines()
+        .find(|line| line.starts_with("Context terms: "))
+        .expect("Context terms line");
+    for term in ["Project Aurora", "voice.toml", "config_alpha"] {
+        assert!(
+            context.contains(term),
+            "Context terms missing {term}: {context}"
+        );
+    }
+    assert!(user.contains("Transcript: raw text"), "{user}");
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    // A failed tidy pass keeps the raw transcript and still sends Final.
+    chat.set_reply(ChatReply::Status(500));
+    let mut raw_final = connect_dictation(&running, &token).await;
+    raw_final
+        .send(start_frame(
+            provider,
+            model,
+            Some("en"),
+            Some(chat_id),
+            true,
+        ))
+        .await;
+    expect_ready(&mut raw_final, "whisper-1", false).await;
+    raw_final.send_pcm(&dictate_pcm(400)).await;
+    raw_final.send(VoiceDictateClientFrame::Finish).await;
+    let (text, raw_text, polished) = expect_final(&mut raw_final).await;
+    assert_eq!(text, "raw text");
+    assert_eq!(raw_text, "raw text");
+    assert!(!polished);
+    assert!(raw_final.next().await.is_none());
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 2);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_rejects_audio_longer_than_130_seconds() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Long Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "whisper-1", false).await;
+    // One byte past 130 seconds of 16 kHz mono PCM16. The socket cap is
+    // recoverable so the client keeps recording and falls back to POST on
+    // Finish; the streaming socket itself makes no Provider call.
+    let long_audio = vec![1_u8; 130_000 * 32 + 32];
+    dictate
+        .socket
+        .send(ClientMessage::Binary(long_audio.clone().into()))
+        .await
+        .unwrap();
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "invalid_argument");
+    assert!(message.contains("130"), "{message}");
+    assert!(
+        recoverable,
+        "the 130 s cap must allow the client's POST fallback"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    // The client keeps the retained Blob after a recoverable Error and
+    // finishes through the standalone POST; the socket must not hold the
+    // transcription slot or reservation after sending that Error.
+    let fallback = post_voice(
+        &running,
+        Some(&token),
+        &format!("?provider={provider}&model={model}"),
+        Some("audio/webm"),
+        long_audio,
+    )
+    .await;
+    let fallback_status = fallback.status();
+    let fallback_body: Value = fallback.json().await.unwrap();
+    assert_eq!(fallback_status, reqwest::StatusCode::OK, "{fallback_body}");
+    let body = fallback_body;
+    assert_eq!(body["text"], json!("unused"));
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_dictation_socket_releases_the_slot_without_a_ledger_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("aborted words")).await;
+    let (arrived, release) = stt.hold_next();
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Holding Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut first = connect_dictation(&running, &token).await;
+    first
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut first, "whisper-1", false).await;
+    first.send_pcm(&dictate_pcm(400)).await;
+    first.send(VoiceDictateClientFrame::Finish).await;
+    arrived.notified().await;
+    drop(first);
+
+    // The next dictation is admitted once the dropped socket's reservation
+    // and slot are released.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut second = loop {
+        let mut candidate = connect_dictation(&running, &token).await;
+        candidate
+            .send(start_frame(provider, model, None, None, false))
+            .await;
+        match candidate.next().await.expect("Ready or Error") {
+            VoiceDictateServerFrame::Ready { .. } => break candidate,
+            VoiceDictateServerFrame::Error { code, .. } if code == "rate_limited" => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the dropped socket never released its transcription slot"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            other => panic!("unexpected start response: {other:?}"),
+        }
+    };
+    second.send(VoiceDictateClientFrame::Cancel).await;
+    assert!(second.next().await.is_none());
+    release.notify_one();
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+    assert_eq!(stt.request_count(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]

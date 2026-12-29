@@ -30,7 +30,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::presence::ReadStateChange;
 
-use super::{CommandContext, Outcome, json_error, store_error};
+use super::{CommandContext, Outcome, store_error};
 
 /// Maximum recently active Threads inspected per Group or Board during one
 /// `read_state_list` call.
@@ -563,12 +563,7 @@ pub(super) async fn read_state_list(
         threads,
         participated_threads_complete: Some(participated.complete),
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 fn ensure_readable_conversation(
@@ -655,12 +650,7 @@ pub(super) async fn read_mark(
         read_seq: stored.read_seq,
         manual_unread: stored.manual_unread,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Sets or clears a manual-unread marker on one Conversation or Thread.
@@ -703,12 +693,7 @@ pub(super) async fn read_mark_unread(
         read_seq: stored.read_seq,
         manual_unread: stored.manual_unread,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Marks every active Thread inside one Group or Board read up to its latest
@@ -762,12 +747,7 @@ pub(super) async fn read_mark_all_threads(
             conversation,
             marked: Vec::new(),
         };
-        return Ok(Outcome {
-            committed: None,
-            result: serde_json::to_value(result).map_err(json_error)?,
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
+        return Outcome::read(result);
     }
     let now = Timestamp::now();
     let stored = context
@@ -798,12 +778,7 @@ pub(super) async fn read_mark_all_threads(
         conversation,
         marked,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 #[cfg(test)]

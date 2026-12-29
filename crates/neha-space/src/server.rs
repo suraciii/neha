@@ -160,6 +160,7 @@ mod startup;
 mod thumbnails;
 mod viewer;
 mod voice;
+mod voice_dictate;
 mod voice_session;
 mod widget_sandbox;
 

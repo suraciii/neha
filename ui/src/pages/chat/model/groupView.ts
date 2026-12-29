@@ -25,10 +25,12 @@ function storageKey(accountId: string, groupId: string): string {
   return `${GROUP_VIEW_KEY_PREFIX}${accountId}:${groupId}`;
 }
 
-export function readGroupViewPreference(accountId: string, groupId: string): "stream" | "board" {
+export type GroupViewDot = "default" | "waiting";
+
+export function readGroupViewPreference(accountId: string, groupId: string): GroupMainView {
   try {
     const stored = globalThis.localStorage?.getItem(storageKey(accountId, groupId));
-    return stored === "board" ? "board" : "stream";
+    return stored === "board" || stored === "threads" ? stored : "stream";
   } catch {
     return "stream";
   }
@@ -37,7 +39,7 @@ export function readGroupViewPreference(accountId: string, groupId: string): "st
 export function writeGroupViewPreference(
   accountId: string,
   groupId: string,
-  view: "stream" | "board",
+  view: GroupMainView,
 ): void {
   try {
     if (view === "stream") {
@@ -48,6 +50,41 @@ export function writeGroupViewPreference(
   } catch {
     // Private browsing or blocked storage keeps the in-memory view without failing.
   }
+}
+
+// The top-level view switch appears once a Group has something to switch
+// between, or whenever it is already on a non-stream view. That last term
+// keeps the control (and its way back to the stream) reachable if storage
+// reopens an otherwise quiet Group on Threads or Board.
+export function showGroupViewSwitch(input: {
+  hasThreads: boolean;
+  hasTasks: boolean;
+  groupView: GroupMainView;
+}): boolean {
+  return input.hasThreads || input.hasTasks || input.groupView !== "stream";
+}
+
+// Pure group chats never expose Board noise. A Group that is already on Board
+// keeps the Board item so the switch can leave it even before tasks arrive.
+export function groupViewTabValues(input: {
+  hasTasks: boolean;
+  groupView: GroupMainView;
+}): GroupMainView[] {
+  return input.hasTasks || input.groupView === "board"
+    ? ["stream", "threads", "board"]
+    : ["stream", "threads"];
+}
+
+// Waiting outranks unread on the Threads item while another view is open.
+export function groupViewThreadsDot(input: {
+  groupView: GroupMainView;
+  hasWaitingThread: boolean;
+  unreadThreadCount: number;
+}): GroupViewDot | undefined {
+  if (input.groupView === "threads") return undefined;
+  if (input.hasWaitingThread) return "waiting";
+  if (input.unreadThreadCount > 0) return "default";
+  return undefined;
 }
 
 // The pending request a surface outside the Chat made for a Group. It carries

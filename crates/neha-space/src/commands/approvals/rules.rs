@@ -1,5 +1,7 @@
 //! Adds and removes the lasting rules an approval answer can create.
 
+use neha_space_api::responses::RuleRemoveResult;
+
 use super::*;
 
 /// The content of a rule as a command names it.
@@ -166,7 +168,12 @@ pub(crate) async fn rule_add(
         }
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(
+                command_id,
+                &fingerprint,
+                envelope.account.id,
+                result.clone(),
+            )
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -186,6 +193,7 @@ pub(crate) async fn rule_add(
     let (draft, result) = rule_draft(added, bot, account.id, effect, &resolved, &rule, target);
     let appended = append(
         context.store(),
+        envelope.account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -743,9 +751,14 @@ pub(crate) async fn rule_remove(
         json!({"rule": rule, "bot": view.bot, "user": account.id}),
     )
     .acting(account.id);
-    let result = json!({"rule": rule, "user": account.id});
+    let result = serde_json::to_value(RuleRemoveResult {
+        rule,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -762,6 +775,53 @@ pub(crate) async fn rule_remove(
         result,
         queued: Vec::new(),
         events: appended.events,
+    })
+}
+
+/// Answers `rule_list`: the caller's own Rules and those of the Bots the
+/// caller owns, each with the Skill and MCP server names a reader can check.
+pub(crate) fn rule_list_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    read(context.state(), |state| {
+        let rules: Vec<&RuleView> = state
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.user == account.id || state.owned_bot(rule.bot, account.id).is_some()
+            })
+            .filter(|rule| bot.is_none_or(|bot| rule.bot == bot))
+            .collect();
+        let mut shown = Vec::with_capacity(rules.len());
+        for rule in rules {
+            let mut value = serde_json::to_value(rule).map_err(json_error)?;
+            // A script rule names its skill by identifier in the record;
+            // a reader shows the name it can check against the library.
+            if let Some(skill) = rule.skill {
+                value["skill_name"] = json!(state.skill(skill).map(|view| view.name.clone()));
+            }
+            if let Some(server) = rule.server {
+                let name = state.mcp(server).map(|view| view.name.clone()).or_else(|| {
+                    // A Computer MCP server has no Space record; its
+                    // synthetic id is shown by the name the Computer still
+                    // reports, exactly as the model sees it.
+                    let computer = rule.computer?;
+                    context
+                        .links()
+                        .mcp_servers(computer)
+                        .into_iter()
+                        .find(|known| {
+                            neha::computer::computer_mcp_server_id(computer, &known.name) == server
+                        })
+                        .map(|known| format!("computer:{}", known.name))
+                });
+                value["server_name"] = json!(name);
+            }
+            shown.push(value);
+        }
+        Ok(Value::Array(shown))
     })
 }
 

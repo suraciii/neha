@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use neha::id::Id;
 use neha::surface::{CommandCall, ThinkingLevel};
 use neha::vault::{VaultSchema, VaultTemplate};
-use neha_space::commands::responses::VaultSubmitResult;
+use neha_space_api::responses::VaultSubmitResult;
 use serde_json::Value;
 
 use crate::client;
@@ -810,7 +810,7 @@ struct CredentialCard {
 
 impl CredentialCard {
     /// Reads the card from the answer's request view.
-    fn from_view(view: &neha_space::commands::responses::VaultRequest) -> Self {
+    fn from_view(view: &neha_space_api::responses::VaultRequest) -> Self {
         Self {
             request: view.request,
             run: view.run,
@@ -923,7 +923,7 @@ impl CredentialCard {
 
 /// Reads one pending credential request from the caller's Vault list.
 async fn credential_card(credential: &Credential, request: Id) -> Result<CredentialCard> {
-    let list: neha_space::commands::responses::VaultList =
+    let list: neha_space_api::responses::VaultList =
         client::command_typed(credential, CommandCall::VaultList { chat: None }).await?;
     let found = list
         .requests
@@ -986,9 +986,9 @@ enum LastingScope {
 ///
 /// The record names the range rather than a sentence, so the browser can word
 /// it in the reader's language; the CLI is English and words it here.
-fn scope_text(scope: &neha_space::commands::responses::ApprovalScopeDisplay) -> Option<String> {
+fn scope_text(scope: &neha_space_api::responses::ApprovalScopeDisplay) -> Option<String> {
     use neha::record::ApprovalScope;
-    use neha_space::commands::responses::ApprovalScopeDisplay;
+    use neha_space_api::responses::ApprovalScopeDisplay;
 
     match scope {
         // A Space from before the upgrade sends the range as one sentence.
@@ -1071,7 +1071,7 @@ fn caution_text(caution: neha::record::Caution) -> &'static str {
 
 impl ApprovalCard {
     /// Reads one card from the Space's approval view.
-    fn from_view(approval: &neha_space::commands::responses::ApprovalCardFull) -> Self {
+    fn from_view(approval: &neha_space_api::responses::ApprovalCardFull) -> Self {
         Self {
             approval: approval.approval,
             tool: approval.tool.clone(),
@@ -1426,7 +1426,7 @@ fn control_request_advice(run: Id) -> String {
 /// The declared `RunShowResult` always names the Bot; a Space whose answer does
 /// not is rejected at the typed seam. The old untyped code printed a `<bot>`
 /// placeholder instead of a command the User could correct.
-fn control_release_advice(view: &neha_space::commands::responses::RunShowResult) -> String {
+fn control_release_advice(view: &neha_space_api::responses::RunShowResult) -> String {
     format!(
         "Give the screen back from a terminal with `neha computer control release {}`.",
         view.bot
@@ -1483,7 +1483,7 @@ fn read_control_request_choice(
 #[allow(clippy::large_enum_variant)]
 enum Follow {
     /// The run ended; this is its last view.
-    Finished(neha_space::commands::responses::RunShowResult),
+    Finished(neha_space_api::responses::RunShowResult),
     /// The run still waits for the User, who answers a Question, an
     /// approval, a credential request, or a takeover request from another client.
     Waiting,
@@ -1630,16 +1630,15 @@ async fn follow_run(
                     return Ok(Follow::Waiting);
                 }
                 Some(ControlRequestChoice::NotNow) => {
-                    let _: neha_space::commands::responses::ControlDecision =
-                        client::command_typed(
-                            credential,
-                            CommandCall::ControlDecide {
-                                run,
-                                request,
-                                take_control: false,
-                            },
-                        )
-                        .await?;
+                    let _: neha_space_api::responses::ControlDecision = client::command_typed(
+                        credential,
+                        CommandCall::ControlDecide {
+                            run,
+                            request,
+                            take_control: false,
+                        },
+                    )
+                    .await?;
                     // The answer is resolved; a later request asks again.
                     handled_takeover = None;
                 }
@@ -1677,7 +1676,7 @@ async fn follow_run(
             Decision::AlwaysAllow => (true, true),
             Decision::Deny => (false, false),
         };
-        let _: neha_space::commands::responses::ApprovalDecisionResult = client::command_typed(
+        let _: neha_space_api::responses::ApprovalDecisionResult = client::command_typed(
             credential,
             CommandCall::ApprovalDecide {
                 approval,
@@ -1742,7 +1741,7 @@ async fn answer_credential(
             ephemeral: false,
         })
     };
-    let result: neha_space::commands::responses::VaultSubmitResult =
+    let result: neha_space_api::responses::VaultSubmitResult =
         client::command_typed(credential, command).await?;
     println!("{}", submitted_line(&result, request)?);
 
@@ -1751,7 +1750,7 @@ async fn answer_credential(
 
 /// Reads one waiting approval's card from the Space.
 async fn approval_card(credential: &Credential, chat: Id, approval: Id) -> Result<ApprovalCard> {
-    use neha_space::commands::responses::ApprovalCard as CommandApprovalCard;
+    use neha_space_api::responses::ApprovalCard as CommandApprovalCard;
 
     let list: Vec<CommandApprovalCard> =
         client::command_typed(credential, CommandCall::ApprovalList { chat: Some(chat) }).await?;

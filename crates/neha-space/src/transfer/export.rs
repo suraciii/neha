@@ -3510,21 +3510,32 @@ mod tests {
         .await
         .unwrap();
         let out_dir = tempfile::tempdir().unwrap();
-        for (case, refusal) in [
+        // Schema 78 retires projection_seq for current readers, while a rolling
+        // schema-77 reader still depends on it. An unfinished rebuild remains
+        // untrusted at every reader version.
+        for (case, refusals) in [
             (
-                "missing cursor",
-                "DELETE FROM meta WHERE key = 'projection_seq'",
+                "missing legacy cursor",
+                &[
+                    "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
+                    "DELETE FROM meta WHERE key = 'projection_seq'",
+                ][..],
             ),
             (
-                "stale cursor",
-                "UPDATE meta SET value = '6' WHERE key = 'projection_seq'",
+                "stale legacy cursor",
+                &[
+                    "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
+                    "UPDATE meta SET value = '6' WHERE key = 'projection_seq'",
+                ][..],
             ),
             (
                 "unfinished rebuild",
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')",
+                &["INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')"][..],
             ),
         ] {
-            sqlx::query(refusal).execute(&pool).await.unwrap();
+            for refusal in refusals {
+                sqlx::query(*refusal).execute(&pool).await.unwrap();
+            }
             let out = out_dir.path().join("refused.tar.gz");
             let error = export_sqlite_snapshot(
                 &fixture.db_path,
@@ -3535,7 +3546,7 @@ mod tests {
             .await
             .unwrap_err();
             assert!(
-                matches!(error, TransferError::InvalidSource(_)),
+                matches!(&error, TransferError::InvalidSource(_)),
                 "{case}: unexpected error {error:?}"
             );
             let message = error.to_string();
@@ -3555,6 +3566,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+            sqlx::query("UPDATE meta SET value = '78' WHERE key = 'min_reader_version'")
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
                 .execute(&pool)
                 .await
@@ -3936,6 +3951,13 @@ mod tests {
 
             // A stale compatibility marker refuses the export and leaves no
             // archive or staging directory behind.
+            sqlx::query(
+                "UPDATE meta SET value = '77' WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
             sqlx::query(
                 "UPDATE meta SET value = '3' WHERE space_id = $1::uuid AND key = 'projection_seq'",
             )

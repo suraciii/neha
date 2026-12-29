@@ -37,6 +37,46 @@ vi.mock("@/shared/dictation/recorder", async (importOriginal) => {
   };
 });
 
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  readyState = 0;
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: Array<string | ArrayBuffer> = [];
+  closeCalls = 0;
+
+  constructor(readonly url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string | ArrayBuffer): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closeCalls += 1;
+    this.readyState = 3;
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+
+  message(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  jsonFrames(): Array<Record<string, unknown>> {
+    return this.sent
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => JSON.parse(entry) as Record<string, unknown>);
+  }
+}
+
 const account = {
   id: "u1",
   display_name: "Mira",
@@ -251,6 +291,10 @@ beforeEach(() => {
   localStorage.clear();
   recorderMocks.create.mockReset();
   recorderMocks.instances = [];
+  FakeWebSocket.instances = [];
+  // Existing tests cover the HTTP fallback; the streaming test installs a
+  // fake WebSocket over this default.
+  vi.stubGlobal("WebSocket", undefined);
   const auto = {
     provider_id: "p1",
     provider_name: "OpenAI",
@@ -795,5 +839,79 @@ describe("the composer's voice dictation", () => {
       setRevision((value) => value + 1);
     });
     await waitFor(() => expect(query(screen.container, ".composer__mic")).not.toBeNull());
+  });
+
+  it("clears the weak-ink partial and closes the socket when dictation is cancelled", async () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    installRecorder();
+    const screen = mount();
+    await startRecording(screen.container);
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no streaming socket");
+    socket.open();
+    socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    socket.message({ type: "partial", text: "half a sentence" });
+    const partial = await screen.view.findByText("half a sentence");
+    expect(partial.getAttribute("aria-live")).toBe("off");
+
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+    expect(screen.view.queryByText("half a sentence")).toBeNull();
+    expect(socket.jsonFrames().at(-1)).toEqual({ type: "cancel" });
+    expect(socket.closeCalls).toBeGreaterThanOrEqual(1);
+    expect(screen.draft()).toBe("");
+  });
+
+  it("shows weak-ink streaming partials while recording, then inserts Final once and clears them", async () => {
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    installRecorder();
+    const screen = mount();
+    await startRecording(screen.container);
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("no streaming socket");
+    socket.open();
+    expect(socket.jsonFrames()).toEqual([
+      {
+        type: "start",
+        stt_provider: "p1",
+        stt_model: "m1",
+        chat: "h1",
+        polish: true,
+      },
+    ]);
+    expect(socket.jsonFrames()[0]).not.toHaveProperty("language");
+    socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    socket.message({ type: "partial", text: "live words" });
+
+    const partial = await screen.view.findByText("live words");
+    expect(partial.getAttribute("aria-live")).toBe("off");
+    expect(partial.className).toContain("composer__dictation-partial");
+    expect(screen.draft()).toBe("");
+    expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();
+
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-done")),
+    );
+    await waitFor(() =>
+      expect(socket.jsonFrames().some((frame) => frame.type === "finish")).toBe(true),
+    );
+    socket.message({
+      type: "final",
+      text: "Live words.",
+      raw_text: "live words",
+      polished: true,
+    });
+    await waitFor(() => expect(screen.draft()).toBe("Live words."));
+    expect(screen.view.queryByText("live words")).toBeNull();
+    await waitFor(() => expect(query(screen.container, ".composer__dictation")).toBeNull());
+    expect(screen.container.textContent).toContain(t("chatActions.dictation.polished"));
+    flush(() =>
+      fireEvent.click(
+        screen.view.getByRole("button", { name: t("chatActions.dictation.restore") }),
+      ),
+    );
+    expect(screen.draft()).toBe("live words");
   });
 });

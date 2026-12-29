@@ -203,12 +203,7 @@ pub(super) async fn usage_summary(
         )
     };
     result.compute_billed_in_credits = Some(multi_space);
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Returns the caller's lightweight quota status and Space Deployment credit summary.
@@ -248,12 +243,7 @@ pub(super) async fn quota_status(
         allow_personal_providers,
         hosted_compute_paused,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 async fn build_space_quota_result(
@@ -324,12 +314,7 @@ pub(super) async fn space_quota_get(
     let policy = context.store().quota_policy().await.map_err(store_error)?;
     let overrides = context.store().member_quotas().await.map_err(store_error)?;
     let result = build_space_quota_result(context, &policy, &overrides).await?;
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Sets or clears the Space's default monthly Member spend limit (Space Owner only).
@@ -374,6 +359,7 @@ pub(super) async fn space_quota_default_set(
             },
             command_id,
             fingerprint,
+            account.id,
             result.clone(),
         )
         .await
@@ -465,7 +451,7 @@ pub(super) async fn space_quota_member_set(
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
     if let Some(record) = context
         .store()
-        .set_member_quota_with_command(write, command_id, fingerprint, result.clone())
+        .set_member_quota_with_command(write, command_id, fingerprint, account.id, result.clone())
         .await
         .map_err(store_error)?
     {

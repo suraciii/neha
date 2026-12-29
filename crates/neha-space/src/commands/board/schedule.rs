@@ -304,6 +304,7 @@ pub(crate) async fn queue_draft_alignment_run(
     let result = json!({"run": run, "bot": bot, "position": position});
     let appended = append(
         store,
+        acting,
         command,
         format!("board.draft.start:{root_message}:{bot}:{run}"),
         vec![EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued_event).acting(acting)],
@@ -525,6 +526,7 @@ pub(super) async fn schedule_container_locked(
             }
             let appended = append(
                 store,
+                task.owner,
                 command,
                 format!("board.claim:{command}"),
                 vec![

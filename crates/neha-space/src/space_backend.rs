@@ -1502,7 +1502,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_departure_impact_replays_untrusted_unpruned_projection() {
+    async fn sqlite_departure_impact_refuses_untrusted_unpruned_projection() {
         let directory = tempfile::tempdir().unwrap();
         let space_id = Id::new();
         let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
@@ -1626,13 +1626,13 @@ mod tests {
         drop(projected);
         drop(store);
 
-        // Dropping the cursor leaves an unpruned local SQLite Space whose
-        // projection markers are untrusted; departure impact must still replay.
+        // An unfinished rebuild leaves an unpruned local SQLite Space whose
+        // canonical projection state is untrusted; departure impact must refuse.
         let mut conn =
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(home.db_path()))
                 .await
                 .unwrap();
-        sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('rebuild_cursor', '3')")
             .execute(&mut conn)
             .await
             .unwrap();

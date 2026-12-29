@@ -419,6 +419,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         let computer = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &quiet_server.store,
+            owner.id,
             Id::new(),
             "reset-computer".to_owned(),
             vec![EventDraft::new(
@@ -459,6 +460,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         let run = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &quiet_server.store,
+            owner.id,
             Id::new(),
             "reset-queued-run".to_owned(),
             vec![

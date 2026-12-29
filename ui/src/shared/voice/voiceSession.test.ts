@@ -1,3 +1,4 @@
+import { flush as flushSolid } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimAudioChannel } from "./coordinator";
 import {
@@ -15,6 +16,7 @@ import {
   type VoiceSessionCallbacks,
   type VoiceSessionOptions,
   type VoiceTransport,
+  voiceCallSummary,
   voiceSessionUrl,
 } from "./voiceSession";
 
@@ -656,6 +658,70 @@ describe("voice session transport", () => {
     expect(env.callbacks.onClose).not.toHaveBeenCalled();
     expect(env.transport.closed).toBe(false);
     expect(env.session.phase()).toBe("listening");
+  });
+});
+
+describe("reactive voice call summary", () => {
+  it("marks a freshly opened session active before start and idle after close", () => {
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
+    const env = setup({ useSingleton: true });
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: true,
+      phase: "idle",
+      muted: false,
+      chatId: "chat 1",
+    });
+    env.session.hangUp();
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
+  });
+
+  it("tracks phase, mute, and replacement sessions until the current call closes", async () => {
+    const first = setup({ useSingleton: true });
+    await open(first);
+    expect(voiceCallSummary()).toEqual({
+      active: true,
+      phase: "listening",
+      muted: false,
+      chatId: "chat 1",
+    });
+
+    first.transport.message({ type: "state", state: "speaking" });
+    flushSolid();
+    expect(voiceCallSummary().phase).toBe("speaking");
+    first.session.setMuted(true);
+    flushSolid();
+    expect(voiceCallSummary().muted).toBe(true);
+
+    const second = setup({ useSingleton: true, chatId: "chat 2" });
+    await open(second);
+    expect(first.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
+    expect(voiceCallSummary()).toEqual({
+      active: true,
+      phase: "listening",
+      muted: false,
+      chatId: "chat 2",
+    });
+
+    stopVoiceSession();
+    flushSolid();
+    expect(voiceCallSummary()).toEqual({
+      active: false,
+      phase: "idle",
+      muted: false,
+      chatId: null,
+    });
   });
 });
 

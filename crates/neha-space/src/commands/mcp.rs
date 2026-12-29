@@ -16,9 +16,11 @@ use crate::mcp::{
 use crate::secrets::Secrets;
 use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
+use neha_space_api::responses::{BotMcpResult, McpAddResult, McpConnectResult, McpRemoveResult};
+
 use super::{
-    CommandContext, Outcome, append, append_with_secrets, recorded_outcome, replay_owned,
-    store_error,
+    CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// Whether the Space reaches one server with an optional credential.
@@ -211,14 +213,15 @@ pub(super) async fn mcp_remove(
             "scope": view.scope,
         }),
     ));
-    let result = json!({
-        "server": server,
-        "name": view.name,
-        // The command's owner: a recorded answer is replayed only to them.
-        "user": account.id,
-    });
+    let result = serde_json::to_value(McpRemoveResult {
+        server,
+        name: view.name,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -285,10 +288,15 @@ pub(super) async fn bot_mcp(
         (server_view, unchanged)
     };
     if unchanged {
-        let result = json!({"bot": bot, "server": server, "name": server_view.name});
+        let result = serde_json::to_value(BotMcpResult {
+            bot,
+            server,
+            name: server_view.name.clone(),
+        })
+        .map_err(json_error)?;
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -313,9 +321,15 @@ pub(super) async fn bot_mcp(
         Author::User(account.id),
         json!({"bot": bot, "server": server}),
     );
-    let result = json!({"bot": bot, "server": server, "name": server_view.name});
+    let result = serde_json::to_value(BotMcpResult {
+        bot,
+        server,
+        name: server_view.name.clone(),
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -535,18 +549,11 @@ pub(super) async fn mcp_add(
         let oauth = connected
             && arguments.credential.is_none()
             && advertises_authorization(context, &url, &std::collections::BTreeMap::new()).await;
-        let mut result = json!({"connected": connected});
-        if oauth {
-            result["oauth"] = json!(true);
-        }
-        if let Err(error) = connection {
-            result["reason"] = json!(mcp_http_failure_reason(error));
-        }
-        return Ok(Outcome {
-            committed: None,
-            result,
-            queued: Vec::new(),
-            events: Vec::new(),
+        let reason = connection.err().map(mcp_http_failure_reason);
+        return Outcome::read(McpAddResult::Probe {
+            connected,
+            reason,
+            oauth: oauth.then_some(true),
         });
     }
     // A registration changes what the Space holds, so the write path takes the
@@ -647,20 +654,24 @@ pub(super) async fn mcp_add(
                 },
             }),
         );
-        let result = json!({
-            "server": existing.server,
-            "name": existing.name,
-            "url": existing.url,
+        let result = serde_json::to_value(McpAddResult::Server {
+            server: existing.server,
+            name: existing.name.clone(),
+            url: existing.url.clone(),
             // The server stays the Space's, whatever credential this attached.
-            "scope": "space",
-            // The command's owner, not the server's: a recorded answer is
-            // replayed only to the account whose command it was.
-            "user": account.id,
-            "by": existing.by,
-            "connected": connected,
-        });
+            scope: neha::record::McpScope::Space,
+            // The User whose credential it now holds; the receipt's actor, not
+            // this field, decides whose command replays the answer.
+            user,
+            by: existing.by,
+            connected,
+            reason: None,
+            oauth: None,
+        })
+        .map_err(json_error)?;
         let appended = append_with_secrets(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             vec![draft],
@@ -731,27 +742,25 @@ pub(super) async fn mcp_add(
             "by": account.id,
         }),
     );
-    let mut result = json!({
-        "server": server,
-        "name": name,
-        "url": url,
+    let result = serde_json::to_value(McpAddResult::Server {
+        server,
+        name,
+        url: Some(url),
         // Whose server it is, by scope: a Space server belongs to no User.
-        "scope": match arguments.scope {
-            neha::record::McpScope::Space => "space",
-            neha::record::McpScope::User => "user",
-        },
-        // The command's owner, not the server's: a recorded answer is replayed
-        // only to the account whose command it was. For a User's own server
-        // the two are the same account, and `scope` names the owner.
-        "user": account.id,
-        "by": account.id,
-        "connected": connected,
-    });
-    if let Some(reason) = reason {
-        result["reason"] = json!(reason);
-    }
+        scope: arguments.scope,
+        // The User whose credential it holds: the account for a personal
+        // server, nobody for a Space server. The receipt's actor, not this
+        // field, decides whose command replays the answer.
+        user,
+        by: account.id,
+        connected,
+        reason,
+        oauth: None,
+    })
+    .map_err(json_error)?;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -1123,18 +1132,24 @@ pub(super) async fn mcp_connect(
             "scope": neha::record::McpScope::User,
         }),
     );
-    let result = json!({
-        "server": server,
-        // The credential this attached is the caller's, whatever the server's
-        // scope: a Space server keeps its own credential untouched.
-        "credential": "user",
-        "connected": connected,
+    let result = serde_json::to_value(McpConnectResult {
+        server,
+        connected,
         // The command's owner, not the server's: a recorded answer is replayed
         // only to the account whose command it was.
-        "user": account.id,
-    });
+        user: account.id,
+        name: None,
+        url: None,
+        scope: None,
+        by: None,
+        // The credential this attached is the caller's, whatever the server's
+        // scope: a Space server keeps its own credential untouched.
+        credential: Some("user".to_owned()),
+    })
+    .map_err(json_error)?;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

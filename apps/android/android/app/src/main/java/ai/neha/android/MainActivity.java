@@ -79,15 +79,22 @@ import org.json.JSONObject;
  *
  * <p>Two WebViews keep the shell's native surface away from the Space: the
  * Capacitor WebView only ever shows the bundled address and error pages, and
- * the Space itself runs in a plain WebView with no JavaScript interface. The
- * two share Android's cookie jar, so the Space's session and an MCP sign-in
- * keep working, while the Space page cannot call the shell's plugin.
+ * the Space itself runs in a plain WebView with no Capacitor bridge and no
+ * privileged JavaScript interface. The two share Android's cookie jar, so the
+ * Space's session and an MCP sign-in keep working, while the Space page
+ * cannot call the shell's plugin. The only objects the Space page can reach
+ * are two write-only {@code WebMessageListener} channels bound to the active
+ * Space's exact origin: {@link ExportDownload#OBJECT_NAME}, which saves a
+ * file, and {@link VoiceCallSignal#OBJECT_NAME}, which carries nothing but a
+ * conversation's start and end; neither exposes a reply proxy or any shell
+ * operation.
  *
  * <p>The activity owns Android's Back action, file downloads, the file picker,
  * and the one provider sign-in window that has to cross origins. A direct
  * Space is reached through {@link DirectSession}'s loopback bridge, whose
  * gate cookie goes to Android's jar for that one origin and nowhere else;
- * the Space WebView stays a plain WebView with no bridge of any kind.
+ * the Space WebView stays a plain WebView with no bridge other than those two
+ * write-only channels.
  */
 public class MainActivity extends BridgeActivity implements DirectSession.View {
 
@@ -139,6 +146,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private DirectDownload directDownload;
     /** The exact origin currently allowed to use the write-only export channel, or null. */
     private String exportOrigin;
+    /** The exact origin currently allowed to use the write-only voice call channel, or null. */
+    private String voiceCallOrigin;
+    /** The live voice conversation the page reported, and what onPause defers for it. */
+    private final VoiceCallLifecycle voiceCall = new VoiceCallLifecycle();
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -255,10 +266,15 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         // hosted session cookie must survive that. A running direct bridge's
         // gate is intentionally memory-only and is cleared before the next flush.
         if (directSession == null || !directSession.isRunning()) CookieManager.getInstance().flush();
+        // A live voice conversation keeps the Space WebView and a direct
+        // Space's bridge running through the pause, with VoiceCallService
+        // holding the process up; the end of the conversation applies what
+        // is skipped here.
+        boolean keepForCall = voiceCall.appBackground();
         // The bridge of a direct Space keeps running only through a short
         // trip away; DirectLifecycle stops it after its grace period.
-        if (directSession != null) directSession.appBackground();
-        if (space != null && space.getVisibility() != View.GONE) space.onPause();
+        if (directSession != null && !keepForCall) directSession.appBackground();
+        if (space != null && space.getVisibility() != View.GONE && !keepForCall) space.onPause();
         if (auth != null) auth.onPause();
         if (rootView != null) rootView.onPause();
         if (updater != null) updater.onPause();
@@ -267,6 +283,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     @Override
     public void onResume() {
         super.onResume();
+        voiceCall.appForeground();
+        reconcileVoiceCallService();
         if (directSession != null) directSession.appForeground();
         if (space != null && spaceRequested && space.getVisibility() != View.GONE && rootView == null) {
             space.onResume();
@@ -293,6 +311,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         dismissDirectPairDialog();
         dismissErrorDialog();
         removeExportListener();
+        removeVoiceCallListener();
+        VoiceCallService.stop();
         if (directDownload != null) {
             directDownload.shutdown();
             directDownload = null;
@@ -637,6 +657,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             lastSpaceUrl = null;
             spaceCommitted = false;
             removeExportListener();
+            // A conversation belongs to the page being left behind.
+            endVoiceCall();
+            removeVoiceCallListener();
         }
         spaceRequested = true;
         pendingSpaceUrl = url;
@@ -663,6 +686,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             spaceCommitted = false;
         }
         updateExportListenerForPage(url);
+        updateVoiceCallListenerForPage(url);
         spaceRequested = true;
         pendingSpaceUrl = url;
         // Keep the address or previous page visible until the Space has a
@@ -755,6 +779,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             spaceCommitted = true;
             space.setVisibility(View.VISIBLE);
             updateExportListenerForPage(url);
+            updateVoiceCallListenerForPage(url);
             space.onResume();
             space.loadUrl(url);
             if (local != null) local.setVisibility(View.GONE);
@@ -818,6 +843,107 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         } catch (RuntimeException ignored) {
             // A WebView without an injected object has nothing to remove.
         }
+    }
+
+    /**
+     * Registers the write-only voice call channel under the same exact-origin
+     * rule as the export channel: the page may only say that a conversation
+     * started or ended ({@link VoiceCallSignal}); the shell never replies
+     * through the object and never exposes {@code replyProxy} to the page.
+     */
+    private void updateVoiceCallListenerForPage(String url) {
+        if (space != null && url != null && isSpaceAddress(url)) {
+            attachVoiceCallListener(SpaceAddress.originOf(url));
+        } else {
+            removeVoiceCallListener();
+        }
+    }
+
+    private void attachVoiceCallListener(String origin) {
+        if (
+            space == null ||
+            origin == null ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            return;
+        }
+        if (origin.equals(voiceCallOrigin)) return;
+        removeVoiceCallListener();
+        try {
+            WebViewCompat.addWebMessageListener(
+                space,
+                VoiceCallSignal.OBJECT_NAME,
+                Collections.singleton(origin),
+                this::onVoiceCallMessage
+            );
+            voiceCallOrigin = origin;
+        } catch (RuntimeException refused) {
+            voiceCallOrigin = null;
+        }
+    }
+
+    private void removeVoiceCallListener() {
+        String origin = voiceCallOrigin;
+        voiceCallOrigin = null;
+        if (origin == null || space == null) return;
+        try {
+            WebViewCompat.removeWebMessageListener(space, VoiceCallSignal.OBJECT_NAME);
+        } catch (RuntimeException ignored) {
+            // A WebView without an injected object has nothing to remove.
+        }
+    }
+
+    private void onVoiceCallMessage(
+        WebView view,
+        WebMessageCompat message,
+        Uri sourceOrigin,
+        boolean isMainFrame,
+        JavaScriptReplyProxy replyProxy
+    ) {
+        if (view != space || !isMainFrame || isFinishing() || isDestroyed()) return;
+        if (message == null || message.getType() != WebMessageCompat.TYPE_STRING) return;
+        String origin = sourceOrigin == null ? null : SpaceAddress.originOf(sourceOrigin.toString());
+        if (origin == null || voiceCallOrigin == null || !origin.equals(voiceCallOrigin)) return;
+        VoiceCallSignal.Event event;
+        try {
+            event = VoiceCallSignal.parse(message.getData());
+        } catch (IllegalArgumentException ignored) {
+            // Anything but the two signals changes nothing.
+            return;
+        }
+        if (event == VoiceCallSignal.Event.ENDED) {
+            endVoiceCall();
+            return;
+        }
+        voiceCall.started();
+        reconcileVoiceCallService();
+    }
+
+    /** Starts the keep-alive when a live conversation may have it right now; idempotent. */
+    private void reconcileVoiceCallService() {
+        voiceCall.microphonePermission(
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        );
+        if (voiceCall.wantsService()) VoiceCallService.start(this);
+    }
+
+    /** The conversation ended: the page said so, navigated away, or the Space was left. */
+    private void endVoiceCall() {
+        VoiceCallService.stop();
+        if (voiceCall.ended()) {
+            // The app was paused with the conversation live and has not
+            // resumed: apply what onPause skipped, now that nothing needs it.
+            if (directSession != null) directSession.appBackground();
+            if (space != null && space.getVisibility() != View.GONE) space.onPause();
+        }
+    }
+
+    /** The notification's Hang up action: stop the keep-alive and tell the page to end it. */
+    private void hangUpVoiceCall() {
+        endVoiceCall();
+        // The page's own ended signal arrives afterwards and finds nothing to do.
+        if (space != null) space.evaluateJavascript(VoiceCallSignal.STOP_JS, null);
     }
 
     private void onExportMessage(
@@ -913,6 +1039,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         final String dataString;
         final String mimeType;
         final String sharedText;
+        final boolean voiceCallHangUp;
         try {
             pushOrigin = intent.getStringExtra(PushNotifications.EXTRA_PUSH_ORIGIN);
             pushPath = intent.getStringExtra(PushNotifications.EXTRA_PUSH_PATH);
@@ -922,10 +1049,16 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             sharedText = (Intent.ACTION_SEND.equals(action) && "text/plain".equals(mimeType))
                 ? intent.getStringExtra(Intent.EXTRA_TEXT)
                 : null;
+            voiceCallHangUp = VoiceCallService.isHangUp(intent);
         } catch (RuntimeException ignored) {
             // Defend against BadParcelableException or poisoned extras from external intents.
             return false;
         }
+
+        // 0. The voice call notification's Hang up action, recognised by its
+        //    process-private token. A cold start still opens the saved Space
+        //    below, as any other launch would.
+        if (voiceCallHangUp) hangUpVoiceCall();
 
         // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).
         if (pushOrigin != null) {
@@ -1646,6 +1779,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     /** Cancels the Space handoff before a bundled local screen takes over. */
     private void leaveSpace() {
         removeExportListener();
+        endVoiceCall();
+        removeVoiceCallListener();
         denyAllMediaPermissions();
         if (directSession != null) directSession.leave();
         spaceRequested = false;
@@ -1663,6 +1798,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     void onSpacePageStarted(String url) {
         if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
+        // A new document ends the previous page's voice conversation, whose
+        // script can no longer say so itself.
+        endVoiceCall();
         pendingSpaceUrl = url;
         String origin = new SpaceStore(this).spaces().activeOrigin();
         if (directSession.isBridgePage(url, origin)) {
@@ -1682,7 +1820,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             // falls back to data: links; update the channel to the canonical
             // origin now so the next navigation gets it without a reload.
             String canonical = SpaceAddress.originOf(url);
-            if (canonical != null) attachExportListener(canonical);
+            if (canonical != null) {
+                attachExportListener(canonical);
+                attachVoiceCallListener(canonical);
+            }
         }
     }
 
@@ -1724,6 +1865,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 if (store.replaceOrigin(origin, canonical)) lastRequested = canonical;
                 lastSpaceUrl = url;
                 attachExportListener(canonical);
+                attachVoiceCallListener(canonical);
                 UnifiedPushManager.syncSessionIfNeeded(this, canonical);
                 BuiltInPushManager.syncSessionIfNeeded(this, canonical);
             }
@@ -1767,6 +1909,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             spaceRequested = true;
             pendingSpaceUrl = target;
             updateExportListenerForPage(target);
+            updateVoiceCallListenerForPage(target);
             view.loadUrl(target);
         }
     }
@@ -2232,6 +2375,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         } catch (RuntimeException ignored) {
             // The WebView may have released the request while Android asked.
         }
+        // A voice conversation that opened before the microphone was allowed
+        // may have its keep-alive now.
+        reconcileVoiceCallService();
     }
 
     private static String mediaPermissionFor(String resource) {

@@ -139,13 +139,7 @@ pub(crate) async fn background_process_list(
     let result = BackgroundProcessListResult {
         sessions: selected.into_iter().map(|(_, item)| item).collect(),
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Reads one process's rendered terminal or raw stream.
@@ -216,13 +210,7 @@ pub(crate) async fn background_process_inspect(
         stream,
         conversation: None,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Reads one coding agent's natural-language conversation.
@@ -441,13 +429,7 @@ async fn inspect_conversation(
         stream: None,
         conversation: Some(conversation),
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Returns the other turns of the target's sequential chain, in start order.
@@ -806,13 +788,7 @@ pub(crate) async fn background_process_stop(
         session_id: row.session_id,
         stopped: true,
     };
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(result)
-            .map_err(|error| ApiError::internal(error.to_string()))?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(result)
 }
 
 /// Loads one row the caller may inspect.
@@ -1057,18 +1033,8 @@ async fn read_reply(
     }
     let link =
         live_link(context, row.computer_id, "read its output").map_err(InspectError::Other)?;
-    let id = context.links().next_id();
     let answer = link
-        .request(
-            id,
-            neha_computer::HostFrame::ProcessPeek {
-                id,
-                bot,
-                session: row.session_id.clone(),
-                owner_key: row.owner_key.clone(),
-                view: process_view(view),
-            },
-        )
+        .peek_process(&bot, &row.session_id, &row.owner_key, process_view(view))
         .await;
     let reply = match answer {
         crate::computer_link::Answer::Failed(message) if session_no_longer_held(&message) => {
@@ -1094,12 +1060,7 @@ fn stop_row(context: &CommandContext<'_>, row: &BackgroundProcessRow) -> Result<
         return Ok(());
     }
     let link = live_link(context, row.computer_id, "stop it")?;
-    let sent = link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
-        bot,
-        owner_key: Some(row.owner_key.clone()),
-        session: Some(row.session_id.clone()),
-    });
-    if !sent {
+    if !link.stop_process_scope(&bot, Some(&row.owner_key), Some(&row.session_id)) {
         return Err(ApiError::unavailable(
             "this Computer is disconnected; its process cannot be stopped right now",
         ));
@@ -1107,12 +1068,12 @@ fn stop_row(context: &CommandContext<'_>, row: &BackgroundProcessRow) -> Result<
     Ok(())
 }
 
-fn live_link(
-    context: &CommandContext<'_>,
+fn live_link<'a>(
+    context: &'a CommandContext<'_>,
     computer: Id,
     verb: &str,
-) -> Result<std::sync::Arc<crate::computer_link::ComputerLink>, ApiError> {
-    let Some(link) = context.links().link(computer) else {
+) -> Result<crate::computer_channel::ComputerChannel<'a>, ApiError> {
+    let Some(link) = context.links().channel(computer) else {
         return Err(ApiError::unavailable(format!(
             "this Computer is disconnected; it cannot {verb} right now"
         )));

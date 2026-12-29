@@ -357,6 +357,7 @@ pub(crate) async fn message_send(
     .map_err(json_error)?;
     let appended = append_confirming(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         recorded.drafts,
@@ -779,6 +780,7 @@ async fn send_template_import(
     .map_err(json_error)?;
     let appended = append_confirming(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![message_draft.into_draft(), card_draft],
@@ -2311,6 +2313,7 @@ pub(crate) async fn bot_handoff_message(
     });
     let appended = append(
         store,
+        request.token.acting,
         command,
         fingerprint,
         drafts,
