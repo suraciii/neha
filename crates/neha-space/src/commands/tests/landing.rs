@@ -335,7 +335,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     let context = space.plane.context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &account,
             command_id: command,
             fingerprint: "landing-archive-test".to_owned(),
@@ -366,7 +366,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     let context = space.plane.context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &account,
             command_id: command,
             fingerprint: "landing-manage-test".to_owned(),
@@ -396,7 +396,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     let context = space.plane.context(command);
     let Err(refused) = crate::commands::board_grant_landing(
         crate::commands::CommandEnvelope {
-            context: &context,
+            context: &context.board_env(),
             account: &account,
             command_id: command,
             fingerprint: "landing-post-test".to_owned(),
@@ -426,6 +426,7 @@ async fn landing_board_grant_rechecks_archived_and_existing_roles_under_locks() 
     let fresh = seed_board(&space, inviter, "Fresh", &[]).await;
     let command = Id::new();
     let context = space.plane.context(command);
+    let context = context.board_env();
     let envelope = || crate::commands::CommandEnvelope {
         context: &context,
         account: &account,

@@ -19,8 +19,8 @@ use crate::identity::Account;
 use neha_record::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, json_error, read, read_json,
-    recorded_outcome, replay_owned, store_error,
+    BoardEnv, CommandEnvelope, Outcome, append, json_error, read, read_json, recorded_outcome,
+    replay_owned, store_error,
 };
 
 mod boards;

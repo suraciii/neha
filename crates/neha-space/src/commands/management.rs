@@ -135,7 +135,7 @@ async fn serve(
     let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
             let outcome = crate::commands::bots::bot_create(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -154,7 +154,7 @@ async fn serve(
         }
         SpaceManagementCall::UpdateBot(arguments) => {
             let outcome = crate::commands::bots::bot_update(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -178,9 +178,14 @@ async fn serve(
                     "a Bot cannot delete the Bot running this call",
                 ));
             }
-            let outcome =
-                crate::commands::bots::bot_delete(&context, &account, command, fingerprint, bot)
-                    .await?;
+            let outcome = crate::commands::bots::bot_delete(
+                &context.bots_env(),
+                &account,
+                command,
+                fingerprint,
+                bot,
+            )
+            .await?;
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::CreateGroup(_)
@@ -223,7 +228,7 @@ async fn serve(
                     &task_args.text,
                 );
                 match Box::pin(super::runs::self_containers::post_task_ref_card(
-                    &context,
+                    context.core(),
                     log,
                     b"space-route-task-card",
                     action,
@@ -252,7 +257,7 @@ async fn serve(
         }
         SpaceManagementCall::AddGroupMember(arguments) => {
             let outcome = crate::commands::group_member_add(
-                &context,
+                &context.chats_env(),
                 &account,
                 command,
                 fingerprint,
@@ -264,7 +269,7 @@ async fn serve(
         }
         SpaceManagementCall::RemoveGroupMember(arguments) => {
             let outcome = crate::commands::group_member_remove(
-                &context,
+                &context.chats_env(),
                 &account,
                 command,
                 fingerprint,
@@ -276,7 +281,7 @@ async fn serve(
         }
         SpaceManagementCall::SetGroupGrant(arguments) => {
             let outcome = crate::commands::group_grant_set(
-                &context,
+                &context.chats_env(),
                 &account,
                 command,
                 fingerprint,
@@ -289,7 +294,7 @@ async fn serve(
         }
         SpaceManagementCall::RevokeGroupGrant(arguments) => {
             let outcome = crate::commands::group_grant_revoke(
-                &context,
+                &context.chats_env(),
                 &account,
                 command,
                 fingerprint,
@@ -301,7 +306,7 @@ async fn serve(
         }
         SpaceManagementCall::SubscribeGroupBot(arguments) => {
             let outcome = crate::commands::group_bot_subscribe(
-                &context,
+                &context.chats_env(),
                 &account,
                 command,
                 fingerprint,
@@ -333,7 +338,7 @@ async fn serve(
         }
         SpaceManagementCall::GrantComputer(arguments) => {
             let outcome = crate::commands::computers::computer_grant_add(
-                &context,
+                &context.computers_env(),
                 &account,
                 command,
                 fingerprint,
@@ -346,7 +351,7 @@ async fn serve(
         }
         SpaceManagementCall::UngrantComputer(arguments) => {
             let outcome = crate::commands::computers::computer_grant_remove(
-                &context,
+                &context.computers_env(),
                 &account,
                 command,
                 fingerprint,
@@ -358,7 +363,7 @@ async fn serve(
         }
         SpaceManagementCall::MoveBot(arguments) => {
             let outcome = crate::commands::bots::bot_move(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -383,9 +388,14 @@ async fn serve(
             }
             // One handler call, recorded under the action's own command: a
             // lost finish recovers without a second delete.
-            let outcome =
-                crate::commands::board_delete(&context, &account, command, fingerprint, board)
-                    .await?;
+            let outcome = crate::commands::board_delete(
+                &context.board_env(),
+                &account,
+                command,
+                fingerprint,
+                board,
+            )
+            .await?;
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::CreateInvitation(arguments) => {
@@ -413,7 +423,7 @@ async fn serve(
                 return Err(ApiError::not_found("no such Computer"));
             }
             let outcome = crate::commands::computers::computer_apply_update(
-                &context,
+                &context.computers_env(),
                 &account,
                 arguments.computer,
             )
@@ -509,11 +519,11 @@ fn step_command(action: Id, label: &str) -> Id {
 
 /// Builds the envelope one step of a management write runs with.
 fn envelope<'a>(
-    context: &'a crate::commands::CommandContext<'a>,
+    context: &'a crate::commands::BoardEnv<'a>,
     account: &'a crate::identity::Account,
     command: Id,
     fingerprint: &str,
-) -> crate::commands::CommandEnvelope<'a> {
+) -> crate::commands::CommandEnvelope<'a, &'a crate::commands::BoardEnv<'a>> {
     crate::commands::CommandEnvelope {
         context,
         account,
@@ -979,7 +989,7 @@ async fn run_board_step(
     match (call, step) {
         (SpaceManagementCall::CreateGroup(arguments), BoardStep::CreateGroup) => {
             crate::commands::group_create(
-                context,
+                &context.chats_env(),
                 account,
                 command,
                 fingerprint.to_owned(),
@@ -997,7 +1007,7 @@ async fn run_board_step(
             let group = board.ok_or_else(|| ApiError::internal("the created Group is missing"))?;
             let content = arguments.canvas.clone().unwrap_or_default();
             Box::pin(crate::commands::group_canvas_save(
-                context,
+                &context.chats_env(),
                 account,
                 command,
                 fingerprint.to_owned(),
@@ -1009,7 +1019,7 @@ async fn run_board_step(
         }
         (SpaceManagementCall::UpdateGroup(arguments), BoardStep::GroupFields) => {
             crate::commands::group_update(
-                context,
+                &context.chats_env(),
                 account,
                 command,
                 fingerprint.to_owned(),
@@ -1027,7 +1037,7 @@ async fn run_board_step(
                 .archived
                 .ok_or_else(|| ApiError::internal("the Group archive step has no state"))?;
             crate::commands::group_archive(
-                context,
+                &context.chats_env(),
                 account,
                 command,
                 fingerprint.to_owned(),
@@ -1038,7 +1048,7 @@ async fn run_board_step(
         }
         (SpaceManagementCall::CreateBoard(arguments), BoardStep::Create) => {
             crate::commands::board_create(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 crate::commands::BoardCreateInput {
                     name: arguments.name.clone(),
                     description: arguments.description.clone(),
@@ -1055,7 +1065,7 @@ async fn run_board_step(
             let board = board.ok_or_else(|| ApiError::internal("the created Board is missing"))?;
             let content = arguments.canvas.clone().unwrap_or_default();
             crate::commands::board_canvas_save(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 board,
                 0,
                 content,
@@ -1066,7 +1076,7 @@ async fn run_board_step(
             let board = board.ok_or_else(|| ApiError::internal("the created Board is missing"))?;
             let task = &arguments.tasks[index];
             task_create_from_bot(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 board,
                 task.text.clone(),
                 task.assignee,
@@ -1085,7 +1095,7 @@ async fn run_board_step(
         }
         (SpaceManagementCall::UpdateBoard(arguments), BoardStep::Fields) => {
             crate::commands::board_update(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 arguments.board,
                 arguments.name.clone(),
                 arguments.claimants.clone(),
@@ -1098,7 +1108,7 @@ async fn run_board_step(
         (SpaceManagementCall::UpdateBoard(arguments), BoardStep::Grant(index)) => {
             let grant = &arguments.grants[index];
             crate::commands::board_grant(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 arguments.board,
                 grant.principal,
                 Some(grant.role),
@@ -1107,7 +1117,7 @@ async fn run_board_step(
         }
         (SpaceManagementCall::UpdateBoard(arguments), BoardStep::Revoke(index)) => {
             crate::commands::board_grant(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 arguments.board,
                 arguments.revoke_grants[index],
                 None,
@@ -1119,7 +1129,7 @@ async fn run_board_step(
                 .archived
                 .ok_or_else(|| ApiError::internal("the archive step has no state"))?;
             crate::commands::board_archive(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 arguments.board,
                 archived,
             )
@@ -1146,7 +1156,7 @@ async fn run_board_step(
                 .as_ref()
                 .ok_or_else(|| ApiError::internal("the Task step has no Task"))?;
             task_create_from_bot(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 arguments.board,
                 task.text.clone(),
                 task.assignee,
@@ -1280,7 +1290,7 @@ async fn run_add_computer(
     };
     let mut queued = Vec::new();
     let added = match crate::commands::computers::computer_add(
-        context,
+        &context.computers_env(),
         account,
         step_command(action, "add"),
         fingerprint.to_owned(),
@@ -1314,7 +1324,7 @@ async fn run_add_computer(
         );
     };
     match crate::commands::computers::computer_rename(
-        context,
+        &context.computers_env(),
         account,
         step_command(action, "rename"),
         fingerprint.to_owned(),
@@ -1407,7 +1417,8 @@ async fn serve_bot_capabilities(
     let account = plane.acting_account(log.acting)?;
     let request_context = plane.context(action);
     if let Some(result) =
-        replay_capability_action(&request_context, &account, command, &fingerprint).await?
+        replay_capability_action(&request_context.bots_env(), &account, command, &fingerprint)
+            .await?
     {
         return Ok(result);
     }
@@ -1441,8 +1452,12 @@ async fn serve_bot_capabilities(
         },
         _ => unreachable!("only a capability-bearing Bot call reaches this branch"),
     };
-    let mut prepared: PreparedCapabilities =
-        prepare_capabilities(&request_context, &account, &capabilities.enable_plugins).await?;
+    let mut prepared: PreparedCapabilities = prepare_capabilities(
+        &request_context.bots_env(),
+        &account,
+        &capabilities.enable_plugins,
+    )
+    .await?;
     if let SpaceManagementCall::InstallMcpUrl(args) = &call
         && let Some(view) = approval
     {
@@ -1482,7 +1497,7 @@ async fn serve_bot_capabilities(
                 .await;
             }
             let outcome = crate::commands::bots::bot_update_with_capabilities(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -1496,7 +1511,7 @@ async fn serve_bot_capabilities(
         }
         SpaceManagementCall::CreateBot(arguments) => {
             let outcome = crate::commands::bots::bot_create_with_capabilities(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -1518,7 +1533,7 @@ async fn serve_bot_capabilities(
         }
         SpaceManagementCall::UpdateBot(arguments) => {
             let outcome = crate::commands::bots::bot_update_with_capabilities(
-                &context,
+                &context.bots_env(),
                 &account,
                 command,
                 fingerprint,
@@ -1648,7 +1663,7 @@ async fn serve_add_ssh_computer(
     .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     let probe_context = plane.context(action);
     let probe = crate::commands::computers::computer_ssh_probe(
-        &probe_context,
+        &probe_context.computers_env(),
         &account,
         ComputerSshProbe {
             computer: None,
@@ -1702,7 +1717,7 @@ async fn serve_add_ssh_computer(
     };
     let drop_credential = (target.ephemeral_run == Some(log.run)).then_some(target.entry);
     let outcome = crate::commands::computers::computer_ssh_create_after_probe(
-        &context,
+        &context.computers_env(),
         &account,
         command,
         fingerprint,
@@ -1821,7 +1836,7 @@ async fn route_canvas(
         };
         let save_result = if is_group {
             Box::pin(crate::commands::group_canvas_save(
-                context,
+                &context.chats_env(),
                 account,
                 command,
                 fingerprint.to_owned(),
@@ -1832,7 +1847,7 @@ async fn route_canvas(
             .await
         } else {
             Box::pin(crate::commands::board_canvas_save(
-                envelope(context, account, command, fingerprint),
+                envelope(&context.board_env(), account, command, fingerprint),
                 board,
                 revision,
                 content,
@@ -1924,7 +1939,7 @@ pub(crate) async fn recover_composite(
         );
         let context = plane.context(action);
         if let Ok(card_message) = super::runs::self_containers::post_task_ref_card_raw(
-            &context,
+            context.core(),
             run_bot,
             acting,
             run_chat,
@@ -1993,7 +2008,7 @@ async fn recover_add_computer(
     };
     let context = plane.context(action);
     match crate::commands::computers::computer_rename(
-        &context,
+        &context.computers_env(),
         &account,
         step_command(action, "rename"),
         fingerprint.to_owned(),
@@ -2752,7 +2767,9 @@ async fn read(
                     .map_err(|_| ApiError::internal("state lock"))?;
                 check_authority_state(&state, log)?;
             }
-            let info = crate::commands::space_info::space_info(&plane.context(action)).await?;
+            let info =
+                crate::commands::space_info::space_info(&plane.context(action).accounts_env())
+                    .await?;
             serde_json::to_value(info).map_err(crate::commands::json_error)
         }
         SpaceManagementCall::AttentionSummary => {

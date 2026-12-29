@@ -126,9 +126,9 @@ pub(in crate::commands) struct BotCreateEffects {
 impl BotCreateEffects {
     /// Discards a Computer and Workspace this creation made when the append
     /// fails or another task recorded the command first.
-    pub(in crate::commands) fn rollback(&self, context: &CommandContext<'_>) {
+    pub(in crate::commands) fn rollback(&self, context: &BotsEnv<'_>) {
         if self.computer_created {
-            discard_hosted_workspace(context, self.computer);
+            discard_hosted_workspace(&context.workspace(), self.computer);
         }
         if let Some(workspace) = &self.created_workspace {
             let _ = std::fs::remove_dir_all(workspace);
@@ -136,9 +136,9 @@ impl BotCreateEffects {
     }
 
     /// Notes the Computer assignment once the record holds the creation.
-    pub(in crate::commands) async fn note_assigned(&self, context: &CommandContext<'_>) {
+    pub(in crate::commands) async fn note_assigned(&self, context: &BotsEnv<'_>) {
         note_bot_assigned(
-            context,
+            &context.workspace(),
             self.computer,
             self.assigned_hosted,
             self.assigned_non_default_hosted,
@@ -191,7 +191,7 @@ pub(in crate::commands) struct BotCreatePlan {
 /// folds the drafts into its own single append; [`BotCreateEffects::rollback`]
 /// discards a Computer or Workspace the plan made when that append fails.
 pub(in crate::commands) async fn plan_bot_create(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     input: BotCreatePlanInput,
 ) -> Result<BotCreatePlan, ApiError> {
@@ -208,19 +208,21 @@ pub(in crate::commands) async fn plan_bot_create(
         thinking,
     } = input;
     let deployment = load_deployment_catalog(
-        context.delegated_models(),
-        Some((context.identity(), account.id)),
+        context.billing.delegated_models(context.core.space_id),
+        Some((context.core.identity, account.id)),
     )
     .await;
     let policy = context
-        .store()
+        .core
+        .store
         .usage()
         .quota_policy()
         .await
         .unwrap_or_default();
     let created_model_name = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected_view = if let Some(selected) = model {
@@ -255,7 +257,7 @@ pub(in crate::commands) async fn plan_bot_create(
     // default when the Space runs on their machine).
     let (computer, computer_view, created_computer, created_workspace) = match requested_computer {
         Some(BotComputer::Local) => {
-            let view = local_computer(context.state(), account.id)?.ok_or_else(|| {
+            let view = local_computer(context.core.state, account.id)?.ok_or_else(|| {
                 ApiError::invalid_argument(
                     "there is no Local Computer; run `neha computer pair` on this machine",
                 )
@@ -264,28 +266,28 @@ pub(in crate::commands) async fn plan_bot_create(
                 view.id,
                 viewed_computer(
                     &view,
-                    context.runtime(),
-                    context.links(),
-                    context.ssh(),
-                    context.worker(),
-                    context.compute_meter(),
+                    context.computers.runtime,
+                    context.computers.links,
+                    context.computers.ssh,
+                    context.computers.worker.map(AsRef::as_ref),
+                    context.computers.compute_meter,
                 ),
                 None,
                 None,
             )
         }
         Some(BotComputer::Hosted) => {
-            let (view, draft) = fresh_hosted(context, account)?;
-            let workspace = local_workspace_rollback(context, true, &view);
+            let (view, draft) = fresh_hosted(&context.workspace(), account)?;
+            let workspace = local_workspace_rollback(&context.workspace(), true, &view);
             (
                 view.id,
                 viewed_computer(
                     &view,
-                    context.runtime(),
-                    context.links(),
-                    context.ssh(),
-                    context.worker(),
-                    context.compute_meter(),
+                    context.computers.runtime,
+                    context.computers.links,
+                    context.computers.ssh,
+                    context.computers.worker.map(AsRef::as_ref),
+                    context.computers.compute_meter,
                 ),
                 Some(draft),
                 workspace,
@@ -294,7 +296,8 @@ pub(in crate::commands) async fn plan_bot_create(
         Some(BotComputer::Id(computer)) => {
             let view = {
                 let state = context
-                    .state()
+                    .core
+                    .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let mut view = state
@@ -313,7 +316,7 @@ pub(in crate::commands) async fn plan_bot_create(
                     ));
                 }
                 if view.kind == "hosted" {
-                    view.working_dir = hosted_workspace(context, computer)?
+                    view.working_dir = hosted_workspace(&context.workspace(), computer)?
                         .to_string_lossy()
                         .into_owned();
                 }
@@ -323,28 +326,28 @@ pub(in crate::commands) async fn plan_bot_create(
                 computer,
                 viewed_computer(
                     &view,
-                    context.runtime(),
-                    context.links(),
-                    context.ssh(),
-                    context.worker(),
-                    context.compute_meter(),
+                    context.computers.runtime,
+                    context.computers.links,
+                    context.computers.ssh,
+                    context.computers.worker.map(AsRef::as_ref),
+                    context.computers.compute_meter,
                 ),
                 None,
                 None,
             )
         }
         None => {
-            let (view, draft) = offer_computer(context, account)?;
-            let workspace = local_workspace_rollback(context, draft.is_some(), &view);
+            let (view, draft) = offer_computer(&context.workspace(), account)?;
+            let workspace = local_workspace_rollback(&context.workspace(), draft.is_some(), &view);
             (
                 view.id,
                 viewed_computer(
                     &view,
-                    context.runtime(),
-                    context.links(),
-                    context.ssh(),
-                    context.worker(),
-                    context.compute_meter(),
+                    context.computers.runtime,
+                    context.computers.links,
+                    context.computers.ssh,
+                    context.computers.worker.map(AsRef::as_ref),
+                    context.computers.compute_meter,
                 ),
                 draft,
                 workspace,
@@ -358,10 +361,12 @@ pub(in crate::commands) async fn plan_bot_create(
     // lookup checks the at most three candidate names the derivation can pick.
     let (workspace_dir, visible_workspace_dir) = {
         let candidates = bot_workspace_dir_candidates(&name, bot);
-        let existing = bot_workspace_existing_dirs(context, computer, candidates).await?;
+        let existing =
+            bot_workspace_existing_dirs(&context.workspace(), computer, candidates).await?;
         let workspace_dir = neha::folder::derive_bot_workspace_dir(&name, bot, existing);
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let visible = workspace_folder_visible(&state, computer);
@@ -414,7 +419,7 @@ pub(in crate::commands) async fn plan_bot_create(
 }
 
 pub(crate) async fn bot_create(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -437,7 +442,7 @@ pub(crate) async fn bot_create(
 /// in the same atomic append.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::commands) async fn bot_create_with_capabilities(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -461,7 +466,7 @@ pub(in crate::commands) async fn bot_create_with_capabilities(
 
 #[allow(clippy::too_many_arguments)]
 async fn bot_create_inner(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -480,7 +485,7 @@ async fn bot_create_inner(
     // the Chat, and the Computer, so another account that knows the command
     // id and parameters must not read it.
     if let Some(outcome) =
-        replay_owned_bot_create(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_bot_create(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -489,10 +494,10 @@ async fn bot_create_inner(
     // Provider refresh take, so the answer stays true through the event; the
     // assignment lock then keeps two creates from making the same Space
     // Computer twice. Nothing takes the assignment lock before this one.
-    let _decisions = context.locks().approvals().await;
-    let _assignment = context.locks().computer_assignments().await;
+    let _decisions = context.core.locks.approvals().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_bot_create(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_bot_create(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -582,7 +587,7 @@ async fn bot_create_inner(
     drafts.extend(plan.drafts);
     drafts.extend(component_drafts);
     let appended = match append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint.clone(),
@@ -600,12 +605,12 @@ async fn bot_create_inner(
     };
     if appended.existing {
         effects.rollback(context);
-        return replay_owned_bot_create(context.store(), command_id, &fingerprint, account)
+        return replay_owned_bot_create(context.core.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
     }
     if installed_any {
-        context.mcp_tools().invalidate();
+        context.plugins.mcp_tools.invalidate();
     }
     effects.note_assigned(context).await;
     // The Space management tool's Bot create carries the Plugins and Skills
@@ -628,7 +633,7 @@ async fn bot_create_inner(
 /// recorded and `primary_bot_initialized` set; it restores one `Neha` through
 /// the distinct restore command instead.
 pub async fn ensure_primary_bot(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
     // Fast path: once a User already has a Primary Bot, return without
@@ -636,7 +641,8 @@ pub async fn ensure_primary_bot(
     // never block behind in-flight writes.
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.users.contains_key(&account.id) || state.primary_bot(account.id).is_some() {
@@ -649,11 +655,12 @@ pub async fn ensure_primary_bot(
     // cannot land on either side of a User's own choice. The assignment lock
     // is the one every Bot create and Computer assignment takes, so a join or
     // a connection that races another cannot make a second Space Computer or Bot.
-    let _decisions = context.locks().approvals().await;
-    let _assignment = context.locks().computer_assignments().await;
+    let _decisions = context.core.locks.approvals().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     let restore = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // A sign-in can arrive before the join's `UserJoined` event is applied.
@@ -689,7 +696,8 @@ pub async fn ensure_primary_bot(
         let existing = bot_workspace_existing_dirs(context, computer.id, candidates).await?;
         let workspace_dir = neha::folder::derive_bot_workspace_dir(&name, bot, existing);
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let visible = workspace_folder_visible(&state, computer.id);
@@ -716,11 +724,11 @@ pub async fn ensure_primary_bot(
     ));
     let computer_view = viewed_computer(
         &computer,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     );
     let answer = PrimaryBotOfferResult {
         bot: PrimaryBotOfferBot {
@@ -783,7 +791,7 @@ pub async fn ensure_primary_bot(
             }
         };
         let appended = match append(
-            context.store(),
+            context.core.store,
             account.id,
             command,
             fingerprint,
@@ -823,7 +831,8 @@ pub async fn ensure_primary_bot(
         // landed, or to an earlier membership whose Bot was removed.
         let still_empty = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.primary_bot(account.id).is_none()
@@ -843,11 +852,11 @@ pub async fn ensure_primary_bot(
 /// Returns the path only when this attempt created a process-local Workspace.
 /// Worker-backed Computers leave all Workspace cleanup to the Supervisor.
 fn local_workspace_rollback(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     computer_created: bool,
     computer: &neha_record::state::ComputerView,
 ) -> Option<std::path::PathBuf> {
-    (computer_created && computer.kind == "hosted" && !context.hosted().is_worker())
+    (computer_created && computer.kind == "hosted" && !context.computers.hosted.is_worker())
         .then(|| std::path::PathBuf::from(&computer.working_dir))
 }
 

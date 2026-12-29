@@ -27,8 +27,8 @@ use neha_space_api::responses::{
 
 use super::bot_template::{read_template_file, refuse_hard_blocks};
 use super::{
-    CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
-    replay_owned, store_error,
+    BotsEnv, Outcome, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// The auxiliary-secret name that seals one Bot template link's token.
@@ -44,19 +44,19 @@ fn links_disabled() -> ApiError {
 }
 
 /// Whether this Space can generate and serve a public template link now.
-fn links_available(context: &CommandContext<'_>) -> bool {
-    context.config().public_pages_enabled(context.deployment())
-        && context.config().public_pages.origin.is_some()
+fn links_available(context: &BotsEnv<'_>) -> bool {
+    context
+        .core
+        .config
+        .public_pages_enabled(context.core.deployment)
+        && context.core.config.public_pages.origin.is_some()
 }
 
 /// Checks that `account` owns `bot`.
-fn check_owned_bot(
-    context: &CommandContext<'_>,
-    account: &Account,
-    bot: Id,
-) -> Result<(), ApiError> {
+fn check_owned_bot(context: &BotsEnv<'_>, account: &Account, bot: Id) -> Result<(), ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if state.owned_bot(bot, account.id).is_none() {
@@ -68,12 +68,13 @@ fn check_owned_bot(
 /// Checks that `account` owns `bot` and that it is not the owner's Primary
 /// Bot, which never shares itself as a template.
 fn check_owned_shareable_bot(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<(), ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(view) = state.owned_bot(bot, account.id) else {
@@ -93,12 +94,13 @@ fn check_owned_shareable_bot(
 /// a missing, corrupt, or mismatched secret fails closed instead of silently
 /// rotating the public URL.
 async fn active_link_token(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     bot: Id,
     token_hash: &str,
 ) -> Result<String, ApiError> {
     let token = context
-        .secrets()
+        .secrets
+        .provider_keys
         .get_named_secret(&template_link_secret_name(bot))
         .await
         .map_err(|_| ApiError::internal("the Bot template link could not be read"))?
@@ -132,13 +134,17 @@ fn public_outcome(mut outcome: Outcome) -> Outcome {
 }
 
 /// Restores the snapshot a failed publish replaced, or removes a new one.
-async fn restore_snapshot(context: &CommandContext<'_>, token_hash: &str, previous: Option<&[u8]>) {
+async fn restore_snapshot(context: &BotsEnv<'_>, token_hash: &str, previous: Option<&[u8]>) {
     match previous {
         Some(bytes) => {
-            let _ = context.blobs().put_public_template(token_hash, bytes).await;
+            let _ = context
+                .files
+                .blobs
+                .put_public_template(token_hash, bytes)
+                .await;
         }
         None => {
-            let _ = context.blobs().delete_public_template(token_hash).await;
+            let _ = context.files.blobs.delete_public_template(token_hash).await;
         }
     }
 }
@@ -151,17 +157,21 @@ async fn restore_snapshot(context: &CommandContext<'_>, token_hash: &str, previo
 /// replaces the snapshot in place. The event carries only the token digest;
 /// the raw token is read back only by the owner's `bot_template_status`.
 pub(super) async fn bot_template_publish(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: BotTemplatePublish,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     check_owned_shareable_bot(context, account, arguments.bot)?;
@@ -180,7 +190,8 @@ pub(super) async fn bot_template_publish(
     }
     let secret_name = template_link_secret_name(arguments.bot);
     let existing = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_template_link(arguments.bot)
         .await
@@ -194,15 +205,16 @@ pub(super) async fn bot_template_publish(
             .ok_or_else(|| ApiError::internal("the Bot template link could not be read"))?;
         let token = active_link_token(context, arguments.bot, row_hash).await?;
         if context
-            .config()
-            .public_template_link(context.deployment(), context.space_id(), &token)
+            .core
+            .config
+            .public_template_link(context.core.deployment, context.core.space_id, &token)
             .is_none()
         {
             return Err(ApiError::internal(
                 "the Bot template link could not be read",
             ));
         }
-        let previous = context.blobs().get_public_template(row_hash).await?;
+        let previous = context.files.blobs.get_public_template(row_hash).await?;
         (row_hash.to_owned(), Vec::new(), Some(previous))
     } else {
         let mut raw = [0_u8; 32];
@@ -210,7 +222,8 @@ pub(super) async fn bot_template_publish(
         let token_hash = super::public_links::public_link_token_hash(&raw);
         let token = URL_SAFE_NO_PAD.encode(raw);
         let ciphertext = context
-            .secrets()
+            .secrets
+            .provider_keys
             .seal_named_secret(&secret_name, token.as_bytes())
             .map_err(|_| ApiError::internal("the Bot template link could not be stored"))?;
         (
@@ -234,12 +247,13 @@ pub(super) async fn bot_template_publish(
         .map_err(json_error)?,
     );
     context
-        .blobs()
+        .files
+        .blobs
         .put_public_template(&token_hash, &canonical)
         .await?;
     let lookup_fingerprint = fingerprint.clone();
     let appended = match append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -256,7 +270,7 @@ pub(super) async fn bot_template_publish(
             // clear a candidate secret only when this call did not record the
             // link; an unknown commit keeps them so the public link matches
             // the event that did commit.
-            let committed_or_unknown = match context.store().command(command_id).await {
+            let committed_or_unknown = match context.core.store.command(command_id).await {
                 Ok(None) => false,
                 Ok(Some(record)) => record.fingerprint == lookup_fingerprint,
                 Err(_) => true,
@@ -267,7 +281,11 @@ pub(super) async fn bot_template_publish(
                     .and_then(|bytes| bytes.as_deref());
                 restore_snapshot(context, &token_hash, previous).await;
                 if !active {
-                    let _ = context.secrets().delete_named_secret(&secret_name).await;
+                    let _ = context
+                        .secrets
+                        .provider_keys
+                        .delete_named_secret(&secret_name)
+                        .await;
                 }
             }
             return Err(error);
@@ -278,10 +296,14 @@ pub(super) async fn bot_template_publish(
         // link's token is shared, and both calls wrote the same canonical
         // bytes, so its snapshot stays.
         if !active {
-            let _ = context.blobs().delete_public_template(&token_hash).await;
+            let _ = context
+                .files
+                .blobs
+                .delete_public_template(&token_hash)
+                .await;
         }
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -299,7 +321,7 @@ pub(super) async fn bot_template_publish(
 /// failing the read. The snapshot digest is read from the stored bytes, so a
 /// missing snapshot reports `None`.
 pub(super) async fn bot_template_status(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     _command_id: Id,
     _fingerprint: String,
@@ -308,7 +330,8 @@ pub(super) async fn bot_template_status(
     let bot = arguments.bot;
     check_owned_bot(context, account, bot)?;
     let Some(link) = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_template_link(bot)
         .await
@@ -329,12 +352,14 @@ pub(super) async fn bot_template_status(
             .as_deref()
             .expect("an active link has a token hash");
         let token = active_link_token(context, bot, token_hash).await?;
-        let url =
-            context
-                .config()
-                .public_template_link(context.deployment(), context.space_id(), &token);
+        let url = context.core.config.public_template_link(
+            context.core.deployment,
+            context.core.space_id,
+            &token,
+        );
         let snapshot = context
-            .blobs()
+            .files
+            .blobs
             .get_public_template(token_hash)
             .await?
             .map(|bytes| neha::blob::digest(&bytes));
@@ -364,24 +389,29 @@ fn status_outcome(result: BotTemplateStatusResult) -> Result<Outcome, ApiError> 
 /// a missing snapshot or token does not stop a retry, and an already revoked
 /// link answers `revoked: false` without appending another event.
 pub(super) async fn bot_template_revoke(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: BotTemplateRevoke,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     let bot = arguments.bot;
     check_owned_bot(context, account, bot)?;
     let secret_name = template_link_secret_name(bot);
     let existing = context
-        .store()
+        .core
+        .store
         .reader()
         .bot_template_link(bot)
         .await
@@ -394,10 +424,15 @@ pub(super) async fn bot_template_revoke(
         // before its revoke event committed. Clear any leftover secret
         // idempotently and answer without a new event.
         if let Some(token_hash) = link.token_hash.as_deref() {
-            context.blobs().delete_public_template(token_hash).await?;
+            context
+                .files
+                .blobs
+                .delete_public_template(token_hash)
+                .await?;
         }
         context
-            .secrets()
+            .secrets
+            .provider_keys
             .delete_named_secret(&secret_name)
             .await
             .map_err(|_| ApiError::internal("the Bot template link could not be revoked"))?;
@@ -409,9 +444,14 @@ pub(super) async fn bot_template_revoke(
         .expect("an active link has a token hash");
     // Close the public snapshot first, then remove the sealed token; both
     // calls are idempotent so a retry after a partial failure can finish.
-    context.blobs().delete_public_template(token_hash).await?;
     context
-        .secrets()
+        .files
+        .blobs
+        .delete_public_template(token_hash)
+        .await?;
+    context
+        .secrets
+        .provider_keys
         .delete_named_secret(&secret_name)
         .await
         .map_err(|_| ApiError::internal("the Bot template link could not be revoked"))?;
@@ -423,7 +463,7 @@ pub(super) async fn bot_template_revoke(
         serde_json::to_value(BotTemplateLinkRevoked { bot }).map_err(json_error)?,
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -434,7 +474,7 @@ pub(super) async fn bot_template_revoke(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -447,7 +487,7 @@ pub(super) async fn bot_template_revoke(
 
 /// Records an idempotent revoke that changed no link state.
 async fn record_revoke_unchanged(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -459,7 +499,8 @@ async fn record_revoke_unchanged(
     };
     let public_result = serde_json::to_value(&result).map_err(json_error)?;
     context
-        .store()
+        .core
+        .store
         .record_command_result(command_id, fingerprint, account.id, public_result.clone())
         .await
         .map_err(store_error)?;
@@ -476,15 +517,20 @@ async fn record_revoke_unchanged(
 /// Called before the deletion event commits, so the public link stops serving
 /// first and a retried deletion can finish removing anything already gone.
 pub(super) async fn delete_template_link_assets(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     bot: Id,
     link: &BotTemplateLinkRow,
 ) -> Result<(), ApiError> {
     if let Some(token_hash) = link.token_hash.as_deref() {
-        context.blobs().delete_public_template(token_hash).await?;
+        context
+            .files
+            .blobs
+            .delete_public_template(token_hash)
+            .await?;
     }
     context
-        .secrets()
+        .secrets
+        .provider_keys
         .delete_named_secret(&template_link_secret_name(bot))
         .await
         .map_err(|_| ApiError::internal("the Bot template link could not be removed"))?;

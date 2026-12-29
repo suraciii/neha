@@ -1956,7 +1956,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
         _ = &mut remove => panic!("the package removal did not pause"),
     }
     super::super::user_set_role(
-        &context,
+        &context.accounts_env(),
         &owner,
         Id::new(),
         "demote".to_owned(),

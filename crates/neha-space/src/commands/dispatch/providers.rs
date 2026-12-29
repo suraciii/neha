@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one providers command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -65,7 +65,8 @@ pub(super) async fn dispatch(
         }
         CommandCall::ProviderPreview(preview) => {
             let allow_personal = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .allow_personal_providers();

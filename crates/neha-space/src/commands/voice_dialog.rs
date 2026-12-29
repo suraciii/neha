@@ -16,7 +16,7 @@ use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::waits::{ActiveWait, active_waits_for_chat};
 
 use super::{
-    CommandContext, Outcome, admit_write_gate, append_confirming, fingerprint, message_bot,
+    Outcome, append_confirming, context::env::MemberEnv, fingerprint, message_bot,
     recorded_outcome, replay_owned,
 };
 
@@ -49,31 +49,32 @@ struct SmallTalkFingerprint<'a> {
 /// the recorded outcome without writing again; the same command id with other
 /// texts conflicts.
 pub(crate) async fn record_small_talk(
-    context: &CommandContext<'_>,
+    context: &MemberEnv<'_>,
     account: &Account,
     command_id: Id,
     chat: Id,
     user_text: String,
     assistant_text: Option<String>,
 ) -> Result<Outcome, ApiError> {
-    admit_write_gate(context, account.id, true).await?;
+    context.admit_write(account.id, true).await?;
+    let core = context.core;
     let fingerprint =
         smalltalk_fingerprint(account.id, chat, &user_text, assistant_text.as_deref())?;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(core.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     check_texts(&user_text, assistant_text.as_deref())?;
-    let bot = message_bot(context.state(), chat, account.id, false, false)?;
+    let bot = message_bot(core.state, chat, account.id, false, false)?;
     // The Bot's gate is the lock every writer that opens a wait holds, so the
     // wait read and the append form one step: either a wait already exists and
     // nothing is written, or it can appear only after this command commits.
-    let _gate = context.runs().gate(bot.id).await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _gate = core.runs.gate(bot.id).await;
+    if let Some(outcome) = replay_owned(core.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     {
-        let state = context
-            .state()
+        let state = core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // A Run standing aside because the listener holds the screen is not a
@@ -116,7 +117,7 @@ pub(crate) async fn record_small_talk(
         "sender": account.id,
     });
     let appended = append_confirming(
-        context.store(),
+        core.store,
         account.id,
         command_id,
         fingerprint,
@@ -127,7 +128,7 @@ pub(crate) async fn record_small_talk(
     .await?;
     if appended.existing {
         drop(_gate);
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(core.store, command_id).await;
     }
 
     Ok(Outcome {

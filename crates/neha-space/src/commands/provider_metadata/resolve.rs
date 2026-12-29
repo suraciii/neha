@@ -474,11 +474,12 @@ fn resolve_default_model(
 /// discovery when requested and falling back to the vendor's catalog snapshot
 /// only when the endpoint exposes no readable listing.
 pub(super) async fn vendor_plan(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     input: VendorPlan,
 ) -> Result<ProviderPlan, ApiError> {
     let catalog = context
-        .catalog()
+        .plugins
+        .catalog
         .catalog()
         .await
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
@@ -533,7 +534,7 @@ pub(super) async fn vendor_plan(
             &base_url,
             &input.api_key,
             protocol,
-            context.config().policy.security.clone(),
+            context.core.config.policy.security.clone(),
             input.preview,
         )
         .await
@@ -626,13 +627,14 @@ pub(super) async fn vendor_plan(
 
 /// Resolves the Models of a custom Provider connection.
 pub(super) async fn custom_plan(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     _provider: Id,
     input: CustomPlan,
 ) -> Result<ProviderPlan, ApiError> {
     let catalog = if let Some(vendor) = &input.metadata_vendor {
         let catalog = context
-            .catalog()
+            .plugins
+            .catalog
             .catalog()
             .await
             .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
@@ -647,7 +649,7 @@ pub(super) async fn custom_plan(
         // known Model ids across the local catalog best-effort so proxies and
         // multi-vendor gateways get accurate capabilities and limits out of
         // the box without failing if the catalog cache is unreadable.
-        context.catalog().catalog().await.ok()
+        context.plugins.catalog.catalog().await.ok()
     };
 
     let (declarations, discovered, discovery_mode, suggested_base_url) = if input.discover {
@@ -655,7 +657,7 @@ pub(super) async fn custom_plan(
             &input.base_url,
             &input.api_key,
             input.protocol,
-            context.config().policy.security.clone(),
+            context.core.config.policy.security.clone(),
             input.preview,
         )
         .await

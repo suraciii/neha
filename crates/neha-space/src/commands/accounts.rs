@@ -10,7 +10,7 @@ use crate::identity::Account;
 use neha_record::state::{State, UserView};
 use neha_space_api::responses::{SpaceQuotasUpdateResult, SpaceSettings, SpaceUpdateResult};
 
-use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
+use super::{AccountsEnv, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
 /// Returns the User list as it will read once `user` takes `role`.
 fn members_after_role(state: &State, user: Id, role: neha::role::Role) -> Value {
@@ -47,29 +47,32 @@ fn members_after_transfer(state: &State, from: Id, to: Id) -> Value {
 /// Synchronously reconciles the directory after a role Event commits. The
 /// caller retries the same command after a failure; its recorded Event is not
 /// written twice.
-async fn sync_record_directory(context: &CommandContext<'_>) -> Result<(), ApiError> {
+async fn sync_record_directory(context: &AccountsEnv<'_>) -> Result<(), ApiError> {
     context
-        .directory()
-        .sync_record_directory(context.space_id())
+        .deployment
+        .directory
+        .sync_record_directory(context.core.space_id)
         .await
         .map_err(ApiError::from)
 }
 
 /// Changes a User's role; only the Space Owner may.
 pub(super) async fn user_set_role(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     user: Id,
     role: neha::role::Role,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         sync_record_directory(context).await?;
         return Ok(outcome);
     }
-    if !owns_space(context.state(), account.id)? {
+    if !owns_space(context.core.state, account.id)? {
         return Err(ApiError::forbidden("only the Space Owner changes a role"));
     }
     if role.owns() {
@@ -79,7 +82,8 @@ pub(super) async fn user_set_role(
     }
     let target = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state
@@ -93,7 +97,11 @@ pub(super) async fn user_set_role(
         }
         target.id
     };
-    if !context.delegated_member_active(target).await? {
+    if !context
+        .deployment
+        .member_active(context.core, target)
+        .await?
+    {
         return Err(ApiError::not_found("no such User"));
     }
     if target == account.id {
@@ -108,7 +116,8 @@ pub(super) async fn user_set_role(
     );
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
@@ -117,7 +126,7 @@ pub(super) async fn user_set_role(
         })
     };
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -128,10 +137,11 @@ pub(super) async fn user_set_role(
     .await?;
     if appended.existing {
         sync_record_directory(context).await?;
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     context
-        .identity()
+        .core
+        .identity
         .set_role(target, role)
         .await
         .map_err(identity_error)?;
@@ -147,18 +157,20 @@ pub(super) async fn user_set_role(
 
 /// Transfers the Space to another User; only the Space Owner may.
 pub(super) async fn user_transfer(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     user: Id,
 ) -> Result<Outcome, ApiError> {
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         sync_record_directory(context).await?;
         return Ok(outcome);
     }
-    if !owns_space(context.state(), account.id)? {
+    if !owns_space(context.core.state, account.id)? {
         return Err(ApiError::forbidden(
             "only the Space Owner transfers the Space",
         ));
@@ -170,7 +182,8 @@ pub(super) async fn user_transfer(
     }
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.users.contains_key(&user) {
@@ -182,14 +195,15 @@ pub(super) async fn user_transfer(
     // and `UserTransferred`, or be departed after becoming the only Owner.
     // Lock order is strictly `context.roles` -> `transfer_lock` -> `directory_lock`.
     let transfer_lock = context
-        .directory()
-        .lock_space_transfer(context.space_id())
+        .deployment
+        .directory
+        .lock_space_transfer(context.core.space_id)
         .await
         .map_err(ApiError::from)?;
     // A Host removal may have committed `left_at` before this Space finished
     // disposing the Membership. Never transfer to an Account that can no
     // longer sign in here.
-    if !context.delegated_member_active(user).await? {
+    if !context.deployment.member_active(context.core, user).await? {
         return Err(ApiError::not_found("no such User"));
     }
     let draft = EventDraft::new(
@@ -199,7 +213,8 @@ pub(super) async fn user_transfer(
     );
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         json!({
@@ -208,7 +223,7 @@ pub(super) async fn user_transfer(
         })
     };
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -219,25 +234,29 @@ pub(super) async fn user_transfer(
     .await?;
     if appended.existing {
         context
-            .directory()
-            .sync_record_directory_locked(context.space_id(), transfer_lock)
+            .deployment
+            .directory
+            .sync_record_directory_locked(context.core.space_id, transfer_lock)
             .await
             .map_err(ApiError::from)?;
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     context
-        .identity()
+        .core
+        .identity
         .set_role(account.id, neha::role::Role::Admin)
         .await
         .map_err(identity_error)?;
     context
-        .identity()
+        .core
+        .identity
         .set_role(user, neha::role::Role::Owner)
         .await
         .map_err(identity_error)?;
     context
-        .directory()
-        .sync_record_directory_locked(context.space_id(), transfer_lock)
+        .deployment
+        .directory
+        .sync_record_directory_locked(context.core.space_id, transfer_lock)
         .await
         .map_err(ApiError::from)?;
 
@@ -256,7 +275,7 @@ pub(super) async fn user_transfer(
 /// retired `welcome_bot` input is ignored and every write records `true`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn space_update(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -267,8 +286,10 @@ pub(super) async fn space_update(
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // The account's role was read before this lock; the role that admits the
@@ -276,7 +297,7 @@ pub(super) async fn space_update(
     // while the lock was taken refuses here rather than records an event the
     // projection would reject on the next start.
     require_still_administers(
-        context.state(),
+        context.core.state,
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
@@ -285,7 +306,8 @@ pub(super) async fn space_update(
     // change.
     let (automations_paused, allow_personal) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -309,17 +331,18 @@ pub(super) async fn space_update(
     })
     .map_err(json_error)?;
     let appended = context
-        .store()
+        .core
+        .store
         .append(
             neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
                 .with_actor(account.id)
                 .with_result(result.clone())
-                .with_at(context.expiry().clock().now()),
+                .with_at(context.core.expiry.clock().now()),
         )
         .await
         .map_err(super::store_error)?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -331,7 +354,7 @@ pub(super) async fn space_update(
 
 /// Changes the Space's Hosted Computer quotas; only the Space Owner or an Admin may.
 pub(super) async fn space_quotas_update(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -340,12 +363,14 @@ pub(super) async fn space_quotas_update(
 ) -> Result<Outcome, ApiError> {
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append.
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     require_still_administers(
-        context.state(),
+        context.core.state,
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
@@ -355,7 +380,9 @@ pub(super) async fn space_quotas_update(
         ));
     }
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
-        .worker()
+        .computers
+        .worker
+        .map(AsRef::as_ref)
         .map_or((None, None), |worker| worker.limit_ceilings());
     if let Some(max) = max_hosted_computers_per_user
         && hosted_computers_per_user > max
@@ -393,7 +420,7 @@ pub(super) async fn space_quotas_update(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -403,7 +430,7 @@ pub(super) async fn space_quotas_update(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -416,19 +443,20 @@ pub(super) async fn space_quotas_update(
 
 /// Reads the Space settings a client may see.
 pub(super) async fn space_settings(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     acting: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     // A subdomain Space needs the root it signs in at. A SingleOrigin Space
     // is its own root, so the client's own origin is the answer and no
     // listener address is sent to a remote client.
     let your_spaces_url = if matches!(
-        context.config().policy.address_mode,
+        context.core.config.policy.address_mode,
         crate::config::AddressMode::Subdomain { .. }
     ) {
         context
-            .authority()
-            .root_origin(context.space_id())
+            .deployment
+            .authority
+            .root_origin(context.core.space_id)
             .await
             .map_err(|message| {
                 ApiError::internal(format!("Control Plane authentication failed: {message}"))
@@ -439,23 +467,28 @@ pub(super) async fn space_settings(
     // The name only labels the page, so a directory read failure falls back to
     // `null` instead of failing the settings the form needs.
     let space_name = context
-        .authority()
-        .space_name(context.space_id())
+        .deployment
+        .authority
+        .space_name(context.core.space_id)
         .await
         .ok()
         .flatten();
 
-    let actor = acting.map(|user_id| (context.identity(), user_id));
-    let deployment =
-        crate::model::deployment::load_deployment_catalog(context.delegated_models(), actor).await;
+    let actor = acting.map(|user_id| (context.core.identity, user_id));
+    let deployment = crate::model::deployment::load_deployment_catalog(
+        context.billing.delegated_models(context.core.space_id),
+        actor,
+    )
+    .await;
     let policy = context
-        .store()
+        .core
+        .store
         .usage()
         .quota_policy()
         .await
         .unwrap_or_default();
 
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         let effective_default_id = crate::model::deployment::effective_space_default_model_id(
             state,
             &policy,
@@ -479,11 +512,14 @@ pub(super) async fn space_settings(
             allow_personal_providers: state.allow_personal_providers(),
             default_thinking,
             default_thinking_preference: state.default_thinking,
-            hosted: context.deployment() != crate::config::DeploymentMode::Local,
+            hosted: context.core.deployment != crate::config::DeploymentMode::Local,
             your_spaces_url,
             space_name,
             space_id: None,
-            solo_local: Some(super::authority::is_solo_local(context.deployment(), state)),
+            solo_local: Some(super::authority::is_solo_local(
+                context.core.deployment,
+                state,
+            )),
         })
         .map_err(json_error)
     })
@@ -492,8 +528,8 @@ pub(super) async fn space_settings(
 /// Lists the Space's Users and their recorded roles.
 ///
 /// Account-security metadata belongs to the Control Plane's `/api/space/members`.
-pub(super) async fn user_list(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
-    read(context.state(), |state| {
+pub(super) async fn user_list(context: &AccountsEnv<'_>) -> Result<Outcome, ApiError> {
+    read(context.core.state, |state| {
         let users: Vec<UserView> = members(state).cloned().collect();
         serde_json::to_value(users).map_err(json_error)
     })
@@ -556,7 +592,7 @@ mod tests {
         let command_id = Id::new();
 
         let saved = space_quotas_update(
-            &context,
+            &context.accounts_env(),
             &account,
             command_id,
             "desktop-quotas".to_owned(),
@@ -572,7 +608,7 @@ mod tests {
 
         for (per_user, per_space, limit) in [(3, 2, 2), (2, 4, 3)] {
             let error = space_quotas_update(
-                &context,
+                &context.accounts_env(),
                 &account,
                 Id::new(),
                 "desktop-quotas".to_owned(),
@@ -591,7 +627,7 @@ mod tests {
         let stricter = worker(Some(1), Some(1));
         let replay_context = space.context_with_worker(&stricter);
         let replayed = space_quotas_update(
-            &replay_context,
+            &replay_context.accounts_env(),
             &account,
             command_id,
             "desktop-quotas".to_owned(),

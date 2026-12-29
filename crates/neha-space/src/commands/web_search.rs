@@ -22,7 +22,7 @@ use neha_record::state::StateCollections as _;
 use neha_record_sql::store::SecretWrite;
 
 use super::authority::require_still_administers;
-use super::{CommandContext, Outcome, append_with_secrets, recorded_outcome, replay_owned};
+use super::{AccountsEnv, Outcome, append_with_secrets, recorded_outcome, replay_owned};
 
 /// Confirms this build routes the dedicated backend a configuration names.
 ///
@@ -100,14 +100,15 @@ fn config_view(config: Option<&StoredWebSearchConfig>, has_api_key: bool) -> Web
 /// own event is about to produce before the event is committed, so the
 /// recorded command result matches what a fresh read answers.
 async fn settings_view(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     space_override: Option<(&StoredWebSearchConfig, bool)>,
     personal_override: Option<(&StoredWebSearchConfig, bool)>,
 ) -> Result<WebSearchSettingsView, ApiError> {
     let (space_config, personal_config, allow_personal) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -121,7 +122,8 @@ async fn settings_view(
         None => (
             space_config,
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .has_web_search_key(None)
                 .await
                 .map_err(|_| ApiError::internal("cannot read the web search key"))?,
@@ -133,15 +135,17 @@ async fn settings_view(
         None if personal_visible => (
             personal_config,
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .has_web_search_key(Some(account.id))
                 .await
                 .map_err(|_| ApiError::internal("cannot read the personal web search key"))?,
         ),
         None => (None, false),
     };
-    let deployment = match context.delegated_models() {
-        Some((space_id, models)) => match context.identity().delegated_subject(account.id).await {
+    let deployment = match context.billing.delegated_models(context.core.space_id) {
+        Some((space_id, models)) => match context.core.identity.delegated_subject(account.id).await
+        {
             Ok(subject) => models
                 .catalog(space_id, subject)
                 .await
@@ -190,7 +194,7 @@ async fn settings_view(
 
 /// Reads the web search settings the caller may read and edit.
 pub(super) async fn web_search_get(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let view = settings_view(context, account, None, None).await?;
@@ -204,7 +208,7 @@ pub(super) async fn web_search_get(
 /// - absent both keeps the stored key;
 /// - naming both a key and the clear flag is a contradictory request.
 fn key_write(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     user: Option<neha::id::Id>,
     api_key: Option<VaultSecret>,
     clear_api_key: bool,
@@ -223,7 +227,8 @@ fn key_write(
                 Ok((
                     Some(
                         context
-                            .secrets()
+                            .secrets
+                            .provider_keys
                             .delete_web_search_key_write(user)
                             .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
                     ),
@@ -233,7 +238,8 @@ fn key_write(
                 Ok((
                     Some(
                         context
-                            .secrets()
+                            .secrets
+                            .provider_keys
                             .seal_web_search_key_write(user, trimmed)
                             .map_err(|_| ApiError::internal("cannot seal the web search key"))?,
                     ),
@@ -244,7 +250,8 @@ fn key_write(
         None if clear_api_key => Ok((
             Some(
                 context
-                    .secrets()
+                    .secrets
+                    .provider_keys
                     .delete_web_search_key_write(user)
                     .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
             ),
@@ -253,7 +260,8 @@ fn key_write(
         None if slot_changed && has_stored_key => Ok((
             Some(
                 context
-                    .secrets()
+                    .secrets
+                    .provider_keys
                     .delete_web_search_key_write(user)
                     .map_err(|_| ApiError::internal("cannot remove the web search key"))?,
             ),
@@ -268,7 +276,7 @@ fn key_write(
 /// Admin may.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn space_web_search_set(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: neha::id::Id,
     fingerprint: String,
@@ -276,15 +284,19 @@ pub(super) async fn space_web_search_set(
     api_key: Option<VaultSecret>,
     clear_api_key: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     require_still_administers(
-        context.state(),
+        context.core.state,
         account,
         "only the Space Owner or an Admin changes the Space's web search configuration",
     )?;
@@ -293,13 +305,15 @@ pub(super) async fn space_web_search_set(
     reject_searxng_key(&config, api_key.as_ref())?;
     let (automations_paused, previous) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (state.automations_paused, state.space_web_search())
     };
     let has_stored_key = context
-        .secrets()
+        .secrets
+        .provider_keys
         .has_web_search_key(None)
         .await
         .map_err(|_| ApiError::internal("cannot read the web search key"))?;
@@ -325,7 +339,7 @@ pub(super) async fn space_web_search_set(
         }),
     );
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -335,7 +349,7 @@ pub(super) async fn space_web_search_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -348,7 +362,7 @@ pub(super) async fn space_web_search_set(
 /// Changes the caller's personal web search configuration.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn personal_web_search_set(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: neha::id::Id,
     fingerprint: String,
@@ -356,12 +370,15 @@ pub(super) async fn personal_web_search_set(
     api_key: Option<VaultSecret>,
     clear_api_key: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let (allow_personal, previous) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -375,7 +392,8 @@ pub(super) async fn personal_web_search_set(
         ));
     }
     let has_stored_key = context
-        .secrets()
+        .secrets
+        .provider_keys
         .has_web_search_key(Some(account.id))
         .await
         .map_err(|_| ApiError::internal("cannot read the personal web search key"))?;
@@ -403,7 +421,7 @@ pub(super) async fn personal_web_search_set(
         }),
     );
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -413,7 +431,7 @@ pub(super) async fn personal_web_search_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -433,14 +451,15 @@ const WEB_SEARCH_TEST_QUERY: &str = "Neha web search connectivity test";
 /// row and no Deployment debit. A provider in its cooldown window is still
 /// attempted, because Test is the User's way to check recovery.
 pub(super) async fn web_search_test(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     personal: bool,
 ) -> Result<Outcome, ApiError> {
     if personal {
         let allow_personal = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.allow_personal_providers()
@@ -452,7 +471,7 @@ pub(super) async fn web_search_test(
         }
     } else {
         require_still_administers(
-            context.state(),
+            context.core.state,
             account,
             "only the Space Owner or an Admin tests the Space's web search configuration",
         )?;
@@ -461,7 +480,8 @@ pub(super) async fn web_search_test(
     // the state lock before any secret read or network call.
     let (config, effective_scope, search_scope) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let stored = if personal {
@@ -486,9 +506,10 @@ pub(super) async fn web_search_test(
         );
         (config, effective_scope, search_scope)
     };
-    let subject = if let Some((space_id, _)) = context.delegated_models() {
-        context
-            .identity()
+    let subject = if let Some((space_id, _)) =
+        context.billing.delegated_models(context.core.space_id)
+    {
+        context.core.identity
             .delegated_subject(account.id)
             .await
             .map_err(|error| {
@@ -509,8 +530,8 @@ pub(super) async fn web_search_test(
     };
     let resolved = resolve_client_search(
         &search_scope,
-        context.secrets(),
-        context.delegated_models(),
+        context.secrets.provider_keys,
+        context.billing.delegated_models(context.core.space_id),
         subject.clone(),
         account.id,
         personal,
@@ -522,7 +543,7 @@ pub(super) async fn web_search_test(
     .and_then(ClientSearchResolution::into_resolved);
     let Some(resolved) = resolved else {
         let deployment_unavailable =
-            match context.delegated_models() {
+            match context.billing.delegated_models(context.core.space_id) {
                 Some((space_id, models)) => models
                     .catalog(space_id, subject)
                     .await
@@ -544,7 +565,7 @@ pub(super) async fn web_search_test(
         });
     };
     let result = match neha_model_client::web::search(
-        context.model(),
+        context.billing.client,
         search_backend(resolved.provider),
         &resolved.base_url,
         &resolved.api_key,

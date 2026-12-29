@@ -9,7 +9,6 @@
 use neha::flags::{FeatureFlag, FlagEvaluation, FlagStage, LabsOverride};
 use neha::id::Id;
 
-use crate::commands::CommandContext;
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -83,13 +82,13 @@ pub(super) fn evaluate_flag_with(
 
 /// Evaluates one [`FeatureFlag`] for `account` inside this Space.
 pub(crate) fn evaluate_flag(
-    context: &CommandContext<'_>,
+    state: StateRef<'_>,
+    ruleset: &neha::flags::FlagRuleSet,
     flag: FeatureFlag,
     account: &Account,
 ) -> FlagEvaluation {
-    let ruleset = context.deployment_flags();
-    let state = context.state().read().ok();
-    evaluate_flag_with(&ruleset, state.as_deref(), flag, account)
+    let state = state.read().ok();
+    evaluate_flag_with(ruleset, state.as_deref(), flag, account)
 }
 
 /// Authoritative backend gate enforcing that `flag` is enabled for `account`.
@@ -98,11 +97,12 @@ pub(crate) fn evaluate_flag(
 /// - Disabled `Labs` or `Ops` flags return `Forbidden` (with HTTP wire code
 ///   `"feature_disabled"`).
 pub(crate) fn require_flag(
-    context: &CommandContext<'_>,
+    state: StateRef<'_>,
+    ruleset: &neha::flags::FlagRuleSet,
     flag: FeatureFlag,
     account: &Account,
 ) -> Result<(), ApiError> {
-    let eval = evaluate_flag(context, flag, account);
+    let eval = evaluate_flag(state, ruleset, flag, account);
     if eval.enabled {
         return Ok(());
     }

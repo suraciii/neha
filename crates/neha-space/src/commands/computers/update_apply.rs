@@ -37,7 +37,7 @@ pub(crate) const BOT_UPDATE_WATCH: Duration = Duration::from_secs(60);
 /// including an Admin, is refused as if the Computer did not exist. The
 /// answer is the Computer as its owner now reads it.
 pub(crate) async fn computer_set_update_policy(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -45,7 +45,7 @@ pub(crate) async fn computer_set_update_policy(
     policy: ComputerUpdatePolicy,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -54,11 +54,11 @@ pub(crate) async fn computer_set_update_policy(
     updated.update_policy = Some(policy);
     let result = serde_json::to_value(viewed_computer(
         &updated,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
     .map_err(json_error)?;
     // The payload carries the policy alone, so the event takes version 3: a
@@ -75,7 +75,7 @@ pub(crate) async fn computer_set_update_policy(
     )
     .at_version(3);
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -85,7 +85,7 @@ pub(crate) async fn computer_set_update_policy(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -103,7 +103,7 @@ pub(crate) async fn computer_set_update_policy(
 /// progress until a terminal stage. Nothing is recorded, so a repeated call
 /// is refused while an update is in flight rather than dispatched twice.
 pub(crate) async fn computer_apply_update(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
@@ -115,12 +115,13 @@ pub(crate) async fn computer_apply_update(
 /// Returns the caller's Local Computer, refusing any other Computer as if it
 /// did not exist.
 fn owned_local_computer(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<ComputerView, ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let view = state
@@ -160,12 +161,13 @@ struct ResolvedUpdate {
 /// being prepared. An update already in flight is refused rather than queued
 /// twice.
 pub(super) async fn apply_update(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     computer: Id,
 ) -> Result<ComputerView, ApiError> {
     let recorded = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -180,7 +182,8 @@ pub(super) async fn apply_update(
         ));
     }
     if context
-        .links()
+        .computers
+        .links
         .tracked_update(computer)
         .is_some_and(|tracked| !tracked.is_settled())
     {
@@ -188,11 +191,11 @@ pub(super) async fn apply_update(
     }
     let live = viewed_computer(
         &recorded,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     );
     let status = live.update_status.ok_or_else(|| {
         ApiError::unavailable(
@@ -214,12 +217,14 @@ pub(super) async fn apply_update(
         ComputerUpdateStatus::UpdateAvailable | ComputerUpdateStatus::UpdateRequired => {}
     }
     let target_triple = context
-        .links()
+        .computers
+        .links
         .link(computer)
         .and_then(|channel| channel.target_triple().map(str::to_owned))
         .or_else(|| {
             context
-                .links()
+                .computers
+                .links
                 .maintenance_link(computer)
                 .and_then(|channel| channel.target_triple().map(str::to_owned))
         })
@@ -229,7 +234,7 @@ pub(super) async fn apply_update(
     let request_id = format!("{:032x}", rand::random::<u128>());
     let resolved = match live.update_capability.clone() {
         Some(ComputerUpdateCapability::OneClick) => {
-            let distributor = context.computer_updates().ok_or_else(|| {
+            let distributor = context.computers.updates.ok_or_else(|| {
                 ApiError::invalid_argument("this Space has no update distribution source")
             })?;
             let triple = target_triple.ok_or_else(|| {
@@ -249,7 +254,7 @@ pub(super) async fn apply_update(
             }
         }
         Some(ComputerUpdateCapability::DesktopApp) => {
-            let distributor = context.computer_updates().ok_or_else(|| {
+            let distributor = context.computers.updates.ok_or_else(|| {
                 ApiError::invalid_argument("this Space has no update distribution source")
             })?;
             let release = distributor
@@ -280,8 +285,7 @@ pub(super) async fn apply_update(
         expected_sha256,
         desktop_feed_ticket,
     } = resolved;
-    context
-        .links()
+    context.computers.links
         .channel(computer)
         .ok_or(UpdateDispatchRefusal::Offline)
         .and_then(|channel| {
@@ -307,11 +311,11 @@ pub(super) async fn apply_update(
         })?;
     Ok(viewed_computer(
         &recorded,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
 }
 

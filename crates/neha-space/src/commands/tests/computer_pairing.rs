@@ -46,7 +46,7 @@ async fn a_default_local_computer_reports_unpaired_until_a_credential_lands() {
     // A Space with no Hosted sandbox records this machine as the Owner's
     // default Local Computer before any daemon pairs it.
     let context = space.context_without_hosted_backend();
-    let offer = crate::commands::ensure_primary_bot(&context, &owner)
+    let offer = crate::commands::ensure_primary_bot(&context.workspace_env(), &owner)
         .await
         .unwrap()
         .expect("the Owner receives Neha on this machine");
@@ -114,7 +114,7 @@ async fn joined_space() -> (TestSpace, Account) {
 async fn a_legacy_computer_add_grants_an_existing_primary_bot_and_revokes_cleanly() {
     let (space, owner) = joined_space().await;
     let context = space.context_without_hosted_backend();
-    let home = crate::commands::ensure_primary_bot(&context, &owner)
+    let home = crate::commands::ensure_primary_bot(&context.workspace_env(), &owner)
         .await
         .unwrap()
         .expect("the Owner receives Neha on this machine");
@@ -264,7 +264,7 @@ async fn assert_initial_pairing(grant_primary: Option<bool>) {
             .any(|event| event.kind == EventKind::UserPrimaryBotSet)
     );
     assert!(
-        crate::commands::ensure_primary_bot(&context, &owner)
+        crate::commands::ensure_primary_bot(&context.workspace_env(), &owner)
             .await
             .unwrap()
             .is_none(),
@@ -289,7 +289,7 @@ async fn assert_initial_pairing(grant_primary: Option<bool>) {
 async fn a_paired_computer_can_skip_the_primary_bot_grant() {
     let (space, owner) = joined_space().await;
     let context = space.context_without_hosted_backend();
-    let home = crate::commands::ensure_primary_bot(&context, &owner)
+    let home = crate::commands::ensure_primary_bot(&context.workspace_env(), &owner)
         .await
         .unwrap()
         .expect("the Owner receives Neha on this machine");
@@ -336,7 +336,7 @@ async fn a_paired_computer_can_skip_the_primary_bot_grant() {
 
     // A later connection must not turn the pair into a grant either.
     assert!(
-        crate::commands::ensure_primary_bot(&context, &owner)
+        crate::commands::ensure_primary_bot(&context.workspace_env(), &owner)
             .await
             .unwrap()
             .is_none(),

@@ -21,9 +21,7 @@ use neha_record_sql::store::{ReasoningSummary, StoredReasoning, StoredRunMetadat
 
 use super::choose_run;
 use super::summary;
-use crate::commands::{
-    CommandContext, Outcome, json_error, read as read_command_state, store_error,
-};
+use crate::commands::{Outcome, RunsEnv, json_error, read as read_command_state, store_error};
 
 const DEFAULT_PAGE: usize = 20;
 const MAX_LIST_PAGE: usize = 50;
@@ -97,21 +95,22 @@ impl ResolvedRun {
 
 /// Lists the Runs the caller acts for, newest first.
 pub(crate) async fn run_list(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     arguments: RunList,
 ) -> Result<Outcome, ApiError> {
     let limit = page_limit(arguments.limit, MAX_LIST_PAGE)?;
     let projected_thread = match arguments.thread {
         Some(thread) => context
-            .store()
+            .core
+            .store
             .reader()
             .thread(None, thread)
             .await
             .map_err(store_error)?,
         None => None,
     };
-    let (query, active) = read_state(context.state(), |state| {
+    let (query, active) = read_state(context.core.state, |state| {
         list_plan(
             state,
             account.id,
@@ -121,12 +120,13 @@ pub(crate) async fn run_list(
         )
     })?;
     let batch = context
-        .store()
+        .core
+        .store
         .reader()
         .run_page(query)
         .await
         .map_err(store_error)?;
-    let mut resolved = read_state(context.state(), |state| {
+    let mut resolved = read_state(context.core.state, |state| {
         Ok(resolve_batch(state, account.id, batch, &active))
     })?;
     let active_ids = resolved
@@ -137,11 +137,12 @@ pub(crate) async fn run_list(
         })
         .collect::<Vec<_>>();
     let metadata = context
-        .store()
+        .core
+        .store
         .run_metadata(&active_ids)
         .await
         .map_err(store_error)?;
-    resolved.retain(|run| ensure_resolved_readable(context.state(), account.id, run).is_ok());
+    resolved.retain(|run| ensure_resolved_readable(context.core.state, account.id, run).is_ok());
     resolved.sort_by(|left, right| {
         std::cmp::Reverse(cursor(left.run())).cmp(&std::cmp::Reverse(cursor(right.run())))
     });
@@ -151,7 +152,8 @@ pub(crate) async fn run_list(
         (has_more && !resolved.is_empty()).then(|| cursor(resolved[resolved.len() - 1].run()));
     let run_ids: Vec<Id> = resolved.iter().map(|run| run.run().id).collect();
     let run_costs = context
-        .store()
+        .core
+        .store
         .usage()
         .run_costs(run_ids)
         .await
@@ -176,7 +178,7 @@ pub(crate) async fn run_list(
             .collect(),
         next_cursor,
     };
-    let outcome = read_command_state(context.state(), |_| {
+    let outcome = read_command_state(context.core.state, |_| {
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run list exceeds one frame")?;
@@ -185,18 +187,19 @@ pub(crate) async fn run_list(
 
 /// Reads one page of a Run's steps and external tool calls.
 pub(crate) async fn run_trace(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     arguments: RunTrace,
 ) -> Result<Outcome, ApiError> {
     let root = resolve_run(context, account, arguments.run).await?;
     let children_batch = context
-        .store()
+        .core
+        .store
         .reader()
         .run_children(arguments.run, account.id, root.run().chat, MAX_SUBAGENTS)
         .await
         .map_err(store_error)?;
-    let children = read_state(context.state(), |state| {
+    let children = read_state(context.core.state, |state| {
         Ok(resolve_batch(state, account.id, children_batch, &[]))
     })?;
     let mut active_ids = children
@@ -210,14 +213,16 @@ pub(crate) async fn run_trace(
         active_ids.push(arguments.run);
     }
     let active_metadata = context
-        .store()
+        .core
+        .store
         .run_metadata(&active_ids)
         .await
         .map_err(store_error)?;
     let mut cost_ids: Vec<Id> = children.iter().map(|child| child.run().id).collect();
     cost_ids.push(root.run().id);
     let run_costs = context
-        .store()
+        .core
+        .store
         .usage()
         .run_costs(cost_ids)
         .await
@@ -225,7 +230,8 @@ pub(crate) async fn run_trace(
     let position = if root.run().status == RunStatus::Queued {
         Some(
             context
-                .store()
+                .core
+                .store
                 .reader()
                 .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: root.run().bot,
@@ -248,11 +254,12 @@ pub(crate) async fn run_trace(
         arguments,
     )?;
     let summaries = context
-        .store()
+        .core
+        .store
         .reasoning_summaries(plan.run.id, &plan.all_steps)
         .await
         .map_err(store_error)?;
-    ensure_resolved_readable(context.state(), account.id, &root)?;
+    ensure_resolved_readable(context.core.state, account.id, &root)?;
     plan.select_displayable_page(&summaries)?;
     let page_set: HashSet<u32> = plan.page_steps.iter().copied().collect();
     let small_steps = summaries
@@ -265,12 +272,13 @@ pub(crate) async fn run_trace(
         .map(|summary| summary.step)
         .collect::<Vec<_>>();
     let reasoning_text = context
-        .store()
+        .core
+        .store
         .reasoning_texts(plan.run.id, &small_steps)
         .await
         .map_err(store_error)?;
-    ensure_resolved_readable(context.state(), account.id, &root)?;
-    let outcome = read_command_state(context.state(), |state| {
+    ensure_resolved_readable(context.core.state, account.id, &root)?;
+    let outcome = read_command_state(context.core.state, |state| {
         let result = trace(state, account.id, &plan, &summaries, &reasoning_text)?;
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -280,7 +288,7 @@ pub(crate) async fn run_trace(
 
 /// Reads one action or one step's complete stored reasoning.
 pub(crate) async fn run_item_detail(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     arguments: RunItemDetail,
 ) -> Result<Outcome, ApiError> {
@@ -301,16 +309,17 @@ pub(crate) async fn run_item_detail(
     let stored = match &arguments.target {
         RunItemTarget::Step { step } => {
             let stored = context
-                .store()
+                .core
+                .store
                 .reasoning(arguments.run, *step)
                 .await
                 .map_err(store_error)?;
-            ensure_resolved_readable(context.state(), account.id, &resolved)?;
+            ensure_resolved_readable(context.core.state, account.id, &resolved)?;
             stored
         }
         RunItemTarget::Action { .. } => None,
     };
-    let outcome = read_command_state(context.state(), |_| {
+    let outcome = read_command_state(context.core.state, |_| {
         let result = item_detail(run, arguments, stored.as_ref())?;
         serde_json::to_value(result).map_err(json_error)
     })?;
@@ -631,29 +640,31 @@ fn ensure_resolved_readable(
 }
 
 async fn resolve_run(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     run: Id,
 ) -> Result<ResolvedRun, ApiError> {
     let mut snapshot = context
-        .store()
+        .core
+        .store
         .reader()
         .run_snapshot(run)
         .await
         .map_err(store_error)?;
-    let reread = read_state(context.state(), |state| {
+    let reread = read_state(context.core.state, |state| {
         Ok(!state.runs.contains_key(&run)
             && snapshot.as_ref().is_some_and(|snap| active(&snap.run)))
     })?;
     if reread {
         snapshot = context
-            .store()
+            .core
+            .store
             .reader()
             .run_snapshot(run)
             .await
             .map_err(store_error)?;
     }
-    read_state(context.state(), |state| {
+    read_state(context.core.state, |state| {
         let hot = state.runs.get(&run);
         let selected = choose_run(snapshot.as_ref().map(|snapshot| &snapshot.run), hot)
             .ok_or_else(|| ApiError::not_found("no such run"))?;

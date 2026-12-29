@@ -339,7 +339,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
     match routed {
         Routed::Accounts(command) => {
             Box::pin(accounts::dispatch(
-                context,
+                &context.accounts_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -370,7 +370,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Bots(command) => {
             Box::pin(bots::dispatch(
-                context,
+                &context.bots_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -378,12 +378,22 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
             ))
             .await
         }
+        Routed::Chats(CommandCall::MessageSend(arguments)) => {
+            Box::pin(super::message_send(
+                &context.send_env(),
+                account,
+                session.id,
+                command_id,
+                fingerprint,
+                arguments,
+                source_channel,
+            ))
+            .await
+        }
         Routed::Chats(command) => {
             Box::pin(chats::dispatch(
-                context,
+                &context.chats_env(),
                 account,
-                session,
-                source_channel,
                 command_id,
                 fingerprint,
                 command,
@@ -392,7 +402,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Board(command) => {
             Box::pin(board::dispatch(
-                context,
+                &context.board_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -412,7 +422,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Computers(command) => {
             Box::pin(computers::dispatch(
-                context,
+                &context.computers_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -422,7 +432,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Providers(command) => {
             Box::pin(providers::dispatch(
-                context,
+                &context.providers_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -470,7 +480,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Runs(command) => {
             Box::pin(runs::dispatch(
-                context,
+                &context.runs_env(),
                 account,
                 command_id,
                 fingerprint,

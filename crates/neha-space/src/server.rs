@@ -979,7 +979,11 @@ pub mod test_support {
         subject: String,
     ) -> serde_json::Value {
         let server = &running.server;
-        let _ = crate::commands::ensure_primary_bot(&server.command_context(), &account).await;
+        let _ = crate::commands::ensure_primary_bot(
+            &server.command_context().workspace_env(),
+            &account,
+        )
+        .await;
         let token = format!("test-session-{}", neha::id::Id::new());
         TestSessionAuthority::add(
             server.space_id.clone(),
@@ -1679,7 +1683,8 @@ pub mod test_support {
         server: &SpaceServer,
         account: &crate::identity::Account,
     ) -> Result<Option<crate::commands::Outcome>, ApiError> {
-        crate::commands::ensure_primary_bot(&server.command_context(), account).await
+        crate::commands::ensure_primary_bot(&server.command_context().workspace_env(), account)
+            .await
     }
 
     /// Returns the process-local bound URL recorded on a [`SpaceServer`].

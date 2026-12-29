@@ -310,7 +310,7 @@ async fn a_failed_computer_create_rolls_back_its_runtime_workspace() {
     space.record.refuse_next_append_matching_for_test("");
 
     let result = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create".to_owned(),
@@ -341,7 +341,7 @@ async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
     let first_account = account.clone();
     let first = tokio::spawn(async move {
         computer_create(
-            &first_space.context(),
+            &first_space.context().computers_env(),
             &first_account,
             command,
             "create".to_owned(),
@@ -398,7 +398,7 @@ async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_of
 
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-offline".to_owned(),
@@ -420,7 +420,7 @@ async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_of
         .hosted_workspaces
         .clear();
     let error = match computer_delete(
-        &space.context_without_hosted_backend(),
+        &space.context_without_hosted_backend().computers_env(),
         &account,
         Id::new(),
         "delete-offline".to_owned(),
@@ -502,7 +502,7 @@ async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_of
     )
     .unwrap();
     let outcome = computer_delete(
-        &space.context_with_worker(&worker),
+        &space.context_with_worker(&worker).computers_env(),
         &account,
         Id::new(),
         "delete-online".to_owned(),
@@ -533,7 +533,7 @@ async fn deleting_a_hosted_computer_is_refused_while_its_container_backend_is_of
 async fn deleting_a_computer_removes_its_rules_before_the_deletion() {
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-delete-rules".to_owned(),
@@ -614,7 +614,7 @@ async fn deleting_a_computer_removes_its_rules_before_the_deletion() {
         .await;
 
     let outcome = computer_delete(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "delete-rules".to_owned(),
@@ -697,6 +697,7 @@ async fn a_cancelled_size_change_closes_its_link_without_recording() {
         .links(&links)
         .hosted(crate::computer::HostedBackend::Worker)
         .build();
+    let computers_env = context.computers_env();
     let arguments = neha::surface::ComputerUpdate {
         computer,
         sharing: Some(ComputerSharing::Exclusive),
@@ -704,7 +705,7 @@ async fn a_cancelled_size_change_closes_its_link_without_recording() {
         screen_geometry: Some(neha::record::ScreenGeometry::Hd),
     };
     let mut update = Box::pin(computer_update(
-        &context,
+        &computers_env,
         &account,
         Id::new(),
         "computer-update:cancelled".to_owned(),
@@ -786,7 +787,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
         .refuse_next_append_before_commit_for_test("computer-delete:rollback");
     assert!(
         computer_delete(
-            &context,
+            &context.computers_env(),
             &owner,
             Id::new(),
             "computer-delete:rollback".to_owned(),
@@ -818,7 +819,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
     );
 
     computer_delete(
-        &context,
+        &context.computers_env(),
         &owner,
         Id::new(),
         "computer-delete:ok".to_owned(),
@@ -852,7 +853,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
 async fn local_reset_settle_failure_keeps_the_mark_and_prevents_duplicate_clear() {
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-local-settle".to_owned(),
@@ -867,7 +868,7 @@ async fn local_reset_settle_failure_keeps_the_mark_and_prevents_duplicate_clear(
     let command_id = Id::new();
     crate::workers::fail_next_reset_settle_for_test(command_id);
     let error = match computer_reset(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         command_id,
         "reset-local-settle".to_owned(),
@@ -904,7 +905,7 @@ async fn local_reset_settle_failure_keeps_the_mark_and_prevents_duplicate_clear(
     // a second time.
     std::fs::write(workspace.join("marker.txt"), "must-survive").unwrap();
     let retry = match computer_reset(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         command_id,
         "reset-local-settle".to_owned(),
@@ -924,7 +925,7 @@ async fn cancelling_a_local_reset_still_settles_before_releasing_the_computer() 
     let (space, account) = computer_space().await;
     let space = Arc::new(space);
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-local-cancel".to_owned(),
@@ -942,7 +943,7 @@ async fn cancelling_a_local_reset_still_settles_before_releasing_the_computer() 
     let runner_account = account.clone();
     let task = tokio::spawn(async move {
         computer_reset(
-            &runner_space.context(),
+            &runner_space.context().computers_env(),
             &runner_account,
             command_id,
             "reset-local-cancel".to_owned(),
@@ -996,7 +997,7 @@ async fn cancelling_a_local_reset_still_settles_before_releasing_the_computer() 
     // A same-id retry replays that settled answer without clearing new files.
     std::fs::write(workspace.join("new.txt"), "keep").unwrap();
     let replayed = computer_reset(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         command_id,
         "reset-local-cancel".to_owned(),
@@ -1016,7 +1017,7 @@ async fn cancelling_a_worker_reset_marks_unknown_under_lifecycle_without_poisoni
     let (space, account) = computer_space().await;
     let space = Arc::new(space);
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-worker-cancel".to_owned(),
@@ -1063,7 +1064,9 @@ async fn cancelling_a_worker_reset_marks_unknown_under_lifecycle_without_poisoni
     let reset_account = account.clone();
     let reset_task = tokio::spawn(async move {
         computer_reset(
-            &reset_space.context_with_worker(&reset_worker),
+            &reset_space
+                .context_with_worker(&reset_worker)
+                .computers_env(),
             &reset_account,
             Id::new(),
             "reset-worker-cancel".to_owned(),
@@ -1120,7 +1123,7 @@ async fn reset_claims_are_isolated_per_space() {
     let (space_a, _account_a) = computer_space().await;
     let (space_b, account_b) = computer_space().await;
     let created_b = computer_create(
-        &space_b.context(),
+        &space_b.context().computers_env(),
         &account_b,
         Id::new(),
         "create-space-b".to_owned(),
@@ -1147,7 +1150,7 @@ async fn reset_claims_are_isolated_per_space() {
     let outcome_b = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         computer_reset(
-            &space_b.context(),
+            &space_b.context().computers_env(),
             &account_b,
             shared_command_id,
             "reset-space-b".to_owned(),
@@ -1268,7 +1271,7 @@ fn assert_background_seat_cleared(worker: &crate::workers::WorkerRuntime, comput
 async fn stopping_a_computer_clears_its_background_queue_seat() {
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-stop-seat".to_owned(),
@@ -1281,9 +1284,13 @@ async fn stopping_a_computer_clears_its_background_queue_seat() {
     let worker = lifecycle_worker(supervisor);
     seed_background_seat(&worker, computer);
 
-    computer_stop(&space.context_with_worker(&worker), &account, computer)
-        .await
-        .expect("the idle Desktop stops");
+    computer_stop(
+        &space.context_with_worker(&worker).computers_env(),
+        &account,
+        computer,
+    )
+    .await
+    .expect("the idle Desktop stops");
     task.abort();
 
     assert_background_seat_cleared(&worker, computer);
@@ -1293,7 +1300,7 @@ async fn stopping_a_computer_clears_its_background_queue_seat() {
 async fn resetting_a_computer_clears_its_background_queue_seat() {
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-reset-seat".to_owned(),
@@ -1307,7 +1314,7 @@ async fn resetting_a_computer_clears_its_background_queue_seat() {
     seed_background_seat(&worker, computer);
 
     let outcome = computer_reset(
-        &space.context_with_worker(&worker),
+        &space.context_with_worker(&worker).computers_env(),
         &account,
         Id::new(),
         "reset-seat".to_owned(),
@@ -1325,7 +1332,7 @@ async fn resetting_a_computer_clears_its_background_queue_seat() {
 async fn deleting_a_computer_clears_its_background_queue_seat() {
     let (space, account) = computer_space().await;
     let created = computer_create(
-        &space.context(),
+        &space.context().computers_env(),
         &account,
         Id::new(),
         "create-delete-seat".to_owned(),
@@ -1339,7 +1346,7 @@ async fn deleting_a_computer_clears_its_background_queue_seat() {
     seed_background_seat(&worker, computer);
 
     computer_delete(
-        &space.context_with_worker(&worker),
+        &space.context_with_worker(&worker).computers_env(),
         &account,
         Id::new(),
         "delete-seat".to_owned(),

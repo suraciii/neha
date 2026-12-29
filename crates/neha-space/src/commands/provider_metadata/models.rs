@@ -5,7 +5,7 @@ use neha_space_api::responses::ModelSetEnabledResult;
 use super::*;
 
 pub(in crate::commands) async fn model_set(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -28,7 +28,7 @@ pub(in crate::commands) async fn model_set(
 /// enabled: a bulk pause reports them in `skipped_default` instead of failing
 /// the whole batch.
 pub(in crate::commands) async fn model_set_enabled(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -38,14 +38,14 @@ pub(in crate::commands) async fn model_set_enabled(
         return Err(ApiError::invalid_argument("no Models were named"));
     }
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    let _provider_write = context.locks().provider_writes().await;
-    let _decisions = context.locks().approvals().await;
+    let _provider_write = context.core.locks.provider_writes().await;
+    let _decisions = context.core.locks.approvals().await;
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -57,18 +57,20 @@ pub(in crate::commands) async fn model_set_enabled(
         None
     } else {
         let policy = context
-            .store()
+            .core
+            .store
             .usage()
             .quota_policy()
             .await
             .map_err(store_error)?;
         let deployment = try_load_deployment_catalog(
-            context.delegated_models(),
-            Some((context.identity(), account.id)),
+            context.billing.delegated_models(context.core.space_id),
+            Some((context.core.identity, account.id)),
         )
         .await?;
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         effective_space_default_model_id(&state, &policy, deployment.as_ref())
@@ -76,7 +78,8 @@ pub(in crate::commands) async fn model_set_enabled(
     let requested: HashSet<Id> = set.models.iter().copied().collect();
     let (provider_view, provider_models, default_name) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let provider_view = state
@@ -158,9 +161,9 @@ pub(in crate::commands) async fn model_set_enabled(
         skipped_default,
     })
     .map_err(json_error)?;
-    let _commit = context.locks().provider_commit().await;
+    let _commit = context.core.locks.provider_commit().await;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -174,7 +177,7 @@ pub(in crate::commands) async fn model_set_enabled(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -198,14 +201,15 @@ pub(in crate::commands) struct ProviderModelsChange {
 /// an addition resolves through the same catalog and discovery layers a
 /// connection uses. The Space's default Model cannot be removed.
 pub(in crate::commands) async fn edit_provider_models(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     provider: &ProviderView,
     add: Vec<ModelDeclaration>,
     remove: Vec<String>,
 ) -> Result<ProviderModelsChange, ApiError> {
     let mut kept: Vec<ModelView> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut models: Vec<ModelView> = state
@@ -283,12 +287,17 @@ pub(in crate::commands) async fn edit_provider_models(
         })
         .unwrap_or(ProviderDiscoveryMode::Discover);
     let discovered = if named == ProviderDiscoveryMode::Discover {
-        match context.secrets().provider_key(provider.id).await {
+        match context
+            .secrets
+            .provider_keys
+            .provider_key(provider.id)
+            .await
+        {
             Ok(key) => discover_models(
                 &provider.base_url,
                 &key,
                 protocol,
-                context.config().policy.security.clone(),
+                context.core.config.policy.security.clone(),
             )
             .await
             .ok(),
@@ -350,7 +359,7 @@ pub(in crate::commands) async fn edit_provider_models(
 }
 
 pub(in crate::commands) async fn model_reset(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -374,7 +383,7 @@ enum Edit {
 }
 
 async fn edit_model(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -382,19 +391,20 @@ async fn edit_model(
     edit: Edit,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    let _provider_write = context.locks().provider_writes().await;
-    let _decisions = context.locks().approvals().await;
+    let _provider_write = context.core.locks.provider_writes().await;
+    let _decisions = context.core.locks.approvals().await;
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let policy = context
-        .store()
+        .core
+        .store
         .usage()
         .quota_policy()
         .await
@@ -405,7 +415,8 @@ async fn edit_model(
     let deployment = if pausing {
         let personal = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
@@ -418,8 +429,8 @@ async fn edit_model(
             None
         } else {
             try_load_deployment_catalog(
-                context.delegated_models(),
-                Some((context.identity(), account.id)),
+                context.billing.delegated_models(context.core.space_id),
+                Some((context.core.identity, account.id)),
             )
             .await?
         }
@@ -428,7 +439,8 @@ async fn edit_model(
     };
     let (selected, provider_view, effective_default) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let selected = state
@@ -473,7 +485,8 @@ async fn edit_model(
         };
         let (models, default_model) = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let base = selected.overrides.clone().unwrap_or_default();
@@ -623,7 +636,8 @@ async fn edit_model(
     };
     let (provider, models, default_model) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let base = selected.overrides.clone().unwrap_or_default();
@@ -826,17 +840,22 @@ fn resolve_edit(
 /// Reads a discovered Model's endpoint values again, so resetting an override
 /// restores what the endpoint reported rather than the overridden value.
 async fn discovered_base(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     provider: &ProviderView,
     name: &str,
     protocol: ProviderProtocol,
 ) -> Option<DiscoveredModel> {
-    let api_key = context.secrets().provider_key(provider.id).await.ok()?;
+    let api_key = context
+        .secrets
+        .provider_keys
+        .provider_key(provider.id)
+        .await
+        .ok()?;
     discover_models(
         &provider.base_url,
         &api_key,
         protocol,
-        context.config().policy.security.clone(),
+        context.core.config.policy.security.clone(),
     )
     .await
     .ok()?
@@ -856,7 +875,7 @@ async fn discovered_base(
 ///
 /// Returns `Ok(None)` when no Model needs its recorded fields changed.
 pub(in crate::commands) async fn adapt_provider_models_for_protocol(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     provider: &ProviderView,
     new_protocol: ProviderProtocol,
 ) -> Result<Option<ProviderModelsChange>, ApiError> {
@@ -865,7 +884,8 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
     }
     let mut existing_models: Vec<ModelView> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state

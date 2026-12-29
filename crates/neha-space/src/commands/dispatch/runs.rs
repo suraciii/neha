@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one runs command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &RunsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

@@ -17,7 +17,7 @@ use neha_space_api::responses::{
 #[cfg(test)]
 use super::authority::require_flag;
 use super::authority::{evaluate_flag_with, require_still_administers};
-use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
+use super::{AccountsEnv, Outcome, append, json_error, recorded_outcome, replay_owned};
 
 /// Captures a frozen [`RunFlags`] snapshot for a Bot Run acting for `acting`.
 pub(crate) fn snapshot_run_flags(
@@ -66,11 +66,11 @@ fn lab_flag_view(
 
 /// Builds the authenticated [`FeatureFlagsResult`] snapshot for `account`.
 pub(crate) fn resolve_feature_flags(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
 ) -> FeatureFlagsResult {
-    let ruleset = context.deployment_flags();
-    let state = context.state().read().ok();
+    let ruleset = context.plugins.ruleset(context.core.config);
+    let state = context.core.state.read().ok();
     let state_ref = state.as_deref();
     let mut flags = BTreeMap::new();
     let mut labs = Vec::new();
@@ -144,7 +144,7 @@ pub(crate) fn resolve_feature_flags(
 
 /// Answers `CommandCall::FeatureFlags` with the caller's resolved flag snapshot.
 pub(super) async fn feature_flags_command(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     Outcome::read(resolve_feature_flags(context, account))
@@ -165,13 +165,15 @@ fn public_outcome(mut outcome: Outcome) -> Outcome {
 /// Answers `CommandCall::LabsSet`: toggles or resets a User- or Space-scoped
 /// experimental (`Labs`) feature flag.
 pub(super) async fn labs_set_command(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     input: LabsSet,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
 
@@ -191,29 +193,29 @@ pub(super) async fn labs_set_command(
     let _user_guard;
     match scope {
         LabsScope::Space => {
-            _roles_guard = context.locks().roles().await;
+            _roles_guard = context.core.locks.roles().await;
             if let Some(outcome) =
-                replay_owned(context.store(), command_id, &fingerprint, account).await?
+                replay_owned(context.core.store, command_id, &fingerprint, account).await?
             {
                 return Ok(public_outcome(outcome));
             }
             require_still_administers(
-                context.state(),
+                context.core.state,
                 account,
                 "only the Space Owner or an Admin changes Space experimental features",
             )?;
         }
         LabsScope::User => {
-            _user_guard = context.locks().approvals().await;
+            _user_guard = context.core.locks.approvals().await;
             if let Some(outcome) =
-                replay_owned(context.store(), command_id, &fingerprint, account).await?
+                replay_owned(context.core.store, command_id, &fingerprint, account).await?
             {
                 return Ok(public_outcome(outcome));
             }
         }
     }
 
-    let ruleset = context.deployment_flags();
+    let ruleset = context.plugins.ruleset(context.core.config);
     let base = ruleset.evaluate_deployment(flag);
     if input.enabled == Some(true) && base.locked_off {
         return Err(ApiError::forbidden(
@@ -244,7 +246,7 @@ pub(super) async fn labs_set_command(
     };
     let result = serde_json::to_value(&result).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -255,7 +257,7 @@ pub(super) async fn labs_set_command(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
 
@@ -336,39 +338,76 @@ mod tests {
         // Ops ChannelWeixin is enabled; Labs reflect User vs Space authority.
         let ctx = space.context();
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::TestWip, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::TestWip,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::NotFound
         );
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::TestUserLab, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::TestUserLab,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
-        require_flag(&ctx, FeatureFlag::ChannelWeixin, &owner).expect("ops default on");
-        require_flag(&ctx, FeatureFlag::ChannelTelegram, &owner).expect("ops default on");
+        require_flag(
+            ctx.state(),
+            &ctx.deployment_flags(),
+            FeatureFlag::ChannelWeixin,
+            &owner,
+        )
+        .expect("ops default on");
+        require_flag(
+            ctx.state(),
+            &ctx.deployment_flags(),
+            FeatureFlag::ChannelTelegram,
+            &owner,
+        )
+        .expect("ops default on");
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::VoiceRealtime, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::VoiceRealtime,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::LocalAppControl, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::LocalAppControl,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::InteractiveWidgets, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::InteractiveWidgets,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
 
-        let owner_view = resolve_feature_flags(&ctx, &owner);
+        let owner_view = resolve_feature_flags(&ctx.accounts_env(), &owner);
         assert!(!owner_view.flags.contains_key("test_wip"));
         assert!(!owner_view.details.iter().any(|item| item.key == "test_wip"));
         assert_eq!(owner_view.flags.get("channel_weixin"), Some(&true));
@@ -384,7 +423,7 @@ mod tests {
         assert_eq!(owner_space_lab.scope, LabsScope::Space);
         assert!(owner_space_lab.can_edit);
 
-        let member_view = resolve_feature_flags(&ctx, &member);
+        let member_view = resolve_feature_flags(&ctx.accounts_env(), &member);
         assert_eq!(member.role, Role::Member);
         let member_user_lab = member_view
             .labs
@@ -411,20 +450,38 @@ mod tests {
         space.set_deployment_flags(std::sync::Arc::new(StaticDeploymentFlags::new(rules)));
 
         let ctx = space.context();
-        require_flag(&ctx, FeatureFlag::TestWip, &owner).expect("enabled WIP allowed");
+        require_flag(
+            ctx.state(),
+            &ctx.deployment_flags(),
+            FeatureFlag::TestWip,
+            &owner,
+        )
+        .expect("enabled WIP allowed");
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::ChannelWeixin, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::ChannelWeixin,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::ChannelTelegram, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::ChannelTelegram,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
-        let outcome = feature_flags_command(&ctx, &owner).await.unwrap();
+        let outcome = feature_flags_command(&ctx.accounts_env(), &owner)
+            .await
+            .unwrap();
         let parsed: FeatureFlagsResult = serde_json::from_value(outcome.result).unwrap();
         assert_eq!(parsed.revision, 3);
         assert_eq!(parsed.flags.get("test_wip"), Some(&true));
@@ -451,9 +508,13 @@ mod tests {
             FlagRuleSet::new(),
         )));
         let seam_ctx = space.context();
-        require_flag(&seam_ctx, FeatureFlag::ChannelWeixin, &owner).expect(
-            "empty deployment seam inherits compiled default instead of leaking space config",
-        );
+        require_flag(
+            seam_ctx.state(),
+            &seam_ctx.deployment_flags(),
+            FeatureFlag::ChannelWeixin,
+            &owner,
+        )
+        .expect("empty deployment seam inherits compiled default instead of leaking space config");
     }
 
     #[tokio::test]
@@ -467,7 +528,7 @@ mod tests {
         // Unknown, Wip, and Ops keys are rejected as NotFound.
         for bad_key in ["nonexistent_lab", "test_wip", "channel_weixin"] {
             let err = labs_set_command(
-                &ctx,
+                &ctx.accounts_env(),
                 &owner,
                 Id::new(),
                 format!("bad:{bad_key}"),
@@ -484,7 +545,7 @@ mod tests {
 
         // Member cannot toggle a Space-scoped Labs flag.
         let err = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &member,
             Id::new(),
             "member-space-lab".to_owned(),
@@ -502,7 +563,7 @@ mod tests {
         let cmd_id = Id::new();
         let fp = "member-user-lab-on".to_owned();
         let outcome = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &member,
             cmd_id,
             fp.clone(),
@@ -525,7 +586,7 @@ mod tests {
         // Replaying the same command_id + fingerprint returns the exact public result
         // without recording a duplicate event; another User gets Forbidden.
         let replayed = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &member,
             cmd_id,
             fp.clone(),
@@ -539,7 +600,7 @@ mod tests {
         assert_eq!(replayed.result, outcome.result);
         assert!(replayed.events.is_empty());
         let foreign_replay = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &owner,
             cmd_id,
             fp,
@@ -554,11 +615,22 @@ mod tests {
         assert_eq!(foreign_replay.code(), ErrorCode::Forbidden);
 
         // Isolation check: enabled for member, still disabled for owner.
-        require_flag(&ctx, FeatureFlag::TestUserLab, &member).expect("member opted in");
+        require_flag(
+            ctx.state(),
+            &ctx.deployment_flags(),
+            FeatureFlag::TestUserLab,
+            &member,
+        )
+        .expect("member opted in");
         assert_eq!(
-            require_flag(&ctx, FeatureFlag::TestUserLab, &owner)
-                .unwrap_err()
-                .code(),
+            require_flag(
+                ctx.state(),
+                &ctx.deployment_flags(),
+                FeatureFlag::TestUserLab,
+                &owner
+            )
+            .unwrap_err()
+            .code(),
             ErrorCode::Forbidden
         );
         let run_flags_member = {
@@ -569,7 +641,7 @@ mod tests {
 
         // Owner enables Space-scoped Labs flag -> visible to both Owner and Member.
         let space_outcome = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &owner,
             Id::new(),
             "owner-space-lab-on".to_owned(),
@@ -582,11 +654,17 @@ mod tests {
         .unwrap();
         let space_parsed: LabsSetResult = serde_json::from_value(space_outcome.result).unwrap();
         assert!(space_parsed.lab.enabled);
-        require_flag(&ctx, FeatureFlag::TestSpaceLab, &member).expect("member inherits space lab");
+        require_flag(
+            ctx.state(),
+            &ctx.deployment_flags(),
+            FeatureFlag::TestSpaceLab,
+            &member,
+        )
+        .expect("member inherits space lab");
 
         // Owner resets Space-scoped Labs flag (`enabled: None`) -> returns to default off.
         let reset_outcome = labs_set_command(
-            &ctx,
+            &ctx.accounts_env(),
             &owner,
             Id::new(),
             "owner-space-lab-reset".to_owned(),
@@ -609,7 +687,7 @@ mod tests {
         space.set_deployment_flags(std::sync::Arc::new(StaticDeploymentFlags::new(kill_rules)));
         let kill_ctx = space.context();
         let locked_err = labs_set_command(
-            &kill_ctx,
+            &kill_ctx.accounts_env(),
             &owner,
             Id::new(),
             "locked-opt-in".to_owned(),
@@ -623,7 +701,7 @@ mod tests {
         .expect("locked opt-in must fail");
         assert_eq!(locked_err.code(), ErrorCode::Forbidden);
         let reset_while_locked = labs_set_command(
-            &kill_ctx,
+            &kill_ctx.accounts_env(),
             &member,
             Id::new(),
             "locked-reset".to_owned(),

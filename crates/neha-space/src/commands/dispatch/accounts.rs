@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one accounts command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &AccountsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

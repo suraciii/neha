@@ -216,7 +216,7 @@ pub(crate) async fn apply_invitation_landing(
         };
         let context = plane.context(command);
         let result = crate::commands::bots::bot_grant_landing(
-            &context,
+            &context.bots_env(),
             &account,
             command,
             fingerprint,
@@ -256,7 +256,7 @@ pub(crate) async fn apply_invitation_landing(
     let result = match grant {
         LandingGrant::Board => crate::commands::board_grant_landing(
             CommandEnvelope {
-                context: &context,
+                context: &context.board_env(),
                 account: &account,
                 command_id: command,
                 fingerprint,
@@ -267,7 +267,7 @@ pub(crate) async fn apply_invitation_landing(
         .await
         .map(|_| ()),
         LandingGrant::Group => crate::commands::group_member_add(
-            &context,
+            &context.chats_env(),
             &account,
             command,
             fingerprint,

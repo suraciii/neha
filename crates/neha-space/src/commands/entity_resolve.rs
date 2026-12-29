@@ -22,11 +22,11 @@ use crate::commands::board::group_read;
 use crate::error::ApiError;
 use crate::identity::Account;
 
-use super::{CommandContext, Outcome, read_json, store_error};
+use super::{ChatsEnv, Outcome, read_json, store_error};
 
 /// Answers one `entity_resolve` command.
 pub(crate) async fn entity_resolve(
-    context: &CommandContext<'_>,
+    context: &ChatsEnv<'_>,
     account: &Account,
     command: neha::surface::EntityResolve,
 ) -> Result<Outcome, ApiError> {
@@ -35,9 +35,14 @@ pub(crate) async fn entity_resolve(
             "entity_resolve accepts at most {MAX_ENTITY_RESOLVE_ITEMS} items"
         )));
     }
-    let resolved =
-        resolve_query_items(context.store(), context.state(), account.id, command.items).await?;
-    read_json(context.state(), |_| {
+    let resolved = resolve_query_items(
+        context.core.store,
+        context.core.state,
+        account.id,
+        command.items,
+    )
+    .await?;
+    read_json(context.core.state, |_| {
         Ok(neha::surface::EntityResolveResult { resolved })
     })
 }

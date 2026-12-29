@@ -46,7 +46,7 @@ fn take_archived_reset_settle_failure(computer: Id) -> bool {
 }
 
 pub(crate) async fn computer_reset(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -56,7 +56,8 @@ pub(crate) async fn computer_reset(
     // first answer must get it even when the Bot has since started new work.
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -73,13 +74,14 @@ pub(crate) async fn computer_reset(
             ));
         }
     }
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await?
+    if let Some(record) = existing(context.core.store, command_id, &fingerprint).await?
         && record.result.is_some()
     {
         return reset_replayed(record, account, computer);
     }
     if let Some(row) = context
-        .store()
+        .core
+        .store
         .archives()
         .computer_workspace_archive(computer)
         .await
@@ -101,7 +103,7 @@ pub(crate) async fn computer_reset(
     // A single monotonic deadline bounds the entire wait loop across turnovers.
     let wait_deadline = tokio::time::Instant::now() + RESET_ANSWER_WAIT;
     let owned = loop {
-        match ResetClaim::acquire(context.runtime(), command_id) {
+        match ResetClaim::acquire(context.computers.runtime, command_id) {
             ResetClaim::Owned(guard) => break guard,
             ResetClaim::Busy(notify) => {
                 // Register for the wake before re-reading the claim map, so a
@@ -110,7 +112,7 @@ pub(crate) async fn computer_reset(
                 let notified = notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if !ResetClaim::is_current(context.runtime(), command_id, &notify) {
+                if !ResetClaim::is_current(context.computers.runtime, command_id, &notify) {
                     if tokio::time::Instant::now() >= wait_deadline {
                         return Err(ApiError::conflict(
                             "the reset this command started is still running; retry the same command",
@@ -128,7 +130,7 @@ pub(crate) async fn computer_reset(
                         "the reset this command started is still running; retry the same command",
                     ));
                 }
-                if let Some(record) = existing(context.store(), command_id, &fingerprint).await?
+                if let Some(record) = existing(context.core.store, command_id, &fingerprint).await?
                     && record.result.is_some()
                 {
                     return reset_replayed(record, account, computer);
@@ -138,18 +140,20 @@ pub(crate) async fn computer_reset(
     };
     // The owner may have settled the row between the read above and this
     // delivery acquiring the id.
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await?
+    if let Some(record) = existing(context.core.store, command_id, &fingerprint).await?
         && record.result.is_some()
     {
         return reset_replayed(record, account, computer);
     }
     let (workspace, bots, shared) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runtime = context
-            .runtime()
+            .computers
+            .runtime
             .lock()
             .map_err(|_| ApiError::internal("runtime state lock"))?;
         let view = state
@@ -212,7 +216,7 @@ pub(crate) async fn computer_reset(
         let workspace = if let Some(workspace) = runtime.hosted_workspace(computer) {
             workspace.clone()
         } else {
-            derived_hosted_workspace(context, computer)?
+            derived_hosted_workspace(&context.workspace(), computer)?
         };
         runtime.begin_reset(computer);
         (workspace, bots, shared)
@@ -226,7 +230,7 @@ pub(crate) async fn computer_reset(
     // claimed the id may run the clear. A row left NULL by a definite failure
     // (no reset mark and no unknown outcome in this process) is exactly the
     // retryable state, so a retry takes it over instead of claiming again.
-    match existing(context.store(), command_id, &fingerprint).await? {
+    match existing(context.core.store, command_id, &fingerprint).await? {
         Some(record) if record.result.is_some() => {
             // Another delivery settled the id while this one began the reset
             // mark: answer its result without clearing anything.
@@ -246,7 +250,8 @@ pub(crate) async fn computer_reset(
             // itself observed the definite failure, no remote owner can exist
             // and we skip the grace sleep immediately.
             let locally_failed = context
-                .runtime()
+                .computers
+                .runtime
                 .lock()
                 .ok()
                 .is_some_and(|mut runtime| runtime.take_reset_failed(command_id));
@@ -265,7 +270,8 @@ pub(crate) async fn computer_reset(
             }
         }
         None => match context
-            .store()
+            .core
+            .store
             .claim_command(command_id, &fingerprint, account.id)
             .await
         {
@@ -307,9 +313,7 @@ pub(crate) async fn computer_reset(
     // A reset clears the Workspace every background process on it still
     // writes to. End them before the clear, and delete their rows and sealed
     // launch rules so no hydration can resume a process whose files are gone.
-    crate::commands::cleanup::background_cleanup(context)
-        .computer(computer)
-        .await;
+    context.cleanup.computer(computer).await;
 
     // The result this command records once the clear is confirmed. The Worker
     // path hands it to the manager's recovery before the clear runs, because a
@@ -323,7 +327,7 @@ pub(crate) async fn computer_reset(
         user: account.id,
     })
     .map_err(json_error)?;
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         // Leave `owned` in the outer scope so `reset` always drops before
         // `owned` releases `reset_claims`, even if cancelled while waiting on
         // `lock_lifecycle`.
@@ -345,7 +349,8 @@ pub(crate) async fn computer_reset(
         // never race the volume or the archive object.
         let mut stale_active_archive: Option<WorkspaceArchiveRow> = None;
         if let Some(row) = context
-            .store()
+            .core
+            .store
             .archives()
             .computer_workspace_archive(computer)
             .await
@@ -388,7 +393,8 @@ pub(crate) async fn computer_reset(
                         return Err(ApiError::internal("injected archived reset settle failure"));
                     }
                     let _ = context
-                        .store()
+                        .core
+                        .store
                         .archives()
                         .settle_archived_reset(computer, command_id, result.clone())
                         .await
@@ -399,7 +405,7 @@ pub(crate) async fn computer_reset(
                     // sweep so reset never waits on S3.
                     worker.queue_orphan_object(&key);
                     reset.settle();
-                    context.links().notify_change(computer);
+                    context.computers.links.notify_change(computer);
                     return Ok(Outcome {
                         committed: None,
                         result,
@@ -457,7 +463,7 @@ pub(crate) async fn computer_reset(
         // here, recovery keeps the confirmed tracking entry, retries
         // settlement, and releases the Computer only once the row is durable.
         if let Err(error) =
-            settle_reset_command(context.store().backend(), command_id, result.clone()).await
+            settle_reset_command(context.core.store.backend(), command_id, result.clone()).await
         {
             lease.handoff();
             reset.handoff();
@@ -472,7 +478,8 @@ pub(crate) async fn computer_reset(
             // Clear the ledger pointer before the object: a crash in between
             // leaves an orphan object, never an archived row without bytes.
             let cleared = match context
-                .store()
+                .core
+                .store
                 .archives()
                 .delete_computer_workspace_archive(computer)
                 .await
@@ -494,7 +501,7 @@ pub(crate) async fn computer_reset(
                 worker.queue_orphan_object(key);
             }
         }
-        crate::workers::archive::record_workspace_awake(context.store(), Some(worker), computer)
+        crate::workers::archive::record_workspace_awake(context.core.store, Some(worker), computer)
             .await;
         Ok(Outcome {
             committed: None,
@@ -504,7 +511,8 @@ pub(crate) async fn computer_reset(
         })
     } else {
         let root = context
-            .local_hosted()
+            .computers
+            .local_hosted
             .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?
             .root()
             .to_path_buf();
@@ -514,7 +522,7 @@ pub(crate) async fn computer_reset(
         // owned task so cancelling the awaiting connection cannot leave a
         // cleared Workspace released to Runs while `commands.result` stays NULL.
         let clear = reset.into_local(command_id);
-        let store = context.store().record();
+        let store = context.core.store.record();
         let settle_value = result.clone();
         let finished = tokio::spawn(async move {
             let _owned = owned;
@@ -703,7 +711,7 @@ impl Drop for ResetClaimGuard {
 /// a retryable Conflict, while a takeover first gives another possible owner a
 /// short grace period and then runs the reset itself.
 async fn recorded_reset_within(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     command_id: Id,
     account: &Account,
     computer: Id,
@@ -712,7 +720,8 @@ async fn recorded_reset_within(
     let deadline = tokio::time::Instant::now() + budget;
     loop {
         let record = context
-            .store()
+            .core
+            .store
             .command(command_id)
             .await
             .map_err(store_error)?
@@ -758,11 +767,11 @@ pub(super) struct ResetRun {
 }
 
 impl ResetRun {
-    fn new(context: &CommandContext<'_>, computer: Id) -> Self {
+    fn new(context: &ComputersEnv<'_>, computer: Id) -> Self {
         Self {
-            runtime: context.runtime().clone(),
+            runtime: context.computers.runtime.clone(),
             computer,
-            wake: context.run_wake().cloned(),
+            wake: context.run_wake.cloned(),
             claimed_command: None,
             owner: ResetOwner::Caller,
         }

@@ -2569,7 +2569,7 @@ def test_command_domain_fence_rejects_cross_domain_imports() -> None:
         write(
             root,
             "crates/neha-space/src/commands/board.rs",
-            "use crate::commands::context::CommandContext;\n"
+            "use crate::commands::context::Core;\n"
             "use crate::commands::plane;\n"
             "use super::board::helper;\n"
             "use self::helper;\n"
@@ -2676,6 +2676,22 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             "runs", "skill", "vault",
         }
 
+
+def test_command_domain_context_fence_rejects_full_context() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        base = "crates/neha-space/src/commands"
+        write(root, f"{base}/board.rs", "use super::CommandContext as Ctx;\n")
+        write(root, f"{base}/board/tasks.rs", "fn edit(_: &crate::commands::CommandContext<'_>) {}\n")
+        problems = run_checks(root)
+        assert len(problems) == 2, problems
+        assert all("commands::board must not use `CommandContext`" in p for p in problems)
+
+        write(root, f"{base}/board.rs", "use super::CommandContextBuilder; // CommandContext\n")
+        write(root, f"{base}/board/tasks.rs", '#[cfg(test)]\nfn test(_: &CommandContext) {}\n')
+        write(root, f"{base}/dispatch/board.rs", "use super::CommandContext;\n")
+        assert run_checks(root) == []
 
 
 def main() -> int:

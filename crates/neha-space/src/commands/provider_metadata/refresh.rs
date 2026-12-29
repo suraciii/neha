@@ -5,26 +5,27 @@ use super::*;
 
 /// Refreshes a Provider's Model list in its recorded mode.
 pub(in crate::commands) async fn provider_refresh(
-    context: &CommandContext<'_>,
+    context: &ProvidersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     provider: Id,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    let _provider_write = context.locks().provider_writes().await;
+    let _provider_write = context.core.locks.provider_writes().await;
     if let Some(outcome) =
-        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        replay_provider_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (view, old_models) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -42,7 +43,8 @@ pub(in crate::commands) async fn provider_refresh(
         (view, old)
     };
     let api_key = context
-        .secrets()
+        .secrets
+        .provider_keys
         .provider_key(provider)
         .await
         .map_err(|_| ApiError::internal("the Provider key is missing"))?;
@@ -99,7 +101,7 @@ pub(in crate::commands) async fn provider_refresh(
                 &view.base_url,
                 &api_key,
                 protocol,
-                context.config().policy.security.clone(),
+                context.core.config.policy.security.clone(),
             )
             .await
             .map_err(discovery_error)?;
@@ -228,7 +230,7 @@ pub(in crate::commands) async fn provider_refresh(
             .find(|(view, _)| view.name == name)
             .map(|(view, _)| view)
     });
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
     if let Some(view) = default_view {
         if view.is_voice_only() {
             return Err(ApiError::invalid_argument(if view.realtime.is_some() {

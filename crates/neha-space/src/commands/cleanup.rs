@@ -14,9 +14,13 @@ use super::CommandContext;
 /// on its own. Besides the Run the User named, a stop ends its live
 /// descendants and every claim participant the Board reactor finishes in the
 /// same batch, so every `RunFinished` the batch wrote is read.
-pub(crate) fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
-    release_ended_runs(context.runs(), events);
-    release_ended_screen_leases(context.screens(), events);
+pub(crate) fn release_ended_executions(
+    runs: &neha_bot::run::RunQueue,
+    screens: &crate::screens::Screens,
+    events: &[Event],
+) {
+    release_ended_runs(runs, events);
+    release_ended_screen_leases(screens, events);
 }
 
 /// Releases Run-level screen leases for every `RunFinished` event written in a
@@ -60,14 +64,15 @@ pub(super) fn background_cleanup<'a>(context: &'a CommandContext<'_>) -> Cleanup
 /// that outlived their Run on a granted machine must end at that transition;
 /// processes on a Bot's own Home Computer keep running.
 pub(crate) async fn stop_granted_computer_background_processes(
-    context: &CommandContext<'_>,
+    core: &super::Core<'_>,
+    cleanup: &Cleanup<'_>,
     conversation: Id,
 ) {
-    let Ok(rows) = context.store().processes().background_processes_all().await else {
+    let Ok(rows) = core.store.processes().background_processes_all().await else {
         return;
     };
     let rows: Vec<_> = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = core.state.read() else {
             return;
         };
         rows.into_iter()
@@ -81,7 +86,7 @@ pub(crate) async fn stop_granted_computer_background_processes(
             })
             .collect()
     };
-    background_cleanup(context).cascade(rows).await;
+    cleanup.cascade(rows).await;
 }
 
 impl neha_bot::process_events::BoardTaskSettler for CommandContext<'_> {

@@ -120,9 +120,11 @@ mod oauth_sign_in;
 pub mod plane;
 mod remote_mcp_url;
 pub use context::CommandContext;
+pub(crate) use context::env::SendEnv;
 use context::env::{
-    ApprovalsEnv, AttentionEnv, AutomationEnv, McpEnv, PageEnv, PluginsEnv, PreferencesEnv,
-    SkillEnv, VaultEnv,
+    AccountsEnv, ApprovalsEnv, AttentionEnv, AutomationEnv, BoardEnv, BotsEnv, ChatsEnv,
+    ComputersEnv, McpEnv, PageEnv, PluginsEnv, PreferencesEnv, ProvidersEnv, RunsEnv, SkillEnv,
+    VaultEnv, WorkspaceEnv,
 };
 pub(crate) use context::{CommandContextBuilder, Core};
 pub(crate) mod process_sessions_loop;
@@ -452,7 +454,7 @@ pub struct FileUpload {
 /// Every handler that records an event takes these four together, so they
 /// travel as one value instead of four arguments that end in the same order
 /// everywhere.
-pub(crate) struct CommandEnvelope<'a, E = &'a CommandContext<'a>> {
+pub(crate) struct CommandEnvelope<'a, E> {
     pub(crate) context: E,
     pub(crate) account: &'a Account,
     pub(crate) command_id: Id,
@@ -1471,11 +1473,11 @@ pub(crate) fn read_json<T: serde::Serialize>(
 
 /// Reports Desktop quotas and the effective Hosted Compute pricing.
 async fn computer_capabilities(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let (compute_rate_micro_usd_per_hour, compute_paused, compute_supported) =
-        match context.compute_meter() {
+        match context.computers.compute_meter {
             Some(meter) => {
                 let policy = meter.policy().await;
                 (policy.rate_micro_usd_per_hour, policy.paused, true)
@@ -1483,7 +1485,8 @@ async fn computer_capabilities(
             None => (0, false, false),
         };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // A Space without workers runs no Desktop, so no quota applies and nothing
@@ -1493,7 +1496,7 @@ async fn computer_capabilities(
         space_limit,
         user_used: used,
         space_used,
-    } = context.worker().map_or(
+    } = context.computers.worker.map(AsRef::as_ref).map_or(
         DesktopUsage {
             user_limit: 0,
             space_limit: 0,
@@ -1503,19 +1506,30 @@ async fn computer_capabilities(
         |worker| desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id),
     );
     let (max_hosted_computers_per_user, max_hosted_computers_per_space) = context
-        .worker()
+        .computers
+        .worker
+        .map(AsRef::as_ref)
         .map_or((None, None), |worker| worker.limit_ceilings());
     Outcome::read(neha_space_api::responses::ComputerCapability {
-        hosted_computers: context.hosted().is_worker(),
+        hosted_computers: context.computers.hosted.is_worker(),
         limit,
         used,
         space_limit,
         space_used,
         max_hosted_computers_per_user,
         max_hosted_computers_per_space,
-        always_on: context.worker().is_some_and(|worker| worker.always_on()),
+        always_on: context
+            .computers
+            .worker
+            .map(AsRef::as_ref)
+            .is_some_and(|worker| worker.always_on()),
         compute_rate_micro_usd_per_hour: Some(compute_rate_micro_usd_per_hour),
-        compute_billed_in_credits: Some(context.delegated_models().is_some()),
+        compute_billed_in_credits: Some(
+            context
+                .billing
+                .delegated_models(context.core.space_id)
+                .is_some(),
+        ),
         compute_paused: Some(compute_paused),
         compute_supported: Some(compute_supported),
     })

@@ -20,7 +20,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 
 use super::plugins::{InstalledOfficial, OfficialInstall, install_official, read_official_install};
-use super::{CommandContext, replay_owned};
+use super::{BotsEnv, replay_owned};
 
 /// The Plugins and Skills one Bot creation or update asks to change.
 #[derive(Clone, Debug, Default)]
@@ -69,12 +69,13 @@ pub(super) struct PreparedCapabilities {
 /// or disables, or one whose role ended, keeps its refusal for the locked
 /// section so the caller learns the exact reason there.
 pub(super) async fn prepare_capabilities(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     plugin_names: &[String],
 ) -> Result<PreparedCapabilities, ApiError> {
     let oauth_clients = context
-        .deployment_plugins()
+        .plugins
+        .snapshot(context.core.config)
         .await
         .ok()
         .map(|snapshot| snapshot.oauth_clients);
@@ -372,7 +373,7 @@ fn capability_change_needs_confirmation(
 /// `approvals`, and `computer_assignments` (or the Bot handler's narrower
 /// increasing subset) so the plan and its drafts see one library.
 pub(super) async fn apply_bot_capabilities(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     bot: Id,
     target: Option<Id>,
@@ -395,7 +396,8 @@ pub(super) async fn apply_bot_capabilities(
 
     let (catalog, existing_skills, existing_mcps) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let (existing_skills, existing_mcps) = match target {
@@ -737,12 +739,14 @@ pub(super) async fn apply_bot_capabilities(
                 continue;
             }
             let personal = context
-                .secrets()
+                .secrets
+                .provider_keys
                 .has_mcp_credential(*server, Some(account.id))
                 .await
                 .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
             let space = context
-                .secrets()
+                .secrets
+                .provider_keys
                 .has_mcp_credential(*server, None)
                 .await
                 .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
@@ -856,12 +860,12 @@ pub(super) async fn mcp_connected(
 /// Returns the outcome a capability-bearing management call replays, when one
 /// was already recorded.
 pub(super) async fn replay_capability_action(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<Value>, ApiError> {
-    let Some(outcome) = replay_owned(context.store(), command_id, fingerprint, account).await?
+    let Some(outcome) = replay_owned(context.core.store, command_id, fingerprint, account).await?
     else {
         return Ok(None);
     };

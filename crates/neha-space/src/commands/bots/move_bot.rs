@@ -9,7 +9,7 @@ use super::*;
 /// run queue is woken so runs that were waiting for the old Computer start on
 /// the new one; a run already working keeps the Computer it started on.
 pub(crate) async fn bot_move(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -23,7 +23,8 @@ pub(crate) async fn bot_move(
     // instead of silently becoming a second, different move.
     let observed = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let owned = state
@@ -42,21 +43,24 @@ pub(crate) async fn bot_move(
     };
     // A recorded move answers from the record; it must not hold the Bot's
     // place while it waits for the recorded result.
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // Taking the next place and recording the move happen under the Bot's
     // admit lock, so its check of the Bot's Computer and the event it appends
     // cannot interleave with another move, or with the pump starting the next
     // run. Global lock order: Bot admit, then Computer assignments.
-    let _admit = context.runs().admit(bot).await;
+    let _admit = context.core.runs.admit(bot).await;
     // The Computer's sharing and occupancy are read under the assignment lock:
     // a ComputerUpdate that holds it could otherwise switch this Computer to
     // Exclusive between the snapshot and the move.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     let (bot_view, from_view, to_view, from_last) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
@@ -98,7 +102,8 @@ pub(crate) async fn bot_move(
         // Bot's tombstone. The stored key uses full Unicode lowercase.
         let folder = bot_view.effective_workspace_dir().to_lowercase();
         let reservations = context
-            .store()
+            .core
+            .store
             .reader()
             .bot_workspace_dir_reservations(computer, vec![folder.clone()])
             .await
@@ -108,7 +113,8 @@ pub(crate) async fn bot_move(
         {
             let live_other = owner.is_some_and(|owner| {
                 context
-                    .state()
+                    .core
+                    .state
                     .read()
                     .map(|state| {
                         state
@@ -127,7 +133,8 @@ pub(crate) async fn bot_move(
     }
     if to_view.sharing == ComputerSharing::Exclusive {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // The moving Bot may already hold a Grant on its destination. The
@@ -154,13 +161,14 @@ pub(crate) async fn bot_move(
     // unsupported, as it is for a widening update.
     if to_view.kind == "local" {
         let access = context
-            .links()
+            .computers
+            .links
             .access_capabilities(computer)
             .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.working_dir));
         let path_style = neha_bot::computer_access::computer_path_style(
             &to_view,
             None,
-            context.links().declared_path_style(computer),
+            context.computers.links.declared_path_style(computer),
         );
         if bot_view
             .grants
@@ -188,7 +196,8 @@ pub(crate) async fn bot_move(
     moved.computer = computer;
     let (visible_folder, access) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -207,19 +216,19 @@ pub(crate) async fn bot_move(
         bot: moved,
         from: viewed_computer(
             &from_view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
         ),
         to: viewed_computer(
             &to_view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
         ),
     })
     .map_err(json_error)?;
@@ -229,7 +238,7 @@ pub(crate) async fn bot_move(
         json!({"bot": bot, "from": from_view.id, "to": computer}),
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -239,20 +248,26 @@ pub(crate) async fn bot_move(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     // The Wake names the Chat and the Computer, not the Bot's current home: a
     // Wake left on the old Computer would resume the Chat on a Desktop this Bot
     // no longer works on. The old Computer keeps its seat only while another
     // Bot's Wake still needs it.
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         worker.clear_deferred_wakes_for_bot(bot);
     }
     if from_last && from_view.kind == "hosted" && !from_view.space {
         note_bot_unassigned(context, from_view.id).await;
     }
     let to_hosted = to_view.kind == "hosted";
-    note_bot_assigned(context, to_view.id, to_hosted, to_hosted && !to_view.space).await;
+    note_bot_assigned(
+        &context.workspace(),
+        to_view.id,
+        to_hosted,
+        to_hosted && !to_view.space,
+    )
+    .await;
 
     // A watch on the old Computer ends with the move: the Bot's screen is on
     // its new Computer now, whatever a client's list of Computers says. The
@@ -260,15 +275,16 @@ pub(crate) async fn bot_move(
     // end does: a claim, a release, or another wait transition of the screen
     // the Bot left is ordered before or after the whole move.
     #[cfg(any(test, feature = "test-support"))]
-    context.screens().pause_move(bot).await;
+    context.computers.screens.pause_move(bot).await;
     let guards = context
-        .screens()
+        .computers
+        .screens
         .lock_controls_for_bot(bot)
         .await
         .map_err(|_| ApiError::internal("state lock"))?;
-    let ended = context.screens().close_for_bot_locked(bot);
+    let ended = context.computers.screens.close_for_bot_locked(bot);
     for screen in &ended.sessions {
-        if let Some(channel) = context.links().channel(screen.computer) {
+        if let Some(channel) = context.computers.links.channel(screen.computer) {
             channel.close_screen(&screen.session);
         }
     }
@@ -278,7 +294,7 @@ pub(crate) async fn bot_move(
     // same state, and the record names the move as what ended it.
     let resumed = match &ended.control {
         Some(control) => {
-            crate::screens::control_resume_drafts(context.state(), control.computer, bot)
+            crate::screens::control_resume_drafts(context.core.state, control.computer, bot)
                 .map_err(store_error)?
         }
         None => Vec::new(),
@@ -299,7 +315,7 @@ pub(crate) async fn bot_move(
     let mut events = appended.events;
     if !drafts.is_empty() {
         let recorded = append(
-            context.store(),
+            context.core.store,
             account.id,
             Id::new(),
             format!("screen.control:move:{bot}"),
@@ -315,8 +331,8 @@ pub(crate) async fn bot_move(
     // generation that end left on its screen.
     if let Some(control) = &ended.control {
         crate::screens::control::notify_control_moved(
-            context.links(),
-            context.state(),
+            context.computers.links,
+            context.core.state,
             control,
             bot,
             None,
@@ -328,9 +344,7 @@ pub(crate) async fn bot_move(
     // record moves. End them there before the move's new work starts: a
     // process left behind would keep editing the machine the Bot no longer
     // works on.
-    background_cleanup(context)
-        .bot_on_computer(bot, from_view.id)
-        .await;
+    context.cleanup.bot_on_computer(bot, from_view.id).await;
 
     Ok(Outcome {
         committed,
@@ -451,7 +465,7 @@ mod tests {
             ..crate::commands::fixtures::account(true)
         };
         bot_move(
-            &space.context_with_worker(&worker),
+            &space.context_with_worker(&worker).bots_env(),
             &account,
             Id::new(),
             "move-bot".to_owned(),

@@ -15,6 +15,7 @@ use crate::identity::Account;
 use crate::secrets::Secrets;
 
 use super::CommandContext;
+use super::context::env::MemberEnv;
 
 /// Admits a command through the first layer.
 ///
@@ -27,12 +28,18 @@ pub(crate) async fn admit_write_gate(
     acting: Id,
     check_member: bool,
 ) -> Result<(), ApiError> {
-    let member_active = if check_member {
-        context.delegated_member_active(acting).await?
-    } else {
-        true
-    };
-    neha_bot::run::admission::write_gate(member_active).map_err(ApiError::from)
+    context.member_env().admit_write(acting, check_member).await
+}
+
+impl MemberEnv<'_> {
+    pub(crate) async fn admit_write(&self, acting: Id, check_member: bool) -> Result<(), ApiError> {
+        let member_active = if check_member {
+            self.deployment.member_active(self.core, acting).await?
+        } else {
+            true
+        };
+        neha_bot::run::admission::write_gate(member_active).map_err(ApiError::from)
+    }
 }
 
 /// Admits one command and returns the caller's recorded role with its

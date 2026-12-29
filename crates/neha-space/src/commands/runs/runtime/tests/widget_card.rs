@@ -29,7 +29,7 @@ async fn set_interactive_widgets_lab(space: &TestSpace, owner: Id, enabled: Opti
     let mut owner_account = crate::commands::fixtures::account(false);
     owner_account.id = owner;
     crate::commands::feature_flags::labs_set_command(
-        &space.context(),
+        &space.context().accounts_env(),
         &owner_account,
         Id::new(),
         "set-interactive-widgets-lab".into(),
