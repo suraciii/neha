@@ -250,13 +250,20 @@ the Space advertises it. It is not offered in Groups or Board Task threads.
 On Neha Desktop for macOS and Windows, the Quick Ask companion bar can start and control a hands-free voice conversation without showing the main window: its **Voice** button becomes a compact strip with the Bot, its phase, **Mute**/**Unmute**, and **Hang up**. Keep the main window hidden; the Space keeps audio and power awake while the call is active. The bar returns to its start button when the call ends, and hanging up leaves the task and any waiting card untouched. See [Desktop](desktop.md).
 
 The optional native engine (`voice_live_talker`, also off by default) uses an
-OpenAI `gpt-realtime` Model over the OpenAI Realtime WebSocket, with the Space
-relaying audio and tools. Turn on **Live voice** under the same Experimental
-features list to allow it. The Space picks the native engine only when both
-features are on, a usable Realtime Model and its key and pricing exist, and the
-deployment allows a WebSocket to that Provider; otherwise, or if the Provider
-fails during setup, the conversation continues on the cascade engine without
-asking you to start again. Turning **Live voice** off during a call keeps the
+OpenAI `gpt-realtime` Model over the OpenAI Realtime WebSocket or a
+DashScope Qwen-Omni-Realtime Model (`qwen3.5-omni-flash-realtime` and other
+`qwen*omni*realtime` names) over its `/api-ws/v1/realtime` WebSocket, with the
+Space relaying audio and tools. Qwen sessions use raw 16 kHz input and the
+Model's default voice `Tina`; the OpenAI voice preference is never sent to
+Qwen. Turn on **Live voice** under the same Experimental features list to
+allow it. The Space picks the native engine only when both features are on, a
+usable Realtime Model and its key and pricing exist, and the deployment allows
+a WebSocket to that Provider; otherwise, or if the Provider fails during setup,
+the conversation continues on the cascade engine without asking you to start
+again. The Model's endpoint is its Provider's base URL with the Qwen workspace
+path `/api-ws/v1/realtime?model=...` (for example
+`wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?model=...`
+for workspace-scoped Alibaba Model Studio endpoints). Turning **Live voice** off during a call keeps the
 call and switches to cascade; turning **Real-time voice conversation** off
 still ends the call. The native engine is Hands-free only. During a native call
 you can ask about the Bot's current Screen, take control of it, give control
@@ -282,7 +289,14 @@ speech usage with the Bot attribution and is priced from the Realtime Model's
 audio/text and image rates when it has them; this release does not yet
 distinguish native live usage from read-aloud in the usage report. A Realtime
 Model without an image rate can still run a voice conversation, but it is not
-offered Screen inspection.
+offered Screen inspection. Screen inspection and image input are OpenAI-only;
+a Qwen-Omni session offers only `delegate_to_bot` and `pause_or_stop_work`,
+never sends an image, and has no `conversation.item.truncate`: when the listener
+interrupts, the Talker still cancels the response and marks the unplayed text
+truncated, so words the listener did not hear are not recorded. The Qwen
+protocol paths are covered by fake-WebSocket tests; a real Qwen API key and
+workspace-scoped endpoint are required for live handshake, VAD, tool, usage,
+and barge-in acceptance and are not verified here.
 
 1. Open a Chat, leave the composer empty, and select the dark **Talk** button at
    the right of the composer (accessible name **Talk · Start a voice

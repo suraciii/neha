@@ -3442,7 +3442,7 @@ expires_at: string | null, };
 /**
  * The native full-duplex realtime dialog dialect a Model speaks.
  */
-export type RealtimeDialogKind = "open_ai_realtime";
+export type RealtimeDialogKind = "open_ai_realtime" | "dash_scope_qwen_omni";
 
 /**
  * One tool call the Model asked for in one step.

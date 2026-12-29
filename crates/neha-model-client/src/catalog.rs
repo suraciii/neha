@@ -839,6 +839,25 @@ impl Catalog {
                     )
                 });
         }
+        // Neha-owned DashScope Qwen-Omni realtime overlay: fixed USD/1M-token
+        // rates from Alibaba Model Studio checked 2026-12-30 (text/audio input
+        // and output). Qwen has no published image-input rate here, so image
+        // pricing stays None and `inspect_screen` is not advertised. Other
+        // Qwen Models need explicit complete realtime pricing to become native
+        // candidates.
+        for vendor in ["alibaba", "alibaba-cn"] {
+            if let Some(provider) = self.providers.get_mut(vendor) {
+                provider.models.insert(
+                    "qwen3.5-omni-flash-realtime".to_owned(),
+                    CatalogModel::realtime_entry(
+                        "qwen3.5-omni-flash-realtime",
+                        "Qwen3.5-Omni-Flash-Realtime",
+                        qwen_omni_realtime_pricing(),
+                        None,
+                    ),
+                );
+            }
+        }
         // Neha owns the Cartesia overlay: models.dev does not describe
         // Cartesia's speech-only HTTP surface, so the fixed Sonic snapshot,
         // root base URL, and conservative per-character price ship here.
@@ -941,6 +960,37 @@ fn realtime_pricing(model_id: &str) -> ModelPricing {
         tts_per_million_chars: None,
         web_search_per_1k: None,
         realtime: Some(Box::new(realtime_rates(model_id))),
+    }
+}
+
+/// Fixed Qwen-Omni-Realtime rates in micro-USD per million tokens, from
+/// Alibaba Model Studio's published USD/1M-token pricing checked 2026-12-30.
+/// Published Alibaba Model Studio USD rates for the international
+/// deployment of `qwen3.5-omni-flash-realtime`, checked 2026-12-30. Text and
+/// audio outputs are priced separately even though one console row says a
+/// spoken reply's text is not billed, so this is conservative (may overstate).
+/// Cached and image inputs keep no rate; Qwen screen inspection is not
+/// advertised in this slice.
+fn qwen_omni_realtime_pricing() -> ModelPricing {
+    ModelPricing {
+        input: 0,
+        output: 0,
+        cache_read: None,
+        cache_write: None,
+        reasoning: None,
+        context_over_200k: None,
+        audio_input_per_minute: None,
+        tts_per_million_chars: None,
+        web_search_per_1k: None,
+        realtime: Some(Box::new(RealtimePricing {
+            text_input_per_million: 550_000,
+            text_output_per_million: 3_300_000,
+            audio_input_per_million: 4_500_000,
+            audio_output_per_million: 17_700_000,
+            cached_text_input_per_million: None,
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
+        })),
     }
 }
 

@@ -489,7 +489,42 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
             Some(SpeechRole::Transcribe),
             "{vendor} qwen3-asr-flash"
         );
+        let qwen = &alibaba.models["qwen3.5-omni-flash-realtime"];
+        assert_eq!(qwen.speech, None);
+        assert!(!qwen.tool_call);
+        assert!(!qwen.reads_images);
+        let pricing = qwen.pricing.as_ref().expect("Qwen-Omni realtime pricing");
+        assert!(pricing.has_complete_realtime_pricing());
+        assert!(
+            !pricing.has_image_pricing(),
+            "Qwen-Omni ships no image rate, so inspect_screen stays hidden"
+        );
+        let rates = pricing
+            .realtime
+            .as_deref()
+            .expect("Qwen-Omni realtime rates");
+        assert_eq!(rates.text_input_per_million, 550_000);
+        assert_eq!(rates.text_output_per_million, 3_300_000);
+        assert_eq!(rates.audio_input_per_million, 4_500_000);
+        assert_eq!(rates.audio_output_per_million, 17_700_000);
+        assert_eq!(rates.cached_text_input_per_million, None);
+        assert_eq!(rates.image_input_per_million, None);
+        assert_eq!(rates.cached_image_input_per_million, None);
+        assert_ne!(
+            alibaba.default_model_name().as_deref(),
+            Some("qwen3.5-omni-flash-realtime")
+        );
     }
+    assert!(
+        catalog
+            .search_models(
+                "qwen3.5 omni realtime",
+                ProviderProtocol::ChatCompletions,
+                10
+            )
+            .is_empty(),
+        "a realtime dialog Model never appears in catalog search"
+    );
 
     // Native realtime dialog Models ship with fixed realtime rates and never
     // become a chat default or a catalog search hit.

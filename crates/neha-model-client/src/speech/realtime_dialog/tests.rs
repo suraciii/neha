@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,10 +18,11 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::super::ws::Resampler16To24;
 use super::{
-    DialogControl, INPUT_QUEUE_CAPACITY, MAX_TOOL_OUTPUT_IMAGE_BYTES, OpenAiRealtimeDialogSession,
-    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition,
-    RealtimeToolOutputPart, RealtimeUsage, UNTRUSTED_TOOL_IMAGE_NOTICE, openai_realtime_endpoint,
-    prepare_tool_output, realtime_usage, session_update,
+    DialogControl, DialogDialect, INPUT_QUEUE_CAPACITY, MAX_TOOL_OUTPUT_IMAGE_BYTES,
+    RealtimeDialogConnection, RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession,
+    RealtimeToolDefinition, RealtimeToolOutputPart, RealtimeUsage, UNTRUSTED_TOOL_IMAGE_NOTICE,
+    openai_realtime_endpoint, prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates,
+    realtime_usage, session_update,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -196,6 +197,79 @@ async fn complete_handshake(socket: &mut Socket, seen: &Shared) -> Value {
                 "audio": {
                     "input": {"format": {"type": "audio/pcm", "rate": 24000}},
                     "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+                },
+            },
+        }),
+    )
+    .await;
+    update
+}
+
+fn qwen_request<'a>(base_url: &'a str) -> RealtimeDialogRequest<'a> {
+    RealtimeDialogRequest {
+        base_url,
+        api_key: "sk-test",
+        model: "qwen3.5-omni-flash-realtime",
+        provider: "dashscope",
+        provider_scope: ProviderScope::Space,
+        protocol: ProviderProtocol::ChatCompletions,
+        instructions: "You are Neha's live voice.",
+        voice: None,
+        tools: None,
+    }
+}
+
+/// Strips the Qwen client-event envelope id so a frame's payload can be
+/// compared exactly.
+fn without_event_id(mut frame: Value) -> Value {
+    if let Some(object) = frame.as_object_mut() {
+        object.remove("event_id");
+    }
+    frame
+}
+
+/// Every Qwen-Omni client event carries a unique, non-empty `event_id`.
+fn assert_qwen_event_ids(seen: &Seen) {
+    let mut ids = BTreeSet::new();
+    for (index, frame) in seen.frames.iter().enumerate() {
+        let id = frame["event_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("Qwen client event {index} carries no event_id: {frame}"));
+        assert!(!id.is_empty(), "event {index} has an empty event_id");
+        assert!(
+            ids.insert(id.to_owned()),
+            "event {index} repeats event_id {id}"
+        );
+    }
+}
+
+/// Answers the Qwen-Omni negotiation: `session.created`, the client's
+/// `session.update`, then a nested 16 kHz / 24 kHz `session.updated`.
+async fn qwen_complete_handshake(socket: &mut Socket, seen: &Shared) -> Value {
+    send_json(
+        socket,
+        &json!({
+            "type": "session.created",
+            "session": {"id": "sess_q", "type": "realtime"},
+        }),
+    )
+    .await;
+    let update = next_json(socket, seen).await;
+    assert_eq!(update["type"], "session.update");
+    assert!(
+        update["event_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "the Qwen session.update carries an event_id"
+    );
+    send_json(
+        socket,
+        &json!({
+            "type": "session.updated",
+            "session": {
+                "id": "sess_q",
+                "type": "realtime",
+                "audio": {
+                    "input": {"format": {"type": "pcm", "sample_rate": 16000}},
+                    "output": {"format": {"type": "pcm", "sample_rate": 24000}},
                 },
             },
         }),
@@ -1610,11 +1684,12 @@ fn the_input_queue_is_bounded_while_control_work_still_queues() {
     let (control, mut control_rx) = mpsc::unbounded_channel();
     let (_events_tx, events) = mpsc::unbounded_channel();
     let closed = Arc::new(AtomicBool::new(false));
-    let session = OpenAiRealtimeDialogSession {
+    let session = RealtimeDialogConnection {
         audio,
         control,
         events,
         closed: Arc::clone(&closed),
+        dialect: DialogDialect::OpenAi,
     };
     for _ in 0..INPUT_QUEUE_CAPACITY {
         assert!(session.send_pcm16(&[0, 0]));
@@ -2115,11 +2190,12 @@ fn tool_output_parts_validate_images_and_join_text() {
     let (audio, _audio_rx) = mpsc::channel(1);
     let (control, mut control_rx) = mpsc::unbounded_channel();
     let (_events_tx, events) = mpsc::unbounded_channel();
-    let session = OpenAiRealtimeDialogSession {
+    let session = RealtimeDialogConnection {
         audio,
         control,
         events,
         closed: Arc::new(AtomicBool::new(false)),
+        dialect: DialogDialect::OpenAi,
     };
     let error = session
         .send_tool_output_parts("call_1", &[image("image/gif", 1)], true)
@@ -2129,6 +2205,966 @@ fn tool_output_parts_validate_images_and_join_text() {
         control_rx.try_recv().is_err(),
         "an invalid tool output queues no frame"
     );
+}
+
+#[tokio::test]
+async fn qwen_omni_realtime_dialog_speaks_the_dashscope_protocol_and_maps_events() {
+    let tools = vec![
+        RealtimeToolDefinition {
+            name: "delegate_to_bot".to_owned(),
+            description: "Delegate to the Bot.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"instruction": {"type": "string"}},
+                "required": ["instruction"],
+                "additionalProperties": false,
+            }),
+        },
+        RealtimeToolDefinition {
+            name: "pause_or_stop_work".to_owned(),
+            description: "Pause or stop work.".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["pause_screen", "resume_screen", "stop_run"],
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            }),
+        },
+    ];
+    let expected_update = json!({
+        "type": "session.update",
+        "session": {
+            "modalities": ["text", "audio"],
+            "voice": "Tina",
+            "instructions": "You are Neha's live voice.",
+            "audio": {
+                "input": {"format": {"type": "pcm", "sample_rate": 16000}},
+                "output": {"format": {"type": "pcm", "sample_rate": 24000}},
+            },
+            "input_audio_transcription": {"model": "qwen3-asr-flash-realtime"},
+            "turn_detection": {"type": "semantic_vad"},
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "delegate_to_bot",
+                        "description": "Delegate to the Bot.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"instruction": {"type": "string"}},
+                            "required": ["instruction"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "pause_or_stop_work",
+                        "description": "Pause or stop work.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["pause_screen", "resume_screen", "stop_run"],
+                                },
+                            },
+                            "required": ["action"],
+                            "additionalProperties": false,
+                        },
+                    },
+                },
+            ],
+        },
+    });
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        let update = qwen_complete_handshake(&mut socket, &seen).await;
+        assert_eq!(without_event_id(update), expected_update);
+        let append = next_json(&mut socket, &seen).await;
+        assert_eq!(append["type"], "input_audio_buffer.append");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "input_audio_buffer.speech_started",
+                "item_id": "item_u1",
+                "audio_start_ms": 0,
+            }),
+        )
+        .await;
+        let append = next_json(&mut socket, &seen).await;
+        assert_eq!(append["type"], "input_audio_buffer.append");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "input_audio_buffer.speech_stopped",
+                "item_id": "item_u1",
+                "audio_end_ms": 100,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "item_id": "item_u1",
+                "text": "你",
+                "stash": "好",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "item_id": "item_u1",
+                "text": "你好",
+                "stash": "",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "item_u1",
+                "transcript": "你好",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_q", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_q",
+                "output_index": 0,
+                "item": {
+                    "id": "item_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "in_progress",
+                    "content": [],
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.audio.delta",
+                "response_id": "resp_q",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": STANDARD.encode([1_u8, 2, 3, 4]),
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.audio_transcript.delta",
+                "response_id": "resp_q",
+                "item_id": "item_1",
+                "delta": "Hel",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.audio_transcript.done",
+                "response_id": "resp_q",
+                "item_id": "item_1",
+                "transcript": "Hello",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.done",
+                "response_id": "resp_q",
+                "output_index": 0,
+                "item": {
+                    "id": "item_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [],
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {
+                    "id": "resp_q",
+                    "status": "completed",
+                    "usage": {
+                        "total_tokens": 160,
+                        "input_tokens": 140,
+                        "output_tokens": 20,
+                        "input_tokens_details": {"text_tokens": 100, "audio_tokens": 40},
+                        "output_tokens_details": {"text_tokens": 5, "audio_tokens": 15},
+                    },
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut request = qwen_request(&base);
+    request.tools = Some(&tools);
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(request)
+        .await
+        .unwrap();
+    assert!(!session.is_closed());
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(session.send_pcm16(&ramp()));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::InputStarted
+    ));
+    assert!(session.send_pcm16(&ramp()));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputDelta { item_id, delta } => {
+            assert_eq!(item_id, "item_u1");
+            assert_eq!(
+                delta, "你好",
+                "Qwen text+stash partial is normalized to the appended text"
+            );
+        }
+        other => panic!("expected an input transcript delta, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputFinished {
+            item_id,
+            text,
+            duration_ms,
+        } => {
+            assert_eq!(item_id, "item_u1");
+            assert_eq!(text, "你好");
+            assert_eq!(duration_ms, 100);
+        }
+        other => panic!("expected a finished input transcript, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_q");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputStarted {
+            item_id,
+            response_id,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(response_id, "resp_q");
+        }
+        other => panic!("expected an output start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputAudio { item_id, bytes } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(bytes, vec![1, 2, 3, 4]);
+        }
+        other => panic!("expected output audio, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputTranscriptDelta { item_id, delta } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(delta, "Hel");
+        }
+        other => panic!("expected an output transcript delta, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputTranscriptDone {
+            item_id,
+            transcript,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(transcript, "Hello");
+        }
+        other => panic!("expected a finished output transcript, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputFinished {
+            item_id,
+            response_id,
+            status,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(response_id, "resp_q");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected a finished output item, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Usage(usage) => assert_eq!(
+            usage,
+            RealtimeUsage {
+                input_tokens: 140,
+                output_tokens: 20,
+                input_text_tokens: 100,
+                input_audio_tokens: 40,
+                image_input_tokens: 0,
+                output_text_tokens: 5,
+                output_audio_tokens: 15,
+                cached_input_tokens: 0,
+            }
+        ),
+        other => panic!("expected usage before the response finishes, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_q");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected a finished response, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    no_more_session_events(&mut session).await;
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.uri,
+        "/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime"
+    );
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    assert!(!seen.headers.contains_key("openai-beta"));
+    assert_eq!(seen.frames.len(), 3, "update and two raw 16 kHz appends");
+    assert_eq!(
+        appended_audio(&seen),
+        [ramp(), ramp()].concat(),
+        "Qwen-Omni input is sent as raw 16 kHz PCM"
+    );
+    assert_qwen_event_ids(&seen);
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn qwen_omni_tools_are_nested_and_tool_output_requests_a_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let update = qwen_complete_handshake(&mut socket, &seen).await;
+        let tools = update["session"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1, "the default Qwen tool set is delegate_to_bot");
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["function"]["name"], "delegate_to_bot");
+        assert_eq!(
+            tools[0]["function"]["description"],
+            "Delegate a request that needs the Bot's tools, Memory, or Space data, and wait for the Bot's result before answering."
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "call_id": "call_q",
+                    "name": "delegate_to_bot",
+                    "arguments": "",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.function_call_arguments.done",
+                "response_id": "resp_1",
+                "item_id": "fc_1",
+                "output_index": 0,
+                "arguments": "{\"instruction\":\"check\"}",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.done",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "call_id": "call_q",
+                    "name": "delegate_to_bot",
+                    "arguments": "{\"instruction\":\"check\"}",
+                },
+            }),
+        )
+        .await;
+        let output = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            without_event_id(output.clone()),
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": "call_q",
+                    "output": "{\"status\":\"ok\"}",
+                },
+            })
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), socket.next())
+                .await
+                .is_err(),
+            "response.create waits for the active response to finish"
+        );
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_1", "status": "completed"},
+            }),
+        )
+        .await;
+        let create = next_json(&mut socket, &seen).await;
+        assert_eq!(without_event_id(create), json!({"type": "response.create"}));
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_2"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_2", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected a started response, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ToolCall {
+            call_id,
+            item_id,
+            name,
+            arguments,
+        } => {
+            assert_eq!(call_id, "call_q");
+            assert_eq!(item_id, "fc_1");
+            assert_eq!(name, "delegate_to_bot");
+            assert_eq!(arguments, "{\"instruction\":\"check\"}");
+        }
+        other => panic!("expected one tool call, got {other:?}"),
+    }
+    session
+        .send_tool_output("call_q", "{\"status\":\"ok\"}")
+        .unwrap();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected the first response to finish, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_2");
+        }
+        other => panic!("expected the tool response to start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_2");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected the tool response to finish, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 3, "update, function output, response");
+    assert_eq!(seen.frames[1]["item"]["type"], "function_call_output");
+    assert_eq!(
+        without_event_id(seen.frames[2].clone()),
+        json!({"type": "response.create"})
+    );
+    assert_qwen_event_ids(&seen);
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn qwen_omni_truncate_is_a_no_op_and_cancel_cancels_the_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {"id": "item_1", "type": "message", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.audio.delta",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": STANDARD.encode([9_u8, 9]),
+            }),
+        )
+        .await;
+        let cancel = next_json(&mut socket, &seen).await;
+        assert_eq!(cancel["type"], "response.cancel");
+        assert!(
+            cancel["event_id"].as_str().is_some_and(|id| !id.is_empty()),
+            "the Qwen cancel carries an event_id"
+        );
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_1", "status": "cancelled"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseStarted { .. }
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputStarted { .. }
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputAudio { bytes, .. } => assert_eq!(bytes, vec![9, 9]),
+        other => panic!("expected output audio, got {other:?}"),
+    }
+    session.truncate("item_1", 0, 1234);
+    session.cancel();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "cancelled");
+        }
+        other => panic!("expected a cancelled response, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames.len(),
+        2,
+        "update and cancel; truncate is a no-op"
+    );
+    assert!(
+        seen.frames
+            .iter()
+            .all(|frame| frame["type"] != "conversation.item.truncate"),
+        "Qwen sends no truncate event"
+    );
+    assert_qwen_event_ids(&seen);
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn qwen_omni_session_updated_accepts_legacy_pcm_names_and_requires_rates() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_q"}}),
+        )
+        .await;
+        let update = next_json(&mut socket, &seen).await;
+        assert_eq!(update["type"], "session.update");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "session.updated",
+                "session": {
+                    "id": "sess_q",
+                    "input_audio_format": "pcm",
+                    "output_audio_format": "pcm",
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_q"}}),
+        )
+        .await;
+        next_json(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "session.updated",
+                "session": {
+                    "id": "sess_q",
+                    "audio": {
+                        "input": {"format": {"type": "pcm", "sample_rate": 24000}},
+                        "output": {"format": {"type": "pcm", "sample_rate": 24000}},
+                    },
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let error = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .err()
+        .expect("a 24 kHz Qwen input is not accepted");
+    assert!(matches!(error, ModelError::Protocol { .. }), "{error:?}");
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    assert!(!qwen_session_is_pcm_rates(&json!({"session": {}})));
+    assert!(qwen_session_is_pcm_rates(&json!({
+        "session": {"input_audio_format": "pcm", "output_audio_format": "pcm"}
+    })));
+    assert!(!qwen_session_is_pcm_rates(&json!({
+        "session": {"input_audio_format": "pcm", "output_audio_format": "mp3"}
+    })));
+}
+
+#[tokio::test]
+async fn qwen_omni_errors_are_scrubbed_and_end_with_one_closed() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": "sk-test is not accepted here"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(error) => match error {
+            ModelError::ProviderStream { message, .. } => {
+                assert_eq!(message, "[redacted] is not accepted here");
+            }
+            other => panic!("expected a provider error, got {other:?}"),
+        },
+        other => panic!("expected an error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn qwen_late_cancel_race_errors_keep_the_session_open() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_value",
+                    "message": "Cancellation failed: no active response found",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_after_cancel_race"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_after_cancel_race", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_after_cancel_race");
+        }
+        other => panic!("expected the response after the late cancel error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn qwen_omni_context_injections_use_a_plain_response_create() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        let context = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            without_event_id(context),
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "record event"}],
+                },
+            })
+        );
+        let create = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            without_event_id(create),
+            json!({"type": "response.create"}),
+            "Qwen has no documented tool_choice, so the context response is plain"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_ctx"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_ctx", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session
+        .inject_context("record event".to_owned(), true)
+        .unwrap();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_ctx");
+        }
+        other => panic!("expected the context response to start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_ctx");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected the context response to finish, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 3, "update, context item, response");
+    assert_qwen_event_ids(&seen);
+    assert!(seen.closed);
+}
+
+#[test]
+fn qwen_omni_rejects_image_tool_output_parts() {
+    let (audio, _audio_rx) = mpsc::channel(1);
+    let (control, mut control_rx) = mpsc::unbounded_channel();
+    let (_events_tx, events) = mpsc::unbounded_channel();
+    let session = RealtimeDialogConnection {
+        audio,
+        control,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+        dialect: DialogDialect::QwenOmni,
+    };
+    let error = session
+        .send_tool_output_parts(
+            "call_q",
+            &[
+                RealtimeToolOutputPart::Text("status: ok".to_owned()),
+                RealtimeToolOutputPart::Image {
+                    media_type: "image/jpeg".to_owned(),
+                    bytes: vec![1, 2],
+                },
+            ],
+            true,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ModelError::Request {
+                status: 400,
+                ref detail,
+                ..
+            } if detail.contains("image")
+        ),
+        "{error:?}"
+    );
+    assert!(
+        control_rx.try_recv().is_err(),
+        "a rejected image queues no frame"
+    );
+    session
+        .send_tool_output("call_q", "{\"status\":\"ok\"}")
+        .unwrap();
+    assert!(matches!(
+        control_rx.try_recv(),
+        Ok(DialogControl::ToolOutput { respond: true, .. })
+    ));
 }
 
 #[test]
@@ -2174,12 +3210,67 @@ fn endpoint_and_session_update_follow_the_ga_realtime_protocol() {
     );
     assert!(openai_realtime_endpoint(&request("ftp://example.com/v1")).is_err());
 
-    let update = session_update(&request("https://api.openai.com/v1"), "marin");
+    let update = session_update(
+        &request("https://api.openai.com/v1"),
+        "marin",
+        DialogDialect::OpenAi,
+    );
     assert_eq!(update["session"]["audio"]["output"]["voice"], "marin");
     assert_eq!(
         update["session"]["audio"]["input"]["turn_detection"]["interrupt_response"],
         true
     );
+
+    let qwen = qwen_omni_endpoint(&qwen_request(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    ))
+    .unwrap();
+    assert_eq!(
+        qwen.url,
+        "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime"
+    );
+    assert_eq!(
+        qwen.headers,
+        vec![("authorization", "Bearer sk-test".to_owned())]
+    );
+    assert!(
+        qwen.headers.iter().all(|(name, _)| *name != "openai-beta"),
+        "Qwen-Omni carries no beta header"
+    );
+
+    let workspace = qwen_omni_endpoint(&qwen_request(
+        "https://ws-1.ap-southeast-1.maas.aliyuncs.com",
+    ))
+    .unwrap();
+    assert_eq!(
+        workspace.url,
+        "wss://ws-1.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime"
+    );
+    let already = qwen_omni_endpoint(&qwen_request(
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/",
+    ))
+    .unwrap();
+    assert_eq!(
+        already.url,
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-flash-realtime"
+    );
+
+    let qwen_update = session_update(
+        &qwen_request("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        "Tina",
+        DialogDialect::QwenOmni,
+    );
+    assert_eq!(qwen_update["session"]["voice"], "Tina");
+    assert_eq!(
+        qwen_update["session"]["tools"][0]["function"]["name"],
+        "delegate_to_bot"
+    );
+    let custom_voice = session_update(
+        &qwen_request("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        "Cherry",
+        DialogDialect::QwenOmni,
+    );
+    assert_eq!(custom_voice["session"]["voice"], "Cherry");
 }
 
 #[tokio::test]

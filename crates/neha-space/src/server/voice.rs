@@ -434,6 +434,9 @@ pub(super) struct Target {
     pub(super) protocol: ProviderProtocol,
     pub(super) tts_api: SpeechApi,
     pub(super) pricing: Option<ModelPricing>,
+    /// The native realtime dialog dialect this target speaks, when it is a
+    /// realtime Model; `None` for transcription and synthesis targets.
+    pub(super) realtime_kind: Option<RealtimeDialogKind>,
 }
 
 /// The optional override and hints a transcription carries.
@@ -1309,7 +1312,8 @@ pub(super) async fn http_transcription_target(
 /// The summary is `available` only when both voice Labs flags are on for this
 /// Account and a complete realtime candidate exists; listing the Models still
 /// lets a reader see what the Space could offer once the flags are enabled.
-/// Reading the configuration never reserves quota.
+/// OpenAI and DashScope Qwen-Omni candidates share the summary; reading the
+/// configuration never reserves quota.
 pub(super) async fn realtime_config(
     server: &SpaceServer,
     account: &Account,
@@ -1335,11 +1339,12 @@ pub(super) async fn realtime_config(
 
 /// Lists the realtime dialog Models one Account may use for the native Talker.
 ///
-/// A candidate must be an OpenAI realtime dialog Model on a Provider that
-/// serves speech, be enabled and reachable by the Account, carry complete
-/// realtime pricing, and permit the Space to open a tenant WebSocket (a
-/// configured tenant outbound proxy disables tenant WS). Deployment Models run
-/// on Operator egress and are ordered after Personal and Space Models.
+/// A candidate must be a native realtime dialog Model (OpenAI or DashScope
+/// Qwen-Omni) on a Provider that serves speech, be enabled and reachable by
+/// the Account, carry complete realtime pricing, and permit the Space to open
+/// a tenant WebSocket (a configured tenant outbound proxy disables tenant WS).
+/// Deployment Models run on Operator egress and are ordered after Personal and
+/// Space Models.
 pub(super) async fn realtime_candidates(
     server: &SpaceServer,
     account: Id,
@@ -1363,7 +1368,7 @@ pub(super) async fn realtime_candidates(
         .is_none();
     let mut candidates = Vec::new();
     for model in state.models.values() {
-        if model.realtime != Some(RealtimeDialogKind::OpenAiRealtime) {
+        if model.realtime.is_none() {
             continue;
         }
         if model
@@ -1418,7 +1423,7 @@ pub(super) async fn realtime_candidates(
     }
     if let Some(catalog) = catalog.as_ref() {
         for model in &catalog.models {
-            if model.realtime != Some(RealtimeDialogKind::OpenAiRealtime) {
+            if model.realtime.is_none() {
                 continue;
             }
             if model
@@ -1518,13 +1523,27 @@ pub(super) async fn resolve_realtime_target(
     .await
 }
 
-/// The native realtime voice for one session's explicit voice preference.
+/// The native realtime voice for one OpenAI session's explicit preference.
 ///
-/// Only OpenAI's built-in voice names are passed to the realtime session; a
-/// TTS voice of another Provider (such as a Cartesia id) never reaches it and
-/// the dial defaults to `alloy`.
+/// Only OpenAI's built-in voice names are passed to an OpenAI realtime
+/// session; a TTS voice of another Provider (such as a Cartesia id) never
+/// reaches it and the dialog defaults to `alloy`.
 pub(super) fn realtime_voice(preference: Option<&str>) -> Option<&str> {
     preference.filter(|voice| OPENAI_BUILTIN_VOICES.contains(voice))
+}
+
+/// The native realtime voice for one session's kind and explicit preference.
+///
+/// OpenAI Models use [`realtime_voice`]; DashScope Qwen-Omni Models use the
+/// adapter's default (`Tina`) and must never receive an OpenAI voice name.
+pub(super) fn realtime_voice_for(
+    kind: RealtimeDialogKind,
+    preference: Option<&str>,
+) -> Option<&str> {
+    match kind {
+        RealtimeDialogKind::OpenAiRealtime => realtime_voice(preference),
+        RealtimeDialogKind::DashScopeQwenOmni => None,
+    }
 }
 
 /// One transcription target selected for a streaming dictation, together
@@ -1929,6 +1948,7 @@ pub(super) async fn resolve_target(
             protocol,
             tts_api,
             pricing: runtime.model.pricing,
+            realtime_kind: runtime.model.realtime,
         });
     }
     let api_key = match server.secrets.provider_key(candidate.provider.id).await {
@@ -1959,6 +1979,7 @@ pub(super) async fn resolve_target(
         protocol: candidate.protocol,
         tts_api: candidate.tts_api(),
         pricing: candidate.model.pricing.clone(),
+        realtime_kind: candidate.model.realtime,
     })
 }
 
@@ -3639,11 +3660,43 @@ mod tests {
         MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD, acceptable_polish, acceptable_script,
         acceptable_voice, clean_polish_name, context_terms_from_history, context_terms_prompt,
         default_voice_for, flag_enabled, is_table_separator, needs_summary, normalize_content_type,
-        preference_rank, speech_markdown, speech_voice_for, strip_inline,
+        preference_rank, realtime_preference_rank, realtime_voice, realtime_voice_for,
+        speech_markdown, speech_voice_for, strip_inline,
     };
     use axum::http::HeaderMap;
     use axum::http::header::CONTENT_TYPE;
-    use neha::model::{CARTESIA_DEFAULT_VOICE, SpeechApi, SpeechRole};
+    use neha::model::{CARTESIA_DEFAULT_VOICE, RealtimeDialogKind, SpeechApi, SpeechRole};
+
+    #[test]
+    fn realtime_voice_preferences_follow_the_dialog_kind() {
+        assert_eq!(realtime_voice(Some("alloy")), Some("alloy"));
+        assert_eq!(realtime_voice(Some("Tina")), None);
+        assert_eq!(
+            realtime_voice_for(RealtimeDialogKind::OpenAiRealtime, Some("alloy")),
+            Some("alloy")
+        );
+        assert_eq!(
+            realtime_voice_for(RealtimeDialogKind::OpenAiRealtime, Some("Tina")),
+            None
+        );
+        assert_eq!(
+            realtime_voice_for(RealtimeDialogKind::DashScopeQwenOmni, Some("alloy")),
+            None,
+            "an OpenAI voice preference must never reach Qwen"
+        );
+        assert_eq!(
+            realtime_voice_for(RealtimeDialogKind::DashScopeQwenOmni, Some("Tina")),
+            None,
+            "Qwen uses the adapter's default voice"
+        );
+    }
+
+    #[test]
+    fn openai_realtime_defaults_outrank_qwen_candidates() {
+        assert_eq!(realtime_preference_rank("gpt-realtime"), 0);
+        assert_eq!(realtime_preference_rank("gpt-realtime-mini"), 1);
+        assert_eq!(realtime_preference_rank("qwen3.5-omni-flash-realtime"), 2);
+    }
 
     #[test]
     fn content_types_normalize_to_the_upstream_audio_types() {
