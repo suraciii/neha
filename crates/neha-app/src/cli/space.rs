@@ -559,7 +559,8 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
     #[cfg(feature = "postgres")]
     {
         let mut stop = stop;
-        let deployment = neha_space::DeploymentMode::from_env()?;
+        let deployment =
+            neha_space::DeploymentMode::from_env_lookup(|name| std::env::var_os(name))?;
         validate_role_for_deployment(Role::Gateway, deployment)?;
         let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let listener = TcpListener::bind((bind.as_str(), port))

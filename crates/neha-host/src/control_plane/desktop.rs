@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use neha::auth_state;
 use neha::deployment::DeploymentMode;
 use neha::id::Id;
+use neha_net::auth_state;
 
 use super::{ControlPlane, HostAccount, HostStore, HostingError, OPERATOR_TOKEN_FILE, store};
 

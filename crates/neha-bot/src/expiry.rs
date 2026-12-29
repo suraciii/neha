@@ -491,6 +491,10 @@ mod tests {
             self.0
         }
 
+        fn monotonic_now(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
+
         fn sleep_until(&self, _at: Timestamp) -> futures_util::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }

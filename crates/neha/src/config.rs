@@ -266,18 +266,14 @@ impl fmt::Debug for DatabasePlan {
 }
 
 impl DatabasePlan {
-    /// Parses and validates database environment variables once for `deployment`.
-    pub fn from_env(deployment: DeploymentMode) -> Result<Self, ConfigError> {
-        Self::from_env_lookup(deployment, |name| std::env::var_os(name))
-    }
-
     /// Returns whether this plan selects PostgreSQL.
     #[must_use]
     pub fn is_postgres(&self) -> bool {
         matches!(self, Self::Postgres { .. })
     }
 
-    #[doc(hidden)]
+    /// Parses and validates database environment variables through a
+    /// caller-supplied lookup.
     pub fn from_env_lookup(
         deployment: DeploymentMode,
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,

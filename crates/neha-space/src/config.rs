@@ -186,8 +186,7 @@ fn utf8_env(
 }
 
 pub use neha::compute_pool::{
-    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, compute_pool_from_env, default_compute_pool,
-    valid_compute_pool,
+    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, default_compute_pool, valid_compute_pool,
 };
 
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.

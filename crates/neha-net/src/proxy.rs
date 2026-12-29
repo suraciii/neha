@@ -104,7 +104,10 @@ impl GatewayAuth {
             return Err("NEHA_GATEWAY_SECRET must not be empty".to_owned());
         }
         Ok(Some(Self {
-            signature: Arc::new(GatewaySignature::new(value.as_bytes().to_vec())),
+            signature: Arc::new(GatewaySignature::with_clock_fn(
+                value.as_bytes().to_vec(),
+                Arc::new(crate::clock::unix_seconds_now),
+            )),
         }))
     }
 
@@ -185,7 +188,10 @@ impl ProxyConfig {
             deployment: DeploymentMode::Local,
             trusted: None,
             gateway: Some(GatewayAuth {
-                signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
+                signature: Arc::new(GatewaySignature::with_clock_fn(
+                    secret.as_bytes().to_vec(),
+                    Arc::new(crate::clock::unix_seconds_now),
+                )),
             }),
             exempt_paths: &[],
         }
@@ -209,7 +215,10 @@ impl ProxyConfig {
             deployment: DeploymentMode::Cluster,
             trusted: Some(trusted),
             gateway: Some(GatewayAuth {
-                signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
+                signature: Arc::new(GatewaySignature::with_clock_fn(
+                    secret.as_bytes().to_vec(),
+                    Arc::new(crate::clock::unix_seconds_now),
+                )),
             }),
             exempt_paths: &[],
         })
@@ -908,7 +917,10 @@ mod tests {
     #[test]
     fn a_signature_from_the_shared_signer_passes_the_space_verifier() {
         let secret = b"gateway secret";
-        let signer = neha::cluster::GatewaySignature::new(secret);
+        let signer = neha::cluster::GatewaySignature::with_clock_fn(
+            secret.to_vec(),
+            std::sync::Arc::new(crate::clock::unix_seconds_now),
+        );
         let method = Method::POST;
         let uri =
             Uri::from_static("/internal/spaces/01890a5d-ac96-774b-bcce-b302099a8057/wake?x=1");

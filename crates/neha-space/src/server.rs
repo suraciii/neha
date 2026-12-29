@@ -124,7 +124,9 @@ pub(crate) use socket::{StreamError, Visibility, catch_up};
 use ssh_upgrade::{SshUpgrades, computer_ssh_upgrade, computer_ssh_upgrade_status};
 pub(crate) use startup::protected_ui_paths_from_lookup;
 #[doc(hidden)]
-pub use startup::{DelegatedSpaceOptions, SpaceOptions, protected_ui_paths_from_env};
+pub use startup::{
+    DelegatedSpaceOptions, SpaceOptions, protected_ui_paths_from_env, worker_space_url_from_env,
+};
 use viewer::screen;
 use widget_sandbox::{widget_asset, widget_content, widget_promote, widget_sandbox};
 
@@ -893,8 +895,6 @@ pub mod test_support {
 
     pub use crate::config::validate_startup_config_with_resources_lookup;
     pub use crate::seam::test_support::{TestSessionAuthority, TestSpaceDirectory};
-    #[cfg(feature = "test-support")]
-    pub use crate::space::start::start_with_presence_clock;
     pub use crate::space::start::{
         prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
         start_with_options_for_test, start_with_tool_timeout,

@@ -379,8 +379,10 @@ impl PostgresStore {
         let node = if let Some(node) = node {
             node
         } else {
-            let compute_pool = neha::compute_pool::compute_pool_from_env()
-                .map_err(|error| SqlError::Corrupt(error.to_string()))?;
+            let compute_pool = neha::compute_pool::parse_compute_pool_env(
+                std::env::var_os("NEHA_COMPUTE_POOL").as_deref(),
+            )
+            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
             ClusterNode::start(
                 control_pool.clone(),
                 std::env::var("NEHA_POD_ADDR").unwrap_or_default(),
@@ -5911,7 +5913,10 @@ mod tests {
         // deadlock (`40P01`) or timeout.
         {
             let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
-            let compute_pool = neha::compute_pool::compute_pool_from_env().unwrap();
+            let compute_pool = neha::compute_pool::parse_compute_pool_env(
+                std::env::var_os("NEHA_COMPUTE_POOL").as_deref(),
+            )
+            .unwrap();
             let node = ClusterNode::start(control_pool.clone(), String::new(), &compute_pool)
                 .await
                 .unwrap();

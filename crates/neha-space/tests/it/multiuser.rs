@@ -481,7 +481,7 @@ async fn group_fixture_with_limit(
 async fn group_fixture_with_presence(
     names: &[&str],
     script: Vec<GroupReply>,
-    presence_clock: Option<neha_space::test_support::presence::ManualClock>,
+    presence_clock: Option<Arc<neha_record::clock::ManualClock>>,
     max_thread_handoffs: Option<u32>,
 ) -> (GroupFixture, Socket) {
     let (dir, running, invite) = if let Some(clock) = presence_clock {
@@ -493,14 +493,10 @@ async fn group_fixture_with_presence(
             )
             .unwrap();
         }
-        let running = neha_space::test_support::server::start_with_presence_clock(
-            test_home(dir.path()),
-            0,
-            Arc::new(neha_space::test_support::expiry::ManualClock::default()),
-            Box::new(clock),
-        )
-        .await
-        .unwrap();
+        let running =
+            neha_space::test_support::server::start_with_clock(test_home(dir.path()), 0, clock)
+                .await
+                .unwrap();
         let invite = String::new();
         (dir, running, invite)
     } else {

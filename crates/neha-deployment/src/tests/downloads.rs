@@ -753,6 +753,7 @@ fn a_distribution_plan_is_never_built_from_a_directory_on_a_cluster() {
             cluster: true,
             official_version: None,
         },
+        |_| panic!("a Cluster deployment never inspects a local directory"),
     )
     .expect_err("a Cluster deployment owns no local volumes");
     assert!(matches!(error, ConfigError::Invalid(_)), "{error}");

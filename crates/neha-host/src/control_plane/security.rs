@@ -20,8 +20,9 @@ use super::{
 use crate::authenticator;
 use crate::passkey::normalize_passkey_name;
 use crate::passkey::{PasskeyError, PasskeyView, Passkeys, Principal};
-use neha::auth_state::{self, AuthStateBackend, RateLimitPermit};
+use neha::auth_state::{AuthStateBackend, RateLimitPermit};
 use neha::seam::SessionClient;
+use neha_net::auth_state;
 
 /// The result of checking a password at the Control Plane.
 #[derive(Clone, Debug)]

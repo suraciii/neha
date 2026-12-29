@@ -90,7 +90,8 @@ impl OfflineSpace {
     /// Opens one Space's channel state, reading deployment mode and KEK once
     /// from the environment.
     pub async fn open(backend: OfflineBackend) -> Result<Self, String> {
-        let deployment = DeploymentMode::from_env().map_err(|error| error.to_string())?;
+        let deployment = DeploymentMode::from_env_lookup(|name| std::env::var_os(name))
+            .map_err(|error| error.to_string())?;
         let kek = match (&backend, deployment) {
             #[cfg(feature = "postgres")]
             (OfflineBackend::Postgres { .. }, _) => {

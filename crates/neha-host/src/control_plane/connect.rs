@@ -21,8 +21,9 @@ use super::{
     ControlPlane, DeviceApproval, DeviceLoginPreview, DevicePreviewSpace, HostAccount, HostError,
     HostSession, HostingError, store,
 };
-use neha::auth_state::{self, RateLimitPermit};
+use neha::auth_state::RateLimitPermit;
 use neha::identity;
+use neha_net::auth_state;
 
 /// How long a computer's pairing nonce stays usable, in seconds.
 pub const PAIR_TTL_SECS: i64 = 300;

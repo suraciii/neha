@@ -1,8 +1,8 @@
 //! Deployment-wide transient authentication state and sliding-window budgets.
 //!
-//! The trait and process-local backend live in [`neha::auth_state`]; this
-//! module adds the Cluster PostgreSQL backend when the `postgres` feature is
-//! enabled.
+//! The trait and clock-injected backend live in [`neha::auth_state`]; the
+//! operating-system default backend lives in `neha-net`; this module adds the
+//! Cluster PostgreSQL backend when the `postgres` feature is enabled.
 
 #[cfg(feature = "postgres")]
 use std::sync::Arc;
@@ -16,9 +16,8 @@ use sqlx::postgres::PgPool;
 #[cfg(feature = "postgres")]
 use tokio::sync::Semaphore;
 
-pub use neha::auth_state::{
-    AuthStateBackend, AuthStateError, RateLimitPermit, StoredAuthState, local, unix_micros_now,
-};
+pub use neha::auth_state::{AuthStateBackend, AuthStateError, RateLimitPermit, StoredAuthState};
+pub use neha_net::auth_state::{local, unix_micros_now};
 
 /// Advisory-lock statement that serializes reservations for one `(kind, key)`.
 ///

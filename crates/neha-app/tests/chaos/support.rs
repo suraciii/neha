@@ -20,6 +20,19 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Builds a signer reading the live clock for requests a real Gateway verifies.
+fn live_signer(secret: &[u8]) -> GatewaySignature {
+    GatewaySignature::with_clock_fn(
+        secret.to_vec(),
+        std::sync::Arc::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+                .unwrap_or_default()
+        }),
+    )
+}
+
 /// Removes Cluster and AWS configuration inherited from the test runner while
 /// retaining ordinary process settings such as `PATH` and `HOME`.
 fn isolate_env(command: &mut Command) {
@@ -279,7 +292,7 @@ impl CommandClient {
             socket_url: format!("ws://{addr}/api/socket"),
             token,
             direct_host: Some(host.clone()),
-            signature: Some(GatewaySignature::new(secret.to_vec())),
+            signature: Some(live_signer(secret)),
         }
     }
 

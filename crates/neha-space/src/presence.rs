@@ -8,13 +8,12 @@
 //! the record store beside the record, and only the startup cursor lives here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::seq::Seq;
+use neha_record::clock::Clock;
 
 /// How long a presence report suppresses notifications.
 pub const LEASE_TTL: Duration = Duration::from_secs(120);
@@ -64,50 +63,6 @@ impl NoticeKind {
     }
 }
 
-/// The monotonic clock used by desktop leases.
-pub trait Clock: Send + Sync {
-    /// Returns the current instant.
-    fn now(&self) -> Instant;
-}
-
-/// The production monotonic clock.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-}
-
-/// A clock an integration test advances without sleeping.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Debug)]
-pub struct ManualClock(Arc<Mutex<Instant>>);
-
-#[cfg(any(test, feature = "test-support"))]
-impl Default for ManualClock {
-    fn default() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl ManualClock {
-    /// Advances this clock.
-    pub fn advance(&self, duration: Duration) {
-        let mut now = self.0.lock().expect("presence clock");
-        *now += duration;
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Clock for ManualClock {
-    fn now(&self) -> Instant {
-        *self.0.lock().expect("presence clock")
-    }
-}
-
 #[derive(Debug)]
 struct Lease {
     seen: Instant,
@@ -151,7 +106,7 @@ struct TakenOverRuns {
 
 /// The live session state used to decide whether a desktop already sees a notice.
 pub struct Presence {
-    clock: Option<Box<dyn Clock>>,
+    clock: Arc<dyn Clock>,
     /// One lease per WebSocket connection, never per authenticated session.
     leases: Mutex<HashMap<(Id, Id), Lease>>,
     /// Membership and zone release are atomic with respect to a new hello.
@@ -173,7 +128,7 @@ pub struct Presence {
 impl Default for Presence {
     fn default() -> Self {
         Self {
-            clock: None,
+            clock: Arc::new(crate::clock::SystemClock),
             leases: Mutex::new(HashMap::new()),
             sessions: Mutex::new(Sessions::default()),
             digest_baseline: Mutex::new(None),
@@ -186,18 +141,16 @@ impl Default for Presence {
 }
 
 impl Presence {
-    /// Uses an explicit monotonic clock.
-    pub fn with_clock(clock: Box<dyn Clock>) -> Self {
+    /// Uses an explicit clock.
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
-            clock: Some(clock),
+            clock,
             ..Self::default()
         }
     }
 
     fn now(&self) -> Instant {
-        self.clock
-            .as_ref()
-            .map_or_else(Instant::now, |clock| clock.now())
+        self.clock.monotonic_now()
     }
 
     /// Pauses each disconnect at its session-membership critical section.
@@ -471,12 +424,14 @@ impl Presence {
 
 #[cfg(test)]
 mod tests {
+    use neha_record::clock::ManualClock;
+
     use super::*;
 
     #[test]
     fn a_lease_covers_completion_or_its_own_conversation_until_the_ttl() {
-        let clock = ManualClock::default();
-        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let clock = Arc::new(ManualClock::default());
+        let presence = Presence::with_clock(clock.clone());
         let user = Id::new();
         let session = Id::new();
         let connection = Id::new();
@@ -499,8 +454,8 @@ mod tests {
 
     #[test]
     fn viewing_matches_only_a_fresh_lease_on_that_conversation() {
-        let clock = ManualClock::default();
-        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let clock = Arc::new(ManualClock::default());
+        let presence = Presence::with_clock(clock.clone());
         let user = Id::new();
         let session = Id::new();
         let connection = Id::new();
@@ -522,8 +477,8 @@ mod tests {
 
     #[test]
     fn an_unfocused_lease_is_active_without_viewing_a_conversation() {
-        let clock = ManualClock::default();
-        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let clock = Arc::new(ManualClock::default());
+        let presence = Presence::with_clock(clock.clone());
         let user = Id::new();
         let session = Id::new();
         let connection = Id::new();
@@ -566,8 +521,8 @@ mod tests {
     /// channel.
     #[test]
     fn a_channel_run_stays_quiet_only_while_the_user_watches_it() {
-        let clock = ManualClock::default();
-        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let clock = Arc::new(ManualClock::default());
+        let presence = Presence::with_clock(clock.clone());
         let user = Id::new();
         let session = Id::new();
         let connection = Id::new();
@@ -651,8 +606,8 @@ mod tests {
 
     #[test]
     fn report_prunes_expired_leases_and_clear_drops_live_state() {
-        let clock = ManualClock::default();
-        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let clock = Arc::new(ManualClock::default());
+        let presence = Presence::with_clock(clock.clone());
         let user = Id::new();
         let session = Id::new();
         let stale = Id::new();

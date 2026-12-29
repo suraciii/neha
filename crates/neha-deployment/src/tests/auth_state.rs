@@ -1,8 +1,8 @@
 //! Process-local and PostgreSQL authentication state tests for the Deployment
 //! runtime database.
 
-use neha::auth_state::{local, unix_micros_now};
 use neha_host::auth::state::{RATE_LIMIT_LOCK_SQL, postgres};
+use neha_net::auth_state::{local, unix_micros_now};
 
 fn unique_suffix() -> String {
     let id = neha::id::Id::new().to_string();

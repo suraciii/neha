@@ -22,6 +22,19 @@ pub const SECRET: &[u8] = b"gateway-test-secret";
 pub const DOMAIN: &str = "neha.example";
 pub const SPACE: &str = "01890a5d-ac96-774b-bcce-b302099a8057";
 
+/// Builds a signer reading the operating system clock, as the Gateway does.
+pub fn live_signer(secret: impl Into<Vec<u8>>) -> neha::cluster::GatewaySignature {
+    neha::cluster::GatewaySignature::with_clock_fn(
+        secret,
+        Arc::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+                .unwrap_or_default()
+        }),
+    )
+}
+
 /// Test-only CA and server certificate for `127.0.0.1` / `localhost`.
 const TEST_CA_DER: &[u8] = include_bytes!("../fixtures/tls/ca.der");
 const TEST_SERVER_CERT_DER: &[u8] = include_bytes!("../fixtures/tls/server.der");

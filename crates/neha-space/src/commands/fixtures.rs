@@ -1,7 +1,7 @@
 //! Shared fixtures for command-handler tests.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind, RuleEffect};
@@ -80,7 +80,7 @@ impl Default for TestSpaceBuilder {
         Self {
             authority: Arc::new(crate::seam::test_support::TestSessionAuthority),
             assist_timeout: None,
-            clock: Arc::new(neha_record::clock::SystemClock),
+            clock: Arc::new(crate::clock::SystemClock),
             delegated_models: None,
             deployment_flags: None,
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
@@ -197,7 +197,9 @@ impl TestSpaceBuilder {
         let store = record.open_projected().await.unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
-        let bot_runtime = neha_bot::runtime::SharedRuntime::default();
+        let bot_runtime = Arc::new(Mutex::new(
+            neha_bot::runtime::RuntimeEphemeralState::with_clock(Arc::clone(&clock)),
+        ));
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
@@ -271,16 +273,17 @@ impl TestSpaceBuilder {
             links,
             ssh,
             screens,
-            presence: crate::presence::Presence::default(),
+            presence: crate::presence::Presence::with_clock(Arc::clone(&clock)),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
             deployment,
             worker_runtime: None,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
-            runs: Arc::new(RunQueue::with_retry_delays(
-                neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST,
-            )),
+            runs: Arc::new(
+                RunQueue::with_clock(Arc::clone(&clock))
+                    .with_retry_delays(neha_bot::run::FAST_RETRY_DELAYS_FOR_TEST),
+            ),
             temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
             expiry: Expiry::with_clock(clock, std::time::Duration::from_secs(30 * 60)),
             automation: Arc::new(AutomationControl::new(limits)),

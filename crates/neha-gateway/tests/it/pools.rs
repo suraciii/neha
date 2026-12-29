@@ -7,7 +7,6 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
-use neha::cluster::GatewaySignature;
 use neha::id::Id;
 use neha_gateway::{ClusterNode, ClusterSnapshot, PoolGatewayUrl};
 use std::collections::HashMap;
@@ -122,7 +121,7 @@ fn refused_addr() -> (socket2::Socket, SocketAddr) {
 }
 
 fn signed_internal(target: &str) -> String {
-    GatewaySignature::new(SECRET).sign("POST", target, INTERNAL_HOST)
+    live_signer(SECRET).sign("POST", target, INTERNAL_HOST)
 }
 
 async fn post_internal(gateway: SocketAddr, target: &str) -> (StatusCode, String) {
@@ -146,7 +145,7 @@ async fn post_host_control(
     host: &str,
     secret: &[u8],
 ) -> StatusCode {
-    let signature = GatewaySignature::new(secret).sign("POST", target, host);
+    let signature = live_signer(secret).sign("POST", target, host);
     crate::http_client()
         .post(format!("http://{gateway}{target}"))
         .header("host", host)
@@ -464,8 +463,7 @@ async fn cross_pool_https_http_websocket_and_loop_protection() {
     );
 
     // HTTP over the HTTPS pool link; a forged header is stripped, not trusted.
-    let forged_signature =
-        GatewaySignature::new(SECRET).sign("GET", "/api/echo?x=1", "space.neha.example");
+    let forged_signature = live_signer(SECRET).sign("GET", "/api/echo?x=1", "space.neha.example");
     let response = client
         .post(format!("http://{}/api/echo?x=1&y=2", edge.addr))
         .header("host", "space.neha.example")
@@ -512,7 +510,7 @@ async fn cross_pool_https_http_websocket_and_loop_protection() {
     .await;
     let untrusted_target = "/api/untrusted";
     let untrusted_signature =
-        GatewaySignature::new(SECRET).sign("GET", untrusted_target, "space.neha.example");
+        live_signer(SECRET).sign("GET", untrusted_target, "space.neha.example");
     let response = client
         .get(format!("http://{}{untrusted_target}", untrusted_edge.addr))
         .header("host", "space.neha.example")
@@ -537,8 +535,7 @@ async fn cross_pool_https_http_websocket_and_loop_protection() {
     // A trusted, validly signed forwarded request whose pool is still remote
     // is a real loop and returns 502 without forwarding again.
     let loop_target = "/api/loop?z=1";
-    let loop_signature =
-        GatewaySignature::new(SECRET).sign("GET", loop_target, "space.neha.example");
+    let loop_signature = live_signer(SECRET).sign("GET", loop_target, "space.neha.example");
     let response = client
         .get(format!("http://{}{loop_target}", edge.addr))
         .header("host", "space.neha.example")

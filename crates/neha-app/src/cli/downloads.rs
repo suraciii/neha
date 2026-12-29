@@ -375,7 +375,7 @@ fn finish(report: &Report, platforms: usize) -> Result<()> {
 /// would silently widen the sync past what the Deployment itself permits.
 fn outbound_policy(multi_space_flag: bool) -> Result<SecurityPolicy> {
     outbound_policy_from(OutboundEnv {
-        deployment: DeploymentMode::from_env()?,
+        deployment: DeploymentMode::from_env_lookup(|name| std::env::var_os(name))?,
         // The same composition `neha serve` uses: the flag, or the environment
         // beside it. A Deployment started with `--multi-space` and no variable
         // is still a multi-Space Deployment, and the sync must count it as one.

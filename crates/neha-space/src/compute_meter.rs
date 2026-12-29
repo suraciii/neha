@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, calculate_compute_cost_micro_usd};
+use neha_record::clock::Clock;
 
 use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
 use neha_record::billing::{
@@ -36,26 +37,6 @@ pub use neha_supervisor_client::DEFAULT_COMPUTE_SETTLE_INTERVAL as DEFAULT_SETTL
 /// Bounded pause before the single shutdown retry when a pending billing flush
 /// hits a transient policy or store failure.
 const SHUTDOWN_FLUSH_RETRY_DELAY: Duration = Duration::from_millis(25);
-
-/// The monotonic time source a [`ComputeMeter`] bills elapsed time from.
-///
-/// Billing elapsed time must never follow the wall clock: an NTP step during
-/// a session would otherwise charge or erase its seconds. Record timestamps
-/// stay UTC and are read from [`Timestamp::now`] when a row is written.
-pub(crate) trait MeterClock: Send + Sync {
-    /// Returns the current monotonic instant.
-    fn now(&self) -> Instant;
-}
-
-/// The production clock: the operating system's monotonic clock.
-#[derive(Debug, Default)]
-struct SystemClock;
-
-impl MeterClock for SystemClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-}
 
 /// One live Worker control-channel session being billed.
 #[derive(Clone, Debug)]
@@ -139,7 +120,7 @@ pub struct ComputeMeter {
     last_policy: Mutex<Option<ComputePolicy>>,
     settle_interval_micros: AtomicU64,
     /// Bills elapsed time from a monotonic clock, never the wall clock.
-    clock: Arc<dyn MeterClock>,
+    clock: Arc<dyn Clock>,
     sessions: Mutex<HashMap<Id, ActiveSession>>,
     /// Serializes connection replacement for one Computer, so two
     /// simultaneous reconnects cannot both read and replace the same session.
@@ -237,7 +218,7 @@ impl ComputeMeter {
             pricing,
             fixed_policy,
             settle_interval,
-            Arc::new(SystemClock),
+            Arc::new(crate::clock::SystemClock),
         )
     }
 
@@ -252,7 +233,7 @@ impl ComputeMeter {
         pricing: Option<Arc<dyn HostedComputePricing>>,
         fixed_policy: ComputePolicy,
         settle_interval: Duration,
-        clock: Arc<dyn MeterClock>,
+        clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -336,7 +317,7 @@ impl ComputeMeter {
 
     /// Returns the current monotonic instant.
     fn now(&self) -> Instant {
-        self.clock.now()
+        self.clock.monotonic_now()
     }
 
     /// Reads the Space's effective policy, failing when the Control Plane
@@ -1294,6 +1275,7 @@ mod tests {
         BoxFuture, DeploymentModelCatalog, DeploymentModelRuntime, DeploymentUsageDebit,
     };
     use neha_record::billing::{ComputeBillingScope, StoredQuotaPolicy, build_credit_summary};
+    use neha_record::clock::ManualClock;
     use neha_record::state::State;
 
     #[test]
@@ -1435,38 +1417,12 @@ mod tests {
         }
     }
 
-    /// A monotonic test clock: advancing it is the only way elapsed time moves.
-    struct TestClock {
-        base: Instant,
-        offset_micros: AtomicU64,
-    }
-
-    impl TestClock {
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
-                base: Instant::now(),
-                offset_micros: AtomicU64::new(0),
-            })
-        }
-
-        fn advance(&self, duration: Duration) {
-            let micros = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
-            self.offset_micros.fetch_add(micros, Ordering::SeqCst);
-        }
-    }
-
-    impl MeterClock for TestClock {
-        fn now(&self) -> Instant {
-            self.base + Duration::from_micros(self.offset_micros.load(Ordering::SeqCst))
-        }
-    }
-
     async fn fixture() -> (
         tempfile::TempDir,
         Store,
         SharedState,
         Arc<StubDelegated>,
-        Arc<TestClock>,
+        Arc<ManualClock>,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path().join("space")).unwrap();
@@ -1485,10 +1441,16 @@ mod tests {
             debits: Mutex::new(Vec::new()),
             policy_gate: Mutex::new(None),
         });
-        (dir, store, state, delegated, TestClock::new())
+        (
+            dir,
+            store,
+            state,
+            delegated,
+            Arc::new(ManualClock::default()),
+        )
     }
 
-    fn advance(clock: &TestClock, seconds: u64) {
+    fn advance(clock: &ManualClock, seconds: u64) {
         clock.advance(Duration::from_secs(seconds));
     }
 
@@ -1507,7 +1469,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1580,7 +1542,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1617,7 +1579,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let early = Id::new();
@@ -1769,7 +1731,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -1910,7 +1872,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         delegated.policy_ok.store(false, Ordering::SeqCst);
         let computer = Id::new();
@@ -1971,7 +1933,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let computer = Id::new();
         let _ = meter
@@ -2007,7 +1969,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -2082,7 +2044,7 @@ mod tests {
             })),
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let computer = Id::new();
         meter
@@ -2116,7 +2078,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let owner = Id::new();
         let computer = Id::new();
@@ -2168,7 +2130,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::ZERO,
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let computer = Id::new();
         meter
@@ -2262,7 +2224,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let first = Id::new();
         let second = Id::new();
@@ -2421,7 +2383,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock) as Arc<dyn MeterClock>,
+            Arc::clone(&clock) as Arc<dyn Clock>,
         );
         let recovered = Id::new();
         meter
@@ -2469,7 +2431,7 @@ mod tests {
             None,
             ComputePolicy::free(),
             Duration::from_secs(3_600),
-            Arc::clone(&clock2) as Arc<dyn MeterClock>,
+            Arc::clone(&clock2) as Arc<dyn Clock>,
         );
         let first = Id::new();
         let second = Id::new();

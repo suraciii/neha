@@ -117,7 +117,8 @@ pub async fn start_with_options_for_test(
     Ok(running)
 }
 
-/// Starts a test Space with an explicit clock for unattended expiry.
+/// Starts a test Space with an explicit clock for expiry, presence, token
+/// lifetimes, and background backoff.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn start_with_clock(
     home: Home,
@@ -128,7 +129,6 @@ pub async fn start_with_clock(
     options.public_url = None;
     options.workers = WorkerPlan::LocalOnly;
     options.clock = clock;
-    options.presence_clock = Box::new(crate::presence::SystemClock);
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)
@@ -145,24 +145,6 @@ pub async fn start_with_external_origin(
     options.public_url = None;
     options.external_origin = normalize_public_url(Some(external_origin.to_owned()))?;
     options.workers = WorkerPlan::LocalOnly;
-    let running = start_with_options(options, port).await?;
-    running.apply_fast_test_timings_for_test();
-    Ok(running)
-}
-
-/// Starts a test Space with independently advanceable expiry and presence clocks.
-#[cfg(feature = "test-support")]
-pub async fn start_with_presence_clock(
-    home: Home,
-    port: u16,
-    expiry_clock: Arc<dyn neha_record::clock::Clock>,
-    presence_clock: Box<dyn crate::presence::Clock>,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.public_url = None;
-    options.workers = WorkerPlan::LocalOnly;
-    options.clock = expiry_clock;
-    options.presence_clock = presence_clock;
     let running = start_with_options(options, port).await?;
     running.apply_fast_test_timings_for_test();
     Ok(running)

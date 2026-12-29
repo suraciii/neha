@@ -246,6 +246,14 @@ impl RunningGateway {
     }
 }
 
+/// Returns the current Unix time in whole seconds for Gateway signatures.
+fn unix_seconds_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
 /// Serves the Gateway using a validated PostgreSQL directory configuration.
 pub async fn serve(
     config: Config,
@@ -470,7 +478,8 @@ impl State {
         nodes.retain(|node| config.local_compute_pools.contains(&node.compute_pool));
         let snapshot = Arc::new(NodeSnapshot { nodes });
         let fetched_at = Instant::now();
-        let signature = GatewaySignature::new(config.secret.clone());
+        let signature =
+            GatewaySignature::with_clock_fn(config.secret.clone(), Arc::new(unix_seconds_now));
         let tls_config = tls.unwrap_or_else(default_tls_client_config);
         let mut connector = HttpConnector::new();
         connector.enforce_http(false);

@@ -2764,26 +2764,6 @@ pub enum ShellExit {
 }
 
 impl ShellExit {
-    /// Reads the exit of a finished local process.
-    #[must_use]
-    pub fn from_status(status: &std::process::ExitStatus) -> Self {
-        if let Some(code) = status.code() {
-            return Self::Code(code);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt as _;
-
-            if let Some(signal) = status.signal() {
-                return Self::Signal {
-                    number: signal,
-                    name: signal_name(signal),
-                };
-            }
-        }
-        Self::Missing
-    }
-
     /// The exit code when the command exited normally.
     #[must_use]
     pub fn code(&self) -> Option<i32> {
@@ -3094,34 +3074,6 @@ fn seconds(duration: Duration) -> String {
         .trim_end_matches('0')
         .trim_end_matches('.')
         .to_owned()
-}
-
-/// Returns the common name for a Unix signal number.
-#[cfg(unix)]
-fn signal_name(signal: i32) -> &'static str {
-    match signal {
-        libc::SIGHUP => "SIGHUP",
-        libc::SIGINT => "SIGINT",
-        libc::SIGQUIT => "SIGQUIT",
-        libc::SIGILL => "SIGILL",
-        libc::SIGTRAP => "SIGTRAP",
-        libc::SIGABRT => "SIGABRT",
-        libc::SIGBUS => "SIGBUS",
-        libc::SIGFPE => "SIGFPE",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGUSR1 => "SIGUSR1",
-        libc::SIGSEGV => "SIGSEGV",
-        libc::SIGPIPE => "SIGPIPE",
-        libc::SIGALRM => "SIGALRM",
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGCHLD => "SIGCHLD",
-        libc::SIGCONT => "SIGCONT",
-        libc::SIGSTOP => "SIGSTOP",
-        libc::SIGTSTP => "SIGTSTP",
-        libc::SIGTTIN => "SIGTTIN",
-        libc::SIGTTOU => "SIGTTOU",
-        _ => "unknown",
-    }
 }
 
 #[cfg(test)]

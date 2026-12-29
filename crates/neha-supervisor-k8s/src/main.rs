@@ -212,7 +212,8 @@ fn init_diagnostics() -> Result<(), String> {
             return Err("NEHA_LOG_FORMAT is not valid UTF-8".to_owned());
         }
     };
-    let environment = neha::diagnostics::environment()?;
+    let environment =
+        neha::diagnostics::parse_environment(std::env::var_os("NEHA_ENV").as_deref())?;
     let filter = directive_filter(&filters)?;
     let service = "neha-supervisor";
     let version = env!("CARGO_PKG_VERSION");

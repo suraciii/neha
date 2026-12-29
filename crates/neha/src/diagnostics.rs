@@ -327,20 +327,28 @@ fn truncate(value: &str, max_chars: usize) -> String {
 /// The environments `NEHA_ENV` may name.
 const ENVIRONMENTS: [&str; 4] = ["development", "staging", "production", "test"];
 
-/// Reads and validates `NEHA_ENV`, defaulting to `production`.
+/// Validates one `NEHA_ENV` value, defaulting to `production` when unset.
+///
+/// The caller reads the environment variable and passes its value, so this
+/// module stays pure.
 ///
 /// # Errors
 ///
 /// Returns the operator-facing reason when the value is outside the four
 /// environments or is not UTF-8.
-pub fn environment() -> Result<String, String> {
-    match std::env::var("NEHA_ENV") {
-        Ok(value) if ENVIRONMENTS.contains(&value.as_str()) => Ok(value),
-        Ok(value) => Err(format!(
+pub fn parse_environment(value: Option<&std::ffi::OsStr>) -> Result<String, String> {
+    let Some(value) = value else {
+        return Ok("production".to_owned());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| "NEHA_ENV is not valid UTF-8".to_owned())?;
+    if ENVIRONMENTS.contains(&value) {
+        Ok(value.to_owned())
+    } else {
+        Err(format!(
             "NEHA_ENV must be one of development, staging, production, test, not `{value}`"
-        )),
-        Err(std::env::VarError::NotPresent) => Ok("production".to_owned()),
-        Err(std::env::VarError::NotUnicode(_)) => Err("NEHA_ENV is not valid UTF-8".to_owned()),
+        ))
     }
 }
 
@@ -441,8 +449,33 @@ fn sanitize_frame(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        backtrace_enabled, captured_frames, plain_directives, sanitize_frame, scrub_error,
+        backtrace_enabled, captured_frames, parse_environment, plain_directives, sanitize_frame,
+        scrub_error,
     };
+
+    #[test]
+    fn environment_parsing_defaults_accepts_known_values_and_refuses_others() {
+        use std::ffi::OsStr;
+
+        assert_eq!(parse_environment(None).unwrap(), "production");
+        for value in ["development", "staging", "production", "test"] {
+            assert_eq!(parse_environment(Some(OsStr::new(value))).unwrap(), value);
+        }
+        let error = parse_environment(Some(OsStr::new("prod"))).unwrap_err();
+        assert!(
+            error.contains("development, staging, production, test") && error.contains("prod"),
+            "{error}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            assert_eq!(
+                parse_environment(Some(OsStr::from_bytes(b"\xff"))).unwrap_err(),
+                "NEHA_ENV is not valid UTF-8"
+            );
+        }
+    }
 
     #[test]
     fn an_error_keeps_its_meaning_without_credentials() {

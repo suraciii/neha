@@ -33,18 +33,18 @@ async fn handoff_to_bot(
         let mut runtime = runtime
             .lock()
             .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
-        let token = neha_record::state::BotToken {
-            bot: log.bot,
-            chat: log.chat,
-            run: log.run,
-            acting: log.acting,
-            subagent: None,
-            expires: Instant::now() + Duration::from_secs(60),
-        };
         runtime
-            .issue_run_token(&state, token.clone())
-            .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?;
-        token
+            .issue_run_token_for(
+                &state,
+                log.bot,
+                log.chat,
+                log.run,
+                log.acting,
+                None,
+                Duration::from_secs(60),
+            )
+            .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?
+            .binding
     };
     crate::commands::bot_handoff_message(
         crate::commands::HandoffDeps {

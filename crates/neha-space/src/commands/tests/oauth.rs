@@ -1661,7 +1661,7 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
     let (url, _log, mcp_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let (token_base, token_task) = fake_rotation_token_endpoint().await;
-    let now = neha::auth_state::unix_micros_now() / 1_000_000;
+    let now = neha_net::auth_state::unix_micros_now() / 1_000_000;
     let mut plan = sign_in_plan();
     plan.token_endpoint = reqwest::Url::parse(&format!("{token_base}/token")).unwrap();
     plan.client_id = "client-1".to_owned();

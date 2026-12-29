@@ -412,7 +412,7 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
-    let clock = neha_space::test_support::presence::ManualClock::default();
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
     let (mut fixture, _outsider) = group_fixture_with_presence(
         &["Scout"],
         vec![
@@ -745,13 +745,11 @@ async fn delivery_hello_validates_time_zone_and_commands_need_no_capability() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delivery_notification_mutes_survive_restart_but_presence_does_not() {
-    let clock = neha_space::test_support::presence::ManualClock::default();
     let dir = tempfile::tempdir().unwrap();
-    let running = neha_space::test_support::server::start_with_presence_clock(
+    let running = neha_space::test_support::server::start_with_clock(
         test_home(dir.path()),
         0,
-        std::sync::Arc::new(neha_space::test_support::expiry::ManualClock::default()),
-        Box::new(clock),
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
     )
     .await
     .unwrap();

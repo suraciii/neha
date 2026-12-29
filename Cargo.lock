@@ -3690,7 +3690,6 @@ dependencies = [
  "futures-util",
  "hmac",
  "jiff 1.1.1",
- "libc",
  "proptest",
  "rand 0.10.5",
  "serde",

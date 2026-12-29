@@ -12,7 +12,7 @@
 //! another version's build.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -500,14 +500,10 @@ pub struct ClientDownloadsFacts {
 }
 
 impl ClientDownloadsEnv {
-    /// Reads the five variables; a blank value counts as unset.
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::from_lookup(|name| std::env::var(name).ok())
-    }
-
     /// Reads the five variables through a caller-supplied lookup.
-    #[doc(hidden)]
+    ///
+    /// A blank value counts as unset. A deployment passes its environment
+    /// lookup; tests pass the values they name.
     #[must_use]
     pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
         let mut text = |name: &str| {
@@ -533,10 +529,12 @@ impl ClientDownloadsEnv {
 /// Refuses an unknown mode, a directory and a base URL together, a directory on
 /// a Cluster deployment, a malformed base URL or override version, a platform
 /// list naming an unknown slot, and an override version or platform list
-/// beside any source but a mirror, where nothing would read it.
+/// beside any source but a mirror, where nothing would read it. A directory
+/// the caller's `check_dir` refuses is reported with its message.
 pub fn resolve_plan(
     env: &ClientDownloadsEnv,
     facts: ClientDownloadsFacts,
+    check_dir: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<ClientDownloadsPlan, ConfigError> {
     let off = match env.mode.as_deref() {
         None => false,
@@ -574,20 +572,7 @@ pub fn resolve_plan(
             ));
         }
         let dir = PathBuf::from(dir);
-        if !dir.is_dir() {
-            return Err(ConfigError::Invalid(format!(
-                "NEHA_CLIENT_DOWNLOADS_DIR {} is not a directory",
-                dir.display()
-            )));
-        }
-        // A directory this process cannot list would start the deployment with
-        // a silently empty distribution, so it is refused at startup instead.
-        if let Err(error) = std::fs::read_dir(&dir) {
-            return Err(ConfigError::Invalid(format!(
-                "NEHA_CLIENT_DOWNLOADS_DIR {} cannot be read: {error}",
-                dir.display()
-            )));
-        }
+        check_dir(&dir).map_err(ConfigError::Invalid)?;
         return Ok(ClientDownloadsPlan::Hosted { dir });
     }
     if let Some(base_url) = &env.base_url {
@@ -958,12 +943,17 @@ mod tests {
         }
     }
 
+    fn no_dir(_dir: &std::path::Path) -> Result<(), String> {
+        panic!("a plan without a local directory never inspects one");
+    }
+
     #[test]
     fn an_unconfigured_release_build_links_its_own_release() {
         assert_eq!(
             resolve_plan(
                 &ClientDownloadsEnv::default(),
-                facts(false, Some("2026.12.1"))
+                facts(false, Some("2026.12.1")),
+                no_dir
             )
             .expect("the official source"),
             ClientDownloadsPlan::Official {
@@ -971,7 +961,7 @@ mod tests {
             }
         );
         assert_eq!(
-            resolve_plan(&ClientDownloadsEnv::default(), facts(false, None))
+            resolve_plan(&ClientDownloadsEnv::default(), facts(false, None), no_dir)
                 .expect("the official releases page"),
             ClientDownloadsPlan::Official { version: None },
             "a development build offers the releases page, never a version link"
@@ -983,83 +973,73 @@ mod tests {
         assert_eq!(
             resolve_plan(
                 &env(Some("off"), None, None),
-                facts(false, Some("2026.12.1"))
+                facts(false, Some("2026.12.1")),
+                no_dir
             )
             .expect("the off mode"),
             ClientDownloadsPlan::Off
         );
         assert_eq!(
-            resolve_plan(&env(Some("OFF"), None, None), facts(false, None))
+            resolve_plan(&env(Some("OFF"), None, None), facts(false, None), no_dir)
                 .expect("the off mode ignores case"),
             ClientDownloadsPlan::Off
         );
-        assert!(resolve_plan(&env(Some("off"), Some("/tmp"), None), facts(false, None)).is_err());
         assert!(
-            resolve_plan(&env(Some("on"), None, None), facts(false, None)).is_err(),
+            resolve_plan(
+                &env(Some("off"), Some("/tmp"), None),
+                facts(false, None),
+                no_dir
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_plan(&env(Some("on"), None, None), facts(false, None), no_dir).is_err(),
             "only off is a mode"
         );
     }
 
     #[test]
     fn a_directory_and_a_base_url_are_never_combined() {
-        let dir = std::env::temp_dir();
-        let dir = dir.to_string_lossy().into_owned();
+        let dir = "/srv/neha-downloads";
         assert!(
             resolve_plan(
-                &env(None, Some(&dir), Some("https://dl.example.com/neha")),
-                facts(false, None)
+                &env(None, Some(dir), Some("https://dl.example.com/neha")),
+                facts(false, None),
+                no_dir
             )
             .is_err()
         );
         assert_eq!(
-            resolve_plan(&env(None, Some(&dir), None), facts(false, None))
-                .expect("a readable directory"),
+            resolve_plan(&env(None, Some(dir), None), facts(false, None), |path| {
+                assert_eq!(path, std::path::Path::new(dir));
+                Ok(())
+            })
+            .expect("a readable directory"),
             ClientDownloadsPlan::Hosted {
-                dir: PathBuf::from(&dir)
+                dir: PathBuf::from(dir)
             }
-        );
-        assert!(
-            resolve_plan(
-                &env(None, Some("/nonexistent/neha-downloads"), None),
-                facts(false, None)
-            )
-            .is_err(),
-            "a directory that does not exist refuses startup"
         );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn an_unreadable_directory_refuses_startup() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o300))
-            .expect("lock the directory");
-        // The premise of this test: this process really cannot list the
-        // directory. A privileged runner can, and then there is nothing to
-        // assert here, so the case is skipped rather than passing vacuously.
-        let readable_while_locked = std::fs::read_dir(directory.path()).is_ok();
-        let locked = directory.path().display().to_string();
-        let result = resolve_plan(&env(None, Some(&locked), None), facts(false, None));
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-            .expect("restore the directory");
-        if readable_while_locked {
-            eprintln!("skipped: this runner lists a 0o300 directory as root");
-            return;
-        }
-        let error = result.expect_err("an unlistable directory must refuse startup");
-        let message = error.to_string();
+    fn a_refused_directory_reports_the_callers_reason() {
+        let error = resolve_plan(
+            &env(None, Some("/srv/neha-downloads"), None),
+            facts(false, None),
+            |_| Err("the directory cannot be read".to_owned()),
+        )
+        .expect_err("a refused directory must refuse startup");
+        assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
         assert!(
-            message.contains("NEHA_CLIENT_DOWNLOADS_DIR") && message.contains("cannot be read"),
-            "the refusal must name the directory and why: {message}"
+            error.to_string().contains("the directory cannot be read"),
+            "{error}"
         );
     }
 
     #[test]
     fn a_cluster_deployment_refuses_a_local_directory() {
-        let dir = std::env::temp_dir().to_string_lossy().into_owned();
-        let error = resolve_plan(&env(None, Some(&dir), None), facts(true, None))
+        let dir = "/srv/neha-downloads";
+        let error = resolve_plan(&env(None, Some(dir), None), facts(true, None), no_dir)
             .expect_err("a Cluster deployment owns no local volumes");
         assert!(
             error.to_string().contains("NEHA_CLIENT_DOWNLOADS_BASE_URL"),
@@ -1071,7 +1051,7 @@ mod tests {
     fn a_mirror_needs_an_explicit_version_when_the_build_has_none() {
         let mut mirror = env(None, None, Some("https://dl.example.com/neha/v2026.12.1"));
         assert_eq!(
-            resolve_plan(&mirror, facts(false, Some("2026.12.1"))).expect("a mirror"),
+            resolve_plan(&mirror, facts(false, Some("2026.12.1")), no_dir).expect("a mirror"),
             ClientDownloadsPlan::Mirror {
                 base_url: "https://dl.example.com/neha/v2026.12.1".to_owned(),
                 version: "2026.12.1".to_owned(),
@@ -1079,13 +1059,13 @@ mod tests {
             }
         );
         assert!(
-            resolve_plan(&mirror, facts(false, None)).is_err(),
+            resolve_plan(&mirror, facts(false, None), no_dir).is_err(),
             "a development build must name the mirrored version"
         );
         mirror.version = Some("2026.12.2".to_owned());
         mirror.platforms = Some("android, windows-x64".to_owned());
         assert_eq!(
-            resolve_plan(&mirror, facts(false, None)).expect("a mirror with an override"),
+            resolve_plan(&mirror, facts(false, None), no_dir).expect("a mirror with an override"),
             ClientDownloadsPlan::Mirror {
                 base_url: "https://dl.example.com/neha/v2026.12.1".to_owned(),
                 version: "2026.12.2".to_owned(),
@@ -1096,7 +1076,7 @@ mod tests {
             }
         );
         mirror.version = Some("v2026.12.2".to_owned());
-        assert!(resolve_plan(&mirror, facts(false, None)).is_err());
+        assert!(resolve_plan(&mirror, facts(false, None), no_dir).is_err());
     }
 
     #[test]
@@ -1105,12 +1085,12 @@ mod tests {
             platforms: Some("android".to_owned()),
             ..ClientDownloadsEnv::default()
         };
-        assert!(resolve_plan(&platforms_only, facts(false, None)).is_err());
+        assert!(resolve_plan(&platforms_only, facts(false, None), no_dir).is_err());
         let version_only = ClientDownloadsEnv {
             version: Some("2026.12.1".to_owned()),
             ..ClientDownloadsEnv::default()
         };
-        assert!(resolve_plan(&version_only, facts(false, None)).is_err());
+        assert!(resolve_plan(&version_only, facts(false, None), no_dir).is_err());
     }
 
     #[test]
@@ -1131,7 +1111,7 @@ mod tests {
                 },
             ];
             for env in overrides {
-                let error = resolve_plan(&env, facts(false, Some("2026.12.1")))
+                let error = resolve_plan(&env, facts(false, Some("2026.12.1")), no_dir)
                     .expect_err("a value nothing would read must refuse startup");
                 assert!(matches!(error, ConfigError::Invalid(_)), "{error}");
                 let message = error.to_string();
@@ -1144,7 +1124,7 @@ mod tests {
         }
         // The same directory without an override is the hosted source.
         assert_eq!(
-            resolve_plan(&env(None, Some(&dir), None), facts(false, None))
+            resolve_plan(&env(None, Some(&dir), None), facts(false, None), |_| Ok(()))
                 .expect("a readable directory"),
             ClientDownloadsPlan::Hosted {
                 dir: PathBuf::from(&dir)

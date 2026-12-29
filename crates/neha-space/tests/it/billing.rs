@@ -111,7 +111,7 @@ mod tests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let bot_id = Id::new();
         let run_id = Id::new();
@@ -206,7 +206,7 @@ mod tests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let now = Timestamp::now();
         store
@@ -283,7 +283,7 @@ mod tests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let now = Timestamp::now();
         store
@@ -1652,7 +1652,7 @@ mod tests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let worker = WorkerRuntime::new(WorkerConfig::for_test(
             "http://127.0.0.1:9",
             "secret",
@@ -2005,7 +2005,7 @@ mod proptests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let bot_id = Id::new();
         let provider_id = Id::new();
@@ -2212,7 +2212,7 @@ mod proptests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let provider_id = Id::new();
         let model_id = Id::new();
@@ -2396,7 +2396,7 @@ mod proptests {
             check_compute_allowed, reconcile_unsynced_compute_usage,
             reconcile_unsynced_deployment_usage,
         };
-        use neha_record::clock::SystemClock;
+        use neha_space::clock::SystemClock;
 
         struct FlakySubjectResolver {
             fail: AtomicBool,

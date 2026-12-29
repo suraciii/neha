@@ -2428,6 +2428,9 @@ pub struct ComputerLinks {
     /// The public Host a worker-backed Computer sends for its Space, when the
     /// deployment has one.
     public_host: Mutex<Option<String>>,
+    /// The origin a worker-backed Hosted Computer's daemon reaches for this
+    /// Space, when the deployment configures `NEHA_BOT_SPACE_URL`.
+    worker_space_url: Mutex<Option<String>>,
     /// The access capabilities each Computer last declared. Kept after the
     /// channel goes away: a machine's runtime does not change with its
     /// connection, and a Bot update while it is offline still must not widen
@@ -2571,6 +2574,7 @@ impl ComputerLinks {
             background_changes: tokio::sync::broadcast::Sender::new(512),
             hosted_workers: false,
             public_host: Mutex::new(None),
+            worker_space_url: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
             read_isolation: Mutex::new(HashMap::new()),
@@ -2673,6 +2677,22 @@ impl ComputerLinks {
     #[must_use]
     pub fn public_host(&self) -> Option<String> {
         self.public_host.lock().ok().and_then(|host| host.clone())
+    }
+
+    /// Records the origin worker-backed Hosted Computers send for this Space.
+    pub fn set_worker_space_url(&self, url: Option<String>) {
+        if let Ok(mut current) = self.worker_space_url.lock() {
+            *current = url.filter(|url| !url.trim().is_empty());
+        }
+    }
+
+    /// Returns the origin worker-backed Hosted Computers send for this Space.
+    #[must_use]
+    pub fn worker_space_url(&self) -> Option<String> {
+        self.worker_space_url
+            .lock()
+            .ok()
+            .and_then(|url| url.clone())
     }
 
     /// Returns whether Hosted Computers need a connected worker channel.

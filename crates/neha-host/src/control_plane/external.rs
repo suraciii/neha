@@ -1361,7 +1361,7 @@ fn resolve_provider_email(
 
 /// The deployment's wall clock in Unix microseconds.
 fn auth_state_now() -> i64 {
-    neha::auth_state::unix_micros_now()
+    neha_net::auth_state::unix_micros_now()
 }
 
 #[cfg(test)]

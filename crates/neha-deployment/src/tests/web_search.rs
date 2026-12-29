@@ -490,7 +490,7 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
-    let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+    let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
     let models = Arc::new(SearchModels(Mutex::new(Ok(None))));
     let delegated: Arc<dyn DelegatedModels> = models.clone();
     let user = Id::new();
