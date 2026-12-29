@@ -146,6 +146,12 @@ impl Conversation {
             return;
         }
         if !self.stt_continuous && self.can_enter_continuous() {
+            if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
+                self.leave_continuous_for_failure().await;
+                self.settle_listening().await;
+                return;
+            }
+            self.utterance.reservation = None;
             self.stt_continuous = true;
             let turn_detection = self.stt.as_ref().and_then(|plan| plan.turn_detection);
             if !self.start_streaming_stt(turn_detection) {
@@ -165,6 +171,12 @@ impl Conversation {
         if let Some(session) = &self.stt_session {
             session.send_pcm16(bytes);
         } else if self.stt_open_task.is_none() && self.can_enter_continuous() {
+            if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
+                self.leave_continuous_for_failure().await;
+                self.settle_listening().await;
+                return;
+            }
+            self.utterance.reservation = None;
             let turn_detection = self.stt.as_ref().and_then(|plan| plan.turn_detection);
             if !self.start_streaming_stt(turn_detection) {
                 self.stt_continuous = false;
@@ -762,6 +774,8 @@ impl Conversation {
         self.stt_pending_speech = false;
         self.reset_utterance_state();
         if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
+            self.leave_continuous_for_failure().await;
+            self.settle_listening().await;
             return;
         }
         self.utterance.recording = true;

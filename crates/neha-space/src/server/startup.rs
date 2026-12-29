@@ -1635,6 +1635,7 @@ impl SpaceServer {
             }
         };
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
+            || self.live_sockets.load(Ordering::SeqCst) > 0
             || self.temp_chat_turns.available_permits()
                 < public_chat::TEMP_CHAT_MAX_CONCURRENT_TURNS
             || busy_runs
@@ -4330,6 +4331,31 @@ mod workspace_archive_start_tests {
         );
 
         running.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod accepted_socket_passivation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn accepted_socket_blocks_passivation_until_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+        assert!(server.passivation_due(Duration::ZERO));
+
+        let live = super::AcceptedSocket::enter(Arc::clone(&server));
+        assert!(
+            !server.passivation_due(Duration::ZERO),
+            "an active accepted socket (including voice WebSockets) must block passivation"
+        );
+        drop(live);
+        assert!(
+            server.passivation_due(Duration::ZERO),
+            "dropping the accepted socket restores passivity"
+        );
+        server.close();
     }
 }
 
