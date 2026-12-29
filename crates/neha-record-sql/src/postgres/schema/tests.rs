@@ -2769,7 +2769,7 @@ async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 75 or 76 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 76 or 77 Space
 /// upgrades through the rollout object chain, then opens and hydrates Hot
 /// `State` from its canonical tables at `last_seq` without replaying events.
 #[tokio::test]
@@ -2796,6 +2796,17 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         let projected = crate::store::ProjectedStore::open(record.clone())
             .await
             .unwrap();
+        // Simulate the previous release's reader gate before appending so its
+        // writer persists the legacy markers the upgraded Space must retain.
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
+             ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(release.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -2847,6 +2858,15 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             ))
             .await
             .unwrap();
+        let marker_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(marker_count, 3, "the previous release keeps every marker");
         let expected = projected.shared_state().read().unwrap().clone();
         drop(projected);
         Arc::try_unwrap(record)

@@ -39,7 +39,9 @@ use crate::schema::{
 };
 use crate::store::{StoreError, sqlite};
 use neha_record::config::WorkspaceArchivePolicy;
-use neha_record::projection::{MemoryTombstoneBackfill, ProjectionTable, ProjectionTrust};
+use neha_record::projection::{
+    MARKER_RETIREMENT_SCHEMA_VERSION, MemoryTombstoneBackfill, ProjectionTable, ProjectionTrust,
+};
 
 pub const SPACE_SOURCE_TABLES: [&str; 13] = [
     "meta",
@@ -2441,6 +2443,23 @@ async fn write_master_key(
     Ok(())
 }
 
+/// Restores the legacy projection markers when an offline migration targets a
+/// database that still admits pre-78 readers. The shared writer owns the gate,
+/// so a schema-78 source without markers can still migrate into an N-1-compatible
+/// PostgreSQL target without leaving that target unable to open.
+async fn write_projection_marker(
+    target: &mut PgConnection,
+    space: Id,
+    last_seq: Seq,
+) -> Result<(), MigrationSqlError> {
+    let mut exec = neha_sql::db::DbExec::Postgres {
+        conn: target,
+        space_id: Some(*space.as_uuid()),
+    };
+    crate::projection::writer::write_marker(&mut exec, last_seq).await?;
+    Ok(())
+}
+
 /// Migrates one stopped Space into PostgreSQL and verifies it.
 ///
 /// Fresh migrations (`!resume`) and large `--resume` runs
@@ -2521,6 +2540,7 @@ pub async fn migrate_space_tables(
             .bind(source.max_seq.as_i64())
             .execute(&mut *transaction)
             .await?;
+        write_projection_marker(&mut transaction, source.id, source.max_seq).await?;
         if backfill_totals {
             backfill_usage_totals(&mut transaction, source.id).await?;
         }
@@ -2546,6 +2566,7 @@ pub async fn migrate_space_tables(
             expected_master_key_rows,
             true,
             archive_policy,
+            space_min_reader_version < MARKER_RETIREMENT_SCHEMA_VERSION,
             &mut transaction,
         )
         .await?;
@@ -2584,6 +2605,7 @@ pub async fn migrate_space_tables(
                 .bind(source.max_seq.as_i64())
                 .execute(&mut *tx)
                 .await?;
+                write_projection_marker(&mut tx, source.id, source.max_seq).await?;
                 tx.commit().await?;
             }
             if backfill_totals {
@@ -2621,6 +2643,7 @@ pub async fn migrate_space_tables(
                 expected_master_key_rows,
                 true,
                 archive_policy,
+                space_min_reader_version < MARKER_RETIREMENT_SCHEMA_VERSION,
                 &mut verify_tx,
             )
             .await?;
@@ -2654,12 +2677,23 @@ pub async fn verify_space_target(
         validate_source_plan(plan, &source.columns)?;
     }
     set_space_scope(target, source.id).await?;
+    let target_min_reader: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+    )
+    .bind(*source.id.as_uuid())
+    .fetch_optional(&mut *target)
+    .await?;
+    let derive_legacy_projection_markers = target_min_reader
+        .as_deref()
+        .and_then(|value| value.parse::<i64>().ok())
+        .is_some_and(|version| version < MARKER_RETIREMENT_SCHEMA_VERSION);
     verify_space_in_transaction(
         source,
         plans,
         expected_master_key_rows,
         false,
         archive_policy,
+        derive_legacy_projection_markers,
         target,
     )
     .await
@@ -2671,6 +2705,7 @@ async fn verify_space_in_transaction(
     expected_master_key_rows: i64,
     write_wakeup: bool,
     archive_policy: WorkspaceArchivePolicy,
+    derive_legacy_projection_markers: bool,
     connection: &mut PgConnection,
 ) -> Result<Vec<TableVerification>, MigrationSqlError> {
     let maximum: i64 =
@@ -2782,14 +2817,21 @@ async fn verify_space_in_transaction(
             }
             for key in target_keys.difference(&source_keys) {
                 require(
-                    [
-                        "workspace_dir_table_seq",
-                        "used_bot_workspace_dirs",
-                        "used_bot_workspace_dirs_by_computer",
-                        "used_bot_workspace_dir_owners_by_computer",
-                        "used_bot_workspace_dirs_complete_seq",
-                    ]
-                    .contains(&key.as_str()),
+                    (derive_legacy_projection_markers
+                        && [
+                            "projection_seq",
+                            "hot_state_manifest_version",
+                            "max_authority_kind_version",
+                        ]
+                        .contains(&key.as_str()))
+                        || [
+                            "workspace_dir_table_seq",
+                            "used_bot_workspace_dirs",
+                            "used_bot_workspace_dirs_by_computer",
+                            "used_bot_workspace_dir_owners_by_computer",
+                            "used_bot_workspace_dirs_complete_seq",
+                        ]
+                        .contains(&key.as_str()),
                     || {
                         format!(
                             "Space {} target meta gained unexpected marker {key}",

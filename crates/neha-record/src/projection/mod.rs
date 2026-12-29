@@ -13,6 +13,7 @@ pub use manifest::MARKER_RETIREMENT_SCHEMA_VERSION;
 pub use manifest::MIN_COMPATIBLE_MANIFEST_VERSION;
 pub use manifest::ProjectionTrust;
 pub use manifest::manifest_version_compatible;
+pub use manifest::projection_markers_retired;
 pub use manifest::{
     HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
     StoredActiveRunChildrenRow, StoredVaultRunGrantRow,

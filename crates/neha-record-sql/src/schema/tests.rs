@@ -3085,6 +3085,20 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
         let projected = store.open_projected().await.unwrap();
+        {
+            // Simulate the previous release's rolling reader gate before the
+            // append; rewinding it after a schema-78 append would leave no
+            // legacy markers for the upgrade/open fixture to consume.
+            let mut gate =
+                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                    .await
+                    .unwrap();
+            sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+                .bind(release.to_string())
+                .execute(&mut gate)
+                .await
+                .unwrap();
+        }
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -3132,6 +3146,22 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             ))
             .await
             .unwrap();
+        let mut gate =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .unwrap();
+        let marker_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM meta WHERE key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .fetch_one(&mut gate)
+        .await
+        .unwrap();
+        assert_eq!(
+            marker_count, 3,
+            "the previous release's append must keep every legacy marker"
+        );
+        gate.close().await.unwrap();
         let expected: State = projected.shared_state().read().unwrap().clone();
         drop(projected);
         std::sync::Arc::try_unwrap(store)
@@ -3158,9 +3188,6 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             ]);
         }
         statements.push(format!("PRAGMA user_version = {release}"));
-        statements.push(format!(
-            "UPDATE meta SET value = '{release}' WHERE key = 'min_reader_version'"
-        ));
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut connection)

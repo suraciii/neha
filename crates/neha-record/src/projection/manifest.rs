@@ -6,13 +6,14 @@
 //! restore a backup (`Refuse`). Runtime replay, catch-up, and `seq0` rebuild
 //! no longer exist.
 //!
-//! The writer still records the legacy `projection_seq` /
-//! `hot_state_manifest_version` / `max_authority_kind_version` markers so an
-//! N-1 writer keeps working during a rolling upgrade. Normal readers never read
-//! `hot_state_manifest_version` or `max_authority_kind_version`; the only
-//! remaining marker read is the open compatibility gate on `projection_seq`,
-//! which stops once `min_reader_version` reaches
-//! [`MARKER_RETIREMENT_SCHEMA_VERSION`].
+//! While `min_reader_version` is below
+//! [`MARKER_RETIREMENT_SCHEMA_VERSION`], the writer still records the legacy
+//! `projection_seq` / `hot_state_manifest_version` /
+//! `max_authority_kind_version` markers so N-1 readers keep working during a
+//! rolling upgrade. At or above that gate, writers stop maintaining all three
+//! markers. Normal readers never read `hot_state_manifest_version` or
+//! `max_authority_kind_version`; the only remaining marker read is the open
+//! compatibility gate on `projection_seq`, which stops at the same gate.
 
 use neha::seq::Seq;
 
@@ -23,6 +24,14 @@ pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
 /// this version, no live reader depends on `projection_seq`, so the open
 /// compatibility gate stops checking it.
 pub const MARKER_RETIREMENT_SCHEMA_VERSION: i64 = 78;
+
+/// Whether legacy projection markers are no longer maintained for this reader
+/// gate. A missing or malformed gate is parsed as `None` and keeps the legacy
+/// writes enabled so rolling compatibility fails safe.
+#[must_use]
+pub fn projection_markers_retired(min_reader_version: Option<i64>) -> bool {
+    min_reader_version.is_some_and(|version| version >= MARKER_RETIREMENT_SCHEMA_VERSION)
+}
 
 /// Lowest `hot_state_manifest_version` this build accepts without triggering a
 /// seq0 rebuild.
@@ -281,10 +290,7 @@ impl ProjectionMetadata {
         if self.last_seq == Seq::ZERO {
             return Ok(());
         }
-        if self
-            .min_reader_version
-            .is_some_and(|version| version >= MARKER_RETIREMENT_SCHEMA_VERSION)
-        {
+        if projection_markers_retired(self.min_reader_version) {
             return Ok(());
         }
         let Some(marker) = self.projection_seq.as_deref() else {

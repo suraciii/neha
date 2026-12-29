@@ -686,6 +686,28 @@ mod tests {
         "ALTER TABLE runs DROP COLUMN locale",
     ];
 
+    /// Restores the markers the previous release's writer would have persisted
+    /// before a fixture rewinds its reader gate below schema 78.
+    async fn restore_legacy_markers(conn: &mut SqliteConnection) {
+        let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES \
+             ('projection_seq', ?1), \
+             ('hot_state_manifest_version', ?2), \
+             ('max_authority_kind_version', ?3) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(last_seq)
+        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn pruned_source_lacking_projection_tables_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
@@ -733,6 +755,7 @@ mod tests {
                 .await
                 .unwrap();
         }
+        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let error = load_space_source(dir.path(), None)
@@ -817,6 +840,7 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
+        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
@@ -961,6 +985,7 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
+        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
@@ -1077,6 +1102,7 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
+        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
@@ -1174,6 +1200,7 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
+        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)

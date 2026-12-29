@@ -150,6 +150,111 @@ async fn pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
         .unwrap()
 }
 
+async fn set_sqlite_min_reader(pool: &sqlx::SqlitePool, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(value)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        None => {
+            sqlx::query("DELETE FROM meta WHERE key = 'min_reader_version'")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+async fn sqlite_projection_markers(pool: &sqlx::SqlitePool) -> BTreeMap<String, String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    rows.into_iter().collect()
+}
+
+#[cfg(feature = "postgres")]
+async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, value: Option<&str>) {
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(pool, space)
+        .await
+        .unwrap();
+    match value {
+        Some(value) => {
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .bind(value)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        }
+        None => {
+            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'min_reader_version'")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+}
+
+#[cfg(feature = "postgres")]
+async fn postgres_projection_markers(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, String> {
+    let mut tx = neha_sql::db::ScopedPgTx::begin_read(pool, space)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(tx.conn_mut())
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    rows.into_iter().collect()
+}
+
+fn assert_legacy_projection_markers(markers: &BTreeMap<String, String>, seq: i64) {
+    assert_eq!(markers.len(), 3, "all legacy markers must be present");
+    assert_eq!(
+        markers.get("projection_seq").map(String::as_str),
+        Some(seq.to_string().as_str())
+    );
+    assert_eq!(
+        markers
+            .get("hot_state_manifest_version")
+            .map(String::as_str),
+        Some(HOT_STATE_MANIFEST_VERSION)
+    );
+    assert_eq!(
+        markers
+            .get("max_authority_kind_version")
+            .map(String::as_str),
+        Some(MAX_AUTHORITY_KIND_VERSION.to_string().as_str())
+    );
+}
+
+fn joined(user: Id, name: &str) -> EventDraft {
+    EventDraft::new(
+        EventKind::UserJoined,
+        Author::User(user),
+        json!({"display_name":name,"is_admin":false}),
+    )
+}
+
 async fn count(pool: &sqlx::SqlitePool, table: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(pool)
@@ -396,6 +501,9 @@ fn private_corpus() -> (Vec<EventDraft>, PrivateIds) {
 async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together() {
     let (directory, record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
+    // Keep the schema-77 rolling reader represented while exercising the
+    // legacy marker's append/retry/rollback behavior.
+    set_sqlite_min_reader(&pool, Some("77")).await;
     let (drafts, ids) = private_corpus();
     let request = AppendRequest::new(Id::new(), "projection:private".to_owned(), drafts);
     let appended = projected.append(request.clone()).await.unwrap();
@@ -603,6 +711,85 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     .unwrap();
     assert_eq!(markers, (0, 1));
     assert_eq!(count(&pool, "messages_fts").await, 3);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_append_and_rebuild_follow_the_projection_marker_retirement_gate() {
+    let (directory, record, projected) = sqlite_store().await;
+    let pool = pool(&directory).await;
+    let retired = MARKER_RETIREMENT_SCHEMA_VERSION.to_string();
+
+    // A current-schema Space can still serve schema-77 readers while its
+    // per-Space gate is 77; both append and rebuild must keep all markers.
+    set_sqlite_min_reader(&pool, Some("77")).await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:marker-gate:77-append".to_owned(),
+            vec![joined(Id::new(), "Rolling")],
+        ))
+        .await
+        .unwrap();
+    assert_legacy_projection_markers(&sqlite_projection_markers(&pool).await, 1);
+    assert_eq!(
+        record.projection_metadata().await.unwrap().trust(),
+        ProjectionTrust::Trusted,
+        "the schema-77 open gate must see the appended marker"
+    );
+    rebuild_offline(&record).await;
+    assert_legacy_projection_markers(&sqlite_projection_markers(&pool).await, 1);
+    assert_eq!(
+        record.projection_metadata().await.unwrap().trust(),
+        ProjectionTrust::Trusted,
+        "the schema-77 open gate must see the rebuilt marker"
+    );
+
+    // At 78 an append may leave stale markers, but must not advance them.
+    set_sqlite_min_reader(&pool, Some(&retired)).await;
+    let stale = sqlite_projection_markers(&pool).await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:marker-gate:78-append".to_owned(),
+            vec![joined(Id::new(), "Retired")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(sqlite_projection_markers(&pool).await, stale);
+
+    // Rebuild invalidates first, then the retired writer does not recreate the
+    // markers. A normal current open still hydrates at last_seq without them.
+    rebuild_offline(&record).await;
+    assert!(sqlite_projection_markers(&pool).await.is_empty());
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the projection released its record")
+        .close()
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
+    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
+
+    // Missing and malformed gates fail safe by retaining the legacy writes.
+    for (index, gate) in [None, Some("broken")].into_iter().enumerate() {
+        set_sqlite_min_reader(&pool, gate).await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:marker-gate:fallback-{index}"),
+                vec![joined(Id::new(), "Fallback")],
+            ))
+            .await
+            .unwrap();
+        assert_legacy_projection_markers(
+            &sqlite_projection_markers(&pool).await,
+            i64::try_from(index).unwrap() + 3,
+        );
+    }
     pool.close().await;
 }
 
@@ -4013,6 +4200,101 @@ fn run_row_with_origin(
         queued_at: None,
         locale: None,
     }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_append_and_rebuild_follow_the_space_projection_marker_retirement_gate() {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = neha_record_sql::postgres::test_pool_shared_space(&url)
+        .await
+        .unwrap();
+    let space = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    let retired = MARKER_RETIREMENT_SCHEMA_VERSION.to_string();
+
+    // The database-wide gate is already 78; only this Space's gate controls its
+    // legacy marker writes, proving the PostgreSQL path is Space-scoped.
+    set_postgres_min_reader(&pool, space, Some("77")).await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-marker-gate:77-append".to_owned(),
+            vec![joined(Id::new(), "Rolling")],
+        ))
+        .await
+        .unwrap();
+    assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
+    assert_eq!(
+        record.projection_metadata().await.unwrap().trust(),
+        ProjectionTrust::Trusted,
+        "the schema-77 open gate must see the appended marker"
+    );
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+        .await
+        .unwrap();
+    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_legacy_projection_markers(&postgres_projection_markers(&pool, space).await, 1);
+    assert_eq!(
+        record.projection_metadata().await.unwrap().trust(),
+        ProjectionTrust::Trusted,
+        "the schema-77 open gate must see the rebuilt marker"
+    );
+
+    set_postgres_min_reader(&pool, space, Some(&retired)).await;
+    let stale = postgres_projection_markers(&pool, space).await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:pg-marker-gate:78-append".to_owned(),
+            vec![joined(Id::new(), "Retired")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(postgres_projection_markers(&pool, space).await, stale);
+
+    let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&pool, space)
+        .await
+        .unwrap();
+    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(postgres_projection_markers(&pool, space).await.is_empty());
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the projection released its record")
+        .close()
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
+    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
+
+    for (index, gate) in [None, Some("broken")].into_iter().enumerate() {
+        set_postgres_min_reader(&pool, space, gate).await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("projection:pg-marker-gate:fallback-{index}"),
+                vec![joined(Id::new(), "Fallback")],
+            ))
+            .await
+            .unwrap();
+        assert_legacy_projection_markers(
+            &postgres_projection_markers(&pool, space).await,
+            i64::try_from(index).unwrap() + 3,
+        );
+    }
+    pool.close().await;
 }
 
 #[cfg(feature = "postgres")]

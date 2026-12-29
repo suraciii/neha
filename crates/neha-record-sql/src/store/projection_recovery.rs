@@ -61,6 +61,17 @@ async fn sqlite_pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
         .unwrap()
 }
 
+async fn set_sqlite_min_reader(pool: &sqlx::SqlitePool, version: i64) {
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(version.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// Runs the offline migration seq0 rebuild transaction used as the PostgreSQL
 /// parity oracle now that runtime open no longer rebuilds projections.
 #[cfg(feature = "postgres")]
@@ -86,6 +97,23 @@ async fn postgres_marker(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<St
         .fetch_optional(tx.conn_mut())
         .await
         .unwrap()
+}
+
+#[cfg(feature = "postgres")]
+async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, version: i64) {
+    let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
+         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(*space.as_uuid())
+    .bind(version.to_string())
+    .execute(tx.conn_mut())
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 fn joined(user: Id, name: &str) -> EventDraft {
@@ -1798,6 +1826,8 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
 async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
     for table in ["digest_watermarks", "user_locales"] {
         let (directory, home, record, projected) = sqlite_fixture().await;
+        let pool = sqlite_pool(&directory).await;
+        set_sqlite_min_reader(&pool, 77).await;
         projected
             .append(AppendRequest::new(
                 Id::new(),
@@ -1806,7 +1836,6 @@ async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
             ))
             .await
             .unwrap();
-        let pool = sqlite_pool(&directory).await;
         let before_projection_seq = marker(&pool, "projection_seq").await;
         let before_manifest = marker(&pool, "hot_state_manifest_version").await;
         assert!(
@@ -2347,6 +2376,10 @@ async fn close_sqlite(record: Arc<Store>, projected: Arc<ProjectedStore>) {
 #[tokio::test]
 async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
     let (directory, home, record, projected) = sqlite_fixture().await;
+    let pool = sqlite_pool(&directory).await;
+    // Exercise the rolling schema-77 gate from the first append, before the
+    // current schema-78 writer stops maintaining the legacy markers.
+    set_sqlite_min_reader(&pool, 77).await;
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -2356,16 +2389,9 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         .await
         .unwrap();
     let expected_state = projected.shared_state().read().unwrap().clone();
-    let pool = sqlite_pool(&directory).await;
     let expected_seq = marker(&pool, "projection_seq").await.unwrap();
     let expected_dump = sqlite_dump(&pool).await;
     close_sqlite(record, projected).await;
-    // Schema 78 retires the marker for current readers; exercise the rolling
-    // schema-77 compatibility gate explicitly.
-    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
-        .execute(&pool)
-        .await
-        .unwrap();
 
     for (case, statement) in [
         ("missing", "DELETE FROM meta WHERE key = 'projection_seq'"),
@@ -2715,6 +2741,8 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
 #[tokio::test]
 async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missing_middle_event() {
     let (directory, home, record, projected) = sqlite_fixture().await;
+    let pool = sqlite_pool(&directory).await;
+    set_sqlite_min_reader(&pool, 77).await;
     let users = [Id::new(), Id::new(), Id::new()];
     projected
         .append(AppendRequest::new(
@@ -2725,7 +2753,6 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
         .await
         .unwrap();
     close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("3"));
     sqlx::query("DELETE FROM events WHERE seq = 2")
         .execute(&pool)
@@ -2764,6 +2791,9 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = record.open_projected().await.unwrap();
+    // Keep the schema-77 compatibility gate active before the append that this
+    // test deliberately corrupts.
+    set_postgres_min_reader(&pool, space, 77).await;
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -2792,13 +2822,6 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
             .execute(tx.conn_mut())
             .await
             .unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = '77' WHERE space_id = $1 AND key = 'min_reader_version'",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
         tx.commit().await.unwrap();
     }
     let before = postgres_dump(&pool, space).await;
@@ -4000,6 +4023,8 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
 #[tokio::test]
 async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritative_tables() {
     let (directory, home, record, projected) = sqlite_fixture().await;
+    let pool = sqlite_pool(&directory).await;
+    set_sqlite_min_reader(&pool, 77).await;
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4010,7 +4035,6 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .unwrap();
     close_sqlite(record, projected).await;
 
-    let pool = sqlite_pool(&directory).await;
     let entities_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
@@ -4022,10 +4046,6 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
     assert!(entities_before > 0 && messages_before > 0);
 
     sqlx::query("INSERT INTO meta (key, value) VALUES ('floor_seq', '2')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
         .execute(&pool)
         .await
         .unwrap();
