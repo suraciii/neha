@@ -282,6 +282,26 @@ def test_space_cannot_depend_on_push_relay() -> None:
         ), joined
 
 
+def test_space_cannot_depend_on_sql_directly() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-sql = { path = "../neha-sql" }\n',
+        )
+        problems = run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-sql`" in joined
+        ), joined
+
+
 def test_forbidden_crate_deps_are_transitive_in_metadata() -> None:
     arch = {
         "neha-record-sql": ("infra", False, False),
@@ -2659,47 +2679,15 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
 
 
 def main() -> int:
-    tests = (
-        test_clean_repo_and_ignores_tests_comments_strings,
-        test_cfg_test_field_never_blanks_following_production_code,
-        test_multiline_nested_groups_mod_rs_super_and_char_literals,
-        test_forbidden_crate_dependencies_including_renamed_packages,
-        test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment,
-        test_space_cannot_depend_on_push_relay,
-        test_forbidden_crate_deps_are_transitive_in_metadata,
-        test_infra_source_catches_transitive_external_forbidden_dep,
-        test_control_plane_isolation_including_super_and_group_imports,
-        test_control_plane_store_boundary_keeps_raw_store_test_only,
-        test_board_vault_upward_edges,
-        test_tier3_spine_forbidden_edges_and_allowed_downward_edges,
-        test_invalid_space_tier_headers_are_rejected_without_inheriting,
-        test_isolated_tier3_leaves_and_closed_vault_bot_fences,
-        test_ratchet_allows_known_edge_and_rejects_stale_entry,
-        test_default_layer_allowlists_are_empty_and_reject_new_edges,
-        test_api_crate_name_and_app_api_metadata_are_equivalent,
-        test_neha_forbids_any_sibling_workspace_crate_dependency,
-        test_workspace_layer_metadata_naming_and_matrix,
-        test_workspace_layer_ratchet_and_transitive_metadata_graph,
-        test_record_domain_and_sql_adapter_dependency_boundaries,
-        test_vault_domain_and_space_external_import_boundaries,
-        test_space_external_bot_and_vault_alias_scanning,
-        test_bot_domain_dependency_boundaries,
-        test_information_schema_guard_rejects_production_sql,
-        test_information_schema_guard_ignores_comments_and_test_only_files,
-        test_information_schema_allowlist_ratchet,
-        test_relay_dependency_boundaries,
-        test_cli_entry_passes_on_synthetic_repo,
-        test_engine_arch_flag_validation,
-        test_domain_tokio_dependency_rules,
-        test_domain_io_token_fence_allowlist_and_stale_ratchet,
-        test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix,
-        test_domain_peer_allowlist_and_cleaned_forbidden_deps,
-        test_event_table_reads_only_in_allowlisted_modules,
-        test_normal_sqlx_boundary_gate,
-        test_command_domain_fence_rejects_cross_domain_imports,
-        test_command_domain_fence_allowlist_only_shrinks,
-        test_endpoint_paths_use_the_shared_contract,
-    )
+    # Discover every parameterless `test_*` function in this module instead of
+    # keeping a second hand-maintained registration list that new cases can
+    # silently miss. Only local definitions lack parameters; helper functions
+    # do not use the `test_` prefix.
+    tests = [
+        fn
+        for name, fn in globals().items()
+        if name.startswith("test_") and callable(fn)
+    ]
     for test in tests:
         test()
     print(f"ok: {len(tests)} cases")

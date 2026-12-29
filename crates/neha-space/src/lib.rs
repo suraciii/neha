@@ -12,8 +12,6 @@
 pub mod clock;
 pub(crate) mod commit;
 pub mod config;
-#[doc(hidden)]
-pub mod db;
 pub(crate) mod deployment;
 pub mod diagnostics;
 pub(crate) mod error;
@@ -323,7 +321,7 @@ pub mod test_support {
 
         /// Exercises Space credential invalidation inside an existing PostgreSQL transaction.
         pub async fn invalidate_restored_credentials_in_for_test(
-            transaction: &mut neha_sql::db::PgConnection,
+            transaction: &mut neha_record_sql::db::PgConnection,
             space_id: neha::id::Id,
         ) -> Result<(), crate::StoreError> {
             neha_record_sql::store::postgres::PostgresStore::invalidate_restored_credentials_in(
@@ -336,7 +334,7 @@ pub mod test_support {
 
         /// Opens a PostgreSQL Space store, writes one secret, and closes it.
         pub async fn seed_space_secret_for_test(
-            pool: &neha_sql::db::PgPool,
+            pool: &neha_record_sql::db::PgPool,
             space_id: neha::id::Id,
             name: String,
             ciphertext: Vec<u8>,
@@ -354,7 +352,7 @@ pub mod test_support {
 
         /// Purges one cold Space's PostgreSQL rows and leaves its lease tombstone.
         pub async fn purge_space_for_test(
-            pool: &neha_sql::db::PgPool,
+            pool: &neha_record_sql::db::PgPool,
             space_id: neha::id::Id,
         ) -> Result<(), crate::StoreError> {
             neha_record_sql::store::postgres::purge(pool, space_id)

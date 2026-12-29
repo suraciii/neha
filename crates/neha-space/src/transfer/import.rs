@@ -1887,7 +1887,7 @@ pub async fn import_sqlite_archive(
 /// Space's blob prefix.
 #[cfg(feature = "postgres")]
 pub async fn import_postgres_archive(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     blobs: &neha_blob::blobs::Blobs,
     archive: impl AsyncRead + Unpin,
     new_space_id: Id,
@@ -1986,7 +1986,7 @@ pub async fn import_postgres_archive(
 /// (the shared schema catalog) are never touched.
 #[cfg(feature = "postgres")]
 pub async fn cleanup_postgres_space_rows(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
 ) -> Result<(), TransferError> {
     neha_record_sql::transfer::import::cleanup_postgres_space_rows(pool, space_id)

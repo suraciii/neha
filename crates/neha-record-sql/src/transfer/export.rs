@@ -19,9 +19,9 @@ use futures_util::TryStreamExt as _;
 use neha::id::Id;
 #[cfg(feature = "postgres")]
 use neha_sql::db::PgPool;
-use neha_sql::db::{SqlConnection as _, SqliteConnection};
 use serde_json::{Map, Value};
 use sqlx::Row as _;
+use sqlx::{Connection as _, SqliteConnection};
 
 use super::{
     ColumnKind, ColumnSpec, EXPORT_TABLES, SnapshotTablePlan, TransferSqlError, quote_ident,
@@ -188,7 +188,7 @@ impl SqliteSnapshot {
     /// Opens a read-only SQLite connection, pins a read transaction, and reads
     /// the source schema, markers, Owner, reserved folders, and active runs.
     pub async fn open(db_path: &Path) -> Result<Self, TransferSqlError> {
-        let options = neha_sql::db::SqliteConnectOptions::new()
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(db_path)
             .read_only(true)
             .busy_timeout(Duration::from_secs(5));

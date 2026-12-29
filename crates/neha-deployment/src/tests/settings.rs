@@ -997,14 +997,18 @@ async fn delegated_space_logout_never_reads_or_writes_the_local_sessions_table()
         .id;
     let mut revocations =
         neha_space::server::test_support::subscribe_revocations_for_test(&runtime.server);
+    let home = neha_space::home::Home::resolve(fixture._running.hosting.space_path(space_key))
+        .expect("the Space home");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
+        .await
+        .expect("open the Space database");
     let sessions_table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
     )
-    .fetch_one(neha_space::identity::test_support::pool(
-        &runtime.server.identity,
-    ))
+    .fetch_one(&pool)
     .await
     .expect("check retired Space sessions table");
+    pool.close().await;
     assert_eq!(
         sessions_table, 0,
         "schema 39 Space database has no local sessions table"

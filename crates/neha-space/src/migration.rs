@@ -17,7 +17,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_sql::db::{PgConnection, PgPool};
+use neha_record_sql::db::{PgConnection, PgPool};
 use thiserror::Error;
 
 use crate::config::WorkspaceArchivePolicy;
@@ -670,7 +670,7 @@ pub fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), 
 mod tests {
     use super::*;
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
-    use neha_sql::db::{SqlConnection as _, SqliteConnection};
+    use sqlx::{Connection as _, SqliteConnection};
 
     /// Rewinds a fresh current SQLite database to an authentic schema 76
     /// source by removing the additive schema 77 and 78 objects (the supported

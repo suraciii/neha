@@ -18,9 +18,9 @@ use crate::config::DeploymentMode;
 use crate::home::Home;
 use crate::secrets::{self, SecretsError};
 use neha_crypto::kek::KekProvider;
-use neha_record_sql::store::{InboundClaim, Store, StoredChannelConnection};
 #[cfg(feature = "postgres")]
-use neha_sql::db::ScopedPgTx;
+use neha_record_sql::db::PgPool;
+use neha_record_sql::store::{InboundClaim, Store, StoredChannelConnection};
 
 /// One Space's storage, as the channel manager opens it.
 pub enum OfflineBackend {
@@ -38,7 +38,7 @@ pub enum OfflineBackend {
     #[cfg(feature = "postgres")]
     Postgres {
         /// The business pool that holds the Space Record.
-        pool: neha_sql::db::PgPool,
+        pool: PgPool,
         /// The Space whose auxiliary rows this opens.
         space: Id,
     },
@@ -62,28 +62,7 @@ enum Inner {
     /// connections" and stops there.
     Missing,
     #[cfg(feature = "postgres")]
-    Postgres {
-        pool: neha_sql::db::PgPool,
-        space: Id,
-    },
-}
-
-/// Runs `work` in a Space-scoped PostgreSQL transaction and commits it.
-///
-/// The offline paths answer `String` errors; a transaction or commit failure
-/// reads the same as a failing statement.
-#[cfg(feature = "postgres")]
-async fn in_space_tx<T>(
-    pool: &neha_sql::db::PgPool,
-    space: Id,
-    work: impl AsyncFnOnce(&mut ScopedPgTx) -> Result<T, String>,
-) -> Result<T, String> {
-    let mut tx = ScopedPgTx::begin_space_tx(pool, space)
-        .await
-        .map_err(|error| error.to_string())?;
-    let value = work(&mut tx).await?;
-    tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(value)
+    Postgres(neha_record_sql::offline::PostgresOfflineChannel),
 }
 
 impl OfflineSpace {
@@ -166,7 +145,9 @@ impl OfflineSpace {
             }
             #[cfg(feature = "postgres")]
             OfflineBackend::Postgres { pool, space } => Ok(Self {
-                inner: Inner::Postgres { pool, space },
+                inner: Inner::Postgres(neha_record_sql::offline::PostgresOfflineChannel::new(
+                    pool, space,
+                )),
                 home: None,
                 deployment,
                 kek,
@@ -199,16 +180,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let mut tx = ScopedPgTx::begin_read(pool, *space)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let rows = neha_record_sql::store::channel::channel_connections(&mut tx.exec())
-                    .await
-                    .map_err(|error| error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(rows)
-            }
+            Inner::Postgres(channel) => channel
+                .connections()
+                .await
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -221,16 +196,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let mut tx = ScopedPgTx::begin_read(pool, *space)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let row = neha_record_sql::store::channel::channel_connection(&mut tx.exec(), id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(row)
-            }
+            Inner::Postgres(channel) => channel
+                .connection(id)
+                .await
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -263,20 +232,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::claim_channel_connection(
-                        &mut tx.exec(),
-                        id,
-                        generation,
-                        pod_id,
-                        lease_us,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .claim_generation(id, generation, pod_id, lease_us)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -299,19 +258,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::release_channel_poll(
-                        &mut tx.exec(),
-                        id,
-                        pod_id,
-                        generation,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .release_poll(id, pod_id, generation)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -330,20 +280,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::update_channel_cursor(
-                        &mut tx.exec(),
-                        id,
-                        generation,
-                        pod_id,
-                        cursor,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .set_cursor(id, generation, pod_id, cursor)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -356,19 +296,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::resume_channel_inbound(
-                        &mut tx.exec(),
-                        id,
-                        generation,
-                        now,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .resume_inbound(id, generation, now)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -394,21 +325,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::update_channel_status(
-                        &mut tx.exec(),
-                        id,
-                        generation,
-                        status,
-                        last_error,
-                        paused_until,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .set_status(id, generation, status, last_error, paused_until)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -422,17 +342,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::delete_channel_connections_for_user(
-                        &mut tx.exec(),
-                        user,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .disable_user(user)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -445,20 +358,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let mut tx = ScopedPgTx::begin_read(pool, *space)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let seen = neha_record_sql::store::channel::channel_inbound_seen(
-                    &mut tx.exec(),
-                    connection,
-                    message_id,
-                )
+            Inner::Postgres(channel) => channel
+                .inbound_seen(connection, message_id)
                 .await
-                .map_err(|error| error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(seen)
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -484,19 +387,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::begin_channel_inbound(
-                        &mut tx.exec(),
-                        connection,
-                        message_id,
-                        neha::time::Timestamp::now().as_microseconds(),
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .begin_inbound(connection, message_id)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -519,20 +413,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::mark_channel_inbound(
-                        &mut tx.exec(),
-                        connection,
-                        message_id,
-                        action,
-                        neha::time::Timestamp::now().as_microseconds(),
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .mark_inbound(connection, message_id, action)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -545,18 +429,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::unmark_channel_inbound(
-                        &mut tx.exec(),
-                        connection,
-                        message_id,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .unmark_inbound(connection, message_id)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -569,17 +445,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::delete_channel_inbound(
-                        &mut tx.exec(),
-                        connection,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .delete_inbound(connection)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -592,17 +461,10 @@ impl OfflineSpace {
                 .await
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    neha_record_sql::store::channel::delete_channel_run_origins(
-                        &mut tx.exec(),
-                        connection,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .delete_origins(connection)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -621,27 +483,10 @@ impl OfflineSpace {
                     .map_err(|error| error.to_string())
             }
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                in_space_tx(pool, *space, async |tx| {
-                    let name = match neha_record_sql::store::channel::channel_connection(
-                        &mut tx.exec(),
-                        id,
-                    )
-                    .await
-                    {
-                        Ok(Some(row)) => secret_name_for(&row.channel_kind, id),
-                        _ => secret_name(id),
-                    };
-                    neha_record_sql::store::channel::delete_channel_connection_with_secret(
-                        &mut tx.exec(),
-                        id,
-                        &name,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())
-                })
+            Inner::Postgres(channel) => channel
+                .delete_connection_with_secret(id)
                 .await
-            }
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -665,21 +510,14 @@ impl OfflineSpace {
                 .await
             }
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let scope = space.to_string();
-                let mut tx = ScopedPgTx::begin_read(pool, *space)
+            Inner::Postgres(channel) => {
+                let scope = channel.space_id().to_string();
+                let sealed = channel
+                    .sealed_secrets(name)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
-                let sealed_master =
-                    neha_record_sql::store::auxiliary::master_key(&mut tx.exec(), &scope)
-                        .await
-                        .map_err(|error| SecretsError::Store(error.to_string()))?;
-                let sealed_secret = neha_record_sql::store::auxiliary::secret(&mut tx.exec(), name)
-                    .await
-                    .map_err(|error| SecretsError::Store(error.to_string()))?;
-                tx.commit()
-                    .await
-                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                let sealed_master = sealed.master_key;
+                let sealed_secret = sealed.secret;
                 let key = match sealed_master {
                     Some(sealed) => match secrets::open_enveloped_master_key_with_kek(
                         &scope,
@@ -715,17 +553,10 @@ impl OfflineSpace {
             Inner::Missing => (),
             Inner::Sqlite(store) => store.delete_secret(name.to_owned()).await?,
             #[cfg(feature = "postgres")]
-            Inner::Postgres { pool, space } => {
-                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
-                    .await
-                    .map_err(|error| SecretsError::Store(error.to_string()))?;
-                neha_record_sql::store::auxiliary::delete_secret(&mut tx.exec(), name)
-                    .await
-                    .map_err(|error| SecretsError::Store(error.to_string()))?;
-                tx.commit()
-                    .await
-                    .map_err(|error| SecretsError::Store(error.to_string()))?;
-            }
+            Inner::Postgres(channel) => channel
+                .delete_secret(name)
+                .await
+                .map_err(|error| SecretsError::Store(error.to_string()))?,
         }
         Ok(())
     }

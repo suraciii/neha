@@ -19,6 +19,8 @@ use neha::record::{BotAccess, GroupMemberRef, GroupRole, PageAccess, TaskState};
 use neha::role::Role;
 use neha::seq::Seq;
 use neha::space_backend::OfflineDirectory;
+#[cfg(feature = "postgres")]
+use neha::time::Timestamp;
 use neha_record::projection::ProjectionMetadata;
 #[cfg(feature = "postgres")]
 use neha_record::state::GroupMemberView;
@@ -26,7 +28,9 @@ use serde_json::Value;
 use sqlx::Row as _;
 
 use crate::store::StoreError;
-use neha_sql::db::SqlConnection as _;
+#[cfg(feature = "postgres")]
+use crate::store::{InboundClaim, StoredChannelConnection};
+use sqlx::Connection as _;
 
 #[cfg(feature = "postgres")]
 use neha_sql::db::{PgConnection, PgPool, ScopedPgTx, set_space_config};
@@ -145,29 +149,25 @@ fn parse_optional_meta_seq(raw: Option<String>) -> Option<Option<Seq>> {
 
 /// The single read-only SQLite handle used by offline hosting reads.
 pub struct OfflineSqlite {
-    connection: neha_sql::db::SqliteConnection,
+    connection: sqlx::SqliteConnection,
 }
 
 impl OfflineSqlite {
     /// Opens one read-only SQLite connection. An unreadable database returns
     /// `Ok(None)` just as the hosting layer's missing-database path does.
     pub async fn open_read_only(db_path: &Path) -> Result<Option<Self>, StoreError> {
-        let options = neha_sql::db::SqliteConnectOptions::new()
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(db_path)
             .read_only(true)
             .busy_timeout(std::time::Duration::from_secs(5));
-        match <neha_sql::db::SqliteConnection as neha_sql::db::SqlConnection>::connect_with(
-            &options,
-        )
-        .await
-        {
+        match <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options).await {
             Ok(connection) => Ok(Some(Self { connection })),
             Err(_) => Ok(None),
         }
     }
 
     async fn read_sqlite_marker(
-        connection: &mut neha_sql::db::SqliteConnection,
+        connection: &mut sqlx::SqliteConnection,
         space_id: Id,
     ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
@@ -386,20 +386,19 @@ pub enum SpaceScopeError {
 
 /// Reads the persistent `space_scope` marker from one SQLite Space database.
 pub async fn read_sqlite_space_scope(db_path: &Path) -> Result<Option<String>, SpaceScopeError> {
-    let options = neha_sql::db::SqliteConnectOptions::new()
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(db_path)
         .read_only(true)
         .create_if_missing(false);
-    let mut connection =
-        <neha_sql::db::SqliteConnection as neha_sql::db::SqlConnection>::connect_with(&options)
-            .await
-            .map_err(|error| SpaceScopeError::Open(error.to_string()))?;
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .map_err(|error| SpaceScopeError::Open(error.to_string()))?;
     let scope: Option<String> =
         sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
             .fetch_optional(&mut connection)
             .await
             .map_err(|error| SpaceScopeError::Query(error.to_string()))?;
-    let _ = neha_sql::db::SqlConnection::close(connection).await;
+    let _ = sqlx::Connection::close(connection).await;
     Ok(scope)
 }
 
@@ -1312,6 +1311,289 @@ pub async fn postgres_prepare_restore(pool: &PgPool, space_id: Id) -> Result<u64
     Ok(u64::try_from(epoch).unwrap_or(0))
 }
 
+/// A cold PostgreSQL Space's channel state, read and written without a Space
+/// runtime or writer lease.
+///
+/// The channel manager reconciles Spaces this process may never open, so these
+/// methods use unfenced Space-scoped transactions instead of claiming the
+/// Record lease. Each call owns and commits its own transaction.
+#[cfg(feature = "postgres")]
+pub struct PostgresOfflineChannel {
+    pool: PgPool,
+    space: Id,
+}
+
+/// The sealed master key and named secret rows read for one offline channel.
+#[cfg(feature = "postgres")]
+#[derive(Clone, Debug)]
+pub struct SealedChannelSecrets {
+    /// The Space's sealed master key, when one is stored.
+    pub master_key: Option<Vec<u8>>,
+    /// The named sealed secret, when it exists.
+    pub secret: Option<Vec<u8>>,
+}
+
+#[cfg(feature = "postgres")]
+async fn offline_channel_tx<T>(
+    pool: &PgPool,
+    space: Id,
+    work: impl AsyncFnOnce(&mut ScopedPgTx) -> Result<T, crate::store::SqlError>,
+) -> Result<T, StoreError> {
+    let mut tx = ScopedPgTx::begin_space_tx(pool, space)
+        .await
+        .map_err(database)?;
+    let value = work(&mut tx).await.map_err(StoreError::from)?;
+    tx.commit().await.map_err(database)?;
+    Ok(value)
+}
+
+#[cfg(feature = "postgres")]
+async fn offline_channel_read<T>(
+    pool: &PgPool,
+    space: Id,
+    work: impl AsyncFnOnce(&mut ScopedPgTx) -> Result<T, crate::store::SqlError>,
+) -> Result<T, StoreError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space)
+        .await
+        .map_err(database)?;
+    let value = work(&mut tx).await.map_err(StoreError::from)?;
+    tx.commit().await.map_err(database)?;
+    Ok(value)
+}
+
+#[cfg(feature = "postgres")]
+impl PostgresOfflineChannel {
+    /// Opens the offline channel SQL handle for one Space.
+    pub fn new(pool: PgPool, space: Id) -> Self {
+        Self { pool, space }
+    }
+
+    /// Returns the Space this handle is scoped to.
+    pub fn space_id(&self) -> Id {
+        self.space
+    }
+
+    /// Returns every connection row of this Space.
+    pub async fn connections(&self) -> Result<Vec<StoredChannelConnection>, StoreError> {
+        offline_channel_read(&self.pool, self.space, async |tx| {
+            crate::store::channel::channel_connections(&mut tx.exec()).await
+        })
+        .await
+    }
+
+    /// Returns one connection row of this Space.
+    pub async fn connection(&self, id: Id) -> Result<Option<StoredChannelConnection>, StoreError> {
+        offline_channel_read(&self.pool, self.space, async |tx| {
+            crate::store::channel::channel_connection(&mut tx.exec(), id).await
+        })
+        .await
+    }
+
+    /// Claims the poller lease for one connection while it holds `generation`.
+    pub async fn claim_generation(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        lease_us: i64,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::claim_channel_connection(
+                &mut tx.exec(),
+                id,
+                generation,
+                pod_id,
+                lease_us,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Releases one connection's poller lease while this Pod and generation own it.
+    pub async fn release_poll(
+        &self,
+        id: Id,
+        pod_id: &str,
+        generation: i64,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::release_channel_poll(&mut tx.exec(), id, pod_id, generation)
+                .await
+        })
+        .await
+    }
+
+    /// Writes one connection's cursor only while its token generation is current.
+    pub async fn set_cursor(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        cursor: &str,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::update_channel_cursor(
+                &mut tx.exec(),
+                id,
+                generation,
+                pod_id,
+                cursor,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Resumes one connection only when its pause has expired.
+    pub async fn resume_inbound(
+        &self,
+        id: Id,
+        generation: i64,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::resume_channel_inbound(&mut tx.exec(), id, generation, now).await
+        })
+        .await
+    }
+
+    /// Writes one connection's status only while its token generation is current.
+    pub async fn set_status(
+        &self,
+        id: Id,
+        generation: i64,
+        status: &str,
+        last_error: Option<&str>,
+        paused_until: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::update_channel_status(
+                &mut tx.exec(),
+                id,
+                generation,
+                status,
+                last_error,
+                paused_until,
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Removes every connection of one Space-local User with its auxiliary rows.
+    pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::delete_channel_connections_for_user(&mut tx.exec(), user).await
+        })
+        .await
+    }
+
+    /// Reports whether one external message was already routed.
+    pub async fn inbound_seen(&self, connection: Id, message_id: &str) -> Result<bool, StoreError> {
+        offline_channel_read(&self.pool, self.space, async |tx| {
+            crate::store::channel::channel_inbound_seen(&mut tx.exec(), connection, message_id)
+                .await
+        })
+        .await
+    }
+
+    /// Claims one external message for delivery.
+    pub async fn begin_inbound(
+        &self,
+        connection: Id,
+        message_id: &str,
+    ) -> Result<InboundClaim, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::begin_channel_inbound(
+                &mut tx.exec(),
+                connection,
+                message_id,
+                Timestamp::now().as_microseconds(),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Marks one claimed external message as delivered.
+    pub async fn mark_inbound(
+        &self,
+        connection: Id,
+        message_id: &str,
+        action: &str,
+    ) -> Result<(), StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::mark_channel_inbound(
+                &mut tx.exec(),
+                connection,
+                message_id,
+                action,
+                Timestamp::now().as_microseconds(),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Forgets one routed-message receipt so a failed delivery retries.
+    pub async fn unmark_inbound(&self, connection: Id, message_id: &str) -> Result<(), StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::unmark_channel_inbound(&mut tx.exec(), connection, message_id)
+                .await
+        })
+        .await
+    }
+
+    /// Removes the routed-message records of one connection.
+    pub async fn delete_inbound(&self, connection: Id) -> Result<(), StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::delete_channel_inbound(&mut tx.exec(), connection).await
+        })
+        .await
+    }
+
+    /// Removes every Run origin of one connection.
+    pub async fn delete_origins(&self, connection: Id) -> Result<u64, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::delete_channel_run_origins(&mut tx.exec(), connection).await
+        })
+        .await
+    }
+
+    /// Removes one connection, its origins, markers, and sealed token together.
+    pub async fn delete_connection_with_secret(&self, id: Id) -> Result<(), StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            let name = match crate::store::channel::channel_connection(&mut tx.exec(), id).await {
+                Ok(Some(row)) => neha_record::channel::secret_name_for(&row.channel_kind, id),
+                _ => neha_record::channel::secret_name(id),
+            };
+            crate::store::channel::delete_channel_connection_with_secret(&mut tx.exec(), id, &name)
+                .await
+        })
+        .await
+    }
+
+    /// Reads the Space's sealed master key and one named sealed secret together.
+    pub async fn sealed_secrets(&self, name: &str) -> Result<SealedChannelSecrets, StoreError> {
+        let scope = self.space.to_string();
+        offline_channel_read(&self.pool, self.space, async |tx| {
+            let master_key = crate::store::auxiliary::master_key(&mut tx.exec(), &scope).await?;
+            let secret = crate::store::auxiliary::secret(&mut tx.exec(), name).await?;
+            Ok(SealedChannelSecrets { master_key, secret })
+        })
+        .await
+    }
+
+    /// Removes one sealed channel token.
+    pub async fn delete_secret(&self, name: &str) -> Result<(), StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::auxiliary::delete_secret(&mut tx.exec(), name).await
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1347,12 +1629,11 @@ mod tests {
 
         // Populate canonical roster rows so offline reads have a valid roster,
         // then simulate a pre-78 Space (`min_reader_version = 77`).
-        let mut raw =
-            <neha_sql::db::SqliteConnection as neha_sql::db::SqlConnection>::connect_with(
-                &neha_sql::db::SqliteConnectOptions::new().filename(&db_path),
-            )
-            .await
-            .unwrap();
+        let mut raw = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path),
+        )
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT OR REPLACE INTO space_users \
              (user_id, display_name, role, authenticator, updated_seq) \

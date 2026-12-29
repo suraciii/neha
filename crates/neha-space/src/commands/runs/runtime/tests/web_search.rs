@@ -147,9 +147,7 @@ async fn a_local_web_fetch_still_checks_the_vault_when_identity_is_unavailable()
         .await;
     let (space, owner, computer, bot, chat, run) = seed_protocol_space(space).await;
     space.plane.state.write().unwrap().space_web_search = Some(Default::default());
-    crate::identity::test_support::pool(&space.plane.identity)
-        .close()
-        .await;
+    space.plane.identity.close_for_test().await;
     let groups = GroupLocks::default();
     let directory = tempfile::tempdir().unwrap();
     let inner = Arc::new(RunRuntime::Managed(

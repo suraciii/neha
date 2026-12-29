@@ -1550,7 +1550,7 @@ pub async fn export_sqlite_snapshot(
 
 #[cfg(feature = "postgres")]
 async fn spool_postgres(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: &ExportGuard,
@@ -1600,7 +1600,7 @@ async fn spool_postgres(
 
 #[cfg(feature = "postgres")]
 async fn prepare_postgres_export_in(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: ExportGuard,
@@ -1622,7 +1622,7 @@ async fn prepare_postgres_export_in(
 
 #[cfg(feature = "postgres")]
 async fn spool_postgres_export(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: &ExportGuard,
@@ -1649,7 +1649,7 @@ async fn spool_postgres_export(
 /// caps before any HTTP response headers are committed.
 #[cfg(feature = "postgres")]
 pub(crate) async fn prepare_postgres_export(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     staging_parent: &Path,
@@ -1679,7 +1679,7 @@ pub(crate) async fn prepare_postgres_export(
 /// Destination and cleanup semantics match [`export_sqlite_snapshot`].
 #[cfg(feature = "postgres")]
 pub async fn export_postgres_snapshot(
-    pool: &neha_sql::db::PgPool,
+    pool: &neha_record_sql::db::PgPool,
     space_id: Id,
     blobs: &Blobs,
     meta: &SpaceExportMeta,

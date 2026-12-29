@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
+use neha::identity::{Account, IdentityError};
 use neha::role::Role;
 use neha::time::Timestamp;
 
-use neha_sql::db::{LockKey, is_unique_violation};
+use crate::db::{LockKey, is_unique_violation};
 
+use super::Identity;
 use super::account::{account_from_row, validate_display_name};
-use super::{Account, Identity, IdentityError};
 
 impl Identity {
     /// Returns the local Membership one delegated Account subject belongs to.
@@ -227,7 +228,7 @@ impl neha_record::billing::SubjectResolver for Identity {
     fn subject_for_user(
         &self,
         user_id: Id,
-    ) -> crate::seam::BoxFuture<'_, Result<Option<String>, String>> {
+    ) -> neha_record::billing::BoxFuture<'_, Result<Option<String>, String>> {
         Box::pin(async move {
             self.delegated_subject(user_id)
                 .await

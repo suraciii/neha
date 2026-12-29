@@ -1838,8 +1838,8 @@ impl SpaceServer {
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub(crate) async fn open_postgres_for_test(
         home: Home,
-        pool: neha_sql::db::PgPool,
-        control_pool: neha_sql::db::PgPool,
+        pool: neha_record_sql::db::PgPool,
+        control_pool: neha_record_sql::db::PgPool,
         space_id: Id,
     ) -> Result<Self, ServerError> {
         Self::open_postgres_for_test_with_clock(
@@ -1856,8 +1856,8 @@ impl SpaceServer {
     #[cfg(all(feature = "postgres", feature = "test-support"))]
     pub(crate) async fn open_postgres_for_test_with_clock(
         home: Home,
-        pool: neha_sql::db::PgPool,
-        control_pool: neha_sql::db::PgPool,
+        pool: neha_record_sql::db::PgPool,
+        control_pool: neha_record_sql::db::PgPool,
         space_id: Id,
         clock: Arc<dyn neha_record::clock::Clock>,
     ) -> Result<Self, ServerError> {

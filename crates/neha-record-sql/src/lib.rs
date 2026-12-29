@@ -6,6 +6,7 @@
 //! `Home` layout.
 
 pub mod db;
+pub mod identity;
 #[cfg(feature = "postgres")]
 pub mod migration;
 pub mod offline;

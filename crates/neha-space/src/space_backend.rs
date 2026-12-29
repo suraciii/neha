@@ -784,8 +784,9 @@ mod tests {
     use super::*;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::role::Role;
-    use neha_sql::db::{SqlConnection as _, SqliteConnectOptions, SqliteConnection};
     use serde_json::json;
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection as _, SqliteConnection};
 
     #[test]
     fn departure_impact_counts_bound_owned_tasks_where_member_loses_post() {
