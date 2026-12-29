@@ -35,12 +35,7 @@ const MOCK_SECRET: &str = "pool-test-secret";
 fn live_signer() -> GatewaySignature {
     GatewaySignature::with_clock_fn(
         MOCK_SECRET.as_bytes().to_vec(),
-        Arc::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-                .unwrap_or_default()
-        }),
+        Arc::new(neha_net::clock::unix_seconds_now),
     )
 }
 

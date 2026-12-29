@@ -1,8 +1,8 @@
 //! Operating-system clock readings shared by process adapters.
 //!
 //! Domain crates read time through the `neha_record::clock::Clock` seam or an
-//! injected callback. The infrastructure adapters that own a process read the
-//! operating system clock here, so the reading stays in one place.
+//! injected callback. The infrastructure adapters that share this base crate
+//! read the operating system clock here, so the reading stays in one place.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

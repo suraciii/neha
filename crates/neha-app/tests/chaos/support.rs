@@ -24,12 +24,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 fn live_signer(secret: &[u8]) -> GatewaySignature {
     GatewaySignature::with_clock_fn(
         secret.to_vec(),
-        std::sync::Arc::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-                .unwrap_or_default()
-        }),
+        std::sync::Arc::new(neha_net::clock::unix_seconds_now),
     )
 }
 

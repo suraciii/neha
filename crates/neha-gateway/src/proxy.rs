@@ -247,6 +247,8 @@ impl RunningGateway {
 }
 
 /// Returns the current Unix time in whole seconds for Gateway signatures.
+///
+/// The Gateway keeps its own reading because it does not depend on `neha-net`.
 fn unix_seconds_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

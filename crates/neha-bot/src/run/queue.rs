@@ -4265,8 +4265,12 @@ impl PumpTurn<'_> {
                 // The run stays in the record until its terminal failure is
                 // written below; the next start reports a missing write.
                 run_span.in_scope(|| {
-                    let duration_ms =
-                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let elapsed = deps
+                        .plane
+                        .runs
+                        .monotonic_now()
+                        .saturating_duration_since(started_at);
+                    let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
                     if resumed {
                         tracing::error!(
                             target: "neha::runs",
@@ -4415,7 +4419,11 @@ fn log_run_finish(
             };
             (outcome, record.usage)
         });
-    let elapsed = started.elapsed();
+    let elapsed = deps
+        .plane
+        .runs
+        .monotonic_now()
+        .saturating_duration_since(started);
     let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     span.in_scope(|| match usage {
         Some(usage) => tracing::info!(
