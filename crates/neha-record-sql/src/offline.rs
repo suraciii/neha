@@ -1311,285 +1311,6 @@ pub async fn postgres_prepare_restore(pool: &PgPool, space_id: Id) -> Result<u64
     Ok(u64::try_from(epoch).unwrap_or(0))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::Store;
-    use neha::record::{Author, EventDraft, EventKind};
-    use neha_record::store::AppendRequest;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn sqlite_offline_reads_enforce_pre_78_projection_seq_trust_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("record.db");
-        let space_id = Id::new();
-        let owner = Id::new();
-        let space_str = space_id.to_string();
-        let store = Store::open_with_space(&db_path, Some(&space_str))
-            .await
-            .unwrap();
-        let appended = store
-            .append(AppendRequest::new(
-                Id::new(),
-                "offline:init".to_owned(),
-                vec![EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(owner),
-                    json!({"display_name": "Owner", "is_admin": true}),
-                )],
-            ))
-            .await
-            .unwrap();
-        let last_seq = appended.last_seq;
-        store.close().await.unwrap();
-
-        // Populate canonical roster rows so offline reads have a valid roster,
-        // then simulate a pre-78 Space (`min_reader_version = 77`).
-        let mut raw =
-            <neha_sql::db::SqliteConnection as neha_sql::db::SqlConnection>::connect_with(
-                &neha_sql::db::SqliteConnectOptions::new().filename(&db_path),
-            )
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT OR REPLACE INTO space_users \
-             (user_id, display_name, role, authenticator, updated_seq) \
-             VALUES (?, 'Owner', 'owner', 0, ?)",
-        )
-        .bind(owner.to_string())
-        .bind(last_seq.as_i64())
-        .execute(&mut raw)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT OR REPLACE INTO space_settings \
-             (singleton, standing_work_paused, user_order_json, computer_order_json, \
-              group_order_json, updated_seq) \
-             VALUES ('singleton', 0, ?, '[]', '[]', ?)",
-        )
-        .bind(serde_json::to_string(&vec![owner]).unwrap())
-        .bind(last_seq.as_i64())
-        .execute(&mut raw)
-        .await
-        .unwrap();
-        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('min_reader_version', '77')")
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-            .execute(&mut raw)
-            .await
-            .unwrap();
-
-        // Missing projection_seq on a pre-78 Space is untrusted.
-        let mut reader = OfflineSqlite::open_read_only(&db_path)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            reader.read_directory(space_id, "issuer").await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(reader.read_roster_watermark(space_id).await.unwrap(), None);
-
-        // Lagging projection_seq on a pre-78 Space is untrusted.
-        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_seq', '0')")
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        assert!(matches!(
-            reader.read_directory(space_id, "issuer").await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(reader.read_roster_watermark(space_id).await.unwrap(), None);
-
-        // Matching projection_seq certifies the pre-78 Space.
-        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_seq', ?)")
-            .bind(last_seq.as_i64().to_string())
-            .execute(&mut raw)
-            .await
-            .unwrap();
-        let dir = reader
-            .read_directory(space_id, "issuer")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(dir.roles, vec![(owner, Role::Owner)]);
-        assert_eq!(
-            reader.read_roster_watermark(space_id).await.unwrap(),
-            Some(last_seq)
-        );
-        raw.close().await.unwrap();
-    }
-
-    #[cfg(feature = "postgres")]
-    #[tokio::test]
-    async fn postgres_offline_reads_enforce_pre_78_projection_seq_and_min_reader_version() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-        let space_id = Id::new();
-        let owner = Id::new();
-        let last_seq = Seq::from_i64(3).unwrap();
-
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
-        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, $2)")
-            .bind(*space_id.as_uuid())
-            .bind(last_seq.as_i64())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO space_users \
-             (space_id, user_id, display_name, role, authenticator, updated_seq) \
-             VALUES ($1, $2, 'Owner', 'owner', 0, $3)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(owner.to_string())
-        .bind(last_seq.as_i64())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO space_settings \
-             (space_id, singleton, standing_work_paused, user_order_json, \
-              computer_order_json, group_order_json, updated_seq) \
-             VALUES ($1, 'singleton', 0, $2, '[]', '[]', $3)",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(serde_json::to_string(&vec![owner]).unwrap())
-        .bind(last_seq.as_i64())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '77')",
-        )
-        .bind(*space_id.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-
-        // Missing projection_seq on a pre-78 PG Space is refused.
-        assert!(matches!(
-            read_postgres_directory(&pool, space_id).await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(
-            read_postgres_roster_watermark(&pool, space_id)
-                .await
-                .unwrap(),
-            None
-        );
-
-        // Lagging projection_seq is also refused.
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '2') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space_id.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-        assert!(matches!(
-            read_postgres_directory(&pool, space_id).await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(
-            read_postgres_roster_watermark(&pool, space_id)
-                .await
-                .unwrap(),
-            None
-        );
-
-        // Matching projection_seq certifies the pre-78 PG Space.
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
-        sqlx::query("UPDATE meta SET value = '3' WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space_id.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        let directory = read_postgres_directory(&pool, space_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(directory.roles, vec![(owner, Role::Owner)]);
-        assert_eq!(
-            read_postgres_roster_watermark(&pool, space_id)
-                .await
-                .unwrap(),
-            Some(last_seq)
-        );
-
-        // An already-78 PG Space without `projection_seq` stays trusted.
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
-        )
-        .bind(*space_id.as_uuid())
-        .bind(crate::schema::SCHEMA_VERSION.to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space_id.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        let directory = read_postgres_directory(&pool, space_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(directory.roles, vec![(owner, Role::Owner)]);
-        assert_eq!(
-            read_postgres_roster_watermark(&pool, space_id)
-                .await
-                .unwrap(),
-            Some(last_seq)
-        );
-        PostgresDepartureReader::open(&pool, space_id, owner)
-            .await
-            .unwrap()
-            .finish()
-            .await
-            .unwrap();
-
-        // min_reader_version > SCHEMA_VERSION fails closed for directory and
-        // departure reads and disables the watermark fast path.
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
-        )
-        .bind(*space_id.as_uuid())
-        .bind((crate::schema::SCHEMA_VERSION + 1).to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-        assert!(matches!(
-            read_postgres_directory(&pool, space_id).await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert!(matches!(
-            PostgresDepartureReader::open(&pool, space_id, owner).await,
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(
-            read_postgres_roster_watermark(&pool, space_id)
-                .await
-                .unwrap(),
-            None
-        );
-    }
-}
-
 /// A cold PostgreSQL Space's channel state, read and written without a Space
 /// runtime or writer lease.
 ///
@@ -1870,5 +1591,283 @@ impl PostgresOfflineChannel {
             crate::store::auxiliary::delete_secret(&mut tx.exec(), name).await
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record::store::AppendRequest;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn sqlite_offline_reads_enforce_pre_78_projection_seq_trust_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("record.db");
+        let space_id = Id::new();
+        let owner = Id::new();
+        let space_str = space_id.to_string();
+        let store = Store::open_with_space(&db_path, Some(&space_str))
+            .await
+            .unwrap();
+        let appended = store
+            .append(AppendRequest::new(
+                Id::new(),
+                "offline:init".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let last_seq = appended.last_seq;
+        store.close().await.unwrap();
+
+        // Populate canonical roster rows so offline reads have a valid roster,
+        // then simulate a pre-78 Space (`min_reader_version = 77`).
+        let mut raw = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT OR REPLACE INTO space_users \
+             (user_id, display_name, role, authenticator, updated_seq) \
+             VALUES (?, 'Owner', 'owner', 0, ?)",
+        )
+        .bind(owner.to_string())
+        .bind(last_seq.as_i64())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT OR REPLACE INTO space_settings \
+             (singleton, standing_work_paused, user_order_json, computer_order_json, \
+              group_order_json, updated_seq) \
+             VALUES ('singleton', 0, ?, '[]', '[]', ?)",
+        )
+        .bind(serde_json::to_string(&vec![owner]).unwrap())
+        .bind(last_seq.as_i64())
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('min_reader_version', '77')")
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+            .execute(&mut raw)
+            .await
+            .unwrap();
+
+        // Missing projection_seq on a pre-78 Space is untrusted.
+        let mut reader = OfflineSqlite::open_read_only(&db_path)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            reader.read_directory(space_id, "issuer").await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(reader.read_roster_watermark(space_id).await.unwrap(), None);
+
+        // Lagging projection_seq on a pre-78 Space is untrusted.
+        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_seq', '0')")
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        assert!(matches!(
+            reader.read_directory(space_id, "issuer").await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(reader.read_roster_watermark(space_id).await.unwrap(), None);
+
+        // Matching projection_seq certifies the pre-78 Space.
+        sqlx::query("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_seq', ?)")
+            .bind(last_seq.as_i64().to_string())
+            .execute(&mut raw)
+            .await
+            .unwrap();
+        let dir = reader
+            .read_directory(space_id, "issuer")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir.roles, vec![(owner, Role::Owner)]);
+        assert_eq!(
+            reader.read_roster_watermark(space_id).await.unwrap(),
+            Some(last_seq)
+        );
+        raw.close().await.unwrap();
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn postgres_offline_reads_enforce_pre_78_projection_seq_and_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space_id = Id::new();
+        let owner = Id::new();
+        let last_seq = Seq::from_i64(3).unwrap();
+
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, $2)")
+            .bind(*space_id.as_uuid())
+            .bind(last_seq.as_i64())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_users \
+             (space_id, user_id, display_name, role, authenticator, updated_seq) \
+             VALUES ($1, $2, 'Owner', 'owner', 0, $3)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(owner.to_string())
+        .bind(last_seq.as_i64())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_settings \
+             (space_id, singleton, standing_work_paused, user_order_json, \
+              computer_order_json, group_order_json, updated_seq) \
+             VALUES ($1, 'singleton', 0, $2, '[]', '[]', $3)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(serde_json::to_string(&vec![owner]).unwrap())
+        .bind(last_seq.as_i64())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '77')",
+        )
+        .bind(*space_id.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        // Missing projection_seq on a pre-78 PG Space is refused.
+        assert!(matches!(
+            read_postgres_directory(&pool, space_id).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // Lagging projection_seq is also refused.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '2') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space_id.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(matches!(
+            read_postgres_directory(&pool, space_id).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // Matching projection_seq certifies the pre-78 PG Space.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query("UPDATE meta SET value = '3' WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space_id.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let directory = read_postgres_directory(&pool, space_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(directory.roles, vec![(owner, Role::Owner)]);
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            Some(last_seq)
+        );
+
+        // An already-78 PG Space without `projection_seq` stays trusted.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(crate::schema::SCHEMA_VERSION.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space_id.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let directory = read_postgres_directory(&pool, space_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(directory.roles, vec![(owner, Role::Owner)]);
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            Some(last_seq)
+        );
+        PostgresDepartureReader::open(&pool, space_id, owner)
+            .await
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+
+        // min_reader_version > SCHEMA_VERSION fails closed for directory and
+        // departure reads and disables the watermark fast path.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = $2 WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space_id.as_uuid())
+        .bind((crate::schema::SCHEMA_VERSION + 1).to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(matches!(
+            read_postgres_directory(&pool, space_id).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            PostgresDepartureReader::open(&pool, space_id, owner).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }
