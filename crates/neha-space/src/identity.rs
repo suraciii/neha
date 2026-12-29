@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use sha2::{Digest, Sha256};
-use sqlx::Connection as _;
-use sqlx::sqlite::{
+use neha_sql::db::SqlConnection as _;
+use neha_sql::db::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
+use sha2::{Digest, Sha256};
 
 use crate::home::Home;
 use neha_record_sql::schema;
@@ -60,7 +60,7 @@ enum IdentityPool {
     Sqlite(SqlitePool),
     #[cfg(feature = "postgres")]
     Postgres {
-        pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
         space_id: Id,
         lease: Option<SpaceLease>,
     },
@@ -75,7 +75,7 @@ impl Identity {
     /// Opens Identity access with the Record's exact writer lease.
     #[cfg(feature = "postgres")]
     pub(crate) async fn open_postgres_fenced(
-        pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
         space_id: Id,
         lease: SpaceLease,
     ) -> Result<Self, IdentityError> {
@@ -90,7 +90,7 @@ impl Identity {
 
     /// Opens read-only PostgreSQL Identity access without taking a writer lease.
     #[cfg(feature = "postgres")]
-    pub(crate) fn open_postgres_read_only(pool: sqlx::PgPool, space_id: Id) -> Self {
+    pub(crate) fn open_postgres_read_only(pool: neha_sql::db::PgPool, space_id: Id) -> Self {
         Self {
             pool: IdentityPool::Postgres {
                 pool,
@@ -121,11 +121,12 @@ impl Identity {
     async fn connect_and_migrate(
         db_path: &Path,
         durability: SqliteDurability,
-    ) -> Result<sqlx::SqliteConnection, IdentityError> {
-        let mut connection =
-            sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
-                .await
-                .map_err(crate::identity::database)?;
+    ) -> Result<neha_sql::db::SqliteConnection, IdentityError> {
+        let mut connection = neha_sql::db::SqliteConnection::connect_with(&Self::connect_options(
+            db_path, durability,
+        ))
+        .await
+        .map_err(crate::identity::database)?;
         if !schema::verify_current_reader(&mut connection).await? {
             schema::migrate(&mut connection).await?;
         }
@@ -136,11 +137,12 @@ impl Identity {
     async fn connect_from_template(
         db_path: &Path,
         durability: SqliteDurability,
-    ) -> Result<sqlx::SqliteConnection, IdentityError> {
-        let mut connection =
-            sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path, durability))
-                .await
-                .map_err(crate::identity::database)?;
+    ) -> Result<neha_sql::db::SqliteConnection, IdentityError> {
+        let mut connection = neha_sql::db::SqliteConnection::connect_with(&Self::connect_options(
+            db_path, durability,
+        ))
+        .await
+        .map_err(crate::identity::database)?;
         neha_record_sql::schema::sqlite_template::verify_copy(&mut connection).await?;
         Ok(connection)
     }
@@ -706,7 +708,7 @@ pub mod test_support {
     }
 
     /// The connection pool an identity test queries directly.
-    pub fn pool(identity: &Identity) -> &sqlx::SqlitePool {
+    pub fn pool(identity: &Identity) -> &neha_sql::db::SqlitePool {
         match &identity.pool {
             IdentityPool::Sqlite(pool) => pool,
             #[cfg(feature = "postgres")]
@@ -809,10 +811,9 @@ mod tests {
         let home = Home::open(directory.path()).unwrap();
         let _initial = Identity::open(&home).await.unwrap();
 
-        let mut connection = sqlx::SqliteConnection::connect_with(&Identity::connect_options(
-            &home.db_path(),
-            SqliteDurability::Fast,
-        ))
+        let mut connection = neha_sql::db::SqliteConnection::connect_with(
+            &Identity::connect_options(&home.db_path(), SqliteDurability::Fast),
+        )
         .await
         .unwrap();
         sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")

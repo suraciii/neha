@@ -14,8 +14,6 @@ use neha_space::commands::responses::{
     SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
 };
 use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
-use sqlx::Connection as _;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::client::{self, Credential};
 
@@ -599,19 +597,18 @@ async fn resolve_local_space(root: &Path, requested: Option<Id>) -> Result<Local
 
 /// Reads the persistent `space_scope` marker from one Space database.
 async fn read_space_scope(db_path: &Path) -> Result<Id> {
-    let options = SqliteConnectOptions::new()
-        .filename(db_path)
-        .read_only(true)
-        .create_if_missing(false);
-    let mut connection = SqliteConnection::connect_with(&options)
+    let scope = neha_record_sql::offline::read_sqlite_space_scope(db_path)
         .await
-        .with_context(|| format!("cannot open the Space database {}", db_path.display()))?;
-    let scope: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
-            .fetch_optional(&mut connection)
-            .await
-            .context("cannot read the Space identity")?;
-    let _ = connection.close().await;
+        .map_err(|error| match error {
+            neha_record_sql::offline::SpaceScopeError::Open(error) => anyhow::anyhow!(error)
+                .context(format!(
+                    "cannot open the Space database {}",
+                    db_path.display()
+                )),
+            neha_record_sql::offline::SpaceScopeError::Query(error) => {
+                anyhow::anyhow!(error).context("cannot read the Space identity")
+            }
+        })?;
     let scope = scope.context(
         "the Space database has no space_scope marker; this is not a complete Local Space",
     )?;

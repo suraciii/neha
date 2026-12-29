@@ -4,29 +4,23 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
-use neha::record::{Author, BotAccess, GroupMemberRef, GroupRole, PageAccess};
+use neha::record::Author;
 use neha::role::Role;
 use neha::seq::Seq;
-use sqlx::PgPool;
-use sqlx::Row;
-use sqlx::postgres::{PgConnection, PgRow};
+use neha_sql::db::PgPool;
 
 use super::{
     DepartureAutomationRow, DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact,
-    DeparturePageRow, DepartureTaskRow, offline_metadata_trusted,
+    DeparturePageRow, DepartureTaskRow,
 };
 use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
-use neha_record::projection::ProjectionMetadata;
 use neha_record_sql::postgres::cluster::ClusterNode;
-use neha_record_sql::postgres::existing_tables;
 use neha_record_sql::store::postgres::purge;
 use neha_record_sql::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
-use neha_sql::db::{ScopedPgTx, set_space_config};
 
-use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError};
+use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 
 /// Reads and maintains cold Spaces in the shared PostgreSQL database.
 #[derive(Clone)]
@@ -36,222 +30,10 @@ pub struct PgSpaceBackend {
     control_pool: PgPool,
 }
 
-fn parse_optional_meta_seq(raw: Option<String>) -> Option<Option<Seq>> {
-    match raw {
-        None => Some(None),
-        Some(text) => {
-            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            text.parse::<i64>().ok().and_then(Seq::from_i64).map(Some)
-        }
-    }
-}
-
-async fn read_marker(
-    transaction: &mut PgConnection,
-    space_id: Id,
-) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
-    let row = sqlx::query(
-        "WITH marker AS ( \
-           SELECT c.last_seq, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
-             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor \
-           FROM space_cursors c WHERE c.space_id = $1 \
-         ) \
-         SELECT last_seq, floor_seq, rebuild_cursor FROM marker",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_optional(&mut *transaction)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
-        return Ok(None);
-    };
-    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq")?) else {
-        return Ok(None);
-    };
-    let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
-        return Ok(None);
-    };
-    Ok(Some(ProjectionMetadata {
-        last_seq,
-        floor_seq: floor_seq.unwrap_or(Seq::ZERO),
-        rebuild_cursor,
-        projection_seq: None,
-        min_reader_version: None,
-        hot_projections: None,
-        has_projection_rows: None,
-    }))
-}
-
-struct DirectDirectory {
-    roles: Vec<(Id, Role)>,
-    roster_seq: Option<Seq>,
-}
-
-const ROSTER_WATERMARK_SQL: &str = "SELECT \
-       c.last_seq, \
-       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
-       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
-       GREATEST( \
-         COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
-         COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
-       ) AS roster_seq \
-     FROM space_cursors c \
-     WHERE c.space_id = $1";
-
-fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
-    let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
-        return Ok(None);
-    };
-    let floor_seq: Option<String> = row.try_get("floor_seq")?;
-    let rebuild_cursor: Option<String> = row.try_get("rebuild_cursor")?;
-    let Some(floor_seq) = parse_optional_meta_seq(floor_seq) else {
-        return Ok(None);
-    };
-    let Some(rebuild_cursor) = parse_optional_meta_seq(rebuild_cursor) else {
-        return Ok(None);
-    };
-    if rebuild_cursor.is_some() || floor_seq.unwrap_or(Seq::ZERO) > last_seq {
-        return Ok(None);
-    }
-    let Some(roster_seq) = Seq::from_i64(row.try_get("roster_seq")?) else {
-        return Ok(None);
-    };
-    Ok((roster_seq > Seq::ZERO && roster_seq <= last_seq).then_some(roster_seq))
-}
-
 impl PgSpaceBackend {
     #[doc(hidden)]
     pub fn new(pool: PgPool, control_pool: PgPool) -> Self {
         Self { pool, control_pool }
-    }
-
-    async fn read_roster_watermark(&self, space_id: Id) -> Result<Option<Seq>, SpaceBackendError> {
-        let mut tx = ScopedPgTx::begin_read(&self.pool, space_id)
-            .await
-            .map_err(crate::space_backend::database)?;
-        let row = sqlx::query(ROSTER_WATERMARK_SQL)
-            .bind(*space_id.as_uuid())
-            .fetch_optional(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-        tx.commit().await.map_err(crate::space_backend::database)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        parse_roster_watermark_row(&row).map_err(crate::space_backend::database)
-    }
-
-    /// Reads certified roster watermarks for a batch of Spaces inside one
-    /// read-only transaction while enforcing forced per-Space RLS on every row.
-    async fn read_roster_watermarks(
-        &self,
-        spaces: Vec<Id>,
-    ) -> Result<HashMap<Id, Seq>, SpaceBackendError> {
-        if spaces.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let mut unique = Vec::with_capacity(spaces.len());
-        let mut seen = HashSet::with_capacity(spaces.len());
-        for space_id in spaces {
-            if seen.insert(space_id) {
-                unique.push(space_id);
-            }
-        }
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(crate::space_backend::database)?;
-        sqlx::query("SET TRANSACTION READ ONLY")
-            .execute(&mut *transaction)
-            .await
-            .map_err(crate::space_backend::database)?;
-        let mut watermarks = HashMap::with_capacity(unique.len());
-        for space_id in unique {
-            let space_uuid = *space_id.as_uuid();
-            set_space_config(&mut transaction, space_uuid)
-                .await
-                .map_err(crate::space_backend::database)?;
-            let row = sqlx::query(ROSTER_WATERMARK_SQL)
-                .bind(space_uuid)
-                .fetch_optional(&mut *transaction)
-                .await
-                .map_err(crate::space_backend::database)?;
-            if let Some(row) = row
-                && let Some(seq) =
-                    parse_roster_watermark_row(&row).map_err(crate::space_backend::database)?
-            {
-                watermarks.insert(space_id, seq);
-            }
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(crate::space_backend::database)?;
-        Ok(watermarks)
-    }
-
-    async fn read_directory_direct(
-        &self,
-        space_id: Id,
-    ) -> Result<Option<DirectDirectory>, SpaceBackendError> {
-        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id)
-            .await
-            .map_err(crate::space_backend::database)?;
-        let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(tx.conn_mut(), space_id)
-                .await
-                .map_err(crate::space_backend::database)?
-            else {
-                return Ok(None);
-            };
-            if !offline_metadata_trusted(&metadata) {
-                return Err(super::corrupt_space(
-                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
-                ));
-            }
-            if metadata.last_seq == Seq::ZERO {
-                return Ok(Some(DirectDirectory {
-                    roles: Vec::new(),
-                    roster_seq: None,
-                }));
-            }
-            let users: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT user_id, role, updated_seq FROM space_users \
-                 WHERE space_id = $1 ORDER BY user_id",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-            let settings: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT user_order_json, updated_seq FROM space_settings \
-                 WHERE space_id = $1 AND singleton = 'singleton'",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_all(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-            let Some((roster, roster_seq)) =
-                OfflineRoster::from_canonical_rows(&users, &settings, metadata.last_seq)
-            else {
-                return Err(super::corrupt_space(
-                    "the Space's roster rows are not valid at its cursor",
-                ));
-            };
-            Ok(Some(DirectDirectory {
-                roles: roster.into_roles(),
-                roster_seq,
-            }))
-        }
-        .await;
-        tx.commit().await.map_err(crate::space_backend::database)?;
-        result
     }
 
     async fn departure_impact_direct(
@@ -259,516 +41,65 @@ impl PgSpaceBackend {
         space_id: Id,
         account: Id,
     ) -> Result<Option<DepartureImpact>, SpaceBackendError> {
-        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id)
-            .await
-            .map_err(crate::space_backend::database)?;
-        let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
-            let Some(metadata) = read_marker(tx.conn_mut(), space_id)
+        let Some(rows) =
+            neha_record_sql::offline::read_postgres_departure_rows(&self.pool, space_id, account)
                 .await
-                .map_err(crate::space_backend::database)?
-            else {
-                return Ok(Some(DepartureImpact::default()));
-            };
-            if !offline_metadata_trusted(&metadata) {
-                return Err(super::corrupt_space(
-                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
-                ));
-            }
-            if metadata.last_seq == Seq::ZERO {
-                return Ok(Some(DepartureImpact::default()));
-            }
-
-            struct OwnedBoardRow {
-                board: Id,
-                owner: Id,
-                standalone: bool,
-                members: Vec<neha_record::state::GroupMemberView>,
-                everyone: Option<GroupRole>,
-            }
-            let mut bots: Vec<(Id, Id, BotAccess)> = Vec::new();
-            let mut automations: Vec<(Id, Id)> = Vec::new();
-            let mut groups: Vec<(
-                Id,
-                Id,
-                Option<GroupRole>,
-                Vec<neha_record::state::GroupMemberView>,
-            )> = Vec::new();
-            let mut boards: Vec<OwnedBoardRow> = Vec::new();
-
-            {
-                let bot_rows = sqlx::query(
-                    "SELECT bot_id, owner_id, access_json FROM bots WHERE space_id = $1",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                bots.reserve(bot_rows.len());
-                for row in bot_rows {
-                    let Ok(id) = row
-                        .try_get::<String, _>("bot_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Ok(owner) = row
-                        .try_get::<String, _>("owner_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let access_json: String = row
-                        .try_get("access_json")
-                        .map_err(crate::space_backend::database)?;
-                    let Ok(access) = serde_json::from_str::<BotAccess>(&access_json) else {
-                        return Ok(None);
-                    };
-                    bots.push((id, owner, access));
-                }
-
-                let work_rows = sqlx::query(
-                    "SELECT bot_id, creator_id FROM standing_works WHERE space_id = $1",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                automations.reserve(work_rows.len());
-                for row in work_rows {
-                    let Ok(bot) = row
-                        .try_get::<String, _>("bot_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Ok(creator) = row
-                        .try_get::<String, _>("creator_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    automations.push((bot, creator));
-                }
-
-                let group_rows = sqlx::query(
-                    "SELECT group_id, owner_id, everyone_role FROM groups WHERE space_id = $1",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                let mut group_owners: HashMap<Id, Id> = HashMap::with_capacity(group_rows.len());
-                let mut group_everyone: HashMap<Id, Option<GroupRole>> =
-                    HashMap::with_capacity(group_rows.len());
-                let mut group_members: HashMap<Id, Vec<neha_record::state::GroupMemberView>> =
-                    HashMap::with_capacity(group_rows.len());
-                for row in group_rows {
-                    let Ok(group_id) = row
-                        .try_get::<String, _>("group_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Ok(owner) = row
-                        .try_get::<String, _>("owner_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let everyone = match row
-                        .try_get::<Option<String>, _>("everyone_role")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match serde_json::from_value::<GroupRole>(
-                            serde_json::Value::String(raw),
-                        ) {
-                            Ok(role) => Some(role),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    group_owners.insert(group_id, owner);
-                    group_everyone.insert(group_id, everyone);
-                    group_members.insert(group_id, Vec::new());
-                }
-                let member_rows = sqlx::query(
-                    "SELECT group_id, member_kind, member_id, role, added_by, subscription \
-                     FROM group_members WHERE space_id = $1 \
-                     ORDER BY group_id ASC, ordinal ASC",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                for row in member_rows {
-                    let Ok(group_id) = row
-                        .try_get::<String, _>("group_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Some(members) = group_members.get_mut(&group_id) else {
-                        return Ok(None);
-                    };
-                    let kind: String = row
-                        .try_get("member_kind")
-                        .map_err(crate::space_backend::database)?;
-                    let Ok(member_id) = row
-                        .try_get::<String, _>("member_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let member = match kind.as_str() {
-                        "user" => GroupMemberRef::User { id: member_id },
-                        "bot" => GroupMemberRef::Bot { id: member_id },
-                        _ => return Ok(None),
-                    };
-                    let role_str: String = row
-                        .try_get("role")
-                        .map_err(crate::space_backend::database)?;
-                    let Ok(role) =
-                        serde_json::from_value::<GroupRole>(serde_json::Value::String(role_str))
-                    else {
-                        return Ok(None);
-                    };
-                    let added_by = match row
-                        .try_get::<Option<String>, _>("added_by")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match raw.parse::<Id>() {
-                            Ok(id) => Some(id),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    let subscription = match row
-                        .try_get::<Option<String>, _>("subscription")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match serde_json::from_value(serde_json::Value::String(raw)) {
-                            Ok(sub) => Some(sub),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    members.push(neha_record::state::GroupMemberView {
-                        member,
-                        role,
-                        added_by,
-                        subscription,
-                    });
-                }
-                for (group_id, owner) in group_owners {
-                    let members = group_members.remove(&group_id).unwrap_or_default();
-                    let everyone = group_everyone.remove(&group_id).flatten();
-                    groups.push((group_id, owner, everyone, members));
-                }
-
-                let board_rows = sqlx::query(
-                    "SELECT board_id, owner_id, standalone, everyone_role \
-                     FROM boards WHERE space_id = $1",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                let mut board_meta: HashMap<Id, (Id, bool, Option<GroupRole>)> =
-                    HashMap::with_capacity(board_rows.len());
-                let mut board_grants: HashMap<Id, Vec<neha_record::state::GroupMemberView>> =
-                    HashMap::with_capacity(board_rows.len());
-                for row in board_rows {
-                    let Ok(board_id) = row
-                        .try_get::<String, _>("board_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Ok(owner) = row
-                        .try_get::<String, _>("owner_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let standalone = match row
-                        .try_get::<i32, _>("standalone")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        0 => false,
-                        1 => true,
-                        _ => return Ok(None),
-                    };
-                    let everyone = match row
-                        .try_get::<Option<String>, _>("everyone_role")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match serde_json::from_value::<GroupRole>(
-                            serde_json::Value::String(raw),
-                        ) {
-                            Ok(role) => Some(role),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    board_meta.insert(board_id, (owner, standalone, everyone));
-                    board_grants.insert(board_id, Vec::new());
-                }
-                let grant_rows = sqlx::query(
-                    "SELECT board_id, principal_kind, principal_id, role, added_by, subscription \
-                     FROM board_grants WHERE space_id = $1 \
-                     ORDER BY board_id ASC, ordinal ASC",
-                )
-                .bind(*space_id.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-                for row in grant_rows {
-                    let Ok(board_id) = row
-                        .try_get::<String, _>("board_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let Some(members) = board_grants.get_mut(&board_id) else {
-                        return Ok(None);
-                    };
-                    let kind: String = row
-                        .try_get("principal_kind")
-                        .map_err(crate::space_backend::database)?;
-                    let Ok(principal_id) = row
-                        .try_get::<String, _>("principal_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse::<Id>()
-                    else {
-                        return Ok(None);
-                    };
-                    let member = match kind.as_str() {
-                        "user" => GroupMemberRef::User { id: principal_id },
-                        "bot" => GroupMemberRef::Bot { id: principal_id },
-                        _ => return Ok(None),
-                    };
-                    let role_str: String = row
-                        .try_get("role")
-                        .map_err(crate::space_backend::database)?;
-                    let Ok(role) =
-                        serde_json::from_value::<GroupRole>(serde_json::Value::String(role_str))
-                    else {
-                        return Ok(None);
-                    };
-                    let added_by = match row
-                        .try_get::<Option<String>, _>("added_by")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match raw.parse::<Id>() {
-                            Ok(id) => Some(id),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    let subscription = match row
-                        .try_get::<Option<String>, _>("subscription")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        Some(raw) => match serde_json::from_value(serde_json::Value::String(raw)) {
-                            Ok(sub) => Some(sub),
-                            Err(_) => return Ok(None),
-                        },
-                        None => None,
-                    };
-                    members.push(neha_record::state::GroupMemberView {
-                        member,
-                        role,
-                        added_by,
-                        subscription,
-                    });
-                }
-                for (board_id, (owner, standalone, everyone)) in board_meta {
-                    let members = board_grants.remove(&board_id).unwrap_or_default();
-                    boards.push(OwnedBoardRow {
-                        board: board_id,
-                        owner,
-                        standalone,
-                        members,
-                        everyone,
-                    });
-                }
-            }
-            let task_rows = sqlx::query(
-                "SELECT task_id, group_id, owner_id, state FROM tasks \
-                 WHERE space_id = $1 AND owner_id = $2 \
-                   AND state IN ('draft', 'waiting', 'ready', 'claimed', 'blocked')",
-            )
-            .bind(*space_id.as_uuid())
-            .bind(account.to_string())
-            .fetch_all(tx.conn_mut())
-            .await
-            .map_err(crate::space_backend::database)?;
-            let mut orphan_tasks: Vec<DepartureTaskRow> = Vec::with_capacity(task_rows.len());
-            for row in task_rows {
-                let Ok(group) = row
-                    .try_get::<String, _>("group_id")
-                    .map_err(crate::space_backend::database)?
-                    .parse::<Id>()
-                else {
-                    return Ok(None);
-                };
-                let Ok(owner) = row
-                    .try_get::<String, _>("owner_id")
-                    .map_err(crate::space_backend::database)?
-                    .parse::<Id>()
-                else {
-                    return Ok(None);
-                };
-                let state: String = row
-                    .try_get("state")
-                    .map_err(crate::space_backend::database)?;
-                let state = match state.as_str() {
-                    "draft" => neha::record::TaskState::Draft,
-                    "waiting" => neha::record::TaskState::Waiting,
-                    "ready" => neha::record::TaskState::Ready,
-                    "claimed" => neha::record::TaskState::Claimed,
-                    "blocked" => neha::record::TaskState::Blocked,
-                    _ => continue,
-                };
-                orphan_tasks.push(DepartureTaskRow {
-                    group,
-                    owner,
-                    state,
-                });
-            }
-            let solo_boards: HashSet<Id> = boards
-                .iter()
-                .filter(|board| {
-                    board.standalone
-                        && board.owner == account
-                        && !super::departure_board_is_shared(
-                            board.owner,
-                            board.everyone,
-                            &board.members,
-                        )
-                })
-                .map(|board| board.board)
-                .collect();
-            let mut page_tally = super::DeparturePageTally::from_solo_boards(account, solo_boards);
-            let page_batch =
-                i64::try_from(neha_record::store::read::READ_BATCH_ROWS).unwrap_or(i64::MAX);
-            let mut after: Option<(i64, String)> = None;
-            loop {
-                let sql = if after.is_some() {
-                    "SELECT owner_id, chat_id, access, read_only, updated, page_id FROM pages \
-                     WHERE space_id = $1 AND owner_id = $2 \
-                       AND (updated < $3 OR (updated = $3 AND page_id < $4)) \
-                     ORDER BY updated DESC, page_id DESC LIMIT $5"
-                } else {
-                    "SELECT owner_id, chat_id, access, read_only, updated, page_id FROM pages \
-                     WHERE space_id = $1 AND owner_id = $2 \
-                     ORDER BY updated DESC, page_id DESC LIMIT $3"
-                };
-                let mut query = sqlx::query(sql)
-                    .bind(*space_id.as_uuid())
-                    .bind(account.to_string());
-                query = match &after {
-                    Some((updated, page_id)) => {
-                        query.bind(*updated).bind(page_id.clone()).bind(page_batch)
-                    }
-                    None => query.bind(page_batch),
-                };
-                let rows = query
-                    .fetch_all(tx.conn_mut())
-                    .await
-                    .map_err(crate::space_backend::database)?;
-                let count = rows.len();
-                for page in &rows {
-                    let owner: String = page
-                        .try_get("owner_id")
-                        .map_err(crate::space_backend::database)?;
-                    if owner.parse::<Id>().ok() != Some(account) {
-                        return Ok(None);
-                    }
-                    let source_chat: Id = match page
-                        .try_get::<String, _>("chat_id")
-                        .map_err(crate::space_backend::database)?
-                        .parse()
-                    {
-                        Ok(chat) => chat,
-                        Err(_) => return Ok(None),
-                    };
-                    let access: PageAccess = match page.try_get::<String, _>("access") {
-                        Ok(text) => match serde_json::from_str(&text) {
-                            Ok(access) => access,
-                            Err(_) => return Ok(None),
-                        },
-                        Err(_) => return Ok(None),
-                    };
-                    let read_only = match page
-                        .try_get::<i32, _>("read_only")
-                        .map_err(crate::space_backend::database)?
-                    {
-                        0 => false,
-                        1 => true,
-                        _ => return Ok(None),
-                    };
-                    page_tally.add_page(account, &access, source_chat, read_only);
-                }
-                if let Some(last) = rows.last() {
-                    after = Some((
-                        last.try_get::<i64, _>("updated")
-                            .map_err(crate::space_backend::database)?,
-                        last.try_get::<String, _>("page_id")
-                            .map_err(crate::space_backend::database)?,
-                    ));
-                }
-                if count < neha_record::store::read::READ_BATCH_ROWS {
-                    break;
-                }
-            }
-            let impact = super::departure_impact_for_rows(
-                bots.iter().map(|(id, owner, access)| DepartureBotRow {
-                    id: *id,
-                    owner: *owner,
-                    access,
-                }),
-                automations
-                    .iter()
-                    .map(|(bot, creator)| DepartureAutomationRow {
-                        bot: *bot,
-                        creator: *creator,
-                    }),
-                groups
-                    .iter()
-                    .map(|(group, owner, everyone, members)| DepartureGroupRow {
-                        group: *group,
-                        owner: *owner,
-                        members,
-                        everyone: *everyone,
-                    }),
-                boards.iter().map(|row| DepartureBoardRow {
-                    board: row.board,
-                    owner: row.owner,
-                    standalone: row.standalone,
-                    members: &row.members,
-                    everyone: row.everyone,
-                }),
-                std::iter::empty::<DeparturePageRow<'_>>(),
-                orphan_tasks,
-                account,
-            );
-            Ok(Some(page_tally.finish_with(impact)))
+                .map_err(super::offline)?
+        else {
+            return Ok(None);
+        };
+        let solo_boards: HashSet<Id> = rows
+            .boards
+            .iter()
+            .filter(|board| {
+                board.standalone
+                    && board.owner == account
+                    && !super::departure_board_is_shared(
+                        board.owner,
+                        board.everyone,
+                        &board.members,
+                    )
+            })
+            .map(|board| board.board)
+            .collect();
+        let mut page_tally = super::DeparturePageTally::from_solo_boards(account, solo_boards);
+        for page in &rows.pages {
+            page_tally.add_page(page.owner, &page.access, page.source_chat, page.read_only);
         }
-        .await;
-        tx.commit().await.map_err(crate::space_backend::database)?;
-        result
+        let impact = super::departure_impact_for_rows(
+            rows.bots.iter().map(|(id, owner, access)| DepartureBotRow {
+                id: *id,
+                owner: *owner,
+                access,
+            }),
+            rows.automations
+                .iter()
+                .map(|(bot, creator)| DepartureAutomationRow {
+                    bot: *bot,
+                    creator: *creator,
+                }),
+            rows.groups.iter().map(|group| DepartureGroupRow {
+                group: group.group,
+                owner: group.owner,
+                members: &group.members,
+                everyone: group.everyone,
+            }),
+            rows.boards.iter().map(|board| DepartureBoardRow {
+                board: board.board,
+                owner: board.owner,
+                standalone: board.standalone,
+                members: &board.members,
+                everyone: board.everyone,
+            }),
+            std::iter::empty::<DeparturePageRow<'_>>(),
+            rows.tasks.iter().map(|task| DepartureTaskRow {
+                group: task.group,
+                owner: task.owner,
+                state: task.state,
+            }),
+            account,
+        );
+        Ok(Some(page_tally.finish_with(impact)))
     }
 }
 
@@ -875,11 +206,8 @@ impl PgSpaceBackend {
             let _ = opened.checkpoint().await;
         }
         let _ = node.drain().await;
-        let _ = sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=$1")
-            .bind(node.pod_id())
-            .execute(&self.pool)
-            .await
-            .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()));
+        let _ = neha_record_sql::postgres::cluster::delete_cluster_node(&self.pool, node.pod_id())
+            .await;
         result
     }
 }
@@ -891,23 +219,9 @@ impl SpaceBackend for PgSpaceBackend {
     ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let mut tx = ScopedPgTx::begin_read(&pool, space_id)
+            neha_record_sql::offline::postgres_directory_available(&pool, space_id)
                 .await
-                .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
-                .map_err(crate::space_backend::store)?;
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM space_cursors WHERE space_id = $1)",
-            )
-            .bind(*space_id.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
-            .map_err(crate::space_backend::store)?;
-            tx.commit()
-                .await
-                .map_err(|error| neha_record_sql::store::StoreError::Database(error.to_string()))
-                .map_err(crate::space_backend::store)?;
-            Ok(exists)
+                .map_err(crate::space_backend::store)
         })
     }
 
@@ -916,12 +230,15 @@ impl SpaceBackend for PgSpaceBackend {
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
         let pool = self.pool.clone();
-        let this = self.clone();
         Box::pin(async move {
-            let (roles, roster_seq) = match this.read_directory_direct(space_id).await? {
-                Some(direct) => (direct.roles, direct.roster_seq),
-                None => (Vec::new(), None),
-            };
+            let (roles, roster_seq) =
+                match neha_record_sql::offline::read_postgres_directory(&pool, space_id)
+                    .await
+                    .map_err(super::offline)?
+                {
+                    Some(direct) => (direct.roles, direct.roster_seq),
+                    None => (Vec::new(), None),
+                };
             let identity = Identity::open_postgres_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
                 .delegated_accounts(crate::seam::DELEGATED_ISSUER)
@@ -943,35 +260,11 @@ impl SpaceBackend for PgSpaceBackend {
         let pool = self.pool.clone();
         let kind = kind.to_owned();
         Box::pin(async move {
-            let (table, id_column, archived_filter) = match kind.as_str() {
-                "board" => ("boards", "board_id", " AND archived = 0"),
-                "group" => ("groups", "group_id", " AND archived = 0"),
-                "bot" => ("bots", "bot_id", ""),
-                _ => return Ok(None),
-            };
-            let mut tx = ScopedPgTx::begin_read(&pool, space_id)
-                .await
-                .map_err(crate::space_backend::database)?;
-            let present = existing_tables(tx.conn_mut(), &[table])
-                .await
-                .map_err(|error| {
-                    crate::space_backend::database(sqlx::Error::Protocol(error.to_string()))
-                })?;
-            if !present.iter().any(|name| name == table) {
-                let _ = tx.rollback().await;
-                return Ok(None);
-            }
-            let sql = format!(
-                "SELECT name FROM {table} WHERE space_id = $1 AND {id_column} = $2{archived_filter}"
-            );
-            let name: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(*space_id.as_uuid())
-                .bind(landing_id.to_string())
-                .fetch_optional(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-            tx.commit().await.map_err(crate::space_backend::database)?;
-            Ok(name)
+            neha_record_sql::offline::read_postgres_landing_title(
+                &pool, space_id, &kind, landing_id,
+            )
+            .await
+            .map_err(super::offline)
         })
     }
 
@@ -979,17 +272,25 @@ impl SpaceBackend for PgSpaceBackend {
         &self,
         space_id: Id,
     ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
-        let this = self.clone();
-        Box::pin(async move { this.read_roster_watermark(space_id).await })
+        let pool = self.pool.clone();
+        Box::pin(async move {
+            neha_record_sql::offline::read_postgres_roster_watermark(&pool, space_id)
+                .await
+                .map_err(super::offline)
+        })
     }
 
     fn roster_watermarks(
         &self,
         spaces: &[Id],
     ) -> BoxFuture<'static, Result<HashMap<Id, Seq>, SpaceBackendError>> {
-        let this = self.clone();
+        let pool = self.pool.clone();
         let spaces = spaces.to_vec();
-        Box::pin(async move { this.read_roster_watermarks(spaces).await })
+        Box::pin(async move {
+            neha_record_sql::offline::read_postgres_roster_watermarks(&pool, &spaces)
+                .await
+                .map_err(super::offline)
+        })
     }
 
     fn departure_impact(
@@ -1020,65 +321,9 @@ impl SpaceBackend for PgSpaceBackend {
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id)
+            neha_record_sql::offline::postgres_prepare_restore(&pool, space_id)
                 .await
-                .map_err(crate::space_backend::database)?;
-            let space_uuid = *space_id.as_uuid();
-            let lease_sql = format!(
-                "SELECT fencing_token, owner_pod_id, \
-                 EXISTS(SELECT 1 FROM cluster_nodes owner \
-                       WHERE owner.pod_id = space_leases.owner_pod_id \
-                         AND owner.last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds') AS live \
-                 FROM space_leases WHERE space_id = $1 FOR UPDATE OF space_leases",
-            );
-            let lease = sqlx::query(sqlx::AssertSqlSafe(lease_sql.as_str()))
-                .bind(space_uuid)
-                .fetch_optional(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?;
-            let epoch: i64 = if let Some(lease) = lease {
-                let live: bool = lease
-                    .try_get("live")
-                    .map_err(crate::space_backend::database)?;
-                if live {
-                    return Err(crate::space_backend::store(
-                        neha_record_sql::store::StoreError::AlreadyOwned,
-                    ));
-                }
-                sqlx::query_scalar(
-                    "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
-                     heartbeat_at = NULL, draining = true, \
-                     fencing_token = fencing_token + 1 \
-                     WHERE space_id = $1 \
-                     RETURNING fencing_token",
-                )
-                .bind(space_uuid)
-                .fetch_one(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?
-            } else {
-                sqlx::query_scalar(
-                    "INSERT INTO space_leases (space_id, fencing_token, draining) \
-                     VALUES ($1, 1, true) RETURNING fencing_token",
-                )
-                .bind(space_uuid)
-                .fetch_one(tx.conn_mut())
-                .await
-                .map_err(crate::space_backend::database)?
-            };
-            neha_record_sql::postgres::cluster::record_worker_cleanup_in(
-                tx.conn_mut(),
-                space_id,
-                u64::try_from(epoch).unwrap_or(0),
-                true,
-            )
-            .await
-            .map_err(crate::space_backend::sql)?;
-            neha_record_sql::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec())
-                .await
-                .map_err(crate::space_backend::sql)?;
-            tx.commit().await.map_err(crate::space_backend::database)?;
-            Ok(u64::try_from(epoch).unwrap_or(0))
+                .map_err(super::offline)
         })
     }
 
@@ -1156,7 +401,10 @@ mod tests {
     use super::*;
     use neha_record::projection::{HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION};
     use neha_record_sql::store::AppendRequest;
+    use neha_sql::db::ScopedPgTx;
     use serde_json::json;
+    use sqlx::Row as _;
+    use sqlx::postgres::PgRow;
 
     struct ScopedTestQuery {
         space: Id,

@@ -11,6 +11,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub mod postgres;
+
 /// The 29 shared Control Plane tables present in both SQLite and PostgreSQL.
 ///
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
@@ -66,7 +70,8 @@ pub const PUSH_RELAY_INDEXES: [(&str, &str); 4] = [
     ),
 ];
 
-/// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
+/// Canonical SQLite schema baseline matching PostgreSQL
+/// `neha_host::store::schema::postgres::HOST_SCHEMA`.
 const SQLITE_HOST_SCHEMA: [&str; 52] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \

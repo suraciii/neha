@@ -10,7 +10,7 @@ use neha::id::Id;
 #[cfg(feature = "postgres")]
 use neha_sql::db::DbTx;
 #[cfg(feature = "postgres")]
-use sqlx::postgres::PgPool;
+use neha_sql::db::PgPool;
 
 #[cfg(feature = "postgres")]
 use neha_record::store_error::StoreError;

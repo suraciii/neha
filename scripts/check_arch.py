@@ -35,6 +35,10 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 8. Production code reads the `events` table (`FROM events`, `JOIN events`, or
    `events_from`) only in the event-stream, fanout, pruning, metadata, migration,
    and compatibility-fallback modules listed in `EVENT_READ_ALLOWLIST`.
+9. Normal/build `sqlx` dependencies, feature forwarding to `sqlx`, and production
+   `sqlx` tokens are allowed only in the SQL-boundary crates
+   (`NORMAL_SQLX_ALLOWED_CRATES`); `[dev-dependencies]`, `#[cfg(test)]`,
+   `#[cfg(feature = "test-support")]`, and test-only files are exempt.
 """
 
 from __future__ import annotations
@@ -302,12 +306,25 @@ INFORMATION_SCHEMA_SCAN_CRATES = (
 )
 INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
 
+# Crate boundary for direct SQLx ownership. No other workspace crate may carry
+# a normal/build `sqlx` dependency, forward a feature to `sqlx`, or name `sqlx`
+# in production source (tests, test-support code, and `tests/` are exempt).
+NORMAL_SQLX_ALLOWED_CRATES = frozenset({
+    "neha-sql",
+    "neha-record-sql",
+    "neha-host",
+    "neha-deployment",
+    "neha-gateway",
+})
+SQLX_TOKEN_RE = re.compile(r"\bsqlx\b")
+
 # Production modules that own the ordered event stream, fanout, pruning,
 # projection metadata/recovery, offline migration, or the rolling-upgrade
 # fallbacks still needed while a pre-77 Pod may serve. A new event read stays
 # out of every other module: materialize the fact in its canonical table.
 EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record-sql/src/postgres/schema/security.rs",
+    "crates/neha-record-sql/src/migration.rs",
     "crates/neha-record-sql/src/projection/event_facts.rs",
     "crates/neha-record-sql/src/projection/memory_tombstones.rs",
     "crates/neha-record-sql/src/projection/run_steers.rs",
@@ -325,7 +342,6 @@ EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-record/src/store/mod.rs",
     "crates/neha-record/src/store/projected.rs",
     "crates/neha-record/src/store/reader/mod.rs",
-    "crates/neha-space/src/migration.rs",
     "crates/neha-space/src/push.rs",
     "crates/neha-space/src/server/channel_outbound/outbound.rs",
     "crates/neha-space/src/server/socket/subscription.rs",
@@ -2133,6 +2149,120 @@ def check_neha_space_layering(
     return problems
 
 
+def _sqlx_dependency_aliases(
+    data: dict[str, object], workspace_specs: dict[str, object]
+) -> set[str]:
+    return {
+        alias
+        for alias, package, _, _ in _normal_build_dep_declarations(data, workspace_specs)
+        if package == "sqlx"
+    }
+
+
+def _sqlx_forwarding_features(
+    data: dict[str, object], sqlx_aliases: frozenset[str]
+) -> list[str]:
+    """Return feature names that enable or transitively forward to `sqlx`."""
+    features = data.get("features")
+    if not isinstance(features, dict):
+        return []
+    aliases = set(sqlx_aliases) | {"sqlx"}
+    direct: set[str] = set()
+    local_edges: dict[str, set[str]] = {}
+    for name, values in features.items():
+        if not isinstance(name, str) or not isinstance(values, list):
+            continue
+        for value in values:
+            if not isinstance(value, str):
+                continue
+            if value.startswith("dep:"):
+                if value[4:] in aliases:
+                    direct.add(name)
+                continue
+            if "/" in value:
+                dep = value.split("/", 1)[0].rstrip("?")
+                if dep in aliases:
+                    direct.add(name)
+                continue
+            if value in aliases:
+                direct.add(name)
+                continue
+            local_edges.setdefault(name, set()).add(value)
+    tainted = set(direct)
+    changed = True
+    while changed:
+        changed = False
+        for name, deps in local_edges.items():
+            if name not in tainted and any(dep in tainted for dep in deps):
+                tainted.add(name)
+                changed = True
+    return sorted(tainted)
+
+
+def check_no_normal_sqlx(
+    root: Path,
+    allowed: frozenset[str] = NORMAL_SQLX_ALLOWED_CRATES,
+    *,
+    _cache: _ScanCache | None = None,
+) -> list[str]:
+    """Enforce the normal-SQLx dependency and source boundary.
+
+    Only `allowed` crates may declare a normal/build `sqlx` dependency, forward
+    a Cargo feature to `sqlx`, or name `sqlx` in production Rust source. Dev
+    dependencies, test-only files, `#[cfg(test)]`, and
+    `#[cfg(feature = "test-support")]` items are exempt.
+    """
+    problems: list[str] = []
+    cache = _cache or _ScanCache()
+    workspace_specs = _workspace_dependency_specs(root)
+    allowed_list = ", ".join(sorted(allowed))
+    for manifest_path in sorted((root / "crates").glob("*/Cargo.toml")):
+        try:
+            data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        package = data.get("package")
+        crate = (
+            package.get("name")
+            if isinstance(package, dict) and isinstance(package.get("name"), str)
+            else manifest_path.parent.name
+        )
+        if crate in allowed:
+            continue
+        relative_manifest = manifest_path.relative_to(root).as_posix()
+        aliases = _sqlx_dependency_aliases(data, workspace_specs)
+        for alias, package_name, _, _ in _normal_build_dep_declarations(data, workspace_specs):
+            if package_name == "sqlx":
+                problems.append(
+                    f"{relative_manifest}: normal/build dependency `{alias}` on `sqlx` is "
+                    f"not allowed; only {allowed_list} may own direct SQLx "
+                    "(keep test-only SQLx in `[dev-dependencies]`)"
+                )
+        for feature in _sqlx_forwarding_features(data, frozenset(aliases)):
+            problems.append(
+                f"{relative_manifest}: feature `{feature}` forwards to `sqlx`; "
+                f"only {allowed_list} may own direct SQLx"
+            )
+        src_dir = manifest_path.parent / "src"
+        if not src_dir.is_dir():
+            continue
+        test_only = cache.test_only_files(src_dir)
+        for path in cache.rs_files(src_dir):
+            if is_test_path(path, src_dir, test_only):
+                continue
+            cleaned, _ = cache.stripped_no_strings(path)
+            rel = path.relative_to(root).as_posix()
+            starts = _line_starts(cleaned)
+            for match in SQLX_TOKEN_RE.finditer(cleaned):
+                problems.append(
+                    f"{rel}:{_line_of(starts, match.start())}: production code of `{crate}` "
+                    "names `sqlx`; use the `neha_sql::db` type facade or a `neha_record_sql` "
+                    "SQL API, or move the SQL into an allowed SQL crate "
+                    "(tests/test-support are exempt)"
+                )
+    return problems
+
+
 def check_no_information_schema(
     root: Path,
     allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
@@ -2252,6 +2382,7 @@ def run_checks(
     information_schema_allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
     domain_io_allowlist: frozenset[tuple[str, str, str]] = DOMAIN_IO_ALLOWLIST,
     event_read_allowlist: frozenset[str] = EVENT_READ_ALLOWLIST,
+    normal_sqlx_allowed: frozenset[str] = NORMAL_SQLX_ALLOWED_CRATES,
 ) -> list[str]:
     problems: list[str] = []
     cache = _ScanCache()
@@ -2271,6 +2402,7 @@ def run_checks(
     problems.extend(
         check_no_information_schema(root, information_schema_allowlist, _cache=cache)
     )
+    problems.extend(check_no_normal_sqlx(root, normal_sqlx_allowed, _cache=cache))
     problems.extend(check_event_table_reads(root, event_read_allowlist, _cache=cache))
     return problems
 

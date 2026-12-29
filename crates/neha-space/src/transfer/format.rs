@@ -31,57 +31,9 @@ pub const EXPORT_FORMAT: &str = "neha-space-export/1";
 
 /// The ordered whitelist of business tables carried by an export archive.
 ///
-/// The order is part of the format: `data/<table>.jsonl` entries and the
-/// manifest's `tables` array both follow it, and every table appears exactly
-/// once even when it has no rows.
-pub const EXPORT_TABLES: &[&str] = &[
-    "messages",
-    "threads",
-    "files",
-    "file_scopes",
-    "runs",
-    "run_actions",
-    "run_metadata",
-    "approvals",
-    "questions",
-    "pages",
-    "page_versions",
-    "compactions",
-    "tasks",
-    "standing_firings",
-    "group_bot_activity",
-    "memories",
-    "vault_entries",
-    "bots",
-    "computers",
-    "computer_grants",
-    "chats",
-    "groups",
-    "group_members",
-    "boards",
-    "board_grants",
-    "standing_works",
-    "space_settings",
-    "space_users",
-    "providers",
-    "models",
-    "approval_rules",
-    "skills",
-    "mcps",
-    "plugins",
-    "user_preferences",
-    "notification_mutes",
-    "accounts",
-    "account_identities",
-    "library_pins",
-    "approval_exceptions",
-    "labs_overrides",
-    "user_locales",
-    "digest_watermarks",
-    "read_watermarks",
-    "memory_tombstones",
-    "run_steers",
-];
+/// The whitelist authority lives in `neha_record_sql::transfer`; this re-export
+/// keeps every existing `neha_space::transfer` path unchanged.
+pub use neha_record_sql::transfer::EXPORT_TABLES;
 
 /// The tables and state deliberately stripped from every archive.
 ///
@@ -396,9 +348,21 @@ impl TransferError {
     }
 }
 
-impl From<sqlx::Error> for TransferError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error.to_string())
+impl From<neha_record_sql::transfer::TransferSqlError> for TransferError {
+    fn from(error: neha_record_sql::transfer::TransferSqlError) -> Self {
+        use neha_record_sql::transfer::TransferSqlError;
+        match error {
+            TransferSqlError::Database(message) | TransferSqlError::Verification(message) => {
+                Self::Database(message)
+            }
+            TransferSqlError::InvalidSource(message) => Self::InvalidSource(message),
+            TransferSqlError::InvalidTarget(message) => Self::Database(message),
+            TransferSqlError::InvalidArchive(message) => Self::InvalidArchive(message),
+            TransferSqlError::InvalidDestination(message) => Self::InvalidDestination(message),
+            TransferSqlError::ConstraintViolation { table } => Self::InvalidArchive(format!(
+                "table {table} contains a row that violates a table constraint"
+            )),
+        }
     }
 }
 
