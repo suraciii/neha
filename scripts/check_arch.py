@@ -160,26 +160,10 @@ DOMAIN_IO_TOKEN_NAMES = frozenset(token for token, _ in DOMAIN_IO_PATTERNS)
 # Shrinking ratchet of existing production environment, filesystem, process,
 # and direct-clock reads inside `domain` crates. Keys are
 # `(crate, token, workspace-relative file)`. Never add entries; delete each
-# entry in the PR that removes the access (stale entries fail). New code must
-# take an injected clock or route I/O through an `app`/`infra` adapter.
-DOMAIN_IO_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset({
-    ("neha", "SystemTime::now", "crates/neha/src/auth_state.rs"),
-    ("neha", "SystemTime::now", "crates/neha/src/cluster.rs"),
-    ("neha", "std::env", "crates/neha/src/client_downloads.rs"),
-    ("neha", "std::env", "crates/neha/src/compute_pool.rs"),
-    ("neha", "std::env", "crates/neha/src/config.rs"),
-    ("neha", "std::env", "crates/neha/src/deployment.rs"),
-    ("neha", "std::env", "crates/neha/src/diagnostics.rs"),
-    ("neha", "std::env", "crates/neha/src/workday_calendar.rs"),
-    ("neha", "std::fs", "crates/neha/src/client_downloads.rs"),
-    ("neha", "std::fs", "crates/neha/src/workday_calendar.rs"),
-    ("neha", "std::process", "crates/neha/src/computer.rs"),
-    ("neha-bot", "Instant::now", "crates/neha-bot/src/process_sessions.rs"),
-    ("neha-bot", "Instant::now", "crates/neha-bot/src/run/execute.rs"),
-    ("neha-bot", "Instant::now", "crates/neha-bot/src/run/queue.rs"),
-    ("neha-bot", "Instant::now", "crates/neha-bot/src/runtime.rs"),
-    ("neha-bot", "std::env", "crates/neha-bot/src/run/execute.rs"),
-})
+# entry in the PR that removes the access (stale entries fail). Empty since
+# W2-PR 1: every domain crate takes an injected clock or routes I/O through an
+# `app`/`infra` adapter, so the empty set rejects any new domain I/O.
+DOMAIN_IO_ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
 
 # Crates that may not depend on ANY sibling workspace member crate. Checked
 # dynamically against the current manifest set so new crates are covered
@@ -1188,7 +1172,7 @@ def check_domain_io_fence(
                 problems.append(
                     f"{rel}:{lineno}: `domain` crate `{crate}` production code must not use "
                     f"`{token}` (take an injected clock or route I/O through an `app`/`infra` "
-                    "adapter; only existing legacy uses stay in DOMAIN_IO_ALLOWLIST)"
+                    "adapter)"
                 )
     for stale_crate, stale_token, stale_file in sorted(allowlist - seen_allowlisted):
         problems.append(

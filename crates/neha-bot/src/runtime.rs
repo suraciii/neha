@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,14 +16,16 @@ use neha::id::Id;
 use neha::record::{Event, EventData, EventKind};
 use rand::RngExt as _;
 
+use neha_record::clock::Clock;
 use neha_record::state::{BOT_TOKEN_TTL, BotToken, State};
 
 /// The runtime state shared by commands, Run pumps, and background workers.
 pub type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
 
 /// The Bot values that are deliberately absent from `State` and snapshots.
-#[derive(Default)]
 pub struct RuntimeEphemeralState {
+    /// The monotonic clock token lifetimes and managed-session TTLs read.
+    clock: Arc<dyn Clock>,
     /// Short-lived credentials a Bot's shell uses to reach this Space.
     pub bot_tokens: HashMap<String, BotToken>,
     /// Runs whose Hot resume note this process already put in a Model prompt.
@@ -38,8 +40,40 @@ pub struct RuntimeEphemeralState {
     pub tool_windows: crate::run::ToolWindowCache,
 }
 
+/// A freshly minted Run token: the opaque secret a shell carries and the
+/// binding the Space checks when it uses the token.
+pub struct IssuedRunToken {
+    /// The opaque secret issued for the shell's environment.
+    pub token: String,
+    /// The binding with its clock-derived expiry.
+    pub binding: BotToken,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for RuntimeEphemeralState {
+    fn default() -> Self {
+        Self::with_clock(Arc::new(neha_record::clock::ManualClock::default()))
+    }
+}
+
 impl RuntimeEphemeralState {
+    /// Builds the process-local runtime reading `clock` for every lifetime it
+    /// measures.
+    #[must_use]
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock: Arc::clone(&clock),
+            bot_tokens: HashMap::new(),
+            consumed_resume_notes: HashSet::new(),
+            process_sessions: Arc::new(crate::process_sessions::ProcessSessions::with_clock(clock)),
+            tool_windows: crate::run::ToolWindowCache::default(),
+        }
+    }
+
     /// Issues a token bound to one Run and its Chat.
+    ///
+    /// The binding's expiry is used as given; production mints go through
+    /// [`Self::issue_run_token`], which stamps its deadline from the clock.
     pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
         let mut bytes = [0_u8; 32];
         rand::rng().fill(&mut bytes);
@@ -49,7 +83,9 @@ impl RuntimeEphemeralState {
         token
     }
 
-    /// Issues a token only while the Hot projection still accepts its Run.
+    /// Issues a token for one Run binding, expiring [`BOT_TOKEN_TTL`] after
+    /// the runtime clock's current instant, only while the Hot projection
+    /// still accepts its Run.
     ///
     /// The Hot check and the mint cannot be one atomic operation with a stop
     /// commit: they own different locks. A stop that lands between them is still
@@ -58,11 +94,46 @@ impl RuntimeEphemeralState {
     /// This check observes Hot only after the projection apply. The existing
     /// COMMIT-to-apply window is not fenced here; strict commit fencing belongs
     /// to the separate p0-fence work.
-    pub fn issue_run_token(&mut self, state: &State, binding: BotToken) -> Option<String> {
+    pub fn issue_run_token(
+        &mut self,
+        state: &State,
+        bot: Id,
+        chat: Id,
+        run: Id,
+        acting: Id,
+        subagent: Option<Id>,
+    ) -> Option<IssuedRunToken> {
+        self.issue_run_token_for(state, bot, chat, run, acting, subagent, BOT_TOKEN_TTL)
+    }
+
+    /// Issues a token for one Run binding with an explicit lifetime measured
+    /// from the runtime clock.
+    ///
+    /// A handoff token uses its own short lifetime; the Hot check is the same.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_run_token_for(
+        &mut self,
+        state: &State,
+        bot: Id,
+        chat: Id,
+        run: Id,
+        acting: Id,
+        subagent: Option<Id>,
+        lifetime: Duration,
+    ) -> Option<IssuedRunToken> {
+        let binding = BotToken {
+            bot,
+            chat,
+            run,
+            acting,
+            subagent,
+            expires: self.clock.monotonic_now() + lifetime,
+        };
         if !Self::hot_binding_is_live(state, &binding) {
             return None;
         }
-        Some(self.issue_bot_token(binding))
+        let token = self.issue_bot_token(binding.clone());
+        Some(IssuedRunToken { token, binding })
     }
 
     /// Checks the Hot Bot/Run binding without scanning the token table.
@@ -79,7 +150,7 @@ impl RuntimeEphemeralState {
 
     /// Returns a token binding after checking its lifetime and Hot authority.
     pub fn bot_token(&mut self, state: &State, token: &str) -> Option<BotToken> {
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let expired = self
             .bot_tokens
             .get(token)
@@ -102,7 +173,7 @@ impl RuntimeEphemeralState {
 
     /// Returns whether a token still names an active Bot and Run in Hot state.
     pub fn token_is_live(&self, state: &State, token: &BotToken) -> bool {
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let live = self.bot_tokens.values().any(|live| {
             live.bot == token.bot
                 && live.chat == token.chat
@@ -160,9 +231,12 @@ impl RuntimeEphemeralState {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use neha::record::{Author, EventKind, KIND_VERSION};
     use neha::seq::Seq;
     use neha::time::Timestamp;
+    use neha_record::clock::ManualClock;
     use serde_json::json;
 
     use super::*;
@@ -264,37 +338,96 @@ mod tests {
     #[test]
     fn a_run_token_lapses_only_after_an_hour_of_silence() {
         let (state, binding) = active_state();
-        let mut runtime = RuntimeEphemeralState::default();
-        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let mut runtime = RuntimeEphemeralState::with_clock(clock.clone());
+        let issued = runtime
+            .issue_run_token(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                binding.subagent,
+            )
+            .expect("a live Run mints a token");
 
-        let before = runtime.bot_tokens[&token].expires;
-        let earliest = Instant::now();
-        let used = runtime.bot_token(&state, &token).unwrap();
-        let latest = Instant::now();
+        let before = issued.binding.expires;
+        assert_eq!(before, clock.monotonic_now() + BOT_TOKEN_TTL);
+        assert_eq!(runtime.bot_tokens[&issued.token].expires, before);
+
+        // A use refreshes the deadline from the runtime clock.
+        clock.advance(Duration::from_secs(60));
+        let used = runtime.bot_token(&state, &issued.token).unwrap();
         assert_eq!(used.run, binding.run);
-        let after = runtime.bot_tokens[&token].expires;
+        let after = runtime.bot_tokens[&issued.token].expires;
         assert!(after > before);
+        assert_eq!(after, clock.monotonic_now() + BOT_TOKEN_TTL);
         assert_eq!(used.expires, after);
-        assert!(earliest + BOT_TOKEN_TTL <= after && after <= latest + BOT_TOKEN_TTL);
 
-        runtime.bot_tokens.get_mut(&token).unwrap().expires = Instant::now();
-        assert!(runtime.bot_token(&state, &token).is_none());
-        assert!(!runtime.bot_tokens.contains_key(&token));
+        // A full idle lifetime expires the token and drops it.
+        clock.advance(BOT_TOKEN_TTL);
+        assert!(runtime.bot_token(&state, &issued.token).is_none());
+        assert!(!runtime.bot_tokens.contains_key(&issued.token));
         assert!(runtime.bot_token(&state, "unknown").is_none());
+    }
+
+    #[test]
+    fn a_handoff_token_uses_its_own_lifetime_on_the_runtime_clock() {
+        let (state, binding) = active_state();
+        let clock = Arc::new(ManualClock::default());
+        let mut runtime = RuntimeEphemeralState::with_clock(clock.clone());
+        let issued = runtime
+            .issue_run_token_for(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                None,
+                Duration::from_secs(60),
+            )
+            .expect("a live Run mints a handoff token");
+        assert_eq!(
+            issued.binding.expires,
+            clock.monotonic_now() + Duration::from_secs(60)
+        );
+        assert!(runtime.token_is_live(&state, &issued.binding));
+        clock.advance(Duration::from_secs(60));
+        assert!(!runtime.token_is_live(&state, &issued.binding));
     }
 
     #[test]
     fn a_token_minted_across_a_stop_commit_is_rejected_by_the_hot_recheck() {
         let (mut state, binding) = active_state();
         let mut runtime = RuntimeEphemeralState::default();
-        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+        let issued = runtime
+            .issue_run_token(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                binding.subagent,
+            )
+            .unwrap();
         let finished = finish(&mut state, &binding);
 
         // The stop committed and changed Hot after the mint. Even before the
         // best-effort observer purges the entry, no request may use it.
-        assert!(runtime.bot_tokens.contains_key(&token));
-        assert!(!runtime.token_is_live(&state, &binding));
-        assert!(runtime.issue_run_token(&state, binding.clone()).is_none());
+        assert!(runtime.bot_tokens.contains_key(&issued.token));
+        assert!(!runtime.token_is_live(&state, &issued.binding));
+        assert!(
+            runtime
+                .issue_run_token(
+                    &state,
+                    binding.bot,
+                    binding.chat,
+                    binding.run,
+                    binding.acting,
+                    binding.subagent,
+                )
+                .is_none()
+        );
         runtime.observe_events(&[finished]);
         assert!(runtime.bot_tokens.is_empty());
     }
@@ -303,7 +436,16 @@ mod tests {
     fn a_deleted_bot_purges_and_rejects_its_tokens() {
         let (mut state, binding) = active_state();
         let mut runtime = RuntimeEphemeralState::default();
-        let token = runtime.issue_run_token(&state, binding.clone()).unwrap();
+        let issued = runtime
+            .issue_run_token(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                binding.subagent,
+            )
+            .unwrap();
         finish(&mut state, &binding);
         let deleted = event(
             EventKind::BotDeleted,
@@ -316,8 +458,8 @@ mod tests {
         runtime.observe_events(&[deleted]);
 
         assert!(runtime.bot_tokens.is_empty());
-        assert!(!runtime.token_is_live(&state, &binding));
-        assert!(runtime.bot_token(&state, &token).is_none());
+        assert!(!runtime.token_is_live(&state, &issued.binding));
+        assert!(runtime.bot_token(&state, &issued.token).is_none());
     }
 
     #[test]

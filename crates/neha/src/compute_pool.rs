@@ -37,9 +37,14 @@ pub fn valid_compute_pool(value: &str) -> bool {
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-/// Reads `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
-pub fn compute_pool_from_env() -> Result<String, crate::config::ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_COMPUTE_POOL") else {
+/// Parses `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
+///
+/// The caller reads the environment variable and passes its value, so this
+/// module stays pure.
+pub fn parse_compute_pool_env(
+    value: Option<&std::ffi::OsStr>,
+) -> Result<String, crate::config::ConfigError> {
+    let Some(value) = value else {
         return Ok(DEFAULT_COMPUTE_POOL.to_owned());
     };
     let value = value.to_str().ok_or_else(|| {
@@ -59,7 +64,9 @@ pub fn compute_pool_from_env() -> Result<String, crate::config::ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
+    use super::{
+        COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, parse_compute_pool_env, valid_compute_pool,
+    };
 
     #[test]
     fn pool_names_accept_the_documented_shape_and_its_boundaries() {
@@ -99,5 +106,30 @@ mod tests {
         // Boundary lengths are byte lengths, not character counts.
         assert!(valid_compute_pool(&"0".repeat(COMPUTE_POOL_MAX_LEN)));
         assert!(!valid_compute_pool(&"0".repeat(COMPUTE_POOL_MAX_LEN + 1)));
+    }
+
+    #[test]
+    fn env_parsing_uses_the_default_for_unset_or_blank_values() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            parse_compute_pool_env(None).unwrap(),
+            DEFAULT_COMPUTE_POOL.to_owned()
+        );
+        assert_eq!(
+            parse_compute_pool_env(Some(OsStr::new(""))).unwrap(),
+            DEFAULT_COMPUTE_POOL.to_owned()
+        );
+        assert_eq!(
+            parse_compute_pool_env(Some(OsStr::new(" pool-1 "))).unwrap(),
+            "pool-1"
+        );
+        assert!(parse_compute_pool_env(Some(OsStr::new("Bad"))).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+
+            assert!(parse_compute_pool_env(Some(OsStr::from_bytes(b"pool-\xff"))).is_err());
+        }
     }
 }

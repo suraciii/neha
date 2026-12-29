@@ -706,6 +706,10 @@ impl BotLinksPort for CommandPlane {
         self.links.public_host()
     }
 
+    fn worker_space_url(&self) -> Option<String> {
+        self.links.worker_space_url()
+    }
+
     fn offers_screen(&self, computer: Id, kind: &str) -> bool {
         self.links.offers_screen(computer, kind)
     }
@@ -925,6 +929,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn public_host(&self) -> Option<String> {
         ComputerLinks::public_host(self)
+    }
+
+    fn worker_space_url(&self) -> Option<String> {
+        ComputerLinks::worker_space_url(self)
     }
 
     fn offers_screen(&self, computer: Id, kind: &str) -> bool {

@@ -994,7 +994,11 @@ impl RedactingRuntime<'_> {
         self.plane
             .map(|plane| plane.process_sessions())
             .or_else(|| self.plane_holder().map(|plane| plane.process_sessions()))
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                Arc::new(neha_bot::process_sessions::ProcessSessions::with_clock(
+                    Arc::new(crate::clock::SystemClock),
+                ))
+            })
     }
 
     /// Marks the Computer interactive because a Run registered a background

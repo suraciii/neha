@@ -93,13 +93,9 @@ impl DeploymentMode {
         }
     }
 
-    /// Reads `NEHA_DEPLOYMENT_MODE`; an unset value keeps the local default.
-    pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_env_lookup(|name| std::env::var_os(name))
-    }
-
     /// Reads `NEHA_DEPLOYMENT_MODE` from a caller-supplied environment lookup.
-    #[doc(hidden)]
+    ///
+    /// An unset value keeps the local default.
     pub fn from_env_lookup(
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self, ConfigError> {

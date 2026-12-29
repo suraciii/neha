@@ -11,11 +11,13 @@
 //! - 2027: 国务院办公厅 国办发明电〔2026〕10号
 //!
 //! A deployment may supply future years (strictly after 2027) through a JSON
-//! file named by [`WORKDAY_CALENDARS_ENV`]. Built-in years are never
-//! overridable, so a record written by an older deployment replays identically
-//! after the override changes. Years the tables do not cover fall back to
-//! Monday through Friday and report `calendar_known = false`, so callers can
-//! tell a user the calendar is not updated yet.
+//! file named by [`WORKDAY_CALENDARS_ENV`]. The deployment reads that file and
+//! installs the validated table with [`install_overrides`]; this module stays
+//! pure. Built-in years are never overridable, so a record written by an older
+//! deployment replays identically after the override changes. Years the tables
+//! do not cover fall back to Monday through Friday and report
+//! `calendar_known = false`, so callers can tell a user the calendar is not
+//! updated yet.
 //!
 //! The override file is a JSON object from calendar name to year to that
 //! year's holidays and adjusted workdays:
@@ -39,7 +41,6 @@
 //! has a workday within the schedule lookahead bound.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -267,17 +268,6 @@ impl CalendarOverrides {
         is_workday_in(self, CN_CALENDAR, year, month, day).0
     }
 
-    /// Reads and strictly validates one override JSON file.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            format!(
-                "cannot read workday calendar override file {}: {error}",
-                path.display()
-            )
-        })?;
-        Self::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
-    }
-
     /// Returns `(is_workday, calendar_known)` for one calendar date.
     ///
     /// Built-in years always answer from the compiled table, even if an
@@ -291,64 +281,33 @@ impl CalendarOverrides {
 }
 
 /// Returns `(is_workday, calendar_known)` for one calendar date, using the
-/// built-in table and any configured [`WORKDAY_CALENDARS_ENV`] override.
+/// built-in table and any override installed by [`install_overrides`].
 ///
 /// A calendar name other than `CN`, a year outside the built-in table without
 /// an override, or an invalid calendar date falls back to Monday through
 /// Friday with `calendar_known = false`.
 #[must_use]
 pub fn is_workday(calendar: &str, year: u16, month: u8, day: u8) -> (bool, bool) {
-    match loaded_overrides() {
-        Ok(overrides) => is_workday_in(overrides, calendar, year, month, day),
-        Err(_) => is_workday_in(&CalendarOverrides::default(), calendar, year, month, day),
+    match active_overrides() {
+        Some(overrides) => is_workday_in(overrides, calendar, year, month, day),
+        None => is_workday_in(&CalendarOverrides::default(), calendar, year, month, day),
     }
 }
 
-/// Returns the error that kept the configured [`WORKDAY_CALENDARS_ENV`] file
-/// from loading, when it is unreadable or fails validation.
+/// The deployment's override table, installed once at startup.
+static OVERRIDES: OnceLock<CalendarOverrides> = OnceLock::new();
+
+/// Installs one deployment's workday calendar overrides for this process.
 ///
-/// An invalid override never changes the built-in table: scheduling falls back
-/// to the built-in years and the Monday-to-Friday fallback beyond them. A
-/// caller with a configuration-health surface can report this error to its
-/// operator.
-#[must_use]
-pub fn override_load_error() -> Option<&'static str> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(error) = TEST_OVERRIDE_ERROR.with(std::cell::Cell::get) {
-        return Some(error);
-    }
-    loaded_overrides().as_ref().err().map(String::as_str)
+/// The first install wins: a later call returns `false` and leaves the active
+/// table unchanged, so every scheduling decision in this process reads one
+/// table. Returns `true` when these overrides are now active.
+pub fn install_overrides(overrides: CalendarOverrides) -> bool {
+    OVERRIDES.set(overrides).is_ok()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-std::thread_local! {
-    /// A load failure installed for one test thread instead of the environment.
-    static TEST_OVERRIDE_ERROR: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Installs a workday override load failure for the current thread in tests.
-///
-/// `None` restores the process environment's result. The fallback calendar is
-/// unchanged (built-in years plus Monday-to-Friday beyond them).
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn set_test_override_load_error(error: Option<&'static str>) {
-    TEST_OVERRIDE_ERROR.with(|slot| slot.set(error));
-}
-
-fn loaded_overrides() -> &'static Result<CalendarOverrides, String> {
-    static OVERRIDES: OnceLock<Result<CalendarOverrides, String>> = OnceLock::new();
-    OVERRIDES.get_or_init(load_configured_overrides)
-}
-
-fn load_configured_overrides() -> Result<CalendarOverrides, String> {
-    let Some(path) = std::env::var_os(WORKDAY_CALENDARS_ENV) else {
-        return Ok(CalendarOverrides::default());
-    };
-    if path.is_empty() {
-        return Ok(CalendarOverrides::default());
-    }
-    CalendarOverrides::load(Path::new(&path))
+fn active_overrides() -> Option<&'static CalendarOverrides> {
+    OVERRIDES.get()
 }
 
 fn is_workday_in(
@@ -465,7 +424,7 @@ fn valid_civil_date(year: u16, month: u8, day: u8) -> Option<jiff::civil::Date> 
 mod tests {
     use super::{
         BUILTIN_LAST_YEAR, CN_CALENDAR, CN_HOLIDAYS, CN_MAKEUP_WORKDAYS, CalendarOverrides,
-        is_workday, valid_civil_date,
+        install_overrides, is_workday, valid_civil_date,
     };
 
     /// Builds an override JSON document whose `holidays` are `count`
@@ -764,13 +723,20 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_override_file_reports_its_path() {
-        let path = std::path::Path::new("/nonexistent/neha-workday-calendars-missing.json");
-        let error = CalendarOverrides::load(path).unwrap_err();
-        assert!(
-            error.contains("neha-workday-calendars-missing.json"),
-            "the load error names the file: {error}"
-        );
+    fn installed_overrides_are_active_and_the_first_install_wins() {
+        let overrides =
+            CalendarOverrides::parse(r#"{"CN": {"2032": {"holidays": ["2032-02-02"]}}}"#)
+                .expect("a valid future-year override");
+        assert!(install_overrides(overrides), "the first install is active");
+        assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 2), (false, true));
+        assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 3), (true, true));
+
+        // A later table never replaces the active one.
+        let later = CalendarOverrides::parse(r#"{"CN": {"2032": {"holidays": ["2032-02-03"]}}}"#)
+            .expect("a second valid override");
+        assert!(!install_overrides(later), "the first install stays active");
+        assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 2), (false, true));
+        assert_eq!(is_workday(CN_CALENDAR, 2032, 2, 3), (true, true));
     }
 
     #[test]

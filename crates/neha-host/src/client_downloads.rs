@@ -136,6 +136,27 @@ pub struct ClientDownloads {
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
+/// Verifies the Operator's hosted download directory at startup.
+///
+/// A path that is not a directory, or that this process cannot list, would
+/// start the deployment with a silently empty distribution, so it is refused
+/// before the plan is accepted.
+fn check_hosted_directory(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!(
+            "NEHA_CLIENT_DOWNLOADS_DIR {} is not a directory",
+            dir.display()
+        ));
+    }
+    if let Err(error) = std::fs::read_dir(dir) {
+        return Err(format!(
+            "NEHA_CLIENT_DOWNLOADS_DIR {} cannot be read: {error}",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 impl ClientDownloads {
     /// Resolves the plan from the environment, refusing every ambiguous or
     /// unsafe combination.
@@ -144,7 +165,10 @@ impl ClientDownloads {
     ///
     /// Propagates [`neha::client_downloads::resolve_plan`]'s refusals.
     pub fn resolve_from_env(facts: ClientDownloadsFacts) -> Result<Self, ConfigError> {
-        Self::resolve(&ClientDownloadsEnv::from_env(), facts)
+        Self::resolve(
+            &ClientDownloadsEnv::from_lookup(|name| std::env::var(name).ok()),
+            facts,
+        )
     }
 
     /// Resolves the plan from explicit values.
@@ -156,7 +180,8 @@ impl ClientDownloads {
         env: &ClientDownloadsEnv,
         facts: ClientDownloadsFacts,
     ) -> Result<Self, ConfigError> {
-        neha::client_downloads::resolve_plan(env, facts).map(Self::from_plan)
+        neha::client_downloads::resolve_plan(env, facts, check_hosted_directory)
+            .map(Self::from_plan)
     }
 
     /// Builds one distribution from an already resolved plan.
@@ -905,6 +930,73 @@ mod tests {
             distribution.hosted_short_route("Neha-2026.12.2-release.apk"),
             None
         );
+    }
+
+    #[test]
+    fn a_hosted_directory_is_checked_at_startup() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let facts = || ClientDownloadsFacts {
+            cluster: false,
+            official_version: None,
+        };
+        let hosted = ClientDownloads::resolve(
+            &ClientDownloadsEnv {
+                dir: Some(directory.path().display().to_string()),
+                ..ClientDownloadsEnv::default()
+            },
+            facts(),
+        )
+        .expect("a readable directory is accepted");
+        assert_eq!(hosted.hosted_directory(), Some(directory.path()));
+
+        let missing = directory.path().join("gone");
+        let error = ClientDownloads::resolve(
+            &ClientDownloadsEnv {
+                dir: Some(missing.display().to_string()),
+                ..ClientDownloadsEnv::default()
+            },
+            facts(),
+        )
+        .expect_err("a missing directory refuses startup");
+        let message = error.to_string();
+        assert!(
+            message.contains("NEHA_CLIENT_DOWNLOADS_DIR")
+                && message.contains("is not a directory")
+                && message.contains("gone"),
+            "{message}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let locked = tempfile::tempdir().expect("a temporary directory");
+            std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o300))
+                .expect("lock the directory");
+            // A privileged runner can list a 0o300 directory; there is then
+            // nothing to assert, so the case is skipped instead of passing
+            // vacuously.
+            let readable_while_locked = std::fs::read_dir(locked.path()).is_ok();
+            let result = ClientDownloads::resolve(
+                &ClientDownloadsEnv {
+                    dir: Some(locked.path().display().to_string()),
+                    ..ClientDownloadsEnv::default()
+                },
+                facts(),
+            );
+            std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("restore the directory");
+            if !readable_while_locked {
+                let message = result
+                    .expect_err("an unlistable directory must refuse startup")
+                    .to_string();
+                assert!(
+                    message.contains("NEHA_CLIENT_DOWNLOADS_DIR")
+                        && message.contains("cannot be read"),
+                    "the refusal must name the directory and why: {message}"
+                );
+            }
+        }
     }
 
     #[test]

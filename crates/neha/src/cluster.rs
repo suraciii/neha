@@ -11,7 +11,6 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use serde::{Deserialize, Serialize};
@@ -125,12 +124,18 @@ impl std::fmt::Debug for GatewaySignature {
 }
 
 impl GatewaySignature {
-    /// Builds a signer from the deployment's secret bytes.
+    /// Builds a signer from the deployment's secret bytes and clock.
+    ///
+    /// `now` returns the current Unix time in seconds. The deployment passes
+    /// the operating system clock; tests pin their own clock.
     #[must_use]
-    pub fn new(secret: impl Into<Vec<u8>>) -> Self {
+    pub fn with_clock_fn(
+        secret: impl Into<Vec<u8>>,
+        now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
         Self {
             secret: secret.into(),
-            now: Arc::new(unix_now),
+            now,
         }
     }
 
@@ -138,10 +143,7 @@ impl GatewaySignature {
     #[doc(hidden)]
     #[must_use]
     pub fn with_clock(secret: impl Into<Vec<u8>>, now: i64) -> Self {
-        Self {
-            secret: secret.into(),
-            now: Arc::new(move || now),
-        }
+        Self::with_clock_fn(secret, Arc::new(move || now))
     }
 
     /// Signs the method, raw path and query, Host, and current Unix timestamp.
@@ -187,13 +189,6 @@ impl GatewaySignature {
         mac.update(format!("{method} {target}\n{timestamp}\n{host}").as_bytes());
         mac.finalize().into_bytes().into()
     }
-}
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 fn decode_hex(value: &str) -> [u8; 32] {
@@ -695,6 +690,31 @@ mod tests {
                 "{value:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_signer_reads_its_injected_clock_on_each_check() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let now = Arc::new(AtomicI64::new(1_000));
+        let signer = GatewaySignature::with_clock_fn(
+            b"secret".to_vec(),
+            Arc::new({
+                let now = Arc::clone(&now);
+                move || now.load(Ordering::SeqCst)
+            }),
+        );
+        let signed = signer.sign("GET", "/", "neha.example");
+        assert!(signer.verify("GET", "/", "neha.example", &signed));
+
+        now.store(1_000 + GATEWAY_SIGNATURE_WINDOW_SECONDS, Ordering::SeqCst);
+        assert!(signer.verify("GET", "/", "neha.example", &signed));
+        now.store(
+            1_000 + GATEWAY_SIGNATURE_WINDOW_SECONDS + 1,
+            Ordering::SeqCst,
+        );
+        assert!(!signer.verify("GET", "/", "neha.example", &signed));
     }
 
     #[test]

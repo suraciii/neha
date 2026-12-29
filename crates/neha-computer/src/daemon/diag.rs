@@ -97,7 +97,8 @@ pub fn init(mode: Mode) -> Result<()> {
             bail!("NEHA_LOG_FORMAT is not valid UTF-8");
         }
     };
-    let environment = neha::diagnostics::environment().map_err(anyhow::Error::msg)?;
+    let environment = neha::diagnostics::parse_environment(std::env::var_os("NEHA_ENV").as_deref())
+        .map_err(anyhow::Error::msg)?;
     let filter = directive_filter(&filters)?;
     opentelemetry::global::set_text_map_propagator(
         opentelemetry_sdk::propagation::TraceContextPropagator::new(),

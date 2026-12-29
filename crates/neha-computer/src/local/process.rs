@@ -36,6 +36,53 @@ pub(crate) use neha_sandbox::Identity;
 pub use neha::computer::DEFAULT_TIMEOUT;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// Reads the exit of a finished local process.
+fn shell_exit_from_status(status: &std::process::ExitStatus) -> ShellExit {
+    if let Some(code) = status.code() {
+        return ShellExit::Code(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        if let Some(signal) = status.signal() {
+            return ShellExit::Signal {
+                number: signal,
+                name: signal_name(signal),
+            };
+        }
+    }
+    ShellExit::Missing
+}
+
+/// Returns the common name for a Unix signal number.
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGCHLD => "SIGCHLD",
+        libc::SIGCONT => "SIGCONT",
+        libc::SIGSTOP => "SIGSTOP",
+        libc::SIGTSTP => "SIGTSTP",
+        libc::SIGTTIN => "SIGTTIN",
+        libc::SIGTTOU => "SIGTTOU",
+        _ => "unknown",
+    }
+}
+
 /// Formats a shell spawn failure, adding the Linux cgroup PID watermark when
 /// the kernel refused the fork because that limit was reached.
 pub(super) fn spawn_error(error: &std::io::Error) -> String {
@@ -182,7 +229,7 @@ pub(super) async fn run_running(
     let outcome = ShellOutcome {
         exit: status
             .as_ref()
-            .map_or(ShellExit::Missing, ShellExit::from_status),
+            .map_or(ShellExit::Missing, shell_exit_from_status),
         timed_out,
         stdout_lost,
         drain_lost: stdout_lost || stderr_lost,
@@ -610,6 +657,24 @@ pub(super) fn process_identity(pid: u32) -> Identity<u64> {
 #[cfg(test)]
 mod shell_result_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_finished_process_maps_code_and_signal_exits() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        assert_eq!(
+            shell_exit_from_status(&std::process::ExitStatus::from_raw(0x0100)),
+            ShellExit::Code(1)
+        );
+        assert_eq!(
+            shell_exit_from_status(&std::process::ExitStatus::from_raw(9)),
+            ShellExit::Signal {
+                number: 9,
+                name: "SIGKILL",
+            }
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]

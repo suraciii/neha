@@ -20,13 +20,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::{Author, Compacted, EventDraft, EventKind, RunOrigin, RunQueued};
 use neha::seq::Seq;
+use neha_record::clock::Clock;
 use tokio::sync::{Notify, watch};
-use tokio::time::Instant;
 
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -281,6 +281,8 @@ pub(crate) async fn compaction_accounts_active(
 /// Subagent delivery reconciliation is serialized per Bot through `deliveries`
 /// instead of inside each Main pump loop.
 pub struct RunQueue {
+    /// The monotonic clock background backoff reads.
+    clock: Arc<dyn Clock>,
     bots: Mutex<HashMap<MainLaneKey, Pump>>,
     /// The pump of each active Subagent lane, by Bot and Subagent.
     subagents: Mutex<HashMap<(Id, Id), Pump>>,
@@ -345,6 +347,7 @@ pub struct RunQueue {
     reconcile_finished: AtomicU64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for RunQueue {
     fn default() -> Self {
         Self::new()
@@ -707,19 +710,38 @@ impl Lane {
 }
 
 impl RunQueue {
-    /// Builds an empty queue.
+    /// Builds an empty queue reading `clock` for background backoff.
     #[must_use]
-    pub fn new() -> Self {
-        Self::with_retry_delays(DEFAULT_RETRY_DELAYS)
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self::build(clock, DEFAULT_RETRY_DELAYS)
     }
 
-    /// Creates a Run queue with explicit recoverable-failure retry delays.
+    /// Returns the monotonic instant this queue's clock reads.
+    pub(crate) fn monotonic_now(&self) -> Instant {
+        self.clock.monotonic_now()
+    }
+
+    /// Replaces the recoverable-failure retry delays on this queue.
     #[must_use]
-    pub fn with_retry_delays(retry_delays: [Duration; 4]) -> Self {
+    pub fn with_retry_delays(mut self, retry_delays: [Duration; 4]) -> Self {
+        self.retry_delays = Mutex::new(retry_delays);
+        self
+    }
+
+    /// Builds an empty test queue on a fresh manual clock.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_clock(Arc::new(neha_record::clock::ManualClock::default()))
+    }
+
+    /// Builds an empty queue with explicit clock and retry delays.
+    fn build(clock: Arc<dyn Clock>, retry_delays: [Duration; 4]) -> Self {
         let (stop, _) = watch::channel(false);
         let (drain, _) = watch::channel(false);
 
         Self {
+            clock,
             bots: Mutex::new(HashMap::new()),
             subagents: Mutex::new(HashMap::new()),
             deliveries: Mutex::new(HashMap::new()),
@@ -905,7 +927,7 @@ impl RunQueue {
         thread: Option<Id>,
     ) -> Option<BackgroundCompactionGuard> {
         let lane = (bot, chat, thread);
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let mut lanes = self
             .bg_compactions
             .lanes
@@ -955,7 +977,8 @@ impl RunQueue {
                 let index = usize::try_from(state.consecutive_failures.saturating_sub(1))
                     .unwrap_or(usize::MAX)
                     .min(BG_COMPACTION_BACKOFF.len() - 1);
-                state.next_attempt_at = Some(Instant::now() + BG_COMPACTION_BACKOFF[index]);
+                state.next_attempt_at =
+                    Some(self.clock.monotonic_now() + BG_COMPACTION_BACKOFF[index]);
             }
             BackgroundLaneOutcome::Skipped => {}
         }
@@ -1216,28 +1239,22 @@ impl RunQueue {
     /// [`Self::shutdown`], which aborts what is left. Call
     /// [`Self::begin_drain`] first, or a pump may still take new work.
     pub async fn wait_for_drain(&self, budget: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + budget;
-        loop {
-            if *self.active_work.lock().expect("drain accounting") == 0 {
-                return true;
+        tokio::time::timeout(budget, async {
+            loop {
+                if *self.active_work.lock().expect("drain accounting") == 0 {
+                    return;
+                }
+                let idle = self.drain_idle.notified();
+                tokio::pin!(idle);
+                idle.as_mut().enable();
+                if *self.active_work.lock().expect("drain accounting") == 0 {
+                    return;
+                }
+                idle.as_mut().await;
             }
-            let idle = self.drain_idle.notified();
-            tokio::pin!(idle);
-            idle.as_mut().enable();
-            if *self.active_work.lock().expect("drain accounting") == 0 {
-                return true;
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            if tokio::time::timeout(remaining, idle.as_mut())
-                .await
-                .is_err()
-            {
-                return *self.active_work.lock().expect("drain accounting") == 0;
-            }
-        }
+        })
+        .await
+        .is_ok()
     }
 
     /// Reseeds in-flight `FirstUseLocal` claims from SQL-loaded pending Approval
@@ -3807,7 +3824,7 @@ impl PumpTurn<'_> {
         // mutated state/DB yet, so respawning on a pre-mutation panic would
         // re-select the same Run in a tight loop.
         *self.started_run = recovering;
-        let started_at = std::time::Instant::now();
+        let started_at = deps.plane.runs.monotonic_now();
         let run_span = tracing::info_span!(
             target: "neha::runs",
             "run",
@@ -4231,7 +4248,7 @@ impl PumpTurn<'_> {
         self.retry_backoff.reset();
         #[cfg(any(test, feature = "test-support"))]
         maybe_panic_after_start(bot);
-        let started_at = std::time::Instant::now();
+        let started_at = deps.plane.runs.monotonic_now();
         let run_span = tracing::info_span!(
             target: "neha::runs",
             "run",
@@ -4345,8 +4362,12 @@ impl PumpTurn<'_> {
                 // The run stays in the record until its terminal failure is
                 // written below; the next start reports a missing write.
                 run_span.in_scope(|| {
-                    let duration_ms =
-                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let elapsed = deps
+                        .plane
+                        .runs
+                        .monotonic_now()
+                        .saturating_duration_since(started_at);
+                    let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
                     if resumed {
                         tracing::error!(
                             target: "neha::runs",
@@ -4495,7 +4516,11 @@ fn log_run_finish(
             };
             (outcome, record.usage)
         });
-    let elapsed = started.elapsed();
+    let elapsed = deps
+        .plane
+        .runs
+        .monotonic_now()
+        .saturating_duration_since(started);
     let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     span.in_scope(|| match usage {
         Some(usage) => tracing::info!(
@@ -7473,6 +7498,7 @@ mod delivery_guard_tests {
 #[cfg(test)]
 mod background_compaction_tests {
     use super::*;
+    use neha_record::clock::ManualClock;
 
     #[tokio::test]
     async fn background_compaction_is_single_flight_per_lane_and_capped_across_lanes() {
@@ -7529,9 +7555,10 @@ mod background_compaction_tests {
         queue.shutdown().await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn background_compaction_failure_backs_off_only_its_own_lane() {
-        let queue = Arc::new(RunQueue::new());
+        let clock = Arc::new(ManualClock::default());
+        let queue = Arc::new(RunQueue::with_clock(clock.clone()));
         let (bot, chat) = (Id::new(), Id::new());
         let cut = Seq::from_i64(11).expect("a cursor");
         let guard = queue
@@ -7552,12 +7579,12 @@ mod background_compaction_tests {
                 .is_some(),
             "another lane stays eligible"
         );
-        tokio::time::advance(Duration::from_secs(59)).await;
+        clock.advance(Duration::from_secs(59));
         assert!(
             queue.begin_background_compaction(bot, chat, None).is_none(),
             "the first backoff is 60 seconds"
         );
-        tokio::time::advance(Duration::from_secs(1)).await;
+        clock.advance(Duration::from_secs(1));
         assert!(
             queue.begin_background_compaction(bot, chat, None).is_some(),
             "the lane is eligible again once its backoff expires"
@@ -7635,9 +7662,10 @@ mod background_compaction_tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn expired_background_lane_entries_are_pruned_instead_of_leaking() {
-        let queue = Arc::new(RunQueue::new());
+        let clock = Arc::new(ManualClock::default());
+        let queue = Arc::new(RunQueue::with_clock(clock.clone()));
         let (bot, old_chat, fresh_chat) = (Id::new(), Id::new(), Id::new());
         let guard = queue
             .begin_background_compaction(bot, old_chat, None)
@@ -7650,7 +7678,7 @@ mod background_compaction_tests {
 
         // Once the backoff plus stale TTL pass, a later compaction prunes the
         // dead lane entry.
-        tokio::time::advance(Duration::from_secs(60) + BG_COMPACTION_STALE_TTL).await;
+        clock.advance(Duration::from_secs(60) + BG_COMPACTION_STALE_TTL);
         let fresh = queue
             .begin_background_compaction(bot, fresh_chat, None)
             .expect("fresh slot");

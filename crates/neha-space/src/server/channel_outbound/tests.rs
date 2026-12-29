@@ -2008,8 +2008,8 @@ fn a_window_reminder_is_due_only_in_the_last_two_hours() {
 #[test]
 fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
     let fixture = permission_fixture();
-    let clock = crate::presence::ManualClock::default();
-    let presence = crate::presence::Presence::with_clock(Box::new(clock));
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+    let presence = crate::presence::Presence::with_clock(clock);
     let connection = Id::new();
     presence.connect(fixture.owner, Id::new(), connection, None);
     let board_task = Id::new();

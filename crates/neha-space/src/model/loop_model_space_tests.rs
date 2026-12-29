@@ -129,7 +129,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
     let dir = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(dir.path()).unwrap();
     let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
-    let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+    let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(crate::clock::SystemClock);
     let reservations = Arc::new(QuotaReservations::default());
     let user_id = Id::new();
 
@@ -285,7 +285,7 @@ async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost()
     let user_id = Id::new();
     let meter = Arc::new(RunUsageMeter::new(
         store.backend(),
-        Arc::new(neha_record::clock::SystemClock),
+        Arc::new(crate::clock::SystemClock),
         None,
         None,
         user_id,

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use neha::computer::SecretText;
 use neha::id::Id;

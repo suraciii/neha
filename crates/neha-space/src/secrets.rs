@@ -95,7 +95,7 @@ impl Secrets {
         store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
     ) -> Result<Self, SecretsError> {
-        let deployment = DeploymentMode::from_env()?;
+        let deployment = DeploymentMode::from_env_lookup(|name| std::env::var_os(name))?;
         let kek = if deployment == DeploymentMode::Local {
             None
         } else {

@@ -31,6 +31,14 @@ use neha_host::store::HostStore;
 /// The Gateway secret the test fixtures and mock servers share.
 const MOCK_SECRET: &str = "pool-test-secret";
 
+/// Builds a signer reading the live clock for requests a real Gateway verifies.
+fn live_signer() -> GatewaySignature {
+    GatewaySignature::with_clock_fn(
+        MOCK_SECRET.as_bytes().to_vec(),
+        Arc::new(neha_net::clock::unix_seconds_now),
+    )
+}
+
 /// One request a mock Pod or Gateway received.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug)]
@@ -83,7 +91,7 @@ impl MockInternal {
     ) -> Self {
         let state = MockState {
             calls: Arc::new(Mutex::new(Vec::new())),
-            signer: Arc::new(GatewaySignature::new(MOCK_SECRET.as_bytes().to_vec())),
+            signer: Arc::new(live_signer()),
             responder: Arc::new(responder),
             block,
             reached: Arc::new(Notify::new()),
@@ -1415,7 +1423,7 @@ async fn a_remote_pool_control_goes_through_the_gateway_signed_with_target_pod()
         Some(format!("target_pod={pod}").as_str())
     );
     assert!(calls[0].signature_valid);
-    let signer = GatewaySignature::new(MOCK_SECRET.as_bytes().to_vec());
+    let signer = live_signer();
     assert!(signer.verify(
         "POST",
         &calls[0].target,

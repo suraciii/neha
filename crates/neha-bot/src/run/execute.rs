@@ -938,23 +938,21 @@ pub fn bot_environment(
     };
     // The mint answers none for a run that ended between the pump's start and
     // here, so a stopped run never hands its shell a credential.
-    let Some(token) = runtime
+    let Some(issued) = runtime
         .lock()
         .map_err(|_| BotError::internal("runtime state lock"))?
         .issue_run_token(
             &state,
-            neha_record::state::BotToken {
-                bot: pending.bot.id,
-                chat: pending.chat.id(),
-                run: pending.run,
-                acting: pending.acting,
-                subagent: pending.subagent,
-                expires: std::time::Instant::now() + neha_record::state::BOT_TOKEN_TTL,
-            },
+            pending.bot.id,
+            pending.chat.id(),
+            pending.run,
+            pending.acting,
+            pending.subagent,
         )
     else {
         return Ok(Vec::new());
     };
+    let token = issued.token;
     // A worker-backed Hosted Computer reaches the Space on the deployment's
     // private network, where the public origin is not what the listener
     // names. The deployment gives both an internal origin and the public Host
@@ -966,7 +964,7 @@ pub fn bot_environment(
         .map(|computer| computer.kind.clone());
     let worker_hosted = workers && kind.as_deref() == Some("hosted");
     let url = if worker_hosted {
-        std::env::var("NEHA_BOT_SPACE_URL").unwrap_or(url)
+        links.worker_space_url().unwrap_or(url)
     } else if kind.as_deref() == Some("local") {
         // A Local Computer may be on another machine: its daemon reports the
         // origin it reaches, and a shell command must use that origin rather
@@ -2973,6 +2971,8 @@ mod tests {
     /// reach a channel.
     struct NoLinks {
         local_control: bool,
+        hosted_workers: bool,
+        worker_space_url: Option<String>,
     }
 
     impl crate::ports::BotLinksPort for NoLinks {
@@ -2985,7 +2985,7 @@ mod tests {
         }
 
         fn hosted_workers(&self) -> bool {
-            false
+            self.hosted_workers
         }
 
         fn channel_version(&self, _computer: Id) -> Option<u32> {
@@ -3023,6 +3023,10 @@ mod tests {
 
         fn public_host(&self) -> Option<String> {
             None
+        }
+
+        fn worker_space_url(&self) -> Option<String> {
+            self.worker_space_url.clone()
         }
 
         fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
@@ -3513,6 +3517,8 @@ mod tests {
         let pending = pending_run(&bot, &run, computer);
         let links = NoLinks {
             local_control: false,
+            hosted_workers: false,
+            worker_space_url: None,
         };
 
         let environment = super::bot_environment(
@@ -3536,6 +3542,95 @@ mod tests {
                 .bot_tokens
                 .is_empty(),
             "no run token is minted for a host that cannot carry one"
+        );
+    }
+
+    #[test]
+    fn a_worker_hosted_run_uses_the_worker_space_origin_from_its_links() {
+        use neha_record::state::{BotView, State};
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot: BotView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": computer,
+            "chat": Id::new(),
+        }))
+        .unwrap();
+        let mut run = run_view(Id::new());
+        run.bot = bot.id;
+        run.chat = bot.chat;
+        run.acting = owner;
+        run.computer = Some(computer);
+        let mut state = State::default();
+        state.bots.insert(bot.id, bot.clone());
+        state.runs.insert(run.id, run.clone());
+        state.computers.insert(
+            computer,
+            neha_record::entities::recorded_computer(
+                computer,
+                owner,
+                "hosted".to_owned(),
+                "/srv".to_owned(),
+                "Worker".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let shared = shared_state(state);
+        let runtime = crate::runtime::SharedRuntime::default();
+        let pending = pending_run(&bot, &run, computer);
+        let space_url = |environment: &[(String, String)]| {
+            environment
+                .iter()
+                .find(|(key, _)| key == "NEHA_SPACE_URL")
+                .map(|(_, value)| value.clone())
+        };
+
+        let links = NoLinks {
+            local_control: false,
+            hosted_workers: true,
+            worker_space_url: Some("http://host.docker.internal:8790".to_owned()),
+        };
+        let environment = super::bot_environment(
+            &shared,
+            &runtime,
+            Some("https://public.example"),
+            &pending,
+            true,
+            &links,
+        )
+        .expect("the environment resolves");
+        assert_eq!(
+            space_url(&environment).as_deref(),
+            Some("http://host.docker.internal:8790"),
+            "a worker-backed Computer reaches the Space at its internal origin"
+        );
+
+        let fallback = NoLinks {
+            local_control: false,
+            hosted_workers: true,
+            worker_space_url: None,
+        };
+        let environment = super::bot_environment(
+            &shared,
+            &runtime,
+            Some("https://public.example"),
+            &pending,
+            true,
+            &fallback,
+        )
+        .expect("the environment resolves");
+        assert_eq!(
+            space_url(&environment).as_deref(),
+            Some("https://public.example"),
+            "without a worker origin the public origin stays in use"
         );
     }
 
@@ -3609,6 +3704,8 @@ mod tests {
         let shared = shared_state(state);
         let links = NoLinks {
             local_control: true,
+            hosted_workers: false,
+            worker_space_url: None,
         };
         assert!(super::screens_offered(&shared, &chat_request, &links).takeover);
         let mut board_request = pending_run(&bot_view, &run, computer);

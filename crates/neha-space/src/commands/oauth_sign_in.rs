@@ -498,9 +498,9 @@ pub(crate) async fn complete_sign_in(
     // token is renewed without rediscovering the authorization server. A
     // lifetime the server did not name stays unknown: the token is then
     // refreshed only after it is refused.
-    let expires_at = response
-        .expires_in
-        .map(|seconds| (neha::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds));
+    let expires_at = response.expires_in.map(|seconds| {
+        (neha_net::auth_state::unix_micros_now() / 1_000_000).saturating_add(seconds)
+    });
     let credential = StoredMcpCredential::OAuth(OAuthCredential {
         v: 1,
         authorization: Id::new(),

@@ -14,7 +14,7 @@ use neha::id::Id;
 use serde::{Deserialize, Serialize};
 
 use super::{ControlPlane, HostAccount, HostingError, store};
-use neha::auth_state;
+use neha_net::auth_state;
 
 /// The transient-state kind one Desktop handoff code lives under.
 pub const HANDOFF_KIND: &str = "hosting-desktop-handoff";

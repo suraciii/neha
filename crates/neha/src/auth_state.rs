@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 
@@ -115,26 +114,36 @@ pub trait AuthStateBackend: Send + Sync {
     fn sweep<'a>(&'a self) -> BoxFuture<'a, Result<(), AuthStateError>>;
 }
 
-/// Returns the process wall clock in Unix microseconds.
-pub fn unix_micros_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
-}
-
-/// Builds the process-local authentication state backend.
+/// Builds the process-local authentication state backend reading wall time
+/// through `now`, in Unix microseconds.
+///
+/// Production passes the operating system clock from the deployment adapter;
+/// tests inject a clock they can advance so expiry is deterministic.
 #[must_use]
-pub fn local() -> Arc<dyn AuthStateBackend> {
-    Arc::new(LocalAuthState::default())
+pub fn local_with_clock(now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Arc<dyn AuthStateBackend> {
+    Arc::new(LocalAuthState::with_clock(now))
 }
 
-#[derive(Default)]
 struct LocalAuthState {
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
     values: std::sync::Mutex<HashMap<(String, String), StoredAuthState>>,
     /// Rate-limit attempts grouped by kind, then key, so one kind's keys are
     /// inspected without walking every other kind.
     rates: std::sync::Mutex<HashMap<String, RateBucket>>,
+}
+
+impl LocalAuthState {
+    fn with_clock(now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self {
+            now,
+            values: std::sync::Mutex::new(HashMap::new()),
+            rates: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        (self.now)()
+    }
 }
 
 /// One kind's sliding-window reservations.
@@ -172,7 +181,7 @@ impl AuthStateBackend for LocalAuthState {
             let Some(stored) = values.get(&index) else {
                 return Ok(None);
             };
-            if stored.expires_at <= unix_micros_now() {
+            if stored.expires_at <= self.now() {
                 values.remove(&index);
                 return Ok(None);
             }
@@ -216,7 +225,7 @@ impl AuthStateBackend for LocalAuthState {
             let Some(stored) = values.remove(&(kind, key)) else {
                 return Ok(None);
             };
-            if stored.expires_at <= unix_micros_now() {
+            if stored.expires_at <= self.now() {
                 return Ok(None);
             }
             Ok(Some(stored.value))
@@ -246,7 +255,7 @@ impl AuthStateBackend for LocalAuthState {
     ) -> BoxFuture<'a, Result<Vec<(String, StoredAuthState)>, AuthStateError>> {
         Box::pin(async move {
             let kind = kind.to_owned();
-            let now = unix_micros_now();
+            let now = self.now();
             let mut values = self
                 .values
                 .lock()
@@ -280,7 +289,7 @@ impl AuthStateBackend for LocalAuthState {
             let Some(stored) = values.get(&index) else {
                 return Ok(false);
             };
-            if stored.expires_at <= unix_micros_now() || stored.value != expected {
+            if stored.expires_at <= self.now() || stored.value != expected {
                 return Ok(false);
             }
             values.insert(index, StoredAuthState { value, expires_at });
@@ -428,7 +437,7 @@ impl AuthStateBackend for LocalAuthState {
 
     fn sweep<'a>(&'a self) -> BoxFuture<'a, Result<(), AuthStateError>> {
         Box::pin(async move {
-            let now = unix_micros_now();
+            let now = self.now();
             self.values
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -457,18 +466,25 @@ impl AuthStateBackend for LocalAuthState {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
     use super::*;
 
+    fn backend_at(now: i64) -> (Arc<AtomicI64>, Arc<dyn AuthStateBackend>) {
+        let clock = Arc::new(AtomicI64::new(now));
+        let state = local_with_clock(Arc::new({
+            let clock = Arc::clone(&clock);
+            move || clock.load(Ordering::SeqCst)
+        }));
+        (clock, state)
+    }
+
     #[tokio::test]
-    async fn local_values_expire_and_consume_once() {
-        let state = local();
+    async fn local_values_expire_on_the_injected_clock_and_consume_once() {
+        let (clock, state) = backend_at(1_900_000_000_000_000);
+        let now = clock.load(Ordering::SeqCst);
         state
-            .put(
-                "challenge",
-                "one",
-                b"value".to_vec(),
-                unix_micros_now() + 1_000_000,
-            )
+            .put("challenge", "one", b"value".to_vec(), now + 1_000_000)
             .await
             .unwrap();
         assert_eq!(
@@ -480,17 +496,88 @@ mod tests {
             Some(b"value".to_vec())
         );
         assert_eq!(state.consume("challenge", "one").await.unwrap(), None);
+
+        // Advancing the injected wall clock past a deadline expires the value
+        // without touching the process clock.
         state
-            .put("challenge", "old", b"value".to_vec(), unix_micros_now() - 1)
+            .put("challenge", "two", b"value".to_vec(), now + 1_000_000)
             .await
             .unwrap();
-        assert_eq!(state.get("challenge", "old").await.unwrap(), None);
+        clock.store(now + 2_000_000, Ordering::SeqCst);
+        assert_eq!(state.get("challenge", "two").await.unwrap(), None);
+
+        // `update` compares the expected bytes only while the entry is live.
+        let now = clock.load(Ordering::SeqCst);
+        state
+            .put("challenge", "three", b"value".to_vec(), now + 10)
+            .await
+            .unwrap();
+        assert!(
+            state
+                .update(
+                    "challenge",
+                    "three",
+                    b"value",
+                    b"new".to_vec(),
+                    now + 10_000_000
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            !state
+                .update(
+                    "challenge",
+                    "three",
+                    b"stale",
+                    b"x".to_vec(),
+                    now + 10_000_000
+                )
+                .await
+                .unwrap()
+        );
+        clock.store(now + 10_000_000, Ordering::SeqCst);
+        assert!(
+            !state
+                .update(
+                    "challenge",
+                    "three",
+                    b"new",
+                    b"x".to_vec(),
+                    now + 20_000_000
+                )
+                .await
+                .unwrap(),
+            "an expired entry never updates"
+        );
+
+        // `entries` drops expired values of its kind and `sweep` clears them.
+        let now = clock.load(Ordering::SeqCst);
+        state
+            .put("challenge", "live", b"v".to_vec(), now + 1_000_000)
+            .await
+            .unwrap();
+        state
+            .put("challenge", "dead", b"v".to_vec(), now - 1)
+            .await
+            .unwrap();
+        let keys = state
+            .entries("challenge")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, vec!["live".to_owned()]);
+        clock.store(now + 2_000_000, Ordering::SeqCst);
+        state.sweep().await.unwrap();
+        assert!(state.entries("challenge").await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn local_rate_limits_are_atomic_and_refundable() {
-        let state = local();
-        let now = unix_micros_now();
+        let (_clock, state) = backend_at(1_900_000_000_000_000);
+        let now = 1_900_000_000;
         let first = state
             .reserve_rate("login", "one", 900, 2, 10, now)
             .await
@@ -502,7 +589,7 @@ mod tests {
         assert!(first.allowed && second.allowed);
         assert!(
             !state
-                .reserve_rate("login", "one", 900, 2, 10, unix_micros_now())
+                .reserve_rate("login", "one", 900, 2, 10, now + 1)
                 .await
                 .unwrap()
                 .allowed
@@ -541,8 +628,8 @@ mod tests {
 
     #[tokio::test]
     async fn local_rate_limit_pruning_is_scoped_to_the_requested_kind() {
-        let state = local();
-        let now = unix_micros_now();
+        let (_clock, state) = backend_at(1_900_000_000_000_000);
+        let now = 1_900_000_000;
         assert!(
             state
                 .reserve_rate("hosting-login", "same", 900, 1, 10, now)
@@ -569,8 +656,8 @@ mod tests {
 
     #[tokio::test]
     async fn local_rate_limit_capacity_is_scoped_by_kind() {
-        let state = local();
-        let now = unix_micros_now();
+        let (_clock, state) = backend_at(1_900_000_000_000_000);
+        let now = 1_900_000_000;
         const KEYS: usize = 200;
         for index in 0..KEYS {
             assert!(
@@ -608,7 +695,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_rate_limit_keeps_the_window_monotonic_when_callers_race() {
-        let state = local();
+        let (_clock, state) = backend_at(1_900_000_000_000_000);
         let now = 1_900_000_000;
         // Callers read the clock before taking the backend lock, so a slower
         // caller can arrive with an earlier timestamp. The first reservation
@@ -643,7 +730,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_rate_limit_capacity_denies_new_keys_until_the_window_passes() {
-        let state = local();
+        let (_clock, state) = backend_at(1_900_000_000_000_000);
         let now = 1_900_000_000;
         let window = 10 * 1_000_000;
         // Capacity gates new keys only: a key that already holds a reservation
@@ -734,7 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_rate_limit_prunes_stale_siblings_once_per_window() {
-        let state = std::sync::Arc::new(LocalAuthState::default());
+        let state = LocalAuthState::with_clock(Arc::new(|| 1_900_000_000_000_000));
         let now = 1_900_000_000;
         let window = 900 * 1_000_000;
         for index in 0..50 {

@@ -22,8 +22,9 @@ use sha1::Sha1;
 use tracing::warn;
 
 use crate::passkey::Principal;
-use neha::auth_state::{self, AuthStateBackend, unix_micros_now};
+use neha::auth_state::AuthStateBackend;
 use neha::seam::SessionClient;
+use neha_net::auth_state::{self, unix_micros_now};
 
 /// How long a code stays current, in seconds.
 pub const PERIOD_SECS: u64 = 30;

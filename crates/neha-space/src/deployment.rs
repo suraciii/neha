@@ -59,8 +59,8 @@ async fn invalidate_restored_credentials_inner(
     }
 
     let store = Arc::new(Store::open_with_space(&home, space_id).await?);
-    let deployment =
-        DeploymentMode::from_env().map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    let deployment = DeploymentMode::from_env_lookup(|name| std::env::var_os(name))
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let kek = if deployment == DeploymentMode::Local {
         None
     } else {

@@ -23,8 +23,9 @@ use webauthn_rs::prelude::{
     RequestChallengeResponse, Url, Webauthn, WebauthnBuilder,
 };
 
-use neha::auth_state::{self, AuthStateBackend, unix_micros_now};
+use neha::auth_state::AuthStateBackend;
 use neha::seam::SessionClient;
+use neha_net::auth_state::{self, unix_micros_now};
 
 /// The origin a browser performs a ceremony on: the Space's public HTTPS
 /// origin, scheme, host, and port.

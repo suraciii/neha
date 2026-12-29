@@ -27,6 +27,7 @@ use neha::computer::{ProcessReply, SyncedProcessSession};
 use neha::id::Id;
 use neha::vault::SecretString;
 
+use neha_record::clock::Clock;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 use crate::ports::{BotProcessManager, BotProcessManagerFactory, NoopManagerFactory};
@@ -251,8 +252,9 @@ struct TrackedRun {
 }
 
 /// The managed sessions one Space process knows about.
-#[derive(Default)]
 pub struct ProcessSessions {
+    /// The monotonic clock retention and output ages read.
+    clock: Arc<dyn Clock>,
     /// Sessions a Run started, by the Computer's own session id.
     sessions: Mutex<HashMap<String, Entry>>,
     /// Every Computer (and owning Bot) a Run started a session on.
@@ -331,6 +333,13 @@ pub struct ProcessSessions {
     reconcile_finished_notify: tokio::sync::Notify,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Default for ProcessSessions {
+    fn default() -> Self {
+        Self::with_clock(Arc::new(neha_record::clock::ManualClock::default()))
+    }
+}
+
 /// Counts one deferred end as finished when it leaves
 /// `finish_reconciled_end`, on every return path.
 #[cfg(any(test, feature = "test-support"))]
@@ -345,6 +354,36 @@ impl Drop for ReconcileFinishGuard {
 }
 
 impl ProcessSessions {
+    /// Builds the registry reading `clock` for every lifetime and output age
+    /// it measures.
+    #[must_use]
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            sessions: Mutex::new(HashMap::new()),
+            runs: Mutex::new(HashMap::new()),
+            windows: Mutex::new(HashMap::new()),
+            managers: Mutex::new(HashMap::new()),
+            manager_factory: Mutex::new(None),
+            early_ends: Mutex::new(VecDeque::new()),
+            early_watches: Mutex::new(VecDeque::new()),
+            user_stopped: Mutex::new(HashMap::new()),
+            exit_wake_consumed: Mutex::new(HashMap::new()),
+            generations: Mutex::new(HashMap::new()),
+            event_scope: Mutex::new(None),
+            attached: Mutex::new(BTreeSet::new()),
+            terminal_gates: Mutex::new(HashMap::new()),
+            reconcile_tokens: Mutex::new(HashMap::new()),
+            next_reconcile_token: AtomicU64::new(0),
+            reconcile_exit_grace: Mutex::new(None),
+            scrubbed_launch_secrets: Mutex::new(BTreeSet::new()),
+            #[cfg(any(test, feature = "test-support"))]
+            reconcile_finished: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            reconcile_finished_notify: tokio::sync::Notify::new(),
+        }
+    }
+
     /// Replaces the factory that builds the manager of one local Computer.
     pub fn set_manager_factory(&self, factory: Arc<dyn BotProcessManagerFactory>) {
         *self
@@ -535,7 +574,7 @@ impl ProcessSessions {
                     secrets: Some(secrets),
                     background: false,
                     owner_key: None,
-                    last_output: Instant::now(),
+                    last_output: self.clock.monotonic_now(),
                 },
             );
             true
@@ -634,7 +673,7 @@ impl ProcessSessions {
                     secrets,
                     background: true,
                     owner_key: Some(owner_key.to_owned()),
-                    last_output: Instant::now(),
+                    last_output: self.clock.monotonic_now(),
                 },
             );
             ended_early
@@ -664,7 +703,7 @@ impl ProcessSessions {
                 secrets,
                 background: true,
                 owner_key: Some(row.owner_key.clone()),
-                last_output: Instant::now(),
+                last_output: self.clock.monotonic_now(),
             },
         );
     }
@@ -795,7 +834,7 @@ impl ProcessSessions {
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         let key = (computer, session.to_owned());
         if let Some(entry) = stopped.get_mut(&key) {
@@ -853,7 +892,7 @@ impl ProcessSessions {
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped.contains_key(&(computer, session.to_owned()))
     }
@@ -867,7 +906,7 @@ impl ProcessSessions {
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         if let Some(entry) = stopped.get_mut(&(computer, session.to_owned())) {
             entry.reported = true;
@@ -882,7 +921,7 @@ impl ProcessSessions {
             .exit_wake_consumed
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
         consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
         let key = (computer, session.to_owned());
@@ -905,7 +944,7 @@ impl ProcessSessions {
             .exit_wake_consumed
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
         consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
         consumed.contains_key(&(computer, session.to_owned()))
@@ -922,7 +961,7 @@ impl ProcessSessions {
             .exit_wake_consumed
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         let ttl = neha::computer::EXITED_BACKGROUND_RETENTION;
         consumed.retain(|_, marked| now.saturating_duration_since(*marked) < ttl);
         consumed.keys().any(|(_, id)| id == session)
@@ -935,7 +974,7 @@ impl ProcessSessions {
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped
             .get(&(computer, session.to_owned()))
@@ -980,7 +1019,7 @@ impl ProcessSessions {
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped.remove(&(computer, session.to_owned())).is_some()
     }
@@ -1479,7 +1518,7 @@ impl ProcessSessions {
                     && entry.background
                 {
                     entry.active = sync.running;
-                    entry.last_output = Instant::now();
+                    entry.last_output = self.clock.monotonic_now();
                 }
             }
             missing
@@ -1589,7 +1628,7 @@ impl ProcessSessions {
         if let Some(entry) = sessions.get_mut(session)
             && entry.computer == computer
         {
-            entry.last_output = Instant::now();
+            entry.last_output = self.clock.monotonic_now();
         }
     }
 
@@ -1602,7 +1641,12 @@ impl ProcessSessions {
         sessions
             .get(session)
             .filter(|entry| entry.computer == computer)
-            .map(|entry| entry.last_output.elapsed().as_secs())
+            .map(|entry| {
+                self.clock
+                    .monotonic_now()
+                    .saturating_duration_since(entry.last_output)
+                    .as_secs()
+            })
     }
 
     /// Forgets a Run's sessions and returns the Computers they were on.

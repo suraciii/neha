@@ -13,7 +13,6 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Response;
 use futures_util::StreamExt as _;
-use neha::cluster::GatewaySignature;
 use neha::id::Id;
 use neha_gateway::{ClusterNode, ClusterSnapshot, SpacePlacement};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -179,7 +178,7 @@ async fn a_bodyless_421_validates_the_owner_and_retries_once() {
         "127.0.0.1"
     );
     assert!(forwarded.headers.get(OWNER_HEADER).is_none());
-    let signature = GatewaySignature::new(SECRET);
+    let signature = live_signer(SECRET);
     assert!(
         signature.verify(
             "GET",
@@ -655,7 +654,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     )
     .await;
     let target = format!("/internal/spaces/{SPACE}/freeze");
-    let signature = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
+    let signature = live_signer(SECRET).sign("POST", &target, "gateway.internal:7337");
     let status = crate::http_client()
         .post(format!("http://{}{target}", gateway.addr))
         .header("host", "gateway.internal:7337")
@@ -860,7 +859,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
     .await;
     let client = crate::http_client();
     let target = format!("/internal/spaces/{disabled}/freeze");
-    let signed = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
+    let signed = live_signer(SECRET).sign("POST", &target, "gateway.internal:7337");
     let status = client
         .post(format!("http://{}{target}", gateway.addr))
         .header("host", "gateway.internal:7337")
@@ -1913,7 +1912,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
     )
     .await;
     let client = crate::http_client();
-    let signature = GatewaySignature::new(SECRET);
+    let signature = live_signer(SECRET);
     for id in [disabled, deleted] {
         let target = format!("/internal/spaces/{id}/freeze");
         let signed = signature.sign("POST", &target, "gateway.internal:7337");
@@ -2024,7 +2023,7 @@ async fn cold_internal_activation_forwards_the_original_request_once() {
     )
     .await;
     let client = crate::http_client();
-    let signature = GatewaySignature::new(SECRET);
+    let signature = live_signer(SECRET);
     for action in ["wake", "unfreeze"] {
         let target = format!("/internal/spaces/{id}/{action}");
         let signed = signature.sign("POST", &target, "gateway.internal:7337");
@@ -3840,7 +3839,7 @@ async fn an_address_absence_does_not_poison_an_internal_id_cooldown() {
         .expect("the public request reaches the owner with its cached placement");
     let target = format!("/internal/spaces/{id}/unfreeze");
     let internal_host = "gateway.internal:7337";
-    let signed = GatewaySignature::new(SECRET).sign("POST", &target, internal_host);
+    let signed = live_signer(SECRET).sign("POST", &target, internal_host);
     let internal_request = {
         let client = client.clone();
         let target = target.clone();
@@ -3968,7 +3967,7 @@ async fn an_inactive_id_refresh_does_not_revive_a_public_address_inside_cooldown
         .unwrap();
     assert_eq!(warm.status(), StatusCode::OK);
     let prime_target = format!("/internal/spaces/{id}/freeze");
-    let prime_signature = GatewaySignature::new(SECRET).sign("POST", &prime_target, internal_host);
+    let prime_signature = live_signer(SECRET).sign("POST", &prime_target, internal_host);
     assert_eq!(
         signed_post(client.clone(), prime_target, &prime_signature).await,
         StatusCode::OK,
@@ -3986,7 +3985,7 @@ async fn an_inactive_id_refresh_does_not_revive_a_public_address_inside_cooldown
     // Refresh membership without clearing the placement cache so the cached
     // placements predate the snapshot fetched_at and must be re-read on 421.
     let miss_target = format!("/internal/spaces/{id}/freeze?target_pod={}", Uuid::new_v4());
-    let miss_signature = GatewaySignature::new(SECRET).sign("POST", &miss_target, internal_host);
+    let miss_signature = live_signer(SECRET).sign("POST", &miss_target, internal_host);
     assert_eq!(
         signed_post(client.clone(), miss_target, &miss_signature).await,
         StatusCode::SERVICE_UNAVAILABLE
@@ -4007,7 +4006,7 @@ async fn an_inactive_id_refresh_does_not_revive_a_public_address_inside_cooldown
         .await
         .expect("the public request reaches the owner with its cached active placement");
     let target = format!("/internal/spaces/{id}/unfreeze");
-    let signed = GatewaySignature::new(SECRET).sign("POST", &target, internal_host);
+    let signed = live_signer(SECRET).sign("POST", &target, internal_host);
     let internal_request = tokio::spawn(signed_post(client.clone(), target, &signed));
     assert_eq!(
         internal_request.await.unwrap(),
@@ -4460,7 +4459,7 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
         .header("host", internal_host)
         .header(
             "x-neha-gateway-signature",
-            GatewaySignature::new(SECRET).sign("POST", &prime_target, internal_host),
+            live_signer(SECRET).sign("POST", &prime_target, internal_host),
         )
         .send()
         .await
@@ -4491,7 +4490,7 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
     let b_moved = {
         let client = client.clone();
         let addr = gateway.addr;
-        let signature = GatewaySignature::new(SECRET).sign("POST", &moved_target, internal_host);
+        let signature = live_signer(SECRET).sign("POST", &moved_target, internal_host);
         let host = internal_host.to_owned();
         tokio::spawn(async move {
             client
@@ -4832,7 +4831,7 @@ async fn custom_space_domains_route_when_enabled_and_stay_closed_when_disabled()
 
 async fn signed_internal_post(addr: SocketAddr, target: &str) -> reqwest::Response {
     let host = addr.to_string();
-    let signer = GatewaySignature::new(SECRET.to_vec());
+    let signer = live_signer(SECRET.to_vec());
     let signature = signer.sign("POST", target, &host);
     reqwest::Client::new()
         .post(format!("http://{addr}{target}"))

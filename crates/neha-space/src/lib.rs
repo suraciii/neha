@@ -9,6 +9,7 @@
 //! `last_seq` and refuses an untrusted saved state instead of replaying events.
 
 // Tier 1 (base): Space infrastructure, Record/state bindings, storage, seams, locks, and observability.
+pub mod clock;
 pub(crate) mod commit;
 pub mod config;
 #[doc(hidden)]
@@ -367,9 +368,9 @@ pub mod test_support {
         }
     }
 
-    /// The monotonic clock seam used by desktop presence tests.
+    /// The notification-suppression rule used by desktop presence tests.
     pub mod presence {
-        pub use super::super::presence::{Clock, ManualClock, NoticeKind};
+        pub use super::super::presence::NoticeKind;
     }
 }
 

@@ -153,7 +153,7 @@ pub(super) async fn verify_space_domain(
         return StatusCode::NOT_FOUND;
     }
     let client_ip = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    let now = neha::auth_state::unix_micros_now();
+    let now = neha_net::auth_state::unix_micros_now();
     match hosting
         .auth_state
         .reserve_rate(

@@ -945,7 +945,7 @@ impl Hosting {
 
     async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {
         let mut queue = self.control_retries.lock().await;
-        let now = neha::auth_state::unix_micros_now();
+        let now = neha_net::auth_state::unix_micros_now();
         push_control(
             &mut queue,
             PendingControl {
@@ -1052,7 +1052,7 @@ impl Hosting {
             }
         }
         let mut queue = self.control_retries.lock().await;
-        let now = neha::auth_state::unix_micros_now();
+        let now = neha_net::auth_state::unix_micros_now();
         for pending in skipped.into_iter().chain(failed) {
             push_control(&mut queue, pending, now);
         }
@@ -1066,7 +1066,7 @@ impl Hosting {
         deadline: tokio::time::Instant,
     ) -> bool {
         if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
-            && pending.expires_at > neha::auth_state::unix_micros_now()
+            && pending.expires_at > neha_net::auth_state::unix_micros_now()
         {
             return true;
         }

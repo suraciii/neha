@@ -327,6 +327,11 @@ pub trait BotLinksPort: Send + Sync {
     fn origin(&self, computer: Id) -> Option<String>;
     /// Returns the public Host a daemon's bot environment carries.
     fn public_host(&self) -> Option<String>;
+    /// Returns the origin a worker-backed Hosted Computer's daemon reaches
+    /// when the deployment configures one (`NEHA_BOT_SPACE_URL`).
+    fn worker_space_url(&self) -> Option<String> {
+        None
+    }
     /// Returns whether a Computer offers screen tools of the given kind.
     fn offers_screen(&self, computer: Id, kind: &str) -> bool;
     /// Returns whether a Computer offers app control to the acting User.

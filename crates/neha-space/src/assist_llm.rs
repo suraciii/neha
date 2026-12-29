@@ -1593,7 +1593,7 @@ mod tests {
             runs: Arc::new(neha_bot::run::RunQueue::new()),
             temp_chat: Arc::new(crate::commands::bot_temp_chat_link::TempChatGuard::default()),
             expiry: neha_bot::expiry::Expiry::with_clock(
-                Arc::new(neha_record::clock::SystemClock),
+                Arc::new(crate::clock::SystemClock),
                 Duration::from_secs(30 * 60),
             ),
             automation: Arc::new(neha_bot::automation::AutomationControl::new(

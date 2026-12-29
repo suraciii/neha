@@ -795,6 +795,7 @@ impl DeploymentRuntime {
         options.containerized = self.containerized;
         options.database_plan = Some(self.database_plan.clone());
         options.protected_ui_paths = neha_space::server::protected_ui_paths_from_env();
+        options.worker_space_url = neha_space::server::worker_space_url_from_env();
         options.delegated = Some(neha_space::server::DelegatedSpaceOptions {
             authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
             directory: self.directory(),

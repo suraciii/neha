@@ -1,6 +1,8 @@
-//! Shared network policy and request-authority helpers.
+//! Shared network policy, request-authority, and process-clock helpers.
 
+pub mod auth_state;
 pub mod authority;
+pub mod clock;
 pub mod credentials;
 pub mod net;
 pub mod peer;

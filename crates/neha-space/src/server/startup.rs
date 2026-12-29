@@ -411,6 +411,23 @@ pub fn protected_ui_paths_from_env() -> Vec<PathBuf> {
     protected_ui_paths_from_lookup(|name| std::env::var_os(name))
 }
 
+/// Reads the internal origin worker-backed Hosted Computers reach this Space
+/// at (`NEHA_BOT_SPACE_URL`), when the deployment configures one.
+#[doc(hidden)]
+#[must_use]
+pub fn worker_space_url_from_env() -> Option<String> {
+    worker_space_url_from_lookup(&mut |name| std::env::var_os(name))
+}
+
+fn worker_space_url_from_lookup(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<String> {
+    lookup("NEHA_BOT_SPACE_URL")
+        .and_then(|value| value.into_string().ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// The host and start options one Space open takes.
 #[doc(hidden)]
 pub struct SpaceOptions {
@@ -438,13 +455,15 @@ pub struct SpaceOptions {
     /// Credential and machine-configuration paths a served UI root must never
     /// overlap, populated from `NEHA_CREDENTIAL` and `NEHA_COMPUTER_HOME`.
     pub protected_ui_paths: Vec<PathBuf>,
+    /// The internal origin worker-backed Hosted Computers reach this Space at
+    /// (`NEHA_BOT_SPACE_URL`), when the deployment configures one.
+    pub worker_space_url: Option<String>,
     /// Permits opening a Standalone or Cluster Space on SQLite in tests.
     #[cfg(any(test, feature = "test-support"))]
     pub allow_sqlite_cluster: bool,
-    /// The clock unattended waits and expiry read.
+    /// The clock unattended waits, expiry, presence, token lifetimes, and
+    /// background backoff read.
     pub clock: Arc<dyn neha_record::clock::Clock>,
-    /// The clock presence and screen leases read.
-    pub presence_clock: Box<dyn crate::presence::Clock>,
     /// The Hosting-only seams, present when a Hosting process opens this Space.
     pub delegated: Option<DelegatedSpaceOptions>,
 }
@@ -466,10 +485,10 @@ impl SpaceOptions {
             containerized: false,
             database_plan: None,
             protected_ui_paths: Vec::new(),
+            worker_space_url: None,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster: false,
-            clock: Arc::new(neha_record::clock::SystemClock),
-            presence_clock: Box::new(crate::presence::SystemClock),
+            clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         }
     }
@@ -519,6 +538,7 @@ impl SpaceOptions {
         };
         let containerized = crate::config::containerized_from_lookup(&mut lookup);
         let protected_ui_paths = protected_ui_paths_from_lookup(&mut lookup);
+        let worker_space_url = worker_space_url_from_lookup(&mut lookup);
         #[cfg(any(test, feature = "test-support"))]
         let allow_sqlite_cluster = lookup("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_some();
         Ok(Self {
@@ -533,10 +553,10 @@ impl SpaceOptions {
             containerized,
             database_plan: None,
             protected_ui_paths,
+            worker_space_url,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster,
-            clock: Arc::new(neha_record::clock::SystemClock),
-            presence_clock: Box::new(crate::presence::SystemClock),
+            clock: Arc::new(crate::clock::SystemClock),
             delegated: None,
         })
     }
@@ -689,19 +709,45 @@ pub(crate) fn fail_next_workspace_archive_preload_for_test(home: &Home) {
         .expect("archive preload failure marker") = Some(home.root().to_path_buf());
 }
 
-/// Warns about a configured workday calendar override that failed to load.
+/// Loads the configured workday calendar override file and installs it.
 ///
 /// The start continues with the built-in table and the Monday-to-Friday
-/// fallback beyond it; the operator fixes the file and restarts.
-fn warn_workday_calendar_override(error: Option<&str>) {
-    if let Some(error) = error {
-        tracing::warn!(
-            target: "neha::startup",
-            event = "workday_calendar.override_invalid",
-            error = %error,
-            "NEHA_WORKDAY_CALENDARS could not be loaded; workdays beyond 2027 follow Monday to Friday until the file is fixed"
-        );
+/// fallback beyond it when the file is invalid; the operator fixes the file
+/// and restarts.
+fn apply_workday_calendar_overrides(configured: Option<&std::ffi::OsStr>) {
+    let Some(path) = configured.filter(|path| !path.is_empty()) else {
+        return;
+    };
+    match read_workday_calendar_overrides(Path::new(path)) {
+        Ok(overrides) => {
+            neha::workday_calendar::install_overrides(overrides);
+        }
+        Err(error) => warn_workday_calendar_override(&error),
     }
+}
+
+/// Reads and strictly validates one workday calendar override file.
+fn read_workday_calendar_overrides(
+    path: &Path,
+) -> Result<neha::workday_calendar::CalendarOverrides, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        format!(
+            "cannot read workday calendar override file {}: {error}",
+            path.display()
+        )
+    })?;
+    neha::workday_calendar::CalendarOverrides::parse(&text)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Warns about a configured workday calendar override that failed to load.
+fn warn_workday_calendar_override(error: &str) {
+    tracing::warn!(
+        target: "neha::startup",
+        event = "workday_calendar.override_invalid",
+        error = %error,
+        "NEHA_WORKDAY_CALENDARS could not be loaded; workdays beyond 2027 follow Monday to Friday until the file is fixed"
+    );
 }
 
 impl SpaceServer {
@@ -762,10 +808,12 @@ impl SpaceServer {
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster,
             clock,
-            presence_clock,
+            worker_space_url,
             delegated,
         } = options;
-        warn_workday_calendar_override(neha::workday_calendar::override_load_error());
+        apply_workday_calendar_overrides(
+            std::env::var_os(neha::workday_calendar::WORKDAY_CALENDARS_ENV).as_deref(),
+        );
         let (
             authority,
             directory,
@@ -1019,7 +1067,9 @@ impl SpaceServer {
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
-        let bot_runtime = neha_bot::runtime::SharedRuntime::default();
+        let bot_runtime = Arc::new(Mutex::new(
+            neha_bot::runtime::RuntimeEphemeralState::with_clock(Arc::clone(&clock)),
+        ));
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
@@ -1041,7 +1091,7 @@ impl SpaceServer {
         let (stopping, _) = broadcast::channel(1);
         let (channel_stopping, _) = broadcast::channel(4);
         let (outbound_flushed, _) = tokio::sync::watch::channel(true);
-        let runs = Arc::new(RunQueue::new());
+        let runs = Arc::new(RunQueue::with_clock(Arc::clone(&clock)));
         store.set_fatal_handler(Arc::new({
             let closed = Arc::clone(&closed);
             let stopping = stopping.clone();
@@ -1223,6 +1273,7 @@ impl SpaceServer {
         } else {
             ComputerLinks::new()
         });
+        links.set_worker_space_url(worker_space_url);
         if let Some(runtime) = &worker_runtime {
             runtime.set_link_table(Arc::downgrade(&links));
         }
@@ -1275,7 +1326,7 @@ impl SpaceServer {
                 ssh,
                 screens: Arc::new(crate::screens::Screens::with_state(state)),
                 presence: {
-                    let presence = crate::presence::Presence::with_clock(presence_clock);
+                    let presence = crate::presence::Presence::with_clock(Arc::clone(&clock));
                     presence.anchor_digest_baseline(initial_seq);
                     presence
                 },
@@ -1796,7 +1847,7 @@ impl SpaceServer {
             pool,
             control_pool,
             space_id,
-            Arc::new(neha_record::clock::SystemClock),
+            Arc::new(crate::clock::SystemClock),
         )
         .await
     }
@@ -3846,7 +3897,7 @@ mod space_options_tests {
         assert_eq!(options.tool_timeout, neha_computer::local::DEFAULT_TIMEOUT);
         assert_eq!(
             options.proxy.deployment(),
-            DeploymentMode::from_env().unwrap()
+            DeploymentMode::from_env_lookup(|name| std::env::var_os(name)).unwrap()
         );
     }
 
@@ -4438,11 +4489,39 @@ mod worker_proxy_exempt_tests {
 }
 
 #[cfg(test)]
+mod worker_space_url_tests {
+    use super::*;
+
+    #[test]
+    fn env_lookup_reads_and_trims_the_worker_space_url() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path().join("space")).unwrap();
+        let options = SpaceOptions::from_env_lookup(home, |name| {
+            (name == "NEHA_BOT_SPACE_URL")
+                .then(|| std::ffi::OsString::from(" http://host.docker.internal:8790 "))
+        })
+        .unwrap();
+        assert_eq!(
+            options.worker_space_url.as_deref(),
+            Some("http://host.docker.internal:8790")
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path().join("space")).unwrap();
+        let options = SpaceOptions::from_env_lookup(home, |name| {
+            (name == "NEHA_BOT_SPACE_URL").then(|| std::ffi::OsString::from("   "))
+        })
+        .unwrap();
+        assert_eq!(options.worker_space_url, None);
+    }
+}
+
+#[cfg(test)]
 mod workday_calendar_start_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_start_warns_about_an_unreadable_workday_override_and_continues() {
+    #[test]
+    fn a_start_warns_about_an_unreadable_workday_override_and_continues() {
         use std::sync::{Arc, Mutex};
         use tracing::Subscriber;
         use tracing::field::{Field, Visit};
@@ -4471,25 +4550,14 @@ mod workday_calendar_start_tests {
         }
 
         let directory = tempfile::tempdir().unwrap();
-        let home = Home::open(directory.path()).unwrap();
         let override_file = directory.path().join("calendars.json");
         std::fs::write(&override_file, r#"{"CN": {"2028": "#).unwrap();
-        let error: &'static str = Box::leak(
-            neha::workday_calendar::CalendarOverrides::load(&override_file)
-                .unwrap_err()
-                .into_boxed_str(),
-        );
-        neha::workday_calendar::set_test_override_load_error(Some(error));
 
         let fields = Fields::default();
         let subscriber = tracing_subscriber::registry().with(fields.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let server = SpaceServer::open(home)
-            .await
-            .expect("an invalid workday override must not block startup");
-        neha::workday_calendar::set_test_override_load_error(None);
-        drop(server);
+        apply_workday_calendar_overrides(Some(override_file.as_os_str()));
 
         let events = fields.0.lock().unwrap();
         assert!(
@@ -4502,5 +4570,19 @@ mod workday_calendar_start_tests {
             }),
             "the start warns with the override error: {events:?}"
         );
+    }
+
+    #[test]
+    fn a_valid_override_file_is_parsed_and_a_missing_one_names_its_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let valid = directory.path().join("valid.json");
+        std::fs::write(&valid, r#"{"CN": {"2034": {"holidays": ["2034-01-02"]}}}"#).unwrap();
+        let overrides = read_workday_calendar_overrides(&valid).unwrap();
+        assert_eq!(overrides.is_workday("CN", 2034, 1, 2), (false, true));
+        assert_eq!(overrides.is_workday("CN", 2034, 1, 3), (true, true));
+
+        let missing = directory.path().join("missing-calendars.json");
+        let error = read_workday_calendar_overrides(&missing).unwrap_err();
+        assert!(error.contains("missing-calendars.json"), "{error}");
     }
 }
