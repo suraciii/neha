@@ -10,6 +10,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     AccountCreditSummary, BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit,
     ProviderProtocol, SpaceQuotaDefaultSet,
@@ -18,6 +19,8 @@ use neha::usage::{ModelPricing, PricingStatus, ProviderScope, UsageCallKind};
 use neha_net::proxy::ProxyConfig;
 use neha_record::billing::UsageRecordRow;
 use neha_record::state::{ModelView, ProviderView};
+use neha_record::store::RecordBackend as _;
+use neha_record_sql::store::AppendRequest;
 use neha_space::config::{DatabasePlan, WorkerPlan};
 use neha_space::seam::{
     BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
@@ -39,6 +42,16 @@ struct RecordedStt {
     authorization: Option<String>,
     content_type: Option<String>,
     body: Vec<u8>,
+}
+
+/// One named multipart form field, decoded for assertions.
+fn multipart_field(body: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let marker = format!("name=\"{name}\"\r\n\r\n");
+    let start = text.find(&marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find("\r\n--").unwrap_or(rest.len());
+    Some(rest[..end].to_owned())
 }
 
 #[derive(Clone)]
@@ -880,6 +893,241 @@ async fn polish_tidies_text_with_names_and_falls_back_to_raw() {
     assert!(
         chat.requests().len() >= 2,
         "the failed polish still attempted the chat Provider"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dictation_hotwords_follow_recent_chat_context_and_polish() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(SttReply::Json(json!({
+        "text": "tidy text",
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    })))
+    .await;
+    let chat = FakeChat::start(ChatReply::Sse("Tidied text.".to_owned())).await;
+    add_chat_default(&mut socket, &chat.base_url).await;
+    add_stt_space(
+        &mut socket,
+        "Space Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(1_000_000, 1_000_000, None)),
+    )
+    .await;
+    let bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Research Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+            description: None,
+        }),
+    )
+    .await;
+    let chat_id: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let bot_id: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+    let empty_bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: "Fresh Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+            description: None,
+        }),
+    )
+    .await;
+    let empty_chat: Id = serde_json::from_value(empty_bot["chat"]["id"].clone()).unwrap();
+    let history = [
+        (
+            Author::User(owner),
+            "Old history mentions legacyterm and excluded.toml.",
+        ),
+        (Author::User(owner), "Recent alpha uses beta.v2."),
+        (
+            Author::Bot(bot_id),
+            "Recent beta uses gamma-service and 12345.",
+        ),
+        (Author::User(owner), "Use “Bluebird” for the code name."),
+        (
+            Author::User(owner),
+            "Sensitive sk-live-SECRET123 and password=hunter2 must not leak.",
+        ),
+        (
+            Author::User(owner),
+            "The second recent turn mentions Project_Aurora.",
+        ),
+        (
+            Author::User(owner),
+            "Please deploy “Project Aurora” with voice.toml and config_alpha for Research Bot.",
+        ),
+    ];
+    let drafts = history
+        .into_iter()
+        .map(|(author, text)| {
+            let is_bot = matches!(author, Author::Bot(_));
+            let draft = EventDraft::new(
+                EventKind::MessageAdded,
+                author,
+                json!({
+                    "message": Id::new(),
+                    "chat": chat_id,
+                    "text": text,
+                    "run": null,
+                }),
+            );
+            if is_bot { draft.acting(owner) } else { draft }
+        })
+        .collect();
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "voice-hotword-context",
+            drafts,
+        ))
+        .await
+        .unwrap();
+
+    let response = post_voice(
+        &running,
+        Some(&token),
+        &format!("?polish=true&chat={chat_id}"),
+        Some("audio/webm"),
+        b"audio".to_vec(),
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({"raw_text": "tidy text", "text": "Tidied text."})
+    );
+
+    let stt_requests = stt.requests();
+    assert_eq!(stt_requests.len(), 1);
+    let prompt = multipart_field(&stt_requests[0].body, "prompt").expect("prompt field");
+    assert!(prompt.starts_with("Terms: "), "{prompt}");
+    for expected in [
+        "Project Aurora",
+        "voice.toml",
+        "config_alpha",
+        "Research Bot",
+        "Bluebird",
+        "beta.v2",
+        "gamma-service",
+        "Project_Aurora",
+    ] {
+        assert!(
+            prompt.contains(expected),
+            "prompt missing {expected}: {prompt}"
+        );
+    }
+    for forbidden in [
+        "legacyterm",
+        "excluded.toml",
+        "sk-live-SECRET123",
+        "hunter2",
+        "12345",
+    ] {
+        assert!(
+            !prompt.contains(forbidden),
+            "prompt leaked {forbidden}: {prompt}"
+        );
+    }
+    assert!(
+        prompt.chars().count() <= 200,
+        "the prompt respects the character bound: {prompt}"
+    );
+    assert!(
+        !prompt.contains("Fresh Bot"),
+        "a visible but unmentioned Bot name is not appended: {prompt}"
+    );
+    let terms = prompt.strip_prefix("Terms: ").unwrap();
+    assert!(
+        terms.split(", ").count() <= 30,
+        "at most thirty terms: {prompt}"
+    );
+
+    let chat_requests = chat.requests();
+    assert_eq!(chat_requests.len(), 1);
+    let messages = chat_requests[0]["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["role"], "system");
+    let user = messages[1]["content"].as_str().unwrap();
+    assert!(
+        user.starts_with("Names: Research Bot"),
+        "the viewed Chat's Bot name is still listed first: {user}"
+    );
+    let context_terms = user
+        .lines()
+        .find(|line| line.starts_with("Context terms: "))
+        .expect("the polish prompt carries Context terms");
+    assert!(
+        context_terms.chars().count() <= 200,
+        "the Context terms line respects the conservative character bound: {context_terms}"
+    );
+    assert!(
+        !context_terms.contains("Fresh Bot"),
+        "the polish Context terms line does not append unmentioned Bot names: {context_terms}"
+    );
+    for expected in [
+        "Project Aurora",
+        "voice.toml",
+        "config_alpha",
+        "Research Bot",
+    ] {
+        assert!(
+            context_terms.contains(expected),
+            "Context terms missing {expected}: {context_terms}"
+        );
+    }
+    for forbidden in [
+        "legacyterm",
+        "excluded.toml",
+        "sk-live-SECRET123",
+        "hunter2",
+    ] {
+        assert!(
+            !context_terms.contains(forbidden),
+            "Context terms leaked {forbidden}: {context_terms}"
+        );
+    }
+    assert!(user.contains("Transcript: tidy text"), "{user}");
+
+    // An empty Chat and an unreadable Chat both degrade to no prompt, and
+    // dictation itself still succeeds.
+    for query in [
+        format!("?chat={empty_chat}&duration_ms=4000"),
+        format!("?chat={}&duration_ms=4000", Id::new()),
+    ] {
+        let response = post_voice(
+            &running,
+            Some(&token),
+            &query,
+            Some("audio/webm"),
+            b"audio".to_vec(),
+        )
+        .await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{query}");
+    }
+    let requests = stt.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        multipart_field(&requests[1].body, "prompt").is_none(),
+        "an empty Chat sends no prompt"
+    );
+    assert!(
+        multipart_field(&requests[2].body, "prompt").is_none(),
+        "an unreadable Chat degrades to no prompt"
     );
 
     socket.close(None).await.unwrap();

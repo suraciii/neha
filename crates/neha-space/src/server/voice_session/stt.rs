@@ -973,6 +973,7 @@ impl Conversation {
                 audio: &recording,
                 timestamps: false,
                 language: language.as_deref(),
+                prompt: None,
             };
             let result = server.model.transcribe(&request).await;
             let _ = events.send(LoopEvent::Transcribed {
