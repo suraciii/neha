@@ -4365,8 +4365,7 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
     // The action is held before it reaches the Computer, so it runs longer
     // than the announce delay.
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4394,10 +4393,10 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
         "{:?}",
         upstream.speech_inputs()
     );
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4448,8 +4447,7 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
         upstream.speech_inputs()
     );
 
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4476,10 +4474,10 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
         upstream.speech_inputs()
     );
 
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4523,8 +4521,7 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
     assert_eq!(waiting_state["state"], json!("waiting"));
     wait_spoken(&mut voice, &format!("I need your approval: {summary}")).await;
 
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
     let state = loop {
         let (state, seen) = voice.until("state").await;
@@ -4564,10 +4561,10 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
         "the transition is spoken once per turn: {after:?}"
     );
 
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer holds the action");
-    release.notify_one();
+    pause.release();
     let action = answer_next_action(&mut local.device, "voice-proof").await;
     assert_eq!(
         action,
@@ -4636,8 +4633,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
         json!("succeeded")
     );
 
-    let (reached, release_action) =
-        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let action_pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     let (_second_chunk_arrived, release_speech) = upstream.hold_speech_after_first_chunk();
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
 
@@ -4645,7 +4641,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     voice.until("final_transcript").await;
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!(pre_tool_line));
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), action_pause.reached())
         .await
         .expect("the read action reaches the computer writer");
     let messages = chat_messages(&mut local.socket, local.chat).await;
@@ -4704,7 +4700,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     );
 
     // Releasing the tool lets the Run answer with its second scripted reply.
-    release_action.notify_one();
+    action_pause.release();
     let action = answer_next_action(&mut local.device, "hello from the file").await;
     assert_eq!(
         action,

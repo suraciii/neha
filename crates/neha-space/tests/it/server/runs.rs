@@ -260,14 +260,13 @@ async fn a_show_paused_after_sql_still_sees_the_hot_end() {
 
     // Hold the read between its active SQL snapshot and its Hot read, then
     // commit the end in that window. The old two-branch read lost the Run.
-    let (reached, release) =
-        neha_space::test_support::commands::pause_run_show_after_snapshot_for_test(run);
+    let pause = neha_space::test_support::commands::pause_run_show_after_snapshot_for_test(run);
     let mut reader = open_socket(&running, &token).await;
     let reading = tokio::spawn(async move {
         let shown = try_command(&mut reader, Id::new(), CommandCall::RunShow { run }).await;
         (reader, shown)
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("RunShow pauses after its active SQL snapshot");
 
@@ -277,7 +276,7 @@ async fn a_show_paused_after_sql_still_sees_the_hot_end() {
         .expect("the Run finishes while RunShow is paused");
     assert_eq!(finished["status"], "succeeded");
 
-    release.notify_one();
+    pause.release();
     let (mut reader, shown) = tokio::time::timeout(Duration::from_secs(10), reading)
         .await
         .expect("RunShow resumes")
@@ -306,14 +305,13 @@ async fn a_stop_paused_after_sql_reports_the_end_instead_of_not_found() {
 
     // The stop must observe the end that commits after its identity snapshot,
     // not mistake the now-terminal Hot row for a missing active Run.
-    let (reached, release) =
-        neha_space::test_support::commands::pause_run_stop_after_identity_for_test(run);
+    let pause = neha_space::test_support::commands::pause_run_stop_after_identity_for_test(run);
     let mut stopper = open_socket(&running, &token).await;
     let stopping = tokio::spawn(async move {
         let stopped = try_command(&mut stopper, Id::new(), CommandCall::RunStop { run }).await;
         (stopper, stopped)
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("RunStop pauses after its active SQL identity read");
 
@@ -323,7 +321,7 @@ async fn a_stop_paused_after_sql_reports_the_end_instead_of_not_found() {
         .expect("the Run finishes while RunStop is paused");
     assert_eq!(finished["status"], "succeeded");
 
-    release.notify_one();
+    pause.release();
     let (mut stopper, stopped) = tokio::time::timeout(Duration::from_secs(10), stopping)
         .await
         .expect("RunStop resumes")
@@ -664,7 +662,7 @@ async fn two_clients_on_one_chat_take_turns() {
     // joins the queue without stopping the Run that already started. The
     // Messages take the same admit lock, so the pause must be before it; the
     // timeout fails the test instead of hanging if that ordering regresses.
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
             submit(&mut first, chat, "from the first client", None),
@@ -673,10 +671,10 @@ async fn two_clients_on_one_chat_take_turns() {
     })
     .await
     .expect("both Messages are admitted while the pump pauses before admit");
-    tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(10), pause.reached())
         .await
         .expect("the pump reaches the pause before it takes admit");
-    release.notify_one();
+    pause.release();
     let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         tokio::join!(
             finish(&mut first, chat, left),
@@ -762,10 +760,10 @@ async fn a_queued_run_starts_after_a_restart() {
 
     // Hold the pump before it takes the admit lock, so both requests are
     // queued in the record and neither has started when the Space stops.
-    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
@@ -815,9 +813,9 @@ async fn a_woken_worker_drains_the_whole_backlog() {
 
     // Hold the pump before it takes the admit lock, so the whole backlog
     // queues in the record without anything starting.
-    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
@@ -927,9 +925,9 @@ async fn queued_runs_start_in_the_order_they_were_recorded() {
 
     // Holding the pump before admit keeps the arrivals in the queue rather
     // than letting each one redirect the run before it.
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
@@ -939,7 +937,7 @@ async fn queued_runs_start_in_the_order_they_were_recorded() {
     assert_eq!(third["position"], 3);
     let runs = [run_of(&first), run_of(&second), run_of(&third)];
 
-    release.notify_one();
+    pause.release();
     wait_status(&mut socket, runs[0], "running").await;
     gates[0].open();
     for run in runs {
@@ -982,9 +980,9 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
     let bot: Id =
         serde_json::from_value(chat_view(&mut socket, chat).await["bot"].clone()).unwrap();
 
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     let second = submit(&mut socket, chat, "second", None).await;
@@ -993,7 +991,7 @@ async fn a_queued_run_moves_up_as_the_queue_moves() {
     assert_eq!(show_run(&mut socket, second_run).await["position"], 2);
     assert_eq!(show_run(&mut socket, third_run).await["position"], 3);
 
-    release.notify_one();
+    pause.release();
     wait_status(&mut socket, first_run, "running").await;
 
     // The run at the head ends; the next one works and the last one moves up.
@@ -1028,7 +1026,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
 
     // Holding the pump before admit keeps every arrival in the queue, so the
     // burst takes its places without any later request steering an earlier one.
-    let (_reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pump = neha_space::test_support::server::pause_work_for_test(bot);
     let mut sockets = Vec::new();
     for _ in 0..8 {
         sockets.push(open_socket(&running, &token).await);
@@ -1076,7 +1074,7 @@ async fn concurrent_requests_keep_their_recorded_order() {
     );
 
     // Releasing the pump drains the burst in the record's order.
-    release.notify_one();
+    pump.release();
     for (_, run) in &placed {
         assert_eq!(wait_run(&mut admin, *run).await["status"], "succeeded");
     }
@@ -1309,15 +1307,14 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
         })
     }
 
-    let (reached, release) =
-        neha_space::test_support::commands::send_pause::pause_for_test(command_id);
+    let pause = neha_space::test_support::commands::send_pause::pause_for_test(command_id);
 
     // The original send takes the Bot's lock plan and pauses before append, so
     // the duplicate's early lookup sees no record.
     let mut original_socket = open_socket(&running, &token).await;
     let original =
         tokio::spawn(async move { command(&mut original_socket, command_id, send(chat)).await });
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the original send reaches the pause");
 
@@ -1332,7 +1329,7 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
     .await
     .expect("the duplicate queues on the Bot's admit lock");
 
-    release.notify_one();
+    pause.release();
     let first = tokio::time::timeout(std::time::Duration::from_secs(5), original)
         .await
         .expect("the original send finishes")
@@ -1374,10 +1371,10 @@ async fn a_queued_run_that_cannot_resume_is_failed() {
 
     // Two requests queue while the pump is held; the second one's command is
     // replayed after the restart.
-    let (reached, _release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     let command_id = Id::new();
@@ -2029,7 +2026,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
 
     // The pump is paused before its snapshot: Beta becomes the default and
     // Alpha goes while the Run waits.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     let queued = command(
         &mut socket,
         Id::new(),
@@ -2049,7 +2046,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         }),
     )
     .await;
-    reached.notified().await;
+    pause.reached().await;
     let beta = command(&mut socket, Id::new(), provider_add(base)).await;
     let beta_model: Id = serde_json::from_value(beta["models"][0]["id"].clone()).unwrap();
     command(
@@ -2064,7 +2061,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         CommandCall::ProviderRemove { provider: alpha },
     )
     .await;
-    release.notify_one();
+    pause.release();
 
     // The start resolves the default it sees now, so the reply comes from Beta.
     let shown = wait_run(&mut socket, run_of(&queued)).await;
@@ -2250,7 +2247,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     command(
         &mut socket,
         Id::new(),
@@ -2270,7 +2267,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
         }),
     )
     .await;
-    reached.notified().await;
+    pause.reached().await;
 
     // A Bot write takes approvals and then waits for the paused start; a
     // Provider removal takes provider_writes and then approvals. Neither may
@@ -2317,7 +2314,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
         .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    release.notify_one();
+    pause.release();
 
     tokio::time::timeout(std::time::Duration::from_secs(2), updated)
         .await
@@ -2366,7 +2363,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
     // The pump takes its snapshot and pauses before the Run starts.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     let queued = command(
         &mut socket,
         Id::new(),
@@ -2386,7 +2383,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
         }),
     )
     .await;
-    reached.notified().await;
+    pause.reached().await;
 
     // The Provider goes while the Run waits; the recorded start must see it.
     command(
@@ -2395,7 +2392,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
         CommandCall::ProviderRemove { provider },
     )
     .await;
-    release.notify_one();
+    pause.release();
     let shown = wait_run(&mut socket, run_of(&queued)).await;
     assert_eq!(shown["status"], "failed");
     let messages = read_messages(
@@ -2437,10 +2434,10 @@ async fn a_revoke_that_wins_refuses_the_runs_tool() {
     wait_online(&mut socket, computer).await;
 
     // Pause the pump after it selected the run and before RunStarted.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches the pause");
 
@@ -2450,7 +2447,7 @@ async fn a_revoke_that_wins_refuses_the_runs_tool() {
         CommandCall::ComputerRevoke { computer },
     )
     .await;
-    release.notify_one();
+    pause.release();
 
     // The Run starts, but the revoked machine is offline: its Computer tool is
     // refused before a card instead of reaching the machine, and the Model
@@ -2513,11 +2510,11 @@ async fn a_revoke_waits_for_the_writer_and_cancels_its_action() {
     let mut device = connect_computer(&running, &machine, computer).await;
     wait_online(&mut socket, computer).await;
 
-    let (reached, release) = neha_space::test_support::server::pause_writer_for_test(computer);
+    let pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
     allow_first_use(&mut socket, chat).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the writer dequeues the Action and pauses");
     let _bot = bot;
@@ -2536,7 +2533,7 @@ async fn a_revoke_waits_for_the_writer_and_cancels_its_action() {
         !revoke.is_finished(),
         "the revoke answer waits for the writer to stop"
     );
-    release.notify_one();
+    pause.release();
     let revoked = tokio::time::timeout(std::time::Duration::from_secs(2), revoke)
         .await
         .expect("the revoke finishes")
@@ -2621,12 +2618,11 @@ async fn a_revoke_drops_an_action_buffered_for_flush() {
 
     // The sink has accepted the Action into its buffer; the flush has not
     // started. Dropping the sink must discard it without a Close flushing it.
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
+    let pause = neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
     allow_first_use(&mut socket, chat).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the sink buffers the Action and pauses before the flush");
 
@@ -2644,7 +2640,7 @@ async fn a_revoke_drops_an_action_buffered_for_flush() {
         !revoke.is_finished(),
         "the revoke answer waits for the writer to stop"
     );
-    release.notify_one();
+    pause.release();
     let revoked = tokio::time::timeout(std::time::Duration::from_secs(2), revoke)
         .await
         .expect("the revoke finishes")
@@ -2684,12 +2680,11 @@ async fn a_revoke_aborts_a_wedged_writer_and_waits_for_its_join() {
 
     // The writer never flushes: the revoke's first wait times out and it must
     // abort the writer and wait for the handler's join before reporting.
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
+    let pause = neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
     allow_first_use(&mut socket, chat).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the sink buffers the Action and pauses");
 
@@ -2706,7 +2701,7 @@ async fn a_revoke_aborts_a_wedged_writer_and_waits_for_its_join() {
         .await
         .expect("the revoke forces the stalled writer")
         .unwrap();
-    release.notify_one();
+    pause.release();
     assert!(revoked.is_ok(), "revoke failed: {revoked:?}");
 
     // The buffered Action must not have been flushed during the forced stop.
@@ -2744,8 +2739,7 @@ async fn a_retry_after_a_revoke_timeout_waits_for_the_same_writer() {
     // After the sink buffers the Action, the writer blocks its worker thread
     // longer than both shutdown waits. The first revoke times out and errors;
     // a retry must await the same writer instead of finding no link.
-    let (reached, release) =
-        neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
+    let pause = neha_space::test_support::server::pause_writer_after_feed_for_test(computer);
     neha_space::test_support::server::stall_writer_after_feed_for_test(
         computer,
         std::time::Duration::from_millis(700),
@@ -2753,7 +2747,7 @@ async fn a_retry_after_a_revoke_timeout_waits_for_the_same_writer() {
     let queued = submit(&mut socket, chat, "run pwd", None).await;
     let run = run_of(&queued);
     allow_first_use(&mut socket, chat).await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the sink buffers the Action and pauses");
 
@@ -2767,7 +2761,7 @@ async fn a_retry_after_a_revoke_timeout_waits_for_the_same_writer() {
         .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    release.notify_one();
+    pause.release();
     let first = tokio::time::timeout(std::time::Duration::from_secs(3), first)
         .await
         .expect("the first revoke times out")

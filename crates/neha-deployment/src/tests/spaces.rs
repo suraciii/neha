@@ -1235,8 +1235,8 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         .expect("the Space state")
         .runs
         .insert(run_id, run);
-    let (reached, release) = neha_space::server::test_support::pause_work_for_test(bot);
-    let reached = reached.notified();
+    let pause = neha_space::server::test_support::pause_work_for_test(bot);
+    let reached = pause.reached();
     neha_space::server::test_support::set_active_run_and_enqueue_for_test(
         &runtime.server,
         bot,
@@ -1283,7 +1283,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         None,
         "deletion shuts down the pump instead of leaving an active Run behind"
     );
-    release.notify_one();
+    pause.release();
 }
 
 #[tokio::test]
@@ -1318,8 +1318,8 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the active Space");
     // Pause after space() has read the active row and created its OnceCell, then
     // hold the serving map so deletion can commit before the runtime is published.
-    let (open_reached, open_release) = crate::runtime::pause_open_for_test(space_id);
-    let open_reached = open_reached.notified();
+    let open_pause = hosting.pause_open_for_test(space_id);
+    let open_reached = open_pause.reached();
     let opening_hosting = Arc::clone(&hosting);
     let address = space.address.clone();
     let opening = tokio::spawn(async move { opening_hosting.space(&address).await });
@@ -1334,7 +1334,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .cloned()
         .expect("the opening cell");
     let spaces = hosting.spaces.read().await;
-    open_release.notify_one();
+    open_pause.release();
     let runtime = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match cell.get() {
@@ -1355,8 +1355,8 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the Space state")
         .runs
         .insert(run_id, running_run(bot, run_id));
-    let (reached, release) = neha_space::server::test_support::pause_work_for_test(bot);
-    let reached = reached.notified();
+    let pause = neha_space::server::test_support::pause_work_for_test(bot);
+    let reached = pause.reached();
     neha_space::server::test_support::set_active_run_and_enqueue_for_test(
         &runtime.server,
         bot,
@@ -1416,7 +1416,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     );
     assert!(!hosting.spaces.read().await.contains_key(&space_id));
     assert!(!hosting.opening.lock().await.contains_key(&space_id));
-    release.notify_one();
+    pause.release();
 }
 
 #[tokio::test]

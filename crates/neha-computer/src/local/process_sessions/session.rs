@@ -129,6 +129,9 @@ pub(super) struct Session {
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pub(super) pid: u32,
+    /// Reads this session's leader identity for signal confirmation.
+    #[cfg(target_os = "linux")]
+    pub(super) identity: IdentityProbe,
     /// The leader's start time, so a reused process id is never signalled.
     #[cfg(target_os = "linux")]
     pub(super) start_time: Option<u64>,
@@ -307,6 +310,9 @@ pub(super) struct SessionLimits {
 /// reports its exit after the next one attached.
 pub(super) struct EventHub {
     pub(super) inner: Mutex<EventHubState>,
+    /// A test's hold on one session's exit publish.
+    #[cfg(test)]
+    pub(super) exit_publish_pause: Mutex<Option<exit_publish_pause::Pause>>,
 }
 
 #[derive(Default)]
@@ -321,6 +327,8 @@ impl EventHub {
     pub(super) fn new() -> Self {
         Self {
             inner: Mutex::new(EventHubState::default()),
+            #[cfg(test)]
+            exit_publish_pause: Mutex::new(None),
         }
     }
 
@@ -1213,7 +1221,7 @@ impl Session {
             let Some(recorded) = self.start_time else {
                 return Identity::Unknown;
             };
-            match crate::local::process::process_identity(self.pid) {
+            match self.identity.read(self.pid) {
                 Identity::Live(now) if now == recorded => Identity::Live(()),
                 // The id names another process now.
                 Identity::Live(_) => Identity::Gone,
@@ -1889,7 +1897,7 @@ pub(super) async fn finish(
         return;
     }
     #[cfg(test)]
-    exit_publish_pause::pause(&session.id).await;
+    session.hub.pause_before_exit_publish(&session.id).await;
     session.hub.publish(SessionEvent::Ended(SessionEnded {
         bot: session.bot.clone(),
         run: session.run.clone(),

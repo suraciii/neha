@@ -289,7 +289,7 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
 
     // Finish between the active SQL snapshot and the Hot read; the terminal
     // Hot row still carries the picture the old active-only branch skipped.
-    let (reached, release) =
+    let pause =
         neha_space::test_support::server::pause_action_image_after_snapshot_for_test(run, action);
     let image_url = url.clone();
     let image_token = token.clone();
@@ -302,7 +302,7 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the image read pauses after its active SQL snapshot");
     gates[0].open();
@@ -310,7 +310,7 @@ async fn a_worker_screenshot_reaches_the_record_as_a_picture() {
         .await
         .expect("the Run finishes while its picture is read");
     assert_eq!(finished["status"], "succeeded");
-    release.notify_one();
+    pause.release();
     let response = tokio::time::timeout(Duration::from_secs(10), reading)
         .await
         .expect("the image read resumes")

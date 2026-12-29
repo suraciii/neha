@@ -61,9 +61,8 @@ pub(crate) trait ScreenHost: Send + Sync {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type ReleasePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static ACCOUNT_RELEASE_PAUSES: Mutex<Option<HashMap<Id, ReleasePause>>> = Mutex::new(None);
+static ACCOUNT_RELEASE_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
 /// Picture-write latencies a test substitutes for one Bot's viewer writes.
 #[cfg(any(test, feature = "test-support"))]
@@ -876,17 +875,8 @@ impl Screens {
     #[allow(dead_code)]
     pub(crate) fn pause_account_release_for_test(
         account: Id,
-    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        let pause = (
-            Arc::new(tokio::sync::Notify::new()),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        if let Ok(mut pauses) = ACCOUNT_RELEASE_PAUSES.lock() {
-            pauses
-                .get_or_insert_with(HashMap::new)
-                .insert(account, pause.clone());
-        }
-        pause
+    ) -> neha_record::pause::PauseGuard<Id> {
+        ACCOUNT_RELEASE_PAUSES.arm(account)
     }
 
     /// The shortest interval between two pointer moves the Space forwards.
@@ -1192,10 +1182,10 @@ mod departure_tests {
             }
         }
 
-        let (reached, release) = Screens::pause_account_release_for_test(owner.id);
+        let pause = Screens::pause_account_release_for_test(owner.id);
         let cleaning = Arc::clone(server);
         let cleanup = tokio::spawn(async move { cleaning.end_delegated_sessions(owner.id).await });
-        tokio::time::timeout(Duration::from_secs(1), reached.notified())
+        tokio::time::timeout(Duration::from_secs(1), pause.reached())
             .await
             .expect("the recorded release stalls");
         assert!(!cleanup.is_finished());
@@ -1214,7 +1204,7 @@ mod departure_tests {
         .await
         .expect("the command socket closes while release is stalled");
         assert!(!cleanup.is_finished());
-        release.notify_one();
+        pause.release();
         cleanup
             .await
             .expect("cleanup completes")
@@ -1225,14 +1215,7 @@ mod departure_tests {
 
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_account_release(account: Id) {
-    let pause = ACCOUNT_RELEASE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    ACCOUNT_RELEASE_PAUSES.hit(&account).await;
 }
 
 /// Limits pointer motion to one screen to [`POINTER_INTERVAL`].

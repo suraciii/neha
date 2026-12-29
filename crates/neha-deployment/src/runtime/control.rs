@@ -14,41 +14,6 @@ use uuid::Uuid;
 
 use super::{Hosting, HostingError, SpaceRuntime, SpaceStatus};
 
-#[cfg(any(test, feature = "test-support"))]
-type ControlPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-#[cfg(any(test, feature = "test-support"))]
-static MEMBER_PROVISION_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, ControlPause>>,
-> = std::sync::Mutex::new(None);
-
-#[cfg(feature = "test-support")]
-pub(super) fn pause_member_provision_for_test(space_id: Id) -> ControlPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = MEMBER_PROVISION_PAUSES
-        .lock()
-        .expect("Member provision pause lock");
-    pauses
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(space_id, pause.clone());
-    pause
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn pause_member_provision(space_id: Id) {
-    let pause = MEMBER_PROVISION_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space_id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
 /// One idempotent Owner-Pod action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ControlRequest {
@@ -1065,7 +1030,7 @@ impl Hosting {
         };
         #[cfg(any(test, feature = "test-support"))]
         if matches!(control, ControlRequest::MemberProvision { .. }) {
-            pause_member_provision(space_id).await;
+            self.pause_member_provision(space_id).await;
         }
         match self.internal_control(control).await {
             Ok(response) => response,

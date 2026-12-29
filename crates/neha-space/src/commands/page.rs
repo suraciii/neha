@@ -40,42 +40,19 @@ use super::{
 };
 
 #[cfg(test)]
-type PublicLinkEnablePause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-
-#[cfg(test)]
-static PUBLIC_LINK_ENABLE_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, PublicLinkEnablePause>>,
-> = std::sync::Mutex::new(None);
+static PUBLIC_LINK_ENABLE_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
 /// Pauses one public-link enable after its candidate assets are ready and
 /// before its append, so a test can make another append win.
 #[cfg(test)]
-pub(crate) fn pause_public_link_enable_for_test(command: Id) -> PublicLinkEnablePause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    PUBLIC_LINK_ENABLE_PAUSES
-        .lock()
-        .expect("public-link enable pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_public_link_enable_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+    PUBLIC_LINK_ENABLE_PAUSES.arm(command)
 }
 
 #[cfg(test)]
 async fn pause_public_link_enable(command: Id) {
-    let pause = PUBLIC_LINK_ENABLE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    PUBLIC_LINK_ENABLE_PAUSES.hit(&command).await;
 }
 
 fn public_pages_origin(context: &PageEnv<'_>) -> Option<String> {

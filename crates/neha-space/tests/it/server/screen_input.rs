@@ -719,8 +719,7 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
 
     // The writer stops on an Action, then the queue fills to its bound: a
     // key-up has nowhere to go.
-    let (reached, release_writer) =
-        neha_space::test_support::server::pause_writer_for_test(computer);
+    let writer_pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let link = running
         .test_fields()
         .links
@@ -742,7 +741,7 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), writer_pause.reached())
         .await
         .expect("the writer waits on the Action");
     while link.notify(HostFrame::Ping) {}
@@ -772,7 +771,7 @@ async fn a_full_queue_on_a_key_up_ends_the_input_session() {
     assert_eq!(changes[1]["action"], "released");
     assert_eq!(changes[1]["session"], json!(session));
 
-    release_writer.notify_one();
+    writer_pause.release();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     let mut reconnected = connect_worker(&running, &tokens, computer).await;
     assert!(
@@ -852,8 +851,7 @@ async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
 
     // The writer stops on an Action, then the queue fills to its bound: the
     // flush of the waiting pointer has nowhere to go.
-    let (reached, release_writer) =
-        neha_space::test_support::server::pause_writer_for_test(computer);
+    let writer_pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let link = running
         .test_fields()
         .links
@@ -875,7 +873,7 @@ async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), writer_pause.reached())
         .await
         .expect("the writer waits on the Action");
     while link.notify(HostFrame::Ping) {}
@@ -909,7 +907,7 @@ async fn a_full_queue_on_the_pointer_flush_ends_the_input_session() {
 
     // The reconnect restates nothing: the screen is free, and the worker puts
     // up what the ended channel still held.
-    release_writer.notify_one();
+    writer_pause.release();
     let _ = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     let mut reconnected = connect_worker(&running, &tokens, computer).await;
     assert!(
@@ -963,8 +961,7 @@ async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
         } => {}
         other => panic!("expected the pointer move, got {other:?}"),
     }
-    let (reached, release_writer) =
-        neha_space::test_support::server::pause_writer_for_test(computer);
+    let writer_pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let link = running
         .test_fields()
         .links
@@ -986,7 +983,7 @@ async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), writer_pause.reached())
         .await
         .expect("the writer waits on the Action");
     while link.notify(HostFrame::Ping) {}
@@ -1022,7 +1019,7 @@ async fn a_full_queue_that_drops_a_coalesced_pointer_move_keeps_the_session() {
         "the viewer is not told its control ended"
     );
 
-    release_writer.notify_one();
+    writer_pause.release();
     // Drain the queued Action frame now that the writer is unblocked, then
     // abort the waiting `link.act(...)` task (the fake device does not send a
     // `DeviceFrame::Result`, so awaiting it would burn a 5-second timeout).
@@ -1836,12 +1833,11 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
     // The pause point is immediately after the loop's generation check: the
     // check passes while the screen is free, then a whole control cycle
     // completes before the action's dispatch.
-    let (reached, release_check) =
-        neha_space::test_support::server::pause_after_screen_check_for_test(bot);
+    let check_pause = neha_space::test_support::server::pause_after_screen_check_for_test(bot);
     let mut viewer = open_viewer(&running, bot, &owner).await;
     next_screen_open(&mut device).await;
     gates[0].open();
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), check_pause.reached())
         .await
         .expect("the run reaches the generation check and pauses");
     claim(&mut viewer).await;
@@ -1856,7 +1852,7 @@ async fn a_handoff_after_the_generation_check_stops_the_input_at_dispatch() {
         HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
         other => panic!("expected the control to end, got {other:?}"),
     }
-    release_check.notify_one();
+    check_pause.release();
 
     // The batch never reaches the Computer; the run stands aside before its
     // first command and its resume looks again before any later input.
@@ -1961,10 +1957,9 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
         ),
         "the batch reads the pointer first: {action:?}"
     );
-    let (reached, release_check) =
-        neha_space::test_support::server::pause_after_screen_check_for_test(bot);
+    let check_pause = neha_space::test_support::server::pause_after_screen_check_for_test(bot);
     reply_action(&mut device, id, ActionStatus::Succeeded, "pointer").await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), check_pause.reached())
         .await
         .expect("the second command reaches its generation check and pauses");
 
@@ -1998,7 +1993,7 @@ async fn a_refused_batch_command_stays_refused_until_a_fresh_screenshot() {
         }
         other => panic!("expected the control to end, got {other:?}"),
     }
-    release_check.notify_one();
+    check_pause.release();
 
     // The Computer refuses the click under its own generation check and
     // records what the run now owes; the batch names where it stopped.
@@ -2166,10 +2161,9 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
     expect_control_state(&mut viewer, true).await;
 
     // A test holds the wait before it is recorded: the release lands first.
-    let (reached, release_wait) =
-        neha_space::test_support::server::pause_wait_before_record_for_test(bot);
+    let wait_pause = neha_space::test_support::server::pause_wait_before_record_for_test(bot);
     let run = run_of(&submit(&mut socket, chat, "click it", None).await);
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), wait_pause.reached())
         .await
         .expect("the run stands aside before its wait is recorded");
 
@@ -2193,7 +2187,7 @@ async fn a_resume_after_a_late_wait_keeps_the_worker_generation() {
     // The wait is recorded after the release, and the free screen resumes the
     // run: no control transition happens, so the generation stays where the
     // worker heard it.
-    release_wait.notify_one();
+    wait_pause.release();
     let resumed = {
         let mut found = Vec::new();
         for _ in 0..500 {

@@ -875,9 +875,9 @@ async fn a_revoke_waits_for_the_run_start_it_races() {
     .await;
 
     // The pump reads the access, then pauses before recording the start.
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(bot);
     let first = run_of(&submit(&mut local.socket, local.chat, "one", None).await);
-    reached.notified().await;
+    pause.reached().await;
 
     // The revoke arrives while the start holds the Bot's admit lock: it
     // must queue behind the start instead of recording first.
@@ -900,7 +900,7 @@ async fn a_revoke_waits_for_the_run_start_it_races() {
         );
         tokio::task::yield_now().await;
     }
-    release.notify_one();
+    pause.release();
     let revoked = revoke.await.unwrap();
     assert!(revoked.is_ok(), "{revoked:?}");
     assert_eq!(
@@ -1395,9 +1395,9 @@ async fn a_queued_run_rechecks_its_final_computers_directory_capability() {
         windows_access(true, true),
     )
     .await;
-    let (reached, release) = neha_space::test_support::server::pause_start_for_test(local.bot);
+    let pause = neha_space::test_support::server::pause_start_for_test(local.bot);
     let run = run_of(&submit_in(&mut local.socket, local.chat, "work", r"C:\Repo").await);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .unwrap();
 
@@ -1411,7 +1411,7 @@ async fn a_queued_run_rechecks_its_final_computers_directory_capability() {
     )
     .await;
     wait_online(&mut local.socket, local.computer).await;
-    release.notify_one();
+    pause.release();
 
     let shown = wait_run(&mut local.socket, run).await;
     assert_eq!(shown["status"], "failed", "{shown}");
@@ -1460,9 +1460,9 @@ async fn a_queued_run_rejects_a_directory_from_another_path_style() {
         connect_computer_with(&running, &machine, windows, windows_access(true, true)).await;
     wait_online(&mut local.socket, windows).await;
 
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(local.bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(local.bot);
     let run = run_of(&submit_in(&mut local.socket, local.chat, "work", "/var/tmp/repo").await);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .unwrap();
     command(
@@ -1474,7 +1474,7 @@ async fn a_queued_run_rejects_a_directory_from_another_path_style() {
         },
     )
     .await;
-    release.notify_one();
+    pause.release();
 
     let shown = wait_run(&mut local.socket, run).await;
     assert_eq!(shown["status"], "failed", "{shown}");

@@ -424,6 +424,8 @@ fn worker_space_url_from_lookup(
 pub struct SpaceOptions {
     /// The home this Space opens.
     pub home: Home,
+    #[cfg(test)]
+    fail_archive_preload: bool,
     /// The browser client to serve, when this Space serves one.
     pub ui: Option<PathBuf>,
     /// The limit one Computer action may take.
@@ -466,6 +468,8 @@ impl SpaceOptions {
     pub fn new(home: Home, workers: WorkerPlan, proxy: ProxyConfig) -> Self {
         Self {
             home,
+            #[cfg(test)]
+            fail_archive_preload: false,
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
@@ -545,6 +549,8 @@ impl SpaceOptions {
             database_plan: None,
             protected_ui_paths,
             worker_space_url,
+            #[cfg(test)]
+            fail_archive_preload: false,
             #[cfg(any(test, feature = "test-support"))]
             allow_sqlite_cluster,
             clock: Arc::new(crate::clock::SystemClock),
@@ -686,20 +692,6 @@ fn validate_workspace_archive_start(
     Ok(())
 }
 
-#[cfg(test)]
-static FAIL_WORKSPACE_ARCHIVE_PRELOAD: std::sync::Mutex<Option<std::path::PathBuf>> =
-    std::sync::Mutex::new(None);
-
-/// Makes the next archive-ledger preload of this home fail, for the fail-closed
-/// test. The home path keeps the injection from leaking into a concurrent test
-/// that opens another Space in the same process.
-#[cfg(test)]
-pub(crate) fn fail_next_workspace_archive_preload_for_test(home: &Home) {
-    *FAIL_WORKSPACE_ARCHIVE_PRELOAD
-        .lock()
-        .expect("archive preload failure marker") = Some(home.root().to_path_buf());
-}
-
 /// Loads the configured workday calendar override file and installs it.
 ///
 /// The start continues with the built-in table and the Monday-to-Friday
@@ -786,6 +778,8 @@ impl SpaceServer {
     async fn open_with_inner(options: SpaceOptions) -> Result<Self, ServerError> {
         let SpaceOptions {
             mut home,
+            #[cfg(test)]
+            fail_archive_preload,
             ui,
             tool_timeout,
             public_url,
@@ -1217,16 +1211,10 @@ impl SpaceServer {
             // fail startup so the Pod retries instead of serving with an empty
             // (unknown) mirror.
             #[cfg(test)]
-            {
-                let mut marker = FAIL_WORKSPACE_ARCHIVE_PRELOAD
-                    .lock()
-                    .expect("archive preload failure marker");
-                if marker.as_deref() == Some(home.root()) {
-                    *marker = None;
-                    return Err(ServerError::Store(
-                        neha_record::store_error::StoreError::WriterGone,
-                    ));
-                }
+            if fail_archive_preload {
+                return Err(ServerError::Store(
+                    neha_record::store_error::StoreError::WriterGone,
+                ));
             }
             let rows = store.archives().computer_workspace_archives().await?;
             runtime.replace_workspace_archive_rows(rows);
@@ -1766,6 +1754,15 @@ impl SpaceServer {
         storage: Storage,
         workers: crate::config::WorkerPlan,
     ) -> Result<Self, ServerError> {
+        Self::open_delegated(Self::storage_options_for_test(home, storage, workers)?).await
+    }
+
+    #[cfg(test)]
+    fn storage_options_for_test(
+        home: Home,
+        storage: Storage,
+        workers: WorkerPlan,
+    ) -> Result<SpaceOptions, ServerError> {
         let proxy = ProxyConfig::local_for_test();
         let policy = crate::config::DeploymentPolicy::resolve(
             crate::config::DeploymentMode::Local,
@@ -1792,7 +1789,7 @@ impl SpaceServer {
             deployment_flags: None,
             hosted_compute: None,
         });
-        Self::open_delegated(options).await
+        Ok(options)
     }
 
     /// Recovers Runs interrupted before this start.
@@ -3950,14 +3947,14 @@ mod workspace_archive_start_tests {
             false,
             std::time::Duration::from_secs(3600),
         );
-        fail_next_workspace_archive_preload_for_test(&home);
-        let error = match SpaceServer::open_with_storage_for_test(
+        let mut options = SpaceServer::storage_options_for_test(
             home,
             Storage::Local,
             crate::config::WorkerPlan::Supervisor(Box::new(config)),
         )
-        .await
-        {
+        .unwrap();
+        options.fail_archive_preload = true;
+        let error = match SpaceServer::open_delegated(options).await {
             Ok(_) => panic!("a failed archive ledger preload must refuse startup"),
             Err(error) => error,
         };

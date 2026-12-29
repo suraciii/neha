@@ -41,88 +41,38 @@ const SOURCE_KIND: &str = "hosting-connect-source";
 /// The transient-state kind that holds the deployment-wide pending budget.
 const GLOBAL_PENDING_KIND: &str = "hosting-connect-pending-global";
 
-/// One test-only pause of a browser-connect operation.
 #[cfg(any(test, feature = "test-support"))]
-type ConnectPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
-
-/// The test-only pauses of browser-connect starts, keyed by pairing nonce.
-#[cfg(any(test, feature = "test-support"))]
-static CONNECT_BIND_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<String, ConnectPause>>,
-> = std::sync::Mutex::new(None);
-
-/// The test-only pauses of desktop pairing reads, keyed by pairing nonce.
-#[cfg(any(test, feature = "test-support"))]
-static CONNECT_STATUS_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<String, ConnectPause>>,
-> = std::sync::Mutex::new(None);
-
-/// Pauses one browser-connect start once its pairing nonce is bound.
-///
-/// The first notification is reached; the second releases the start. The
-/// nonce scopes the pause so concurrent tests never capture each other's
-/// start.
-#[cfg(any(test, feature = "test-support"))]
-#[allow(dead_code)]
-pub fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    CONNECT_BIND_PAUSES
-        .lock()
-        .expect("the connect pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(nonce.to_owned(), pause.clone());
-    pause
-}
-
-/// Pauses a starting browser connect whose pairing nonce names this pause.
-#[cfg(any(test, feature = "test-support"))]
-async fn pause_connect_bind(nonce: &str) {
-    let pause = CONNECT_BIND_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(nonce)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+impl ControlPlane {
+    /// Pauses this Control Plane's next browser-connect start for one nonce.
+    ///
+    /// The nonce scopes the pause so concurrent tests never capture each
+    /// other's start.
+    pub fn pause_connect_bind_for_test(
+        &self,
+        nonce: &str,
+    ) -> neha_record::pause::PauseGuard<String> {
+        self.barriers.connect_bind.arm(nonce.to_owned())
     }
-}
 
-/// Pauses one desktop pairing read after the nonce is read but before the
-/// phone's request is read.
-///
-/// The first notification is reached; the second releases the read. The nonce
-/// scopes the pause so concurrent tests never capture each other's read.
-#[cfg(any(test, feature = "test-support"))]
-#[allow(dead_code)]
-pub fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    CONNECT_STATUS_PAUSES
-        .lock()
-        .expect("the connect pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(nonce.to_owned(), pause.clone());
-    pause
-}
+    /// Pauses a starting browser connect whose pairing nonce names this pause.
+    async fn pause_connect_bind(&self, nonce: &str) {
+        self.barriers.connect_bind.hit(nonce).await;
+    }
 
-/// Pauses a pairing read whose nonce names this pause.
-#[cfg(any(test, feature = "test-support"))]
-async fn pause_connect_status(nonce: &str) {
-    let pause = CONNECT_STATUS_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(nonce)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    /// Pauses this Control Plane's next desktop pairing read for one nonce.
+    ///
+    /// The nonce scopes the pause so concurrent tests never capture each
+    /// other's read.
+    pub fn pause_connect_status_for_test(
+        &self,
+        nonce: &str,
+    ) -> neha_record::pause::PauseGuard<String> {
+        self.barriers.connect_status.arm(nonce.to_owned())
+    }
+
+    /// Pauses a pairing read whose nonce names this pause.
+    async fn pause_connect_status(&self, nonce: &str) {
+        self.barriers.connect_status.hit(nonce).await;
     }
 }
 
@@ -448,7 +398,7 @@ impl ControlPlane {
         // A test can hold this read between the nonce and the phone's request
         // to interleave a complete exchange.
         #[cfg(any(test, feature = "test-support"))]
-        pause_connect_status(nonce).await;
+        self.pause_connect_status(nonce).await;
         let now = auth_state::unix_micros_now();
         let Some((_, device)) = self.load_connect_device(device_id).await? else {
             // The exchange records its decision on the nonce before it
@@ -634,7 +584,7 @@ impl ControlPlane {
             // have happened. The device row has named its nonce since it was
             // written, so every later decision settles the pair.
             #[cfg(any(test, feature = "test-support"))]
-            pause_connect_bind(nonce).await;
+            self.pause_connect_bind(nonce).await;
         }
         Ok(ConnectStart {
             device,

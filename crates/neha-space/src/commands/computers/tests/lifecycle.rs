@@ -1353,7 +1353,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
         )
         .await;
     let command = Id::new();
-    let (reached, release) = pause_geometry_precheck_for_test(command);
+    let pause = pause_geometry_precheck_for_test(command);
     let update = computer_update(
         &computers_env,
         &owner,
@@ -1367,7 +1367,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
         },
     );
     let driver = async {
-        reached.notified().await;
+        pause.reached().await;
         // The tier changes while the update is paused after its precheck,
         // when it skipped the gate because Standard matched the unset tier.
         space
@@ -1389,7 +1389,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
                 json!({}),
             )
             .await;
-        release.notify_one();
+        pause.release();
     };
     let (result, ()) = tokio::join!(update, driver);
     let Err(error) = result else {

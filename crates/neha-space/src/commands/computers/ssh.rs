@@ -3,74 +3,37 @@
 use super::*;
 use neha::record::LocalExecutionPolicy;
 
-/// One test's hold on a step of an SSH Computer command.
 #[cfg(test)]
-pub(super) type SshPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+static SSH_PROBE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(test)]
-static SSH_PROBE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(test)]
-static SSH_UPDATE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
-    std::sync::Mutex::new(None);
+static SSH_UPDATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses one saved Computer's probe after its settings are cloned and before
 /// its stored credential is read.
 #[cfg(test)]
-pub(crate) fn pause_ssh_probe_before_credential_for_test(computer: Id) -> SshPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    SSH_PROBE_PAUSES
-        .lock()
-        .expect("SSH probe pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_ssh_probe_before_credential_for_test(
+    computer: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    SSH_PROBE_PAUSES.arm(computer)
 }
 
 #[cfg(test)]
 async fn pause_ssh_probe_before_credential(computer: Id) {
-    let pause = SSH_PROBE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    SSH_PROBE_PAUSES.hit(&computer).await;
 }
 
 /// Pauses one update after its eviction and before its append lands.
 #[cfg(test)]
-pub(crate) fn pause_ssh_update_before_append_for_test(command: Id) -> SshPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    SSH_UPDATE_PAUSES
-        .lock()
-        .expect("SSH update pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_ssh_update_before_append_for_test(
+    command: Id,
+) -> neha_record::pause::PauseGuard<Id> {
+    SSH_UPDATE_PAUSES.arm(command)
 }
 
 #[cfg(test)]
 async fn pause_ssh_update_before_append(command: Id) {
-    let pause = SSH_UPDATE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    SSH_UPDATE_PAUSES.hit(&command).await;
 }
 
 /// Dials an SSH host once and reports what it learned.

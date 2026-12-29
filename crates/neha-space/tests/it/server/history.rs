@@ -310,14 +310,13 @@ async fn a_restart_replays_a_recorded_history_answer() {
 
     // The Space stops after the answer committed but before the step was
     // recorded: the restart must replay the answer it recorded.
-    let (reached, release) =
-        neha_space::test_support::commands::pause_after_memory_write_for_test(bot);
+    let pause = neha_space::test_support::commands::pause_after_memory_write_for_test(bot);
     let queued = submit(&mut socket, chat, "find alpha", None).await;
-    reached.notified().await;
+    pause.reached().await;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    release.notify_one();
+    pause.release();
 
     let restarted = crate::start(test_home(&root), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;

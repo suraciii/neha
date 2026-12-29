@@ -12,7 +12,7 @@ layer = "app"
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-sql/test-support"]
+test-support = ["neha-record/test-support", "neha-sql/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["neha-sql/postgres", "sqlx/postgres", "sqlx/uuid"]
 
@@ -63,6 +63,7 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 libc.workspace = true
 
 [dev-dependencies]
+neha-record = { path = "../neha-record", features = ["test-support"] }
 p256.workspace = true
 proptest.workspace = true
 rsa.workspace = true

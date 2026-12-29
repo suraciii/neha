@@ -71,6 +71,8 @@ def test_detects_unkeyed_mutable_test_statics() -> None:
             "crates/demo/src/tests.rs",
             """
             static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            static UNIT_PAUSE: neha_record::pause::PauseMap<()> = PauseMap::new();
+            static BY_REQUEST: PauseMap<Id> = PauseMap::new();
             """,
         )
         problems = check_test_hygiene.check_unkeyed_test_statics(root, frozenset())
@@ -85,9 +87,10 @@ def test_detects_unkeyed_mutable_test_statics() -> None:
             "lowercase_rwlock",
             "INNER_COUNTER",
             "FILE_LOCK",
+            "UNIT_PAUSE",
         ):
             assert f"`{name}:" in joined, f"missing {name} in:\n{joined}"
-        assert len(problems) == 9, problems
+        assert len(problems) == 10, problems
 
 
 def test_exempts_safe_statics_and_non_test_globals() -> None:

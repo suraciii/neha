@@ -619,7 +619,7 @@ impl DeploymentRuntime {
             .provision_cold(space.id, &subject, &owner.display_name, &space.compute_pool)
             .await?;
         #[cfg(any(test, feature = "test-support"))]
-        pause_cold_provision(space.id).await;
+        self.pause_cold_provision(space.id).await;
         let directory = self.cp.space_backend.read_directory(space.id).await?;
         let owner_id = directory.accounts.get(&subject).copied();
         if !owner_id.is_some_and(|owner| {

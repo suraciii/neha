@@ -48,7 +48,7 @@ use tokio::task::JoinHandle;
 use neha_host::auth::state as auth_state;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use neha_host::control_plane::directory::{
-    has_directory_sync_failure, has_offline_directory_pause, take_directory_sync_failure,
+    has_directory_sync_failure, take_directory_sync_failure,
 };
 pub(in crate::runtime) use neha_host::control_plane::{
     ControlPlane, ControlPlaneInit, address, key, mail, routes, seam, security, security::HostLogin,
@@ -58,6 +58,9 @@ pub(in crate::runtime) use neha_host::types::*;
 pub(in crate::runtime) use placement::SpacePlacement;
 #[cfg(test)]
 pub(crate) use spaces::fail_next_database_purge_for_test;
+
+#[cfg(any(test, feature = "test-support"))]
+use neha_record::pause::{PauseGuard, PauseMap};
 
 pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 
@@ -179,8 +182,9 @@ pub struct DeploymentRuntime {
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
     /// Per-deployment channel manager and endpoint configuration.
     pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
+    /// Test-only pauses and holds scoped to this runtime.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
+    pub(crate) barriers: Arc<DeploymentTestBarriers>,
 }
 
 /// The historical name of the Deployment runtime.
@@ -298,107 +302,63 @@ type SpaceLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mu
 /// a non-blocking write guard and skips whenever any open is still in flight.
 type PublishGates = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::RwLock<()>>>>;
 
+/// Test-only pauses and holds attached to one Deployment runtime.
+///
+/// Each entry is consumed by an operation on this same runtime, so tests in
+/// one process never capture another deployment's operation.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static OPEN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static COLD_PROVISION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) type UnfreezePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-#[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_PAUSES: std::sync::Mutex<Option<HashMap<Id, UnfreezePause>>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_DONE: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-#[allow(dead_code)]
-pub(crate) fn pause_open_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = OPEN_PAUSES.lock().expect("open pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
+#[derive(Default)]
+pub(crate) struct DeploymentTestBarriers {
+    open: PauseMap<Id>,
+    cold_provision: PauseMap<Id>,
+    unfreeze_cleanup: PauseMap<Id>,
+    unfreeze_done: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Notify>>>,
+    unfreeze_timeouts: std::sync::Mutex<HashMap<Id, Arc<tokio::sync::Notify>>>,
+    member_provision: PauseMap<Id>,
+    default_reservation: PauseMap<()>,
+    #[cfg(test)]
+    open_recovery: PauseMap<Id>,
+    #[cfg(test)]
+    opening_admission: PauseMap<Id>,
+    #[cfg(test)]
+    open_publish: PauseMap<Id>,
+    #[cfg(test)]
+    reclaim_orphan: PauseMap<Id>,
+    #[cfg(test)]
+    after_open_init: PauseMap<Id>,
 }
 
-#[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
-pub(crate) fn pause_cold_provision_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = COLD_PROVISION_PAUSES
-        .lock()
-        .expect("cold provision pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
+/// Holds the Host's next unfreeze timeout for one Space until the test fires it.
+///
+/// Dropping the hold removes an unfired installation, so a test that fails
+/// before its unfreeze request cannot leave the timeout installed for the same
+/// Space later.
+#[cfg(feature = "test-support")]
+pub struct UnfreezeTimeoutHold {
+    id: Id,
+    trigger: Arc<tokio::sync::Notify>,
+    barriers: Arc<DeploymentTestBarriers>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_cold_provision(id: Id) {
-    let pause = COLD_PROVISION_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+#[cfg(feature = "test-support")]
+impl UnfreezeTimeoutHold {
+    /// Fires the held timeout so the Host compensates as it does on expiry.
+    pub fn expire(&self) {
+        self.trigger.notify_one();
     }
 }
 
-/// Pauses the next synchronous unfreeze cleanup for integration assertions.
 #[cfg(feature = "test-support")]
-pub fn pause_unfreeze_cleanup_for_test(id: Id) -> UnfreezePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let mut pauses = UNFREEZE_PAUSES.lock().expect("unfreeze pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_unfreeze_cleanup(id: Id) {
-    let pause = UNFREEZE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+impl Drop for UnfreezeTimeoutHold {
+    fn drop(&mut self) {
+        if let Ok(mut holds) = self.barriers.unfreeze_timeouts.lock()
+            && holds
+                .get(&self.id)
+                .is_some_and(|trigger| Arc::ptr_eq(trigger, &self.trigger))
+        {
+            holds.remove(&self.id);
+        }
     }
-}
-
-/// Returns a notification fired when one unfreeze handler leaves.
-#[cfg(feature = "test-support")]
-pub fn unfreeze_done_for_test(id: Id) -> Arc<tokio::sync::Notify> {
-    let done = Arc::new(tokio::sync::Notify::new());
-    let mut completions = UNFREEZE_DONE.lock().expect("unfreeze completion lock");
-    completions
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Arc::clone(&done));
-    done
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_unfreeze_done(id: Id) -> Option<Arc<tokio::sync::Notify>> {
-    UNFREEZE_DONE.lock().ok().and_then(|mut completions| {
-        completions
-            .as_mut()
-            .and_then(|completions| completions.remove(&id))
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -414,84 +374,190 @@ impl Drop for UnfreezeDoneGuard {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static UNFREEZE_TIMEOUTS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
-    std::sync::Mutex::new(None);
-
-/// Holds the Host's next unfreeze timeout for one Space until the test fires it.
-///
-/// Dropping the hold removes an unfired installation, so a test that fails
-/// before its unfreeze request cannot leave the timeout installed for the same
-/// Space later.
-#[cfg(feature = "test-support")]
-pub struct UnfreezeTimeoutHold {
-    id: Id,
-    trigger: Arc<tokio::sync::Notify>,
-}
-
-#[cfg(feature = "test-support")]
-impl UnfreezeTimeoutHold {
-    /// Fires the held timeout so the Host compensates as it does on expiry.
-    pub fn expire(&self) {
-        self.trigger.notify_one();
+impl DeploymentRuntime {
+    /// Pauses this runtime's next open for one Space before it activates.
+    pub(crate) fn pause_open_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open.arm(id)
     }
-}
 
-#[cfg(feature = "test-support")]
-impl Drop for UnfreezeTimeoutHold {
-    fn drop(&mut self) {
-        if let Ok(mut holds) = UNFREEZE_TIMEOUTS.lock()
-            && let Some(holds) = holds.as_mut()
-            && holds
-                .get(&self.id)
-                .is_some_and(|trigger| Arc::ptr_eq(trigger, &self.trigger))
-        {
-            holds.remove(&self.id);
+    /// Pauses the next open for one Space at its queue-wake boundary.
+    #[cfg(test)]
+    pub(crate) fn pause_before_publish_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open_publish.arm(id)
+    }
+
+    /// Pauses the next open for one Space before recovery starts.
+    #[cfg(test)]
+    pub(crate) fn pause_before_recovery_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.open_recovery.arm(id)
+    }
+
+    /// Pauses the next admitted open for one Space before it registers in
+    /// `opening`.
+    #[cfg(test)]
+    pub(crate) fn pause_opening_admission_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.opening_admission.arm(id)
+    }
+
+    /// Pauses the next orphan-opening reclamation for one candidate Space.
+    #[cfg(test)]
+    pub(crate) fn pause_reclaim_orphan_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.reclaim_orphan.arm(id)
+    }
+
+    /// Pauses the next open for one Space after its opening cell initialized.
+    #[cfg(test)]
+    pub(crate) fn pause_after_open_init_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.after_open_init.arm(id)
+    }
+
+    /// Pauses cold bootstrap after its Record is provisioned and before the
+    /// Host row is activated.
+    #[cfg(all(test, feature = "postgres"))]
+    pub(crate) fn pause_cold_provision_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.cold_provision.arm(id)
+    }
+
+    /// Pauses this runtime's next default-Space reservation after its row
+    /// commits.
+    #[cfg(test)]
+    pub(crate) fn pause_default_reservation_for_test(&self) -> PauseGuard<()> {
+        self.barriers.default_reservation.arm(())
+    }
+
+    /// Pauses this runtime's next offline directory reconciliation for one
+    /// Space.
+    #[cfg(test)]
+    pub(crate) fn pause_offline_directory_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.cp.pause_offline_directory_for_test(id)
+    }
+
+    /// Pauses this runtime's next MemberProvision control after the request is
+    /// decoded and before the Owner rechecks its lease.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pause_member_provision_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.member_provision.arm(id)
+    }
+
+    /// Pauses the next synchronous unfreeze cleanup for one Space.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn pause_unfreeze_cleanup_for_test(&self, id: Id) -> PauseGuard<Id> {
+        self.barriers.unfreeze_cleanup.arm(id)
+    }
+
+    /// Returns a notification fired when one unfreeze handler leaves.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn unfreeze_done_for_test(&self, id: Id) -> Arc<tokio::sync::Notify> {
+        let done = Arc::new(tokio::sync::Notify::new());
+        self.barriers
+            .unfreeze_done
+            .lock()
+            .expect("unfreeze completion lock")
+            .insert(id, Arc::clone(&done));
+        done
+    }
+
+    /// Holds the Host's next unfreeze request for `id` open until the test
+    /// fires the timeout.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn hold_unfreeze_timeout_for_test(&self, id: Id) -> UnfreezeTimeoutHold {
+        let trigger = Arc::new(tokio::sync::Notify::new());
+        self.barriers
+            .unfreeze_timeouts
+            .lock()
+            .expect("unfreeze timeout hold lock")
+            .insert(id, Arc::clone(&trigger));
+        UnfreezeTimeoutHold {
+            id,
+            trigger,
+            barriers: Arc::clone(&self.barriers),
         }
     }
-}
 
-/// Holds the Host's next unfreeze request for `id` open until [`UnfreezeTimeoutHold::expire`].
-///
-/// While held, the request's own timer is far longer than the test needs, so
-/// the test decides when the timeout fires after arranging the Space's state.
-/// The hold is consumed by that request; later requests use the real timeout.
-#[cfg(feature = "test-support")]
-pub fn hold_unfreeze_timeout_for_test(id: Id) -> UnfreezeTimeoutHold {
-    let trigger = Arc::new(tokio::sync::Notify::new());
-    let mut holds = UNFREEZE_TIMEOUTS
-        .lock()
-        .expect("unfreeze timeout hold lock");
-    holds
-        .get_or_insert_with(HashMap::new)
-        .insert(id, Arc::clone(&trigger));
-    UnfreezeTimeoutHold { id, trigger }
-}
+    /// Pauses the next open for one Space before it activates.
+    async fn pause_open(&self, id: Id) {
+        self.barriers.open.hit(&id).await;
+    }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_unfreeze_timeout(id: Id) -> Option<Arc<tokio::sync::Notify>> {
-    UNFREEZE_TIMEOUTS
-        .lock()
-        .ok()
-        .and_then(|mut holds| holds.as_mut().and_then(|holds| holds.remove(&id)))
-}
+    /// Pauses cold bootstrap after its Record is provisioned.
+    async fn pause_cold_provision(&self, id: Id) {
+        self.barriers.cold_provision.hit(&id).await;
+    }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_open(id: Id) {
-    let pause = OPEN_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    /// Pauses the next synchronous unfreeze cleanup.
+    async fn pause_unfreeze_cleanup(&self, id: Id) {
+        self.barriers.unfreeze_cleanup.hit(&id).await;
+    }
+
+    /// Pauses the next MemberProvision control before the Owner rechecks its
+    /// lease.
+    async fn pause_member_provision(&self, id: Id) {
+        self.barriers.member_provision.hit(&id).await;
+    }
+
+    /// Pauses the next default-Space reservation after its row commits, bounded
+    /// so a forgotten release fails the setup instead of wedging it.
+    pub(super) async fn pause_default_reservation(&self) {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.barriers.default_reservation.hit(&()),
+        )
+        .await
+        .expect("the default-Space reservation pause was not released");
+    }
+
+    /// Pauses the next open for one Space before recovery starts.
+    #[cfg(test)]
+    async fn pause_before_recovery(&self, id: Id) {
+        self.barriers.open_recovery.hit(&id).await;
+    }
+
+    /// Pauses the next admitted open for one Space before its registration.
+    #[cfg(test)]
+    async fn pause_opening_admission(&self, id: Id) {
+        self.barriers.opening_admission.hit(&id).await;
+    }
+
+    /// Pauses the next open for one Space at its publish boundary.
+    #[cfg(test)]
+    async fn pause_before_publish(&self, id: Id) {
+        self.barriers.open_publish.hit(&id).await;
+    }
+
+    /// Pauses the next orphan-opening reclamation before it claims one gate.
+    #[cfg(test)]
+    async fn pause_reclaim_orphan_before_lock(&self, id: Id) {
+        self.barriers.reclaim_orphan.hit(&id).await;
+    }
+
+    /// Pauses the next open for one Space after its opening cell initialized.
+    #[cfg(test)]
+    async fn pause_after_open_init(&self, id: Id) {
+        self.barriers.after_open_init.hit(&id).await;
+    }
+
+    /// Takes the completion notification installed for one Space, if any.
+    pub(crate) fn take_unfreeze_done(&self, id: Id) -> Option<Arc<tokio::sync::Notify>> {
+        self.barriers
+            .unfreeze_done
+            .lock()
+            .ok()
+            .and_then(|mut completions| completions.remove(&id))
+    }
+
+    /// Takes the held unfreeze timeout installed for one Space, if any.
+    pub(crate) fn take_unfreeze_timeout(&self, id: Id) -> Option<Arc<tokio::sync::Notify>> {
+        self.barriers
+            .unfreeze_timeouts
+            .lock()
+            .ok()
+            .and_then(|mut holds| holds.remove(&id))
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
-    use std::sync::Arc;
-
     use neha::id::Id;
 
     #[cfg(feature = "test-support")]
@@ -541,40 +607,9 @@ pub mod test_support {
         }
     }
 
-    /// Pauses the next runtime open for one Space before it activates.
-    /// The first notification is reached; the second releases it.
-    pub fn pause_open_for_test(
-        space_id: Id,
-    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        super::pause_open_for_test(space_id)
-    }
-
-    /// Pauses the next MemberProvision control before the Owner rechecks its
-    /// lease. The first notification is reached; the second releases it.
-    #[cfg(feature = "test-support")]
-    pub fn pause_member_provision_for_test(
-        space_id: Id,
-    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        super::control::pause_member_provision_for_test(space_id)
-    }
-
-    /// Pauses cold bootstrap after its Record is provisioned and before the
-    /// Host row is activated.
-    #[cfg(any(feature = "test-support", all(test, feature = "postgres")))]
-    pub fn pause_cold_provision_for_test(space_id: Id) -> super::OpenPause {
-        super::pause_cold_provision_for_test(space_id)
-    }
-
     /// Fails the next directory reconciliation for one Space.
     pub fn fail_next_directory_sync_for_test(space_id: Id) {
         neha_host::control_plane::directory::fail_next_directory_sync_for_test(space_id);
-    }
-
-    /// Pauses the next offline directory reconciliation after it takes the
-    /// in-process ordering lock. The first notification is reached; the second
-    /// releases it.
-    pub fn pause_offline_directory_for_test(space_id: Id) -> super::OpenPause {
-        neha_host::control_plane::directory::pause_offline_directory_for_test(space_id)
     }
 
     /// Seals a test Authenticator seed with the production Host-key format.
@@ -738,15 +773,6 @@ static DRAIN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
 static OPEN_STEPS: std::sync::Mutex<Option<HashMap<Id, Vec<&'static str>>>> =
     std::sync::Mutex::new(None);
 
-/// One installed pause: the first notification is reached, the second releases.
-#[cfg(test)]
-pub(crate) type OpenGatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-/// Pauses the next open after its lease is acquired and before recovery.
-#[cfg(test)]
-static OPEN_RECOVERY_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
 /// Records one handoff step for `id`.
 #[cfg(test)]
 pub(crate) fn record_drain_step(id: Id, step: &'static str) {
@@ -791,170 +817,6 @@ pub(crate) fn open_steps_for_test(id: Id) -> Vec<&'static str> {
         .as_mut()
         .and_then(|steps| steps.remove(&id))
         .unwrap_or_default()
-}
-
-/// Pauses the next open after its lease is acquired and before recovery.
-#[cfg(test)]
-pub(crate) fn pause_before_recovery_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPEN_RECOVERY_PAUSES
-        .lock()
-        .expect("the recovery pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next admitted open before it registers in `opening`.
-#[cfg(test)]
-static OPENING_ADMISSION_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next admitted open before it registers in `opening`.
-#[cfg(test)]
-pub(crate) fn pause_opening_admission_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPENING_ADMISSION_PAUSES
-        .lock()
-        .expect("the admission pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-static OPEN_PUBLISH_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-pub(crate) fn pause_before_publish_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    OPEN_PUBLISH_PAUSES
-        .lock()
-        .expect("the publish pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after platform startup and before the queue wake.
-#[cfg(test)]
-pub(crate) async fn pause_before_publish(id: Id) {
-    let pause = OPEN_PUBLISH_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next admitted open before its `opening` registration.
-#[cfg(test)]
-pub(crate) async fn pause_opening_admission(id: Id) {
-    let pause = OPENING_ADMISSION_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next orphan-opening reclamation after it snapshots candidates
-/// and before it claims the per-Space publication gate.
-#[cfg(test)]
-static RECLAIM_ORPHAN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next orphan-opening reclamation after it snapshots candidates
-/// and before it claims the per-Space publication gate.
-#[cfg(test)]
-pub(crate) fn pause_reclaim_orphan_for_test(id: Id) -> OpenGatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    RECLAIM_ORPHAN_PAUSES
-        .lock()
-        .expect("the reclaim pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next orphan-opening reclamation before it claims the publication
-/// gate for one candidate.
-#[cfg(test)]
-pub(crate) async fn pause_reclaim_orphan_before_lock(id: Id) {
-    let pause = RECLAIM_ORPHAN_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next open after its opening cell initialized and while it still
-/// holds the per-Space publication gate, before it validates and publishes.
-#[cfg(test)]
-static AFTER_OPEN_INIT_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
-    std::sync::Mutex::new(None);
-
-/// Pauses the next open after its opening cell initialized.
-#[cfg(test)]
-pub(crate) fn pause_after_open_init_for_test(id: Id) -> OpenPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    AFTER_OPEN_INIT_PAUSES
-        .lock()
-        .expect("the after-open pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(id, pause.clone());
-    pause
-}
-
-/// Pauses the next open after its opening cell initialized.
-#[cfg(test)]
-pub(crate) async fn pause_after_open_init(id: Id) {
-    let pause = AFTER_OPEN_INIT_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Pauses the next open before its recovery starts, when a test asked to.
-#[cfg(test)]
-pub(crate) async fn pause_before_recovery(id: Id) {
-    let pause = OPEN_RECOVERY_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
 }
 
 /// Returns the `host[:port]` authority of one public origin.
@@ -1451,6 +1313,41 @@ impl RunningHosting {
             .await
             .get(&space_id)
             .map(|runtime| Arc::clone(&runtime.server))
+    }
+
+    /// Pauses this deployment's next runtime open for one Space before it
+    /// activates.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_open_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_open_for_test(space_id)
+    }
+
+    /// Pauses this deployment's next MemberProvision control before the Owner
+    /// rechecks its lease.
+    #[cfg(feature = "test-support")]
+    pub fn pause_member_provision_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_member_provision_for_test(space_id)
+    }
+
+    /// Pauses this deployment's next synchronous unfreeze cleanup for one
+    /// Space after the Space opens.
+    #[cfg(feature = "test-support")]
+    pub fn pause_unfreeze_cleanup_for_test(&self, space_id: Id) -> PauseGuard<Id> {
+        self.hosting.pause_unfreeze_cleanup_for_test(space_id)
+    }
+
+    /// Returns a notification fired when this deployment's unfreeze handler
+    /// leaves for one Space.
+    #[cfg(feature = "test-support")]
+    pub fn unfreeze_done_for_test(&self, space_id: Id) -> Arc<tokio::sync::Notify> {
+        self.hosting.unfreeze_done_for_test(space_id)
+    }
+
+    /// Holds this deployment's next unfreeze timeout for one Space open until
+    /// the test fires it.
+    #[cfg(feature = "test-support")]
+    pub fn hold_unfreeze_timeout_for_test(&self, space_id: Id) -> UnfreezeTimeoutHold {
+        self.hosting.hold_unfreeze_timeout_for_test(space_id)
     }
 
     /// Opens one Space through the Hosting claim path for failover tests.
@@ -2033,7 +1930,7 @@ impl DeploymentRuntime {
             host_router: std::sync::RwLock::new(None),
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         hosting
@@ -2651,7 +2548,7 @@ impl DeploymentRuntime {
             host_router: std::sync::RwLock::new(None),
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -3223,7 +3120,7 @@ impl DeploymentRuntime {
             host_router: std::sync::RwLock::new(None),
             channel_config,
             #[cfg(any(test, feature = "test-support"))]
-            default_reservation_pause: std::sync::Mutex::new(None),
+            barriers: Arc::new(DeploymentTestBarriers::default()),
         });
         hosting.install_space_control();
         Box::pin(hosting.serve(listener, addr)).await
@@ -3259,36 +3156,6 @@ impl DeploymentRuntime {
         );
 
         Ok(None)
-    }
-
-    /// Pauses this instance's next default-Space reservation after its row commits.
-    #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
-    pub(crate) fn pause_default_reservation_for_test(&self) -> OpenPause {
-        let pause = (
-            Arc::new(tokio::sync::Notify::new()),
-            Arc::new(tokio::sync::Notify::new()),
-        );
-        *self
-            .default_reservation_pause
-            .lock()
-            .expect("default reservation pause lock") = Some(pause.clone());
-        pause
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) async fn pause_default_reservation(&self) {
-        let pause = self
-            .default_reservation_pause
-            .lock()
-            .ok()
-            .and_then(|mut pause| pause.take());
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            tokio::time::timeout(Duration::from_secs(10), release.notified())
-                .await
-                .expect("the default-Space reservation pause was not released");
-        }
     }
 
     /// Refuses a SingleOrigin Host directory that does not describe its one

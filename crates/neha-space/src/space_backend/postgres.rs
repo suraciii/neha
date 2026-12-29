@@ -375,40 +375,19 @@ impl SpaceBackend for PgSpaceBackend {
 /// its Record work, so a test can observe the node and lease while they exist.
 #[cfg(any(test, feature = "test-support"))]
 mod cold_provision_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, LazyLock, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
-
-    static PAUSES: LazyLock<Mutex<HashMap<Id, Pause>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+    static PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
     /// Installs one pause and returns `(reached, resume)`.
     #[cfg(test)]
-    pub(super) fn install(space_id: Id) -> (Arc<Notify>, Arc<Notify>) {
-        let reached = Arc::new(Notify::new());
-        let resume = Arc::new(Notify::new());
-        PAUSES
-            .lock()
-            .expect("cold provision pauses")
-            .insert(space_id, (Arc::clone(&reached), Arc::clone(&resume)));
-        (reached, resume)
+    pub(super) fn install(space_id: Id) -> neha_record::pause::PauseGuard<Id> {
+        PAUSES.arm(space_id)
     }
 
     /// Waits for the installed pause, if any.
     pub(super) async fn pause(space_id: Id) {
-        let pause = PAUSES
-            .lock()
-            .expect("cold provision pauses")
-            .remove(&space_id);
-        let Some((reached, resume)) = pause else {
-            return;
-        };
-        reached.notify_one();
-        resume.notified().await;
+        PAUSES.hit(&space_id).await;
     }
 }
 
@@ -1803,7 +1782,7 @@ mod tests {
         let compute_pool = format!("pool-{}", &space.to_string()[..8]);
         // The Host process's own `NEHA_COMPUTE_POOL` is not installed here; the
         // explicit Space pool is the only source the temporary node may use.
-        let (reached, resume) = super::cold_provision_pause::install(space);
+        let pause = super::cold_provision_pause::install(space);
         let task = tokio::spawn({
             let backend = backend.clone();
             let compute_pool = compute_pool.clone();
@@ -1813,7 +1792,7 @@ mod tests {
                     .await
             }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
             .await
             .expect("cold provision reaches the pause before failing");
         let temporary: (String, Option<String>) = sqlx::query_as(
@@ -1834,7 +1813,7 @@ mod tests {
             "the temporary cold-start node owns the Space lease"
         );
 
-        resume.notify_one();
+        pause.release();
         tokio::time::timeout(std::time::Duration::from_secs(5), task)
             .await
             .expect("cold provision finishes after resume")

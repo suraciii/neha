@@ -4332,6 +4332,7 @@ dependencies = [
  "base64 0.23.1",
  "neha",
  "neha-net",
+ "neha-record",
  "rand 0.10.5",
  "russh",
  "russh-sftp",

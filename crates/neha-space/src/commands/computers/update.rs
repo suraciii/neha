@@ -6,35 +6,19 @@ use neha_space_api::responses::ComputerPermissionRequestResult;
 use super::*;
 
 #[cfg(test)]
-static GEOMETRY_PRECHECK_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
-    std::sync::Mutex::new(None);
+static GEOMETRY_PRECHECK_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
 /// Pauses one Computer update after its read-only precheck and before it takes
 /// the geometry gate, so a test can interleave a concurrent change.
 #[cfg(test)]
-pub(crate) fn pause_geometry_precheck_for_test(command: Id) -> SshPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    GEOMETRY_PRECHECK_PAUSES
-        .lock()
-        .expect("geometry precheck pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(command, pause.clone());
-    pause
+pub(crate) fn pause_geometry_precheck_for_test(command: Id) -> neha_record::pause::PauseGuard<Id> {
+    GEOMETRY_PRECHECK_PAUSES.arm(command)
 }
 
 #[cfg(test)]
 async fn pause_geometry_precheck(command: Id) {
-    let pause = GEOMETRY_PRECHECK_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    GEOMETRY_PRECHECK_PAUSES.hit(&command).await;
 }
 
 /// How long a Local Computer's daemon has to acknowledge a working-directory

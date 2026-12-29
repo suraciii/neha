@@ -1655,11 +1655,13 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
         .await
         .remove(&space_id);
 
-    let (reached, release) =
-        crate::runtime::test_support::pause_offline_directory_for_test(space_id);
+    let pause = fixture
+        ._running
+        .hosting
+        .pause_offline_directory_for_test(space_id);
     let refreshing = Arc::clone(&fixture._running.hosting);
     let refresh = tokio::spawn(async move { refreshing.sync_space_id(space_id).await });
-    tokio::time::timeout(Duration::from_secs(1), reached.notified())
+    tokio::time::timeout(Duration::from_secs(1), pause.reached())
         .await
         .expect("offline reconciliation reaches its ordered pause");
 
@@ -1704,7 +1706,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
     })
     .await
     .expect("the transfer commits while offline refresh is paused");
-    release.notify_one();
+    pause.release();
     refresh
         .await
         .expect("offline refresh completes")
@@ -2125,7 +2127,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
         .fragment()
         .expect("the setup token")
         .to_owned();
-    let (reached, release) = fixture
+    let pause = fixture
         ._running
         .hosting
         .pause_default_reservation_for_test();
@@ -2142,7 +2144,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the default-Space reservation pause was not reached");
     let owner = fixture
@@ -2176,7 +2178,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
             .is_err(),
         "the retry waits for the original provisioner"
     );
-    release.notify_one();
+    pause.release();
     let (first, second) = tokio::join!(setup, retry);
     first
         .expect("the original setup")

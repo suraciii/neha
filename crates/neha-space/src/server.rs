@@ -1049,12 +1049,16 @@ pub mod test_support {
     }
 
     /// Pauses the next live loop for one Account after its initial catch-up.
-    pub fn pause_live_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_live_for_test(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::socket::pause_live_for_test(account)
     }
 
     /// Pauses the next recovery send for one Account before its liveness check.
-    pub fn pause_recovery_for_test(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_recovery_for_test(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::socket::pause_recovery_for_test(account)
     }
 
@@ -1087,18 +1091,24 @@ pub mod test_support {
     }
 
     /// Pauses Member-leave after Bot deletion and before Computer cleanup.
-    pub fn pause_member_leave_computers(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_member_leave_computers(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_member_leave_computers_for_test(account)
     }
 
     /// Pauses Member-leave after it stops the departing Account's Runs.
-    pub fn pause_member_leave(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_member_leave(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_member_leave_for_test(account)
     }
 
     /// Pauses a departure or a freeze after it read the Task claims it may
-    /// release and before it takes the Bots' locks; returns (reached, release).
-    pub fn pause_claim_release(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// release and before it takes the Bots' locks.
+    pub fn pause_claim_release(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_claim_release_for_test(account)
     }
 
@@ -1121,7 +1131,7 @@ pub mod test_support {
     pub fn pause_action_image_after_snapshot_for_test(
         run: neha::id::Id,
         action: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<(neha::id::Id, neha::id::Id)> {
         super::files::pause_action_image_after_snapshot_for_test(run, action)
     }
 
@@ -1730,7 +1740,9 @@ pub mod test_support {
 
     /// Pauses Member-leave during Page transfer.
     #[cfg(feature = "test-support")]
-    pub fn pause_page_transfer(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_page_transfer(
+        account: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::member_leave::pause_page_transfer_for_test(account)
     }
 
@@ -2112,15 +2124,15 @@ pub mod test_support {
         Home::open_without_ticket_directory(root)
     }
 
-    /// Installs a pause for one Bot's next run start; returns (reached, release).
-    pub fn pause_start_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Installs a pause for one Bot's next run start.
+    pub fn pause_start_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         neha_bot::run::pause_start_for_test(bot)
     }
 
     /// Installs a pause for one Bot's pump before it takes the Bot's admit
-    /// lock; returns (reached, release). Commands that take the same lock still
+    /// lock. Commands that take the same lock still
     /// run while the pump waits.
-    pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_work_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         neha_bot::run::pause_work_for_test(bot)
     }
 
@@ -2133,13 +2145,17 @@ pub mod test_support {
     }
 
     /// Installs a pause before the Computer's next Action is written.
-    pub fn pause_writer_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_writer_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_writer_for_test(computer)
     }
 
     /// Installs a pause after a lazy runtime bound the Computer's channel and
-    /// before its caller re-checks the Run; returns (reached, release).
-    pub fn pause_after_bind_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// before its caller re-checks the Run.
+    pub fn pause_after_bind_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_after_bind_for_test(computer)
     }
 
@@ -2178,8 +2194,10 @@ pub mod test_support {
     }
 
     /// Installs a pause after a process frame's last awaited preparation and
-    /// before its final check; returns (reached, release).
-    pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// before its final check.
+    pub fn pause_process_dispatch_for_test(
+        run: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::runs::pause_process_dispatch_for_test(run)
     }
 
@@ -2282,7 +2300,9 @@ pub mod test_support {
     }
 
     /// Installs a pause after the sink buffers an Action but before its flush.
-    pub fn pause_writer_after_feed_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    pub fn pause_writer_after_feed_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::computer_link::pause_writer_after_feed_for_test(computer)
     }
 
@@ -2292,14 +2312,18 @@ pub mod test_support {
     }
 
     /// Installs a pause after a viewer reconnection inherits a screen's
-    /// control and before the Computer is told; returns (reached, release).
-    pub fn pause_inherit_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// control and before the Computer is told.
+    pub fn pause_inherit_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_inherit_for_test(computer)
     }
 
     /// Installs a pause right before a watch waits for its Computer's
-    /// channel; returns (reached, release).
-    pub fn pause_attach_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// channel.
+    pub fn pause_attach_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_attach_for_test(bot)
     }
 
@@ -2313,7 +2337,7 @@ pub mod test_support {
     }
 
     /// Stalls one Bot's next write to its viewer until the write limit ends
-    /// it; returns (reached, release) for a stalled-socket test.
+    /// it for a stalled-socket test.
     pub fn stall_viewer_write_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         super::viewer::stall_viewer_write_for_test(bot)
     }
@@ -2325,36 +2349,42 @@ pub mod test_support {
     }
 
     /// Installs a pause after a watch's loop ends and before its teardown
-    /// starts; returns (reached, release).
-    pub fn pause_viewer_teardown_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// starts.
+    pub fn pause_viewer_teardown_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::viewer::pause_viewer_teardown_for_test(bot)
     }
 
     /// Installs a pause after a claim took one screen and before it records
-    /// what the claim binds; returns (reached, release).
-    pub fn pause_claim_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// what the claim binds.
+    pub fn pause_claim_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_claim_for_test(computer)
     }
 
     /// Installs a pause after a withdrawal read the accepted takeover it
-    /// answers and before it records the answer; returns (reached, release).
+    /// answers and before it records the answer.
     pub fn pause_withdraw_before_answer_for_test(
         computer: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_withdraw_before_answer_for_test(computer)
     }
 
     /// Installs a pause after a release read the waits its screen held and
-    /// before it records them; returns (reached, release).
+    /// before it records them.
     pub fn pause_release_before_resume_for_test(
         computer: neha::id::Id,
-    ) -> (Arc<Notify>, Arc<Notify>) {
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_release_before_resume_for_test(computer)
     }
 
     /// Installs a pause before a free screen resumes the runs that waited for
-    /// it; returns (reached, release).
-    pub fn pause_resume_control_if_free_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// it.
+    pub fn pause_resume_control_if_free_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::screens::pause_resume_free_for_test(bot)
     }
 
@@ -2423,20 +2453,25 @@ pub mod test_support {
     }
 
     /// Installs a pause after a run stood aside and before its wait is
-    /// recorded; returns (reached, release).
-    pub fn pause_wait_before_record_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// recorded.
+    pub fn pause_wait_before_record_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_wait_before_record_for_test(bot)
     }
 
     /// Installs a pause after a recovered final answer is planned and before
-    /// its gated end is written; returns (reached, release).
-    pub fn pause_recovered_final_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// its gated end is written.
+    pub fn pause_recovered_final_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_recovered_final_for_test(bot)
     }
 
-    /// Installs a pause after a run's next screen generation check; returns
-    /// (reached, release).
-    pub fn pause_after_screen_check_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Installs a pause after a run's next screen generation check.
+    pub fn pause_after_screen_check_for_test(
+        bot: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::commands::pause_after_screen_check_for_test(bot)
     }
 
@@ -2506,15 +2541,15 @@ pub mod test_support {
         running.server.screens.set_pointer_interval(interval);
     }
 
-    /// Pauses a Bot's next move before it orders the screens it ends; returns
-    /// (reached, release).
-    pub fn pause_move_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Pauses a Bot's next move before it orders the screens it ends.
+    pub fn pause_move_for_test(bot: neha::id::Id) -> neha_record::pause::PauseGuard<neha::id::Id> {
         crate::screens::pause_move_for_test(bot)
     }
 
-    /// Pauses a reconnection before it restates one Computer's screens;
-    /// returns (reached, release).
-    pub fn pause_restate_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+    /// Pauses a reconnection before it restates one Computer's screens.
+    pub fn pause_restate_for_test(
+        computer: neha::id::Id,
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         super::pause_restate_for_test(computer)
     }
 

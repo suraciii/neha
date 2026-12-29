@@ -1712,7 +1712,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
     // appends. The second wins; a later version then advances the snapshot
     // before the paused copy reaches its idempotent append.
     let command = Id::new();
-    let (reached, release) = super::super::pause_bot_page_save_for_test(command);
+    let pause = super::super::pause_bot_page_save_for_test(command);
     let store = space.plane.store.clone();
     let state = space.plane.state.clone();
     let runtime = space.plane.bot_runtime.clone();
@@ -1736,7 +1736,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the first save reached its append pause");
     super::super::bot_page_save(
@@ -1772,7 +1772,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
     )
     .await
     .unwrap();
-    release.notify_one();
+    pause.release();
     paused.await.unwrap().unwrap();
 
     assert_eq!(
@@ -1836,10 +1836,10 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         user: owner.id,
     })
     .unwrap();
-    let (reached, release) = super::super::page::pause_public_link_enable_for_test(command);
+    let pause = super::super::page::pause_public_link_enable_for_test(command);
     let candidate = super::super::execute(&context, &owner, &owner_session, command, call);
     let winner = async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
             .await
             .expect("the candidate public-link enable paused before append");
         let raw = [0x11_u8; 32];
@@ -1884,7 +1884,7 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         )
         .await
         .unwrap();
-        release.notify_one();
+        pause.release();
         (winner_token, winner_hash, winner_result)
     };
     let (replayed, (winner_token, winner_hash, winner_result)) = tokio::join!(candidate, winner);
