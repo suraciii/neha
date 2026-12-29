@@ -2637,7 +2637,7 @@ mod proptests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let user_id = Id::new();
         let bot_id = Id::new();
         let provider_id = Id::new();
@@ -2711,7 +2711,7 @@ mod proptests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let reservations = Arc::new(QuotaReservations::default());
         let user_id = Id::new();
         let provider_id = Id::new();
@@ -2835,7 +2835,7 @@ mod proptests {
                 .await
                 .expect("sqlite store"),
         );
-        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_space::clock::SystemClock);
         let reservations = Arc::new(QuotaReservations::default());
         let space_id = Id::new();
         let user_id = Id::new();
