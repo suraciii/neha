@@ -695,8 +695,7 @@ pub(super) async fn send_telegram_card_inner(
 /// A message without any `neha:` target or bare UUIDv7 skips the store lookup
 /// and paginates directly. Explicit targets and bare UUIDs are authorized and
 /// resolved through the same `entity_resolve` implementation the command uses;
-/// an unresolved bare UUID becomes a neutral unavailable label so outbound
-/// channel text never leaks a raw identifier.
+/// an unresolved, unauthorized, or external bare UUID stays verbatim.
 async fn resolved_paginate(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -779,36 +778,14 @@ impl EntityRefTitles for ChannelEntityRefTitles {
     }
 
     fn bare(&self, id: Id) -> Option<String> {
-        self.bare
-            .get(&id)
-            .cloned()
-            .or_else(|| self.unavailable_label())
+        self.bare.get(&id).cloned()
     }
 
     fn fallback_label(&self, kind: EntityRefKind) -> String {
         match self.locale {
             ChannelLocale::Zh => kind.default_label().to_owned(),
-            ChannelLocale::En => match kind {
-                EntityRefKind::Thread => "Thread",
-                EntityRefKind::Task => "Task",
-                EntityRefKind::Group => "Group",
-                EntityRefKind::Board => "Board",
-                EntityRefKind::Page => "Page",
-                EntityRefKind::File => "File",
-                EntityRefKind::Bot => "Bot",
-            }
-            .to_owned(),
+            ChannelLocale::En => kind.english_label().to_owned(),
         }
-    }
-
-    fn unavailable_label(&self) -> Option<String> {
-        Some(
-            match self.locale {
-                ChannelLocale::Zh => "不可用内容",
-                ChannelLocale::En => "Unavailable",
-            }
-            .to_owned(),
-        )
     }
 }
 
@@ -870,11 +847,11 @@ mod tests {
             Some("Design thread")
         );
         assert_eq!(en.bare(id).as_deref(), Some("Design thread"));
-        assert_eq!(en.bare(missing).as_deref(), Some("Unavailable"));
+        assert_eq!(en.bare(missing), None);
         assert_eq!(en.fallback_label(EntityRefKind::Page), "Page");
 
         let zh = ChannelEntityRefTitles::new(ChannelLocale::Zh, Vec::new());
         assert_eq!(zh.fallback_label(EntityRefKind::Thread), "话题");
-        assert_eq!(zh.bare(missing).as_deref(), Some("不可用内容"));
+        assert_eq!(zh.bare(missing), None);
     }
 }

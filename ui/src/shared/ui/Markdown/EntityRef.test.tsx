@@ -223,6 +223,31 @@ describe("Markdown inline entity references", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("never exposes a neha URI label while loading, missing, or without a provider", () => {
+    const { resolver } = makeResolver({
+      [keyOf(ID, "thread")]: { status: "loading" },
+      [keyOf(OTHER, "page")]: { status: "missing" },
+    });
+    const view = renderWith(
+      [
+        `[neha:thread/${ID}](neha:thread/${ID})`,
+        `[NEHA:page/${OTHER}](neha:page/${OTHER})`,
+        `[neha:task/${OTHER}](neha:task/${OTHER})`,
+      ].join(" "),
+      resolver,
+    );
+    expect(view.container.textContent?.toLowerCase()).not.toContain("neha:");
+    expect(view.getByText("Thread").classList.contains("md-ref--pending")).toBe(true);
+    expect(view.getByText("Unavailable content").classList.contains("md-ref--unavailable")).toBe(
+      true,
+    );
+    expect(view.getByText("Task").classList.contains("md-ref--pending")).toBe(true);
+
+    cleanup();
+    const standalone = render(() => <Markdown text={`[neha:thread/${ID}](neha:thread/${ID})`} />);
+    expect(standalone.container.textContent).toBe("Thread");
+  });
+
   it("reacts when a lookup moves from loading to resolved, for explicit and bare references", () => {
     const { resolver, setResolutions, lookup } = makeResolver({
       [keyOf(ID, "thread")]: { status: "loading" },
@@ -311,6 +336,23 @@ describe("Markdown inline entity references", () => {
       `first line\n原本在 ${ID} 里推进`,
     );
     expect(refButtons(untouched.container)).toHaveLength(0);
+  });
+
+  it("caps bare UUIDv7 upgrades at sixteen across all lines of one Message", () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, index) => `0190a5b0-1234-7abc-8def-${(index + 1).toString(16).padStart(12, "0")}`,
+    );
+    const text = ids.map((id, index) => `Line ${index + 1} ${id}`).join("\n\n");
+    const entities = ids.map((id, index) => entity("thread", id, `Topic ${index + 1}`));
+    const { resolver, lookup } = makeResolver(resolvedMap(entities));
+    const view = renderWith(text, resolver);
+    expect(refButtons(view.container)).toHaveLength(16);
+    const asked = new Set(lookup.mock.calls.map(([id]) => id));
+    expect(asked.size).toBe(16);
+    expect(asked.has(ids[16] ?? "")).toBe(false);
+    expect(view.container.textContent).toContain(ids[39] ?? "");
+    expect(view.container.textContent).not.toContain("Topic 17");
   });
 
   it("opens the resolved entity on click without navigation or bubbling", () => {

@@ -15,7 +15,7 @@ import { createChatShell } from "@/app/chat/shell";
 import { createChatSurfaces } from "@/app/chat/surfaces";
 import { createAccountActions } from "@/app/model/account";
 import { installDesktopCompanion } from "@/app/model/desktopCompanion";
-import { createEntityRefStore } from "@/app/model/entityRefStore";
+import { createEntityRefStore, entityRefEventInvalidates } from "@/app/model/entityRefStore";
 import {
   atConnectRoute,
   bootApp,
@@ -759,16 +759,7 @@ export default function App() {
       chatRuntime.recordHooks.applyRecordEvent(event);
       // Renames, deletions, and archive changes invalidate the resolved-entity
       // cache; hot Bot, Group, Board, Task, and File stores stay live in L0.
-      if (
-        event.kind.startsWith("neha.bot.") ||
-        event.kind.startsWith("neha.group.") ||
-        event.kind.startsWith("neha.board.") ||
-        event.kind.startsWith("neha.task.") ||
-        event.kind.startsWith("neha.page.") ||
-        event.kind.startsWith("neha.file.")
-      ) {
-        invalidateEntityRefs?.();
-      }
+      if (entityRefEventInvalidates(event.kind)) invalidateEntityRefs?.();
       desktopCompanion?.onRecordEvent(event);
       if (event.kind.startsWith("neha.automation.") || event.kind === "neha.run.finished") {
         setAutomationEvents((count) => count + 1);
@@ -805,6 +796,7 @@ export default function App() {
             : { tab: "tasks" },
       });
     },
+    onResumed: () => invalidateEntityRefs?.(),
   });
   // The one Task card above whichever surface the reader is on. It owns its
   // phone history step and closes on any move to another surface or session.

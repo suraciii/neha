@@ -372,34 +372,7 @@ fn without_bare_uuidv7s(token: &str) -> Option<String> {
     if token.starts_with('[') || token.contains("](") || token.contains("://") {
         return None;
     }
-    let bytes = token.as_bytes();
-    let mut out = String::with_capacity(token.len());
-    let mut changed = false;
-    let mut index = 0;
-    while index < bytes.len() {
-        let end = index + 36;
-        if end <= bytes.len()
-            && token.is_char_boundary(index)
-            && token.is_char_boundary(end)
-            && !(index > 0 && is_bare_identifier_byte(bytes[index - 1]))
-            && !(end < bytes.len() && is_bare_identifier_byte(bytes[end]))
-            && token[index..end].parse::<neha::id::Id>().is_ok()
-        {
-            changed = true;
-            index = end;
-            continue;
-        }
-        let Some(character) = token[index..].chars().next() else {
-            break;
-        };
-        out.push(character);
-        index += character.len_utf8();
-    }
-    changed.then_some(out)
-}
-
-fn is_bare_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_hexdigit() || byte == b'-'
+    neha::entity_ref::strip_bare_uuidv7s(token)
 }
 
 /// The sentence splitter and the spoken filter together, so every place that

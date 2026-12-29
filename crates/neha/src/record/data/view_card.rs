@@ -1935,7 +1935,7 @@ mod tests {
         .expect("card with internal entity links validates");
         let plain = input.plain_text();
         assert!(
-            plain.contains(&format!("Open Design and 页面 and {code}.")),
+            plain.contains(&format!("Open Design and Page and {code}.")),
             "{plain}"
         );
         assert!(plain.contains("Page: Plan"), "{plain}");

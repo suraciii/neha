@@ -614,27 +614,31 @@ async fn group_thread(
             page_ids.push(page.page);
         }
     }
-    let page_titles: HashMap<Id, String> = if page_ids.is_empty() {
-        HashMap::new()
+    let pages = if page_ids.is_empty() {
+        Vec::new()
     } else {
         store
             .reader()
             .pages_by_ids(&page_ids, Some(page_ids.len()))
             .await
             .map_err(|error| LoopError::Record(format!("Group Thread pages: {error}")))?
-            .into_iter()
-            .filter_map(|view| {
-                let title = neha::entity_ref::sanitize_display_text(
-                    &view.title,
-                    neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
-                );
-                (!title.is_empty()).then_some((view.id, title))
-            })
-            .collect()
     };
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    // A Page's title is only readable through the same audience rule every
+    // other Page read applies; an unauthorized Page keeps its compact line.
+    let page_titles: HashMap<Id, String> = pages
+        .into_iter()
+        .filter(|view| state.can_read_page(&view.access, view.owner, view.chat, scope.acting))
+        .filter_map(|view| {
+            let title = neha::entity_ref::sanitize_display_text(
+                &view.title,
+                neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+            );
+            (!title.is_empty()).then_some((view.id, title))
+        })
+        .collect();
 
     Ok(group_window_output(
         &state,

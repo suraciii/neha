@@ -86,7 +86,7 @@ pub struct ResolvedEntity {
     #[ts(as = "Option<bool>", optional)]
     pub archived: bool,
     /// Whether this entity can be opened directly. Absent means yes.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[ts(as = "Option<bool>", optional)]
     pub navigable: bool,
 }
@@ -98,4 +98,53 @@ pub struct EntityResolveResult {
     /// The readable entities, in input order; unauthorized, deleted, and
     /// missing identifiers are omitted uniformly.
     pub resolved: Vec<ResolvedEntity>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entity(navigable: bool) -> ResolvedEntity {
+        ResolvedEntity {
+            id: Id::new(),
+            kind: EntityRefKind::Page,
+            title: "Design doc".to_owned(),
+            subtitle: None,
+            container_id: None,
+            container_kind: None,
+            thread_id: None,
+            media_type: None,
+            bot_picture: None,
+            archived: false,
+            navigable,
+        }
+    }
+
+    #[test]
+    fn navigable_defaults_to_true_and_is_serialized_only_when_false() {
+        let explicit_false = serde_json::to_value(entity(false)).unwrap();
+        assert_eq!(explicit_false["navigable"], serde_json::json!(false));
+
+        let default_true = serde_json::to_value(entity(true)).unwrap();
+        assert!(
+            default_true.get("navigable").is_none(),
+            "true is the default and stays omitted: {default_true}"
+        );
+
+        let omitted: ResolvedEntity = serde_json::from_value(serde_json::json!({
+            "id": Id::new(),
+            "kind": "page",
+            "title": "Design doc",
+        }))
+        .unwrap();
+        assert!(omitted.navigable);
+    }
 }

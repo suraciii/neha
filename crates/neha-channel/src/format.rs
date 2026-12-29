@@ -10,7 +10,9 @@
 //! boundaries so one `sendmessage` request never exceeds the channel's
 //! character limit.
 
-use neha::entity_ref::{EntityRefKind, extract_bare_uuidv7s, parse_entity_uri};
+use neha::entity_ref::{
+    EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, extract_bare_uuidv7s, parse_entity_uri,
+};
 use neha::id::Id;
 
 /// The largest number of Unicode characters one outbound message may carry.
@@ -18,11 +20,11 @@ pub const MESSAGE_CHAR_LIMIT: usize = 3500;
 
 /// Resolves live display titles for internal entity references in plain text.
 ///
-/// Explicit `neha:<kind>/<id>` links never expose their URI: a readable
-/// written label is kept, while an empty or raw-UUID label is replaced by
-/// [`Self::entity`] or the kind's fallback word. A bare canonical UUIDv7 in
-/// prose is replaced by [`Self::bare`], then [`Self::unavailable_label`], and
-/// left untouched when neither returns a label.
+/// Explicit `neha:<kind>/<id>` links never expose their URI: [`Self::entity`]
+/// wins (D1=A), then a readable written label, and finally the kind's fallback
+/// word. A bare canonical UUIDv7 in prose is replaced only when
+/// [`Self::bare`] returns a title; unresolved, external, and unauthorized bare
+/// IDs stay verbatim.
 pub trait EntityRefTitles {
     /// Returns the live title for an explicit `neha:<kind>/<id>` reference.
     fn entity(&self, kind: EntityRefKind, id: Id) -> Option<String>;
@@ -33,11 +35,6 @@ pub trait EntityRefTitles {
     /// Returns the fallback word for one kind when no live title is available.
     fn fallback_label(&self, kind: EntityRefKind) -> String {
         kind.default_label().to_owned()
-    }
-
-    /// Returns the neutral label replacing an unresolved bare UUIDv7.
-    fn unavailable_label(&self) -> Option<String> {
-        None
     }
 }
 
@@ -155,7 +152,10 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
             }
         }
     }
-    for id in extract_bare_uuidv7s(&prose, usize::MAX) {
+    for id in extract_bare_uuidv7s(&prose, MAX_BARE_ENTITY_REFS_PER_MESSAGE) {
+        if tokens.bare.len() >= MAX_BARE_ENTITY_REFS_PER_MESSAGE {
+            break;
+        }
         if !tokens.bare.contains(&id) {
             tokens.bare.push(id);
         }
@@ -756,9 +756,8 @@ fn flush_plain_text(out: &mut String, text: &mut String, titles: &dyn EntityRefT
 
 /// Replaces bare canonical UUIDv7 tokens in `text` with resolved titles.
 ///
-/// Without a resolver result or unavailable label the token is kept as
-/// written. Adjacent hex digits or hyphens keep a token inside a longer
-/// identifier from matching.
+/// Without a resolved title the token is kept as written. Adjacent hex
+/// digits or hyphens keep a token inside a longer identifier from matching.
 fn replace_bare_uuidv7s(text: &str, titles: &dyn EntityRefTitles) -> String {
     if extract_bare_uuidv7s(text, 1).is_empty() {
         return text.to_owned();
@@ -775,14 +774,7 @@ fn replace_bare_uuidv7s(text: &str, titles: &dyn EntityRefTitles) -> String {
             && !(end < bytes.len() && is_identifier_byte(bytes[end]))
             && let Ok(id) = text[index..end].parse::<Id>()
         {
-            let replacement = titles
-                .bare(id)
-                .filter(|title| !title.trim().is_empty())
-                .or_else(|| {
-                    titles
-                        .unavailable_label()
-                        .filter(|label| !label.trim().is_empty())
-                });
+            let replacement = titles.bare(id).filter(|title| !title.trim().is_empty());
             match replacement {
                 Some(replacement) => out.push_str(replacement.trim()),
                 None => out.push_str(&text[index..end]),
@@ -990,8 +982,8 @@ fn push_link(out: &mut String, label: &str, target: &str, titles: &dyn EntityRef
         out.push_str(&entity_link_label(&label, kind, id, target, titles));
         return;
     }
-    if target.starts_with("neha:") {
-        if !label.is_empty() && label != target {
+    if has_neha_scheme(target) {
+        if !label.is_empty() && label != target && !has_neha_scheme(&label) {
             out.push_str(&replace_bare_uuidv7s(&label, titles));
         }
         return;
@@ -1014,18 +1006,32 @@ fn entity_link_label(
     target: &str,
     titles: &dyn EntityRefTitles,
 ) -> String {
-    let needs_title = label.is_empty()
-        || label == target
-        || label == id.to_string()
-        || extract_bare_uuidv7s(label, 1).len() == 1;
-    if !needs_title {
-        return label.to_owned();
-    }
-    titles
+    // D1=A: the live authoritative title wins; a readable author alias is the
+    // fallback when the resolver has no title, then the kind word.
+    if let Some(title) = titles
         .entity(kind, id)
         .map(|title| title.trim().to_owned())
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| titles.fallback_label(kind))
+    {
+        return title;
+    }
+    let label = label.trim();
+    if !label.is_empty()
+        && label != target
+        && label != id.to_string()
+        && extract_bare_uuidv7s(label, 1).is_empty()
+        && !has_neha_scheme(label)
+    {
+        return label.to_owned();
+    }
+    titles.fallback_label(kind)
+}
+
+fn has_neha_scheme(value: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"neha:"))
 }
 
 /// Joins lines with one newline, collapsing blank-line runs to one blank line.
@@ -1345,7 +1351,6 @@ mod tests {
     struct FakeTitles {
         entity: HashMap<(EntityRefKind, Id), String>,
         bare: HashMap<Id, String>,
-        unavailable: Option<String>,
     }
 
     impl EntityRefTitles for FakeTitles {
@@ -1355,10 +1360,6 @@ mod tests {
 
         fn bare(&self, id: Id) -> Option<String> {
             self.bare.get(&id).cloned()
-        }
-
-        fn unavailable_label(&self) -> Option<String> {
-            self.unavailable.clone()
         }
     }
 
@@ -1375,7 +1376,6 @@ mod tests {
                 ),
             ]),
             bare: HashMap::from([(ID.parse().unwrap(), "Resolved session".to_owned())]),
-            unavailable: Some("不可用内容".to_owned()),
         }
     }
 
@@ -1396,12 +1396,12 @@ mod tests {
     }
 
     #[test]
-    fn explicit_aliases_stay_while_empty_and_uuid_labels_resolve() {
+    fn live_titles_shadow_aliases_while_missing_titles_keep_them() {
         let titles = titles();
         assert_eq!(
             markdown_to_plain_with_titles(&format!("[Alias](neha:thread/{ID})"), &titles),
-            "Alias",
-            "an explicit readable alias is kept"
+            "Live thread",
+            "D1=A: the live authoritative title wins over an explicit alias"
         );
         assert_eq!(
             markdown_to_plain_with_titles(&format!("[](neha:thread/{ID})"), &titles),
@@ -1416,6 +1416,16 @@ mod tests {
             "文件",
             "an unresolved empty label falls back to the kind word"
         );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[Alias](neha:file/{ID})"), &titles),
+            "Alias",
+            "without a live title a readable author alias is kept"
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("[neha:file/{ID}](neha:file/{ID})"), &titles),
+            "文件",
+            "a URI-like author label is never exposed"
+        );
     }
 
     #[test]
@@ -1424,7 +1434,8 @@ mod tests {
         let prose = format!("Thread {ID} and unknown {OTHER}.");
         assert_eq!(
             markdown_to_plain_with_titles(&prose, &titles),
-            "Thread Resolved session and unknown 不可用内容."
+            format!("Thread Resolved session and unknown {OTHER}."),
+            "an unresolved bare UUIDv7 stays verbatim"
         );
         assert_eq!(
             markdown_to_plain(&prose),
@@ -1455,16 +1466,26 @@ mod tests {
         for markdown in [
             format!("[Deep](neha://thread/{ID})"),
             format!("[](neha://thread/{ID})"),
+            format!("[Upper](NEHA://thread/{ID})"),
+            format!("[Upper](NEHA:thread/{ID})"),
             "[Bad](neha:thread/not-a-uuid)".to_owned(),
             format!("[Bad](neha:user/{ID})"),
         ] {
             let plain = markdown_to_plain(&markdown);
             assert!(!plain.contains("neha:"), "{markdown} -> {plain}");
+            assert!(
+                !plain.to_ascii_lowercase().contains("neha:"),
+                "{markdown} -> {plain}"
+            );
             assert!(!plain.contains(&format!("(neha:thread/{ID})")), "{plain}");
         }
         assert_eq!(
             markdown_to_plain(&format!("[Deep](neha://thread/{ID})")),
             "Deep"
+        );
+        assert_eq!(
+            markdown_to_plain(&format!("[Upper](NEHA://thread/{ID})")),
+            "Upper"
         );
     }
 
@@ -1498,5 +1519,29 @@ mod tests {
             vec![ID.parse().unwrap(), OTHER.parse().unwrap()]
         );
         assert!(collect_entity_ref_tokens("plain text").is_empty());
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_caps_bare_candidates_at_sixteen() {
+        let ids: Vec<String> = (0..20)
+            .map(|index| format!("01890a5d-ac96-774b-bcce-{:012x}", 0x9000 + index))
+            .collect();
+        let text = ids
+            .iter()
+            .map(|id| format!("line {id}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tokens = collect_entity_ref_tokens(&text);
+        let expected: Vec<Id> = ids[..MAX_BARE_ENTITY_REFS_PER_MESSAGE]
+            .iter()
+            .map(|id| id.parse().unwrap())
+            .collect();
+        assert_eq!(tokens.bare, expected);
+        assert!(
+            collect_entity_ref_tokens(&format!("{text}\n{}", ids[0]))
+                .bare
+                .len()
+                <= 16
+        );
     }
 }

@@ -19,6 +19,10 @@ pub const MAX_ENTITY_URI_LEN: usize = 64;
 /// The longest display title an entity resolution may carry.
 pub const MAX_ENTITY_TITLE_CHARS: usize = 120;
 
+/// The most bare canonical UUIDv7 candidates one Message may submit for
+/// auto-linking.
+pub const MAX_BARE_ENTITY_REFS_PER_MESSAGE: usize = 16;
+
 /// The closed set of internal entities an inline reference may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -91,6 +95,20 @@ impl EntityRefKind {
             Self::Board => "看板",
             Self::Page => "页面",
             Self::File => "文件",
+            Self::Bot => "Bot",
+        }
+    }
+
+    /// The English plain-text fallback label used when no title is available.
+    #[must_use]
+    pub const fn english_label(self) -> &'static str {
+        match self {
+            Self::Thread => "Thread",
+            Self::Task => "Task",
+            Self::Group => "Group",
+            Self::Board => "Board",
+            Self::Page => "Page",
+            Self::File => "File",
             Self::Bot => "Bot",
         }
     }
@@ -213,6 +231,32 @@ pub fn extract_bare_uuidv7s(text: &str, limit: usize) -> Vec<Id> {
     ids
 }
 
+/// Removes canonical lowercase UUIDv7 tokens from a plain text fragment.
+///
+/// A token embedded in a longer hex or hyphenated identifier stays untouched.
+/// Returns `None` when the fragment carried no bare UUIDv7, so a caller can
+/// avoid allocating a replacement for content it does not need to change.
+#[must_use]
+pub fn strip_bare_uuidv7s(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if let Some(length) = uuidv7_at(bytes, index) {
+            changed = true;
+            index += length;
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        out.push(character);
+        index += character.len_utf8();
+    }
+    changed.then_some(out)
+}
+
 /// Returns `Some(36)` when `bytes[index..]` is a canonical UUIDv7 token with
 /// non-hex, non-hyphen boundaries.
 fn uuidv7_at(bytes: &[u8], index: usize) -> Option<usize> {
@@ -252,15 +296,41 @@ fn is_identifier_byte(byte: u8) -> bool {
 }
 
 /// Converts Markdown internal entity links in a plain-text surface to their
-/// readable label without exposing the `neha:` URI. External links and code
-/// spans stay untouched. An empty or UUID-like label falls back to the kind's
-/// default word.
+/// readable label without exposing the `neha:` URI. External links, code
+/// spans, and fenced code blocks stay untouched. An empty or UUID-like label
+/// falls back to the kind's English default word.
 #[must_use]
 pub fn plain_text_entity_links(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
+    let mut fence: Option<(char, usize)> = None;
     while index < chars.len() {
+        if index == 0 || chars[index - 1] == '\n' {
+            let line_end = chars[index..]
+                .iter()
+                .position(|character| *character == '\n')
+                .map_or(chars.len(), |offset| index + offset);
+            let next = if line_end < chars.len() {
+                line_end + 1
+            } else {
+                line_end
+            };
+            if let Some((marker, length)) = fence {
+                if fence_closes(&chars[index..line_end], marker, length) {
+                    fence = None;
+                }
+                out.extend(&chars[index..next]);
+                index = next;
+                continue;
+            }
+            if let Some(opening) = fence_opens(&chars[index..line_end]) {
+                fence = Some(opening);
+                out.extend(&chars[index..next]);
+                index = next;
+                continue;
+            }
+        }
         match chars[index] {
             '`' => {
                 let run = count_run(&chars, index, '`');
@@ -279,19 +349,21 @@ pub fn plain_text_entity_links(text: &str) -> String {
                 out.extend(&chars[index..index + 2]);
                 index += 2;
             }
+            '!' if chars.get(index + 1) == Some(&'[') => {
+                if let Some((label, target, end)) = parse_markdown_link(&chars, index + 1)
+                    && let Some((kind, id)) = parse_entity_uri(&target)
+                {
+                    push_entity_plain_label(&mut out, &label, &target, kind, id);
+                    index = end;
+                } else {
+                    out.push('!');
+                    index += 1;
+                }
+            }
             '[' => {
                 if let Some((label, target, end)) = parse_markdown_link(&chars, index) {
                     if let Some((kind, id)) = parse_entity_uri(&target) {
-                        let label = label.trim();
-                        if label.is_empty()
-                            || label == target
-                            || label == id.to_string()
-                            || extract_bare_uuidv7s(label, 1).len() == 1
-                        {
-                            out.push_str(kind.default_label());
-                        } else {
-                            out.push_str(label);
-                        }
+                        push_entity_plain_label(&mut out, &label, &target, kind, id);
                         index = end;
                     } else {
                         out.push(chars[index]);
@@ -309,6 +381,72 @@ pub fn plain_text_entity_links(text: &str) -> String {
         }
     }
     out
+}
+
+fn push_entity_plain_label(
+    out: &mut String,
+    label: &str,
+    target: &str,
+    kind: EntityRefKind,
+    id: Id,
+) {
+    let label = label.trim();
+    if label.is_empty()
+        || label == target
+        || label == id.to_string()
+        || extract_bare_uuidv7s(label, 1).len() == 1
+        || label
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"neha:"))
+    {
+        out.push_str(kind.english_label());
+    } else {
+        out.push_str(label);
+    }
+}
+
+fn fence_opens(line: &[char]) -> Option<(char, usize)> {
+    let mut probe = 0;
+    while probe < line.len() && line[probe] == ' ' && probe < 4 {
+        probe += 1;
+    }
+    if probe > 3 {
+        return None;
+    }
+    let marker = *line.get(probe)?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let run = line[probe..]
+        .iter()
+        .take_while(|character| **character == marker)
+        .count();
+    if run < 3 {
+        return None;
+    }
+    if marker == '`' && line[probe + run..].contains(&'`') {
+        return None;
+    }
+    Some((marker, run))
+}
+
+fn fence_closes(line: &[char], marker: char, length: usize) -> bool {
+    let mut probe = 0;
+    while probe < line.len() && line[probe] == ' ' && probe < 4 {
+        probe += 1;
+    }
+    if probe > 3 {
+        return false;
+    }
+    let run = line[probe..]
+        .iter()
+        .take_while(|character| **character == marker)
+        .count();
+    run >= length
+        && line[probe + run..]
+            .iter()
+            .all(|character| character.is_whitespace())
 }
 
 fn count_run(chars: &[char], start: usize, target: char) -> usize {
@@ -446,18 +584,38 @@ mod tests {
     fn plain_text_links_keep_labels_and_hide_internal_uris() {
         let text = format!(
             "Read [Design review](neha:thread/{ID}), [](neha:page/{ID}), \
-             [](neha:file/{ID}) and [docs](https://example.com/a) plus `[x](neha:thread/{ID})`."
+             [](neha:file/{ID}), ![diagram](neha:file/{ID}) and [docs](https://example.com/a) \
+             plus `[x](neha:thread/{ID})`.\n\n~~~md\n[](neha:page/{ID})\n~~~"
         );
         let plain = plain_text_entity_links(&text);
         assert!(plain.contains("Read Design review,"), "{plain}");
-        assert!(plain.contains("页面"), "{plain}");
-        assert!(plain.contains("文件"), "{plain}");
+        assert!(plain.contains("Page"), "{plain}");
+        assert!(plain.contains("File"), "{plain}");
+        assert!(plain.contains("diagram"), "{plain}");
+        assert!(!plain.contains("!diagram"), "{plain}");
         assert!(plain.contains("[docs](https://example.com/a)"), "{plain}");
         assert!(
             plain.contains(&format!("`[x](neha:thread/{ID})`")),
             "code spans stay verbatim: {plain}"
         );
+        assert!(
+            plain.contains(&format!("~~~md\n[](neha:page/{ID})\n~~~")),
+            "tilde fences stay verbatim: {plain}"
+        );
         let without_code = plain.replace(&format!("`[x](neha:thread/{ID})`"), "");
-        assert!(!without_code.contains("neha:"), "{plain}");
+        let without_fence = without_code.replace(&format!("~~~md\n[](neha:page/{ID})\n~~~"), "");
+        assert!(!without_fence.contains("neha:"), "{plain}");
+    }
+
+    #[test]
+    fn strips_bare_uuidv7s_from_plain_text_without_touching_embedded_tokens() {
+        let text = format!("See {ID}, not v4 01890a5d-ac96-474b-bcce-b302099a8057 or a{ID}.");
+        assert_eq!(
+            strip_bare_uuidv7s(&text).as_deref(),
+            Some(
+                "See , not v4 01890a5d-ac96-474b-bcce-b302099a8057 or a01890a5d-ac96-774b-bcce-b302099a8057."
+            )
+        );
+        assert_eq!(strip_bare_uuidv7s("no ids"), None);
     }
 }

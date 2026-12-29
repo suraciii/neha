@@ -18,6 +18,7 @@ import {
   type EntityRefBoards,
   type EntityRefChatState,
   type EntityRefCommands,
+  entityRefEventInvalidates,
 } from "./entityRefStore";
 
 function uuid(n: number): string {
@@ -43,8 +44,8 @@ function group(id: string, name: string, extra: Partial<Group> = {}): Group {
   return { id, name, ...extra } as Group;
 }
 
-function chat(id: string): Chat {
-  return { id } as Chat;
+function chat(id: string, bot?: string): Chat {
+  return { id, ...(bot === undefined ? {} : { bot }) } as Chat;
 }
 
 function board(id: string, name: string, archived = false): BoardView {
@@ -146,13 +147,15 @@ describe("createEntityRefStore", () => {
     const fileId = uuid(6);
     const boardTaskId = uuid(7);
     const chatId = uuid(8);
+    const chatFileId = uuid(11);
     const picture = { engine: "grokbot", shape: "blob", gaze: "up", colour: "green" } as const;
     const state: EntityRefChatState = {
       bots: [bot(botId, "Scout", { picture })],
       groups: [group(groupId, "Launch", { archived: true })],
-      chats: [chat(chatId)],
+      chats: [chat(chatId, botId)],
       files: {
         [fileId]: file(fileId, groupId, "notes.md", "text/markdown"),
+        [chatFileId]: file(chatFileId, chatId, "photo.png", "image/png"),
       },
       activeChat: null,
       activeGroup: null,
@@ -164,7 +167,7 @@ describe("createEntityRefStore", () => {
         [board(archivedBoardId, "Old", true)],
         [
           task(taskId, groupId, uuid(9), "Ship it"),
-          task(boardTaskId, boardId, uuid(10), undefined),
+          task(boardTaskId, boardId, uuid(10), "Board work"),
         ],
       ),
     });
@@ -220,6 +223,7 @@ describe("createEntityRefStore", () => {
         id: taskId,
         kind: "task",
         title: "Ship it",
+        subtitle: "Launch",
         container_id: groupId,
         container_kind: "group",
         thread_id: uuid(9),
@@ -232,7 +236,8 @@ describe("createEntityRefStore", () => {
       expect(boardTaskResult.entity).toMatchObject({
         id: boardTaskId,
         kind: "task",
-        title: "",
+        title: "Board work",
+        subtitle: "Q1",
         container_id: boardId,
         container_kind: "board",
       });
@@ -245,14 +250,62 @@ describe("createEntityRefStore", () => {
         id: fileId,
         kind: "file",
         title: "notes.md",
+        subtitle: "Launch",
         container_id: groupId,
         container_kind: "group",
         media_type: "text/markdown",
         navigable: true,
       });
     }
+    const chatFileResult = store.lookup(chatFileId);
+    expect(chatFileResult.status).toBe("resolved");
+    if (chatFileResult.status === "resolved") {
+      expect(chatFileResult.entity).toMatchObject({
+        id: chatFileId,
+        kind: "file",
+        title: "photo.png",
+        subtitle: "Scout",
+        container_id: chatId,
+        container_kind: "chat",
+      });
+    }
     vi.advanceTimersByTime(16);
     expect(calls).toHaveLength(0);
+    store.dispose();
+  });
+
+  it("lets an L0 task with no usable title fall through to the L2 fallback title", async () => {
+    const taskId = uuid(1);
+    const boardId = uuid(2);
+    const threadId = uuid(3);
+    const { store, calls } = makeStore({
+      boards: boardsOf([board(boardId, "Q1")], [], [task(taskId, boardId, threadId, "   ")]),
+      handler: (args) => ({
+        resolved: args.items.map((item) =>
+          resolved(item.id, "task", "Thread preview", {
+            subtitle: "Q1",
+            container_id: boardId,
+            container_kind: "board",
+            thread_id: threadId,
+          }),
+        ),
+      }),
+    });
+    expect(store.lookup(taskId, "task")).toEqual({ status: "loading" });
+    await settle(15);
+    expect(calls).toHaveLength(0);
+    await settle(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.items).toEqual([{ id: taskId, kind: "task" }]);
+    expect(store.lookup(taskId, "task")).toEqual({
+      status: "resolved",
+      entity: resolved(taskId, "task", "Thread preview", {
+        subtitle: "Q1",
+        container_id: boardId,
+        container_kind: "board",
+        thread_id: threadId,
+      }),
+    });
     store.dispose();
   });
 
@@ -433,7 +486,7 @@ describe("createEntityRefStore", () => {
     store.dispose();
   });
 
-  it("marks failed lookups missing, caches them, and never leaves a rejection unhandled", async () => {
+  it("marks failed lookups missing briefly, then retries after the short TTL", async () => {
     const id = uuid(1);
     const { store, calls } = makeStore({
       handler: () => Promise.reject(new Error("entity_resolve failed")),
@@ -442,9 +495,41 @@ describe("createEntityRefStore", () => {
     await settle();
     expect(calls).toHaveLength(1);
     expect(store.lookup(id, "file")).toEqual({ status: "missing" });
-    await settle();
+    vi.advanceTimersByTime(4_900);
+    expect(store.lookup(id, "file")).toEqual({ status: "missing" });
     expect(calls).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    expect(store.lookup(id, "file")).toEqual({ status: "loading" });
+    await settle();
+    expect(calls).toHaveLength(2);
     store.dispose();
+  });
+
+  it("invalidates only on record events that can change titles, access, or existence", () => {
+    for (const kind of [
+      "neha.bot.renamed",
+      "neha.bot.deleted",
+      "neha.group.grant_revoked",
+      "neha.board.archived",
+      "neha.task.updated",
+      "neha.page.access.changed",
+      "neha.page.deleted",
+      "neha.file.deleted",
+    ]) {
+      expect(entityRefEventInvalidates(kind), kind).toBe(true);
+    }
+    for (const kind of [
+      "neha.group.state_changed",
+      "neha.group.canvas_saved",
+      "neha.board.canvas_saved",
+      "neha.task.state_changed",
+      "neha.page.saved",
+      "neha.bot.template_link_published",
+      "neha.bot.template_link_revoked",
+      "neha.message.added",
+    ]) {
+      expect(entityRefEventInvalidates(kind), kind).toBe(false);
+    }
   });
 
   it("notifies reactive readers when a batch answer lands", async () => {

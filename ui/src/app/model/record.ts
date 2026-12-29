@@ -92,6 +92,8 @@ export interface RecordFeedDeps {
   ) => void;
   /** Re-reads ephemeral Computer notices after a resumed snapshot. */
   refreshAfterResume(): Promise<void>;
+  /** Drops derived caches that another session may have changed before a reconnect. */
+  onResumed?: () => void;
   /** Reads this User's notification mutes. */
   loadMutes(): Promise<void>;
   /** Reads this User's persisted read watermarks and direct-unread projections. */
@@ -140,6 +142,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
+    onResumed,
     loadMutes,
     loadReadState,
     startPresence,
@@ -335,6 +338,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             // `loadWorkspace()` and `startFollowing()` already read those fresh
             // over this newly-opened socket.
             if (resumed && !isInitialWorkspaceSnapshot) {
+              onResumed?.();
               void refreshAfterResume();
               if (mutesLoadedThisSession) {
                 void Promise.all([loadMutes(), loadReadState?.()]);

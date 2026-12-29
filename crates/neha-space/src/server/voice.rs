@@ -2161,32 +2161,7 @@ pub(super) fn strip_inline(line: &str) -> String {
 /// Removes canonical lowercase UUIDv7 tokens from prose a listener hears.
 /// Adjacent hex digits or hyphens keep an embedded identifier from matching.
 fn strip_bare_uuidv7s(line: &str) -> String {
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let end = index + 36;
-        if end <= bytes.len()
-            && line.is_char_boundary(index)
-            && line.is_char_boundary(end)
-            && !(index > 0 && is_bare_identifier_byte(bytes[index - 1]))
-            && !(end < bytes.len() && is_bare_identifier_byte(bytes[end]))
-            && line[index..end].parse::<neha::id::Id>().is_ok()
-        {
-            index = end;
-            continue;
-        }
-        let Some(character) = line[index..].chars().next() else {
-            break;
-        };
-        out.push(character);
-        index += character.len_utf8();
-    }
-    out
-}
-
-fn is_bare_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_hexdigit() || byte == b'-'
+    neha::entity_ref::strip_bare_uuidv7s(line).unwrap_or_else(|| line.to_owned())
 }
 
 /// Strips heading, quote, task, and list markers from the start of a line.

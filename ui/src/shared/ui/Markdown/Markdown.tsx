@@ -23,9 +23,15 @@ import {
   useContext,
 } from "solid-js";
 import { t } from "@/shared/i18n";
-import { externalLink, parseEntityLink, splitBareEntityIds } from "@/shared/lib/domain";
+import {
+  BARE_ENTITY_LIMIT,
+  externalLink,
+  parseEntityLink,
+  splitBareEntityIds,
+} from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import { collectBareEntityIds } from "./bareEntityIds";
 import CodeBlock from "./CodeBlock";
 import { BareEntityRef, EntityRefLink } from "./EntityRef";
 import MermaidBlock from "./MermaidBlock";
@@ -41,6 +47,7 @@ interface MarkdownProps {
 
 const LinkDefinitions = createContext<Accessor<Map<string, string>>>(() => new Map());
 const HeadingBase = createContext<Accessor<2 | 3 | 4>>(() => 2);
+const BareEntityIds = createContext<Accessor<ReadonlySet<string>>>(() => new Set());
 
 /**
  * Renders a Bot Message's text as the supported GFM subset. The renderer walks
@@ -53,40 +60,43 @@ export default function Markdown(props: MarkdownProps) {
   const text = createMemo(() => props.text);
   const parsed = createMemo(() => parseMarkdown(text()));
   const footnotes = createMemo(() => footnoteDefinitions(parsed()?.tree));
+  const bareEntityIds = createMemo(() => collectBareEntityIds(parsed()?.tree));
   return (
-    <Switch>
-      <Match when={!parsed()}>
-        <p class="chat__text">{text()}</p>
-      </Match>
-      <Match when={parsed()?.rich === false}>
-        <p class="chat__text">
-          <PlainText value={plainText(parsed()?.tree)} />
-        </p>
-      </Match>
-      <Match when={parsed()?.rich === true}>
-        <div class="chat__text chat__text--markdown">
-          <HeadingBase value={() => props.headingBase ?? 2}>
-            <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
-              {renderBlocks(parsed()?.tree.children ?? [])}
-              <Show when={footnotes().length > 0}>
-                <div class="md-footnotes">
-                  <For each={footnotes()}>
-                    {(definition) => (
-                      <div class="md-footnote-item">
-                        <span class="md-footnote">
-                          [{definition.label ?? definition.identifier}]
-                        </span>
-                        {renderBlocks(definition.children)}
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </LinkDefinitions>
-          </HeadingBase>
-        </div>
-      </Match>
-    </Switch>
+    <BareEntityIds value={bareEntityIds}>
+      <Switch>
+        <Match when={!parsed()}>
+          <p class="chat__text">{text()}</p>
+        </Match>
+        <Match when={parsed()?.rich === false}>
+          <p class="chat__text">
+            <PlainText value={plainText(parsed()?.tree)} />
+          </p>
+        </Match>
+        <Match when={parsed()?.rich === true}>
+          <div class="chat__text chat__text--markdown">
+            <HeadingBase value={() => props.headingBase ?? 2}>
+              <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
+                {renderBlocks(parsed()?.tree.children ?? [])}
+                <Show when={footnotes().length > 0}>
+                  <div class="md-footnotes">
+                    <For each={footnotes()}>
+                      {(definition) => (
+                        <div class="md-footnote-item">
+                          <span class="md-footnote">
+                            [{definition.label ?? definition.identifier}]
+                          </span>
+                          {renderBlocks(definition.children)}
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </LinkDefinitions>
+            </HeadingBase>
+          </div>
+        </Match>
+      </Switch>
+    </BareEntityIds>
   );
 }
 
@@ -183,9 +193,10 @@ function Text(props: { value: string; allowEntityRefs: boolean }) {
 }
 
 function InlineText(props: { value: string; allowEntityRefs: boolean }) {
+  const allowed = useContext(BareEntityIds);
   const segments = createMemo(() =>
     props.allowEntityRefs
-      ? splitBareEntityIds(props.value)
+      ? splitBareEntityIds(props.value, BARE_ENTITY_LIMIT, allowed())
       : [{ type: "text" as const, value: props.value }],
   );
   return (
@@ -198,7 +209,8 @@ function InlineText(props: { value: string; allowEntityRefs: boolean }) {
 // A single-paragraph plain Message keeps its pre-wrap text path, including the
 // original newlines; a bare entity candidate can still upgrade to a reference.
 function PlainText(props: { value: string }) {
-  const segments = createMemo(() => splitBareEntityIds(props.value));
+  const allowed = useContext(BareEntityIds);
+  const segments = createMemo(() => splitBareEntityIds(props.value, BARE_ENTITY_LIMIT, allowed()));
   return (
     <For each={segments()}>
       {(segment) => (segment.type === "ref" ? <BareEntityRef id={segment.id} /> : segment.value)}

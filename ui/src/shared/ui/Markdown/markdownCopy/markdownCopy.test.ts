@@ -130,6 +130,16 @@ describe("markdownToClipboard", () => {
     expect(html).toBe("<p>A &amp; B &lt; C</p>");
     expect(plain).toBe("A & B < C");
   });
+
+  it("never copies a neha URI as an entity link label", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(
+      `[neha:thread/${id}](neha:thread/${id}) [NEHA:page/${id}](neha:page/${id})`,
+    );
+    expect(html).toBe("<p>Thread Page</p>");
+    expect(plain).toBe("Thread Page");
+    expect(plain.toLowerCase()).not.toContain("neha:");
+  });
 });
 
 describe("markdownToClipboard bare entity resolution", () => {
@@ -153,5 +163,23 @@ describe("markdownToClipboard bare entity resolution", () => {
     );
     expect(html).toBe("<p>Live title</p>");
     expect(plain).toBe("Live title");
+  });
+
+  it("caps bare UUIDv7 resolution at sixteen across the whole Message", () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, index) => `0190a5b0-1234-7abc-8def-${(index + 1).toString(16).padStart(12, "0")}`,
+    );
+    const source = ids.map((id, index) => `Line ${index + 1} ${id}`).join("\n\n");
+    const seen: string[] = [];
+    const { html, plain } = markdownToClipboard(source, undefined, (id) => {
+      seen.push(id);
+      return `Title ${seen.length}`;
+    });
+    expect(new Set(seen)).toEqual(new Set(ids.slice(0, 16)));
+    expect(plain.match(/Title \d+/g)).toHaveLength(16);
+    expect(plain).toContain(ids[16] ?? "");
+    expect(html).toContain(ids[39] ?? "");
+    expect(html).not.toContain("Title 17");
   });
 });

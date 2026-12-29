@@ -15,7 +15,9 @@ const FORBIDDEN_LINK_CHARACTERS =
 // A canonical lowercase UUIDv7 bounded by non-hex, non-hyphen characters.
 const BARE_UUIDV7 = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g;
 const HEX_OR_HYPHEN = /[0-9a-fA-F-]/;
-const BARE_ENTITY_LIMIT = 16;
+const UUID_TEXT = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const NEHA_PREFIX = /^neha:/i;
+export const BARE_ENTITY_LIMIT = 16;
 
 export interface EntityLinkTarget {
   kind: EntityRefKind;
@@ -72,6 +74,19 @@ export function formatEntityLink(kind: EntityRefKind, id: string): string {
 }
 
 /**
+ * Whether an author-written link label is safe and readable to show as-is.
+ * Empty, UUID-only, target-id, and `neha:` URI labels fall back to the kind or
+ * unavailable wording instead of exposing raw identifiers or internal URIs.
+ */
+export function isReadableEntityLabel(value: string | undefined, id?: string): boolean {
+  const trimmed = value?.trim() ?? "";
+  if (trimmed === "" || UUID_TEXT.test(trimmed)) return false;
+  if (id !== undefined && trimmed === id) return false;
+  if (NEHA_PREFIX.test(trimmed) || parseEntityLink(trimmed) !== null) return false;
+  return true;
+}
+
+/**
  * Finds the canonical lowercase UUIDv7 candidates in prose, bounded by
  * non-hex/non-hyphen characters and deduplicated in first-seen order.
  */
@@ -98,6 +113,7 @@ export function findBareEntityIds(text: string, limit = BARE_ENTITY_LIMIT): stri
 export function splitBareEntityIds(
   text: string,
   limit = BARE_ENTITY_LIMIT,
+  allowedIds?: ReadonlySet<string>,
 ): EntityLinkTextSegment[] {
   if (typeof text !== "string" || text.length < 36) return [{ type: "text", value: text }];
   const cap = Math.floor(limit);
@@ -106,10 +122,12 @@ export function splitBareEntityIds(
   if (matches.length === 0) return [{ type: "text", value: text }];
   const allowed = new Set<string>();
   for (const match of matches) {
+    if (allowedIds !== undefined && !allowedIds.has(match.id)) continue;
     if (allowed.has(match.id)) continue;
     if (allowed.size >= cap) break;
     allowed.add(match.id);
   }
+  if (allowed.size === 0) return [{ type: "text", value: text }];
   const segments: EntityLinkTextSegment[] = [];
   let cursor = 0;
   for (const match of matches) {

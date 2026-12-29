@@ -3,6 +3,7 @@ import type { EntityRefKind } from "@/shared/api";
 import {
   findBareEntityIds,
   formatEntityLink,
+  isReadableEntityLabel,
   parseEntityLink,
   splitBareEntityIds,
 } from "./entityLink";
@@ -90,5 +91,30 @@ describe("findBareEntityIds", () => {
     ]);
     expect(splitBareEntityIds("plain text")).toEqual([{ type: "text", value: "plain text" }]);
     expect(splitBareEntityIds(`x ${THIRD}`, 0)).toEqual([{ type: "text", value: `x ${THIRD}` }]);
+  });
+
+  it("upgrades only whitelisted bare ids when a Message whitelist is supplied", () => {
+    const text = `a ${ID} b ${THIRD} c ${ID}`;
+    expect(splitBareEntityIds(text, 16, new Set([ID]))).toEqual([
+      { type: "text", value: "a " },
+      { type: "ref", id: ID },
+      { type: "text", value: ` b ${THIRD} c ` },
+      { type: "ref", id: ID },
+    ]);
+    expect(splitBareEntityIds(text, 16, new Set())).toEqual([{ type: "text", value: text }]);
+  });
+});
+
+describe("isReadableEntityLabel", () => {
+  it("rejects empty, UUID, target-id, and neha URI labels", () => {
+    expect(isReadableEntityLabel(undefined, ID)).toBe(false);
+    expect(isReadableEntityLabel("  ", ID)).toBe(false);
+    expect(isReadableEntityLabel(ID, ID)).toBe(false);
+    expect(isReadableEntityLabel(OTHER, ID)).toBe(false);
+    expect(isReadableEntityLabel(ID, OTHER)).toBe(false);
+    expect(isReadableEntityLabel(`neha:thread/${ID}`, ID)).toBe(false);
+    expect(isReadableEntityLabel(`NEHA:thread/${ID}`, ID)).toBe(false);
+    expect(isReadableEntityLabel("neha: not a uri")).toBe(false);
+    expect(isReadableEntityLabel("Design review", ID)).toBe(true);
   });
 });

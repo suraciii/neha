@@ -22,8 +22,50 @@ import type {
 import type { EntityRefResolution, EntityRefResolver } from "@/shared/ui/Markdown";
 
 const DEFAULT_TTL_MS = 60_000;
+const DEFAULT_ERROR_TTL_MS = 5_000;
 const DEFAULT_DEBOUNCE_MS = 16;
 const MAX_RESOLVE_ITEMS = 64;
+
+// Record events that can change a resolved entity's title, permission,
+// existence, or archived state. High-frequency state, canvas, and template
+// events stay out so they do not flush the whole L1 cache.
+const INVALIDATING_EVENTS = new Set<string>([
+  "neha.bot.created",
+  "neha.bot.updated",
+  "neha.bot.renamed",
+  "neha.bot.moved",
+  "neha.bot.access.changed",
+  "neha.bot.deleted",
+  "neha.group.created",
+  "neha.group.updated",
+  "neha.group.archived",
+  "neha.group.deleted",
+  "neha.group.grant_set",
+  "neha.group.grant_revoked",
+  "neha.group.member_added",
+  "neha.group.member_removed",
+  "neha.board.created",
+  "neha.board.updated",
+  "neha.board.archived",
+  "neha.board.deleted",
+  "neha.board.grant_set",
+  "neha.board.grant_revoked",
+  "neha.task.created",
+  "neha.task.updated",
+  "neha.page.created",
+  "neha.page.renamed",
+  "neha.page.access.changed",
+  "neha.page.deleted",
+  "neha.page.archived",
+  "neha.page.transferred",
+  "neha.file.added",
+  "neha.file.deleted",
+]);
+
+/** Whether a record event can invalidate a cached entity resolution. */
+export function entityRefEventInvalidates(kind: string): boolean {
+  return INVALIDATING_EVENTS.has(kind);
+}
 
 export type EntityRefChatState = Pick<
   ChatState,
@@ -48,6 +90,7 @@ export interface EntityRefStoreDeps {
   renderAvatar?: (entity: ResolvedEntity) => JSX.Element | null;
   now?: () => number;
   ttlMs?: number;
+  errorTtlMs?: number;
   debounceMs?: number;
 }
 
@@ -85,6 +128,7 @@ function entityKey(entity: ResolvedEntity): string {
 export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
   const now = deps.now ?? Date.now;
   const ttlMs = deps.ttlMs ?? DEFAULT_TTL_MS;
+  const errorTtlMs = deps.errorTtlMs ?? DEFAULT_ERROR_TTL_MS;
   const debounceMs = deps.debounceMs ?? DEFAULT_DEBOUNCE_MS;
   // Reading this signal inside `lookup` lets every rendered reference rerun
   // when a batch answer, an error, or an invalidation lands.
@@ -101,12 +145,12 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     setVersion((value) => value + 1);
   }
 
-  function writeCache(key: string, resolution: EntityRefResolution): void {
-    cache.set(key, { resolution, expiresAt: now() + ttlMs });
+  function writeCache(key: string, resolution: EntityRefResolution, ttl = ttlMs): void {
+    cache.set(key, { resolution, expiresAt: now() + ttl });
   }
 
-  function writeMissing(key: string): void {
-    writeCache(key, { status: "missing" });
+  function writeMissing(key: string, ttl = ttlMs): void {
+    writeCache(key, { status: "missing" }, ttl);
   }
 
   function readCache(key: string): EntityRefResolution | null {
@@ -141,6 +185,24 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     return undefined;
   }
 
+  function containerName(containerId: string, state: EntityRefChatState): string | undefined {
+    const group =
+      state.groups.find((candidate) => candidate.id === containerId) ??
+      (state.activeGroup?.id === containerId ? state.activeGroup : undefined);
+    if (group !== undefined) return group.name.trim() || undefined;
+    const board = findBoard(containerId);
+    if (board !== null) return board.board.name.trim() || undefined;
+    const chat =
+      state.chats.find((candidate) => candidate.id === containerId) ??
+      (state.activeChat?.id === containerId ? state.activeChat : undefined);
+    if (chat !== undefined) {
+      const bot = state.bots.find((candidate) => candidate.id === chat.bot);
+      const name = bot?.name ?? (typeof chat.bot_name === "string" ? chat.bot_name : undefined);
+      return name?.trim() || undefined;
+    }
+    return undefined;
+  }
+
   function botEntity(bot: Bot): ResolvedEntity {
     return {
       id: bot.id,
@@ -171,12 +233,14 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     };
   }
 
-  function taskEntity(task: TaskView): ResolvedEntity {
+  function taskEntity(task: TaskView, state: EntityRefChatState): ResolvedEntity {
     const board = findBoard(task.group) !== null;
+    const subtitle = containerName(task.group, state);
     return {
       id: task.task,
       kind: "task",
-      title: task.title ?? "",
+      title: task.title?.trim() ?? "",
+      ...(subtitle === undefined ? {} : { subtitle }),
       container_id: task.group,
       container_kind: board ? "board" : "group",
       thread_id: task.thread,
@@ -186,10 +250,12 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
 
   function fileEntity(file: FileSummary, state: EntityRefChatState): ResolvedEntity {
     const containerKind = containerKindFor(file.chat, state);
+    const subtitle = containerName(file.chat, state);
     return {
       id: file.id,
       kind: "file",
       title: file.name,
+      ...(subtitle === undefined ? {} : { subtitle }),
       container_id: file.chat,
       ...(containerKind === undefined ? {} : { container_kind: containerKind }),
       media_type: file.media_type,
@@ -214,7 +280,12 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     }
     if (kind === undefined || kind === "task") {
       const task = deps.boards.tasks().find((candidate) => candidate.task === id);
-      if (task !== undefined) return taskEntity(task);
+      if (task !== undefined) {
+        // A Task without its own title borrows its Thread preview in L2; an
+        // empty L0 hit must not short-circuit that fallback.
+        if ((task.title?.trim() ?? "") === "") return null;
+        return taskEntity(task, state);
+      }
     }
     if (kind === undefined || kind === "file") {
       const file = state.files[id];
@@ -276,7 +347,9 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
       if (disposed || chunkGeneration !== generation) return;
       for (const query of chunk) {
         inFlight.delete(query.key);
-        writeMissing(query.key);
+        // A transport failure is transient: retry soon instead of hiding the
+        // reference as missing for the full cache lifetime.
+        writeMissing(query.key, errorTtlMs);
       }
       bumpVersion();
     }

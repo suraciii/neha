@@ -31,6 +31,30 @@ async fn present(
     result
 }
 
+async fn read_group_thread_context(
+    space: &TestSpace,
+    log: &neha_bot::run::RunLog<'_>,
+    group: Id,
+    thread: Id,
+) -> Value {
+    crate::commands::management::tool(
+        &space.plane,
+        log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::ReadContext(
+            neha_loop::tools::ReadContextArguments {
+                board: group,
+                thread: Some(thread),
+                page: None,
+                tail: Some(10),
+                before_seq: None,
+            },
+        ),
+    )
+    .await
+    .expect("space_read_context reads the Group Thread")
+}
+
 #[tokio::test]
 async fn present_action_checks_every_target_against_the_space_state() {
     let space = TestSpace::open().await;
@@ -114,6 +138,187 @@ async fn present_action_checks_every_target_against_the_space_state() {
         .expect_err("a blank label is refused");
     assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
     assert!(log.cards.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn space_read_context_hides_page_titles_the_acting_user_cannot_read() {
+    let space = TestSpace::open().await;
+    let (owner, owner_bot, owner_chat, owner_run, members) = primary_bot_fixture(
+        &space,
+        Id::new(),
+        "Ada",
+        true,
+        &[("Grace", false), ("Lin", false)],
+    )
+    .await;
+    let member = members[0];
+    let other = members[1];
+    let owner_log = run_log_for(&space, (owner, owner_bot, owner_chat, owner_run));
+
+    let member_computer = Id::new();
+    let member_bot = Id::new();
+    let member_chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "member-primary-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(member),
+                    json!({
+                        "computer": member_computer,
+                        "owner": member,
+                        "kind": "hosted",
+                        "workspace": "/tmp/member",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(member),
+                    json!({
+                        "bot": member_bot,
+                        "owner": member,
+                        "name": "Member Bot",
+                        "computer": member_computer,
+                        "chat": member_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(member),
+                    json!({"chat": member_chat, "owner": member, "bot": member_bot}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let member_run = seed_run(&space, member, member_bot, member_chat).await;
+    let member_log = run_log_for(&space, (member, member_bot, member_chat, member_run));
+
+    let group = seed_group(&space, owner, "Team", &[(member, "read")]).await;
+    let page = Id::new();
+    let thread = Id::new();
+    let card_message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "group-thread-page",
+            vec![
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(owner_bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": owner_bot,
+                        "source_chat": group,
+                        "title": "Private plan",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(owner_bot),
+                    json!({
+                        "page": page,
+                        "version": 1,
+                        "sha256": "a".repeat(64),
+                        "size": 12,
+                        "media_type": "text/html",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": thread, "chat": group, "text": "Thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": card_message,
+                        "chat": group,
+                        "text": "",
+                        "reply_to": thread,
+                        "card": {
+                            "kind": neha::record::PAGE_CARD_KIND,
+                            "input": {"page": page, "version": 1},
+                        },
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::PageAccessChanged,
+                    Author::User(owner),
+                    json!({
+                        "page": page,
+                        "previous": neha::record::PageAccess::Group,
+                        "access": neha::record::PageAccess::OwnerOnly,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let page_row = |read: &Value| {
+        read["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|row| row["page"].as_object().map(|_| row["page"].clone()))
+            .expect("the Page Card row")
+    };
+
+    let as_member = read_group_thread_context(&space, &member_log, group, thread).await;
+    assert_eq!(page_row(&as_member), json!({"page": page, "version": 1}));
+    let as_owner = read_group_thread_context(&space, &owner_log, group, thread).await;
+    assert_eq!(
+        page_row(&as_owner),
+        json!({"page": page, "version": 1, "title": "Private plan"})
+    );
+
+    space
+        .record(
+            Id::new(),
+            "group-thread-page-people",
+            vec![EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                json!({
+                    "page": page,
+                    "previous": neha::record::PageAccess::OwnerOnly,
+                    "access": neha::record::PageAccess::People { users: vec![other] },
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let as_member = read_group_thread_context(&space, &member_log, group, thread).await;
+    assert_eq!(page_row(&as_member), json!({"page": page, "version": 1}));
+
+    space
+        .record(
+            Id::new(),
+            "group-thread-page-member",
+            vec![EventDraft::new(
+                EventKind::PageAccessChanged,
+                Author::User(owner),
+                json!({
+                    "page": page,
+                    "previous": neha::record::PageAccess::People { users: vec![other] },
+                    "access": neha::record::PageAccess::People { users: vec![member] },
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let as_member = read_group_thread_context(&space, &member_log, group, thread).await;
+    assert_eq!(
+        page_row(&as_member),
+        json!({"page": page, "version": 1, "title": "Private plan"})
+    );
 }
 
 #[tokio::test]

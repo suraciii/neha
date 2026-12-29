@@ -1,7 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createMemo, createSignal, Show, useContext } from "solid-js";
 import { type MessageKey, t } from "@/shared/i18n";
-import { botInkColour, type EntityRefKind, type ResolvedEntity } from "@/shared/lib/domain";
+import {
+  botInkColour,
+  type EntityRefKind,
+  isReadableEntityLabel,
+  type ResolvedEntity,
+} from "@/shared/lib/domain";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 
@@ -50,20 +55,16 @@ const TOOLTIP_FALLBACK_KEYS: Record<"thread" | "task" | "page" | "file", Message
   file: "chat.entityRef.tooltip.file",
 };
 
-const UUID_TEXT = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const SAFE_RASTER_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function kindLabel(kind: EntityRefKind): string {
   return t(KIND_LABEL_KEYS[kind]);
 }
 
-// An author's link label is readable only when it is non-empty and is not a
-// UUID or the target id itself; otherwise the localized kind word stands in.
+// An author's link label is readable only when it is non-empty and not a UUID,
+// the target id, or a `neha:` URI; otherwise the localized kind word stands in.
 function readableLabel(value: string | undefined, id?: string): string | null {
-  const trimmed = value?.trim() ?? "";
-  if (trimmed === "" || UUID_TEXT.test(trimmed)) return null;
-  if (id !== undefined && trimmed === id) return null;
-  return trimmed;
+  return isReadableEntityLabel(value, id) ? (value?.trim() ?? null) : null;
 }
 
 function defaultLabel(kind: EntityRefKind, fallbackLabel: string | undefined, id: string): string {

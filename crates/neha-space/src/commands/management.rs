@@ -3082,6 +3082,7 @@ async fn read_context(
                 thread,
                 arguments.tail,
                 arguments.before_seq.and_then(neha::seq::Seq::from_i64),
+                log.acting,
             )
             .await?
         }
@@ -3123,6 +3124,7 @@ async fn read_thread_tail(
     thread: Id,
     tail: Option<u32>,
     before_seq: Option<neha::seq::Seq>,
+    acting: Id,
 ) -> Result<Value, ApiError> {
     let reader = plane.store.reader();
     if reader
@@ -3194,7 +3196,7 @@ async fn read_thread_tail(
     let mut rows = Vec::new();
     let mut bytes = 2;
     for message in messages.iter().rev() {
-        let row = thread_row(message, &files, &pages, &state);
+        let row = thread_row(message, &files, &pages, &state, acting);
         let size = serde_json::to_string(&row)
             .map(|row| row.len() + 1)
             .unwrap_or(usize::MAX);
@@ -3218,7 +3220,8 @@ async fn read_thread_tail(
             while end > 0 && !original.is_char_boundary(end) {
                 end -= 1;
             }
-            let row = oversized_thread_row(newest, &files, &pages, &state, &original[..end]);
+            let row =
+                oversized_thread_row(newest, &files, &pages, &state, acting, &original[..end]);
             let size = serde_json::to_string(&row).map_or(usize::MAX, |row| row.len());
             if size <= budget || end == 0 {
                 rows.push(row);
@@ -3260,9 +3263,10 @@ fn thread_row(
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
     pages: &std::collections::HashMap<Id, PageView>,
     state: &State,
+    acting: Id,
 ) -> Value {
     let (author_kind, author_name) = author_fields(state, message.author);
-    let page = thread_page_json(message, pages);
+    let page = thread_page_json(message, pages, state, acting);
     let attachments = message_file_refs(message, files);
     json!({
         "message": message.id,
@@ -3285,10 +3289,11 @@ fn oversized_thread_row(
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
     pages: &std::collections::HashMap<Id, PageView>,
     state: &State,
+    acting: Id,
     text: &str,
 ) -> Value {
     let (author_kind, author_name) = author_fields(state, message.author);
-    let page = thread_page_json(message, pages);
+    let page = thread_page_json(message, pages, state, acting);
     json!({
         "message": message.id,
         "author": message.author,
@@ -3328,12 +3333,15 @@ fn author_fields(state: &State, author: Author) -> (&'static str, String) {
 fn thread_page_json(
     message: &MessageView,
     pages: &std::collections::HashMap<Id, PageView>,
+    state: &State,
+    acting: Id,
 ) -> Value {
     let Some(page) = neha_bot::run::page_reference(message) else {
         return Value::Null;
     };
     let title = pages
         .get(&page.page)
+        .filter(|view| state.can_read_page(&view.access, view.owner, view.chat, acting))
         .map(|view| sanitize_display_text(&view.title, MAX_ENTITY_TITLE_CHARS))
         .filter(|title| !title.is_empty());
     match title {
@@ -4005,7 +4013,7 @@ mod tests {
             },
         )]);
 
-        let row = thread_row(&message, &files, &pages, &state);
+        let row = thread_row(&message, &files, &pages, &state, owner);
         assert_eq!(row["file"]["file"], json!(first));
         assert_eq!(row["files"][0]["file"], json!(first));
         assert_eq!(row["files"][1]["file"], json!(second));
@@ -4016,7 +4024,7 @@ mod tests {
             json!({"page": page_id, "version": 2, "title": "Plan report"})
         );
 
-        let oversized = oversized_thread_row(&message, &files, &pages, &state, "deliv");
+        let oversized = oversized_thread_row(&message, &files, &pages, &state, owner, "deliv");
         assert_eq!(oversized["file"], json!(first));
         assert_eq!(oversized["files"][0]["file"], json!(first));
         assert_eq!(oversized["files"][1]["file"], json!(second));

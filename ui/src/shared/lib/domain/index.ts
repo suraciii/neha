@@ -64,10 +64,12 @@ export {
   ZH_VENDOR_DISPLAY_NAMES,
 } from "./cnProviders";
 export {
+  BARE_ENTITY_LIMIT,
   type EntityLinkTarget,
   type EntityLinkTextSegment,
   findBareEntityIds,
   formatEntityLink,
+  isReadableEntityLabel,
   parseEntityLink,
   splitBareEntityIds,
 } from "./entityLink";
