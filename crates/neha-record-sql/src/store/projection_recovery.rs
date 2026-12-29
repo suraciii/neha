@@ -2360,6 +2360,12 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
     let expected_seq = marker(&pool, "projection_seq").await.unwrap();
     let expected_dump = sqlite_dump(&pool).await;
     close_sqlite(record, projected).await;
+    // Schema 78 retires the marker for current readers; exercise the rolling
+    // schema-77 compatibility gate explicitly.
+    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     for (case, statement) in [
         ("missing", "DELETE FROM meta WHERE key = 'projection_seq'"),
@@ -4009,6 +4015,10 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
     assert!(entities_before > 0 && messages_before > 0);
 
     sqlx::query("INSERT INTO meta (key, value) VALUES ('floor_seq', '2')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
         .execute(&pool)
         .await
         .unwrap();

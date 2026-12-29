@@ -3146,6 +3146,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
                 .await
                 .unwrap();
         let mut statements = vec![
+            "ALTER TABLE commands DROP COLUMN actor_id".to_owned(),
             "DROP TABLE run_steers".to_owned(),
             "ALTER TABLE tasks DROP COLUMN external_taint".to_owned(),
             "ALTER TABLE tasks DROP COLUMN origin_message_id".to_owned(),
