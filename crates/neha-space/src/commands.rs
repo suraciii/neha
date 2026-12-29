@@ -728,7 +728,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::LabsSet(_)
         | CommandCall::SpaceUpdate { .. }
         | CommandCall::SpaceQuotasUpdate { .. }
-        | CommandCall::SpaceLimitsUpdate { .. }
+        | CommandCall::SpaceLimitsUpdate(_)
         | CommandCall::UserSetRole { .. }
         | CommandCall::SpaceWebSearchSet { .. }
         | CommandCall::PersonalWebSearchSet { .. }

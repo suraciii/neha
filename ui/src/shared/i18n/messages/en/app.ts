@@ -4033,8 +4033,7 @@ const app = {
     "Automations on the same Bot still follow the Max concurrent runs per Bot limit; Automations spread across Bots can run at the same time.",
   "settings.concurrency.ceiling": "Up to {ceiling}",
   "settings.concurrency.change": "Change",
-  "settings.concurrency.clamped":
-    "Restricted by the deployment limit; currently using {effective}.",
+  "settings.concurrency.clamped": "Restricted by the deployment limit; currently using {effective}",
   "settings.concurrency.invalid": "Enter a whole number from 1 to {max}.",
   "settings.concurrency.note":
     "Controls how many tasks can run at once. Messages in the same Chat or Thread stay in order; concurrency applies across Chats, Threads, and Board Tasks.",
@@ -4059,7 +4058,7 @@ const app = {
   "settings.concurrency.usage.subagents": "{running} running",
   "settings.concurrency.usage.subagentsQueued": "{running} running · {queued} queued",
   "settings.concurrency.warning":
-    "Higher concurrency uses more model quota and machine resources at once, and is more likely to hit Provider rate limits (HTTP 429).",
+    "Higher concurrency uses more model quota and machine resources at once, and is more likely to hit Provider rate limits.",
   "settings.sending.choices": "While a Bot is working",
   "settings.sending.error": "The setting was not saved.",
   "settings.sending.queue": "Queue for later",

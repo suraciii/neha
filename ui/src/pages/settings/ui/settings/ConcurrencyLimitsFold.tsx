@@ -1,6 +1,7 @@
 import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import type { SpaceLimitEntry, SpaceLimitSource, SpaceLimitsView } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
@@ -182,24 +183,33 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
   );
 
   createEffect(
-    () => [props.open, editing()] as const,
-    ([open, isEditing]) => {
-      if (open || !isEditing) return;
+    () => [props.open, canEdit(), editing()] as const,
+    ([open, canEditNow, isEditing]) => {
+      if (!isEditing || (open && canEditNow)) return;
       setEditing(false);
     },
   );
 
   createEffect(
-    () => saving(),
-    (pending) => {
-      if (!pending) return;
-      const blockEscape = (event: KeyboardEvent) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
+    () => editing(),
+    (isEditing) => {
+      if (!isEditing) return;
+      // Escape unwinds one surface at a time: while this editor is open the
+      // app's top shortcut layer cancels only the editor, never the whole
+      // Settings dialog. While saving, keep the layer armed so Escape is
+      // swallowed instead of closing the dialog.
+      const layer = {
+        id: "concurrency-limits",
+        close: () => {
+          if (saving()) {
+            release = openShortcutLayer(layer);
+            return;
+          }
+          cancelEdit();
+        },
       };
-      document.addEventListener("keydown", blockEscape, true);
-      return () => document.removeEventListener("keydown", blockEscape, true);
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 

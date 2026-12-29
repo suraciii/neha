@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 79 rollout objects upgrade an existing
+//! list. The additive schema 70 through 80 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 

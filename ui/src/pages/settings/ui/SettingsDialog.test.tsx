@@ -424,6 +424,13 @@ describe("SettingsDialog section boundaries", () => {
       const summary = (await screen.findByText("Concurrency limits")).closest("summary");
       await waitFor(() => expect(summary?.getAttribute("aria-expanded")).toBe("true"));
       expect(screen.getByRole("button", { name: "Change" })).toBeTruthy();
+
+      // Collapsing the fold and requesting the same anchor again expands it.
+      if (!summary) throw new Error("no concurrency summary");
+      flush(() => fireEvent.click(summary));
+      await waitFor(() => expect(summary.getAttribute("aria-expanded")).toBe("false"));
+      flush(() => requestPreferencesAnchor("concurrency"));
+      await waitFor(() => expect(summary.getAttribute("aria-expanded")).toBe("true"));
     } finally {
       clearPreferencesAnchorRequest();
     }

@@ -717,28 +717,6 @@ mod tests {
         );
     }
 
-    /// Restores the markers the previous release's writer would have persisted
-    /// before a fixture rewinds its reader gate below schema 78.
-    async fn restore_legacy_markers(conn: &mut SqliteConnection) {
-        let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (key, value) VALUES \
-             ('projection_seq', ?1), \
-             ('hot_state_manifest_version', ?2), \
-             ('max_authority_kind_version', ?3) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(last_seq)
-        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    }
-
     #[tokio::test]
     async fn pruned_source_lacking_projection_tables_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
@@ -766,6 +744,10 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
+        sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
+            .execute(&mut conn)
+            .await
+            .unwrap();
         for table in V52_TABLES.iter().rev() {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
                 .execute(&mut conn)
@@ -776,7 +758,7 @@ mod tests {
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')".to_owned(),
-            "ALTER TABLE space_settings DROP COLUMN limits_json".to_owned(),
+            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
         ] {
@@ -853,7 +835,6 @@ mod tests {
         for sql in REWIND_TO_SCHEMA_78 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
-        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
@@ -973,7 +954,6 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
-        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
@@ -1017,7 +997,6 @@ mod tests {
         ]) {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
-        restore_legacy_markers(&mut conn).await;
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)

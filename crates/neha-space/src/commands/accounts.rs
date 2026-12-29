@@ -1,10 +1,9 @@
 //! Space Users, roles, ownership, and settings on the Command surface.
 
 use neha::config::{
-    AUTOMATIONS_CONCURRENT_HARD_MAX, DEFAULT_AUTOMATIONS_CONCURRENT,
-    DEFAULT_MAX_CONCURRENT_RUNS_PER_BOT, DEFAULT_MAX_CONCURRENT_SUBAGENTS,
-    MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX, MAX_CONCURRENT_RUNS_PER_BOT_RANGE,
-    MAX_CONCURRENT_SUBAGENTS_HARD_MAX, MAX_CONCURRENT_SUBAGENTS_RANGE, SpaceLimitsOverride,
+    DEFAULT_AUTOMATIONS_CONCURRENT, DEFAULT_MAX_CONCURRENT_RUNS_PER_BOT,
+    DEFAULT_MAX_CONCURRENT_SUBAGENTS, MAX_CONCURRENT_RUNS_PER_BOT_RANGE,
+    MAX_CONCURRENT_SUBAGENTS_RANGE, SpaceLimitsOverride,
 };
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunStatus, SpaceLimitsUpdated};
@@ -581,7 +580,9 @@ pub(super) async fn space_limits_update(
     automations_concurrent: SpaceLimitPatch,
 ) -> Result<Outcome, ApiError> {
     let _roles = context.core.locks.roles().await;
-    if let Some(outcome) = replay_owned(context.core.store, command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     require_still_administers(
@@ -590,7 +591,8 @@ pub(super) async fn space_limits_update(
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
     if !context
-        .store()
+        .core
+        .store
         .space_limits_writable()
         .await
         .map_err(store_error)?
@@ -628,7 +630,8 @@ pub(super) async fn space_limits_update(
     )?;
     let (new_override, old_view, result) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let old_override = state.space_limits.unwrap_or_default();
@@ -654,7 +657,8 @@ pub(super) async fn space_limits_update(
             Some(concurrency_usage(&state)),
         );
         let resolved = context
-            .config()
+            .core
+            .config
             .limits
             .resolve_concurrency(stored.as_ref(), &context.core.config.ceilings);
         let active_above = active_above_limit(&state, resolved);
@@ -701,7 +705,8 @@ pub(super) async fn space_limits_update(
     // groups -> admit -> gate).
     let (main_bots, subagent_bots) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut main_bots = Vec::new();
@@ -794,7 +799,8 @@ pub(super) async fn space_settings(
         crate::config::AddressMode::Subdomain { .. }
     ) {
         context
-            .authority()
+            .deployment
+            .authority
             .root_origin(context.core.space_id)
             .await
             .map_err(|message| {
@@ -806,20 +812,22 @@ pub(super) async fn space_settings(
     // The name only labels the page, so a directory read failure falls back to
     // `null` instead of failing the settings the form needs.
     let space_name = context
-        .authority()
+        .deployment
+        .authority
         .space_name(context.core.space_id)
         .await
         .ok()
         .flatten();
 
     let actor = acting.map(|user_id| (context.core.identity, user_id));
-    let deployment =
-        crate::model::deployment::load_deployment_catalog(
+    let deployment = crate::model::deployment::load_deployment_catalog(
         context.billing.delegated_models(context.core.space_id),
         actor,
-    ).await;
+    )
+    .await;
     let policy = context
-        .store()
+        .core
+        .store
         .usage()
         .quota_policy()
         .await
@@ -853,7 +861,10 @@ pub(super) async fn space_settings(
             your_spaces_url,
             space_name,
             space_id: None,
-            solo_local: Some(super::authority::is_solo_local(context.core.deployment, state)),
+            solo_local: Some(super::authority::is_solo_local(
+                context.core.deployment,
+                state,
+            )),
             limits: Some(limits_view(
                 &context.core.config.limits,
                 &context.core.config.ceilings,
@@ -993,7 +1004,9 @@ mod tests {
 
     async fn settings_view(space: &TestSpace, acting: Option<Id>) -> SpaceSettings {
         let context = space.context();
-        let value = space_settings(&context.accounts_env(), acting).await.unwrap();
+        let value = space_settings(&context.accounts_env(), acting)
+            .await
+            .unwrap();
         serde_json::from_value::<SpaceSettings>(value.result).unwrap()
     }
 

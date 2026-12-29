@@ -915,7 +915,7 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("space_update").expect("the map answers space_update");
                 "space_update"
             }
-            CommandCall::SpaceLimitsUpdate { .. } => {
+            CommandCall::SpaceLimitsUpdate(_) => {
                 result_type("space_limits_update").expect("the map answers space_limits_update");
                 "space_limits_update"
             }

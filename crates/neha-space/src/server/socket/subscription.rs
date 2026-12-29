@@ -421,12 +421,6 @@ pub(super) fn spawn_forwarder(
                             ) => break,
                         }
                     }
-                    if !context.supports_space_limits
-                        && event.event.kind == neha::record::EventKind::SpaceLimitsUpdated
-                    {
-                        cursor = event.seq;
-                        continue;
-                    }
                     let live = if revocation_lagged {
                         server.session_is_live_with_source(account, &session).await
                     } else {
@@ -468,6 +462,12 @@ pub(super) fn spawn_forwarder(
                         continue;
                     }
                     let seq = event.seq;
+                    if !context.supports_space_limits
+                        && event.event.kind == neha::record::EventKind::SpaceLimitsUpdated
+                    {
+                        cursor = seq;
+                        continue;
+                    }
                     let fresh_page_routing =
                         match refresh_live_page_routing(&server, &event.event, routing.as_deref())
                             .await

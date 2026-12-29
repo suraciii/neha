@@ -78,6 +78,7 @@ import {
   canonicalSettingsSection,
   consumePreferencesAnchor,
   effectiveSettingsSection,
+  type PreferencesAnchorRequest,
   type PreferencesFocusAnchor,
   preferencesAnchorRequest,
   SETTINGS_NAV_GOVERNANCE,
@@ -1194,7 +1195,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // throttled row) waits until Preferences shows, is consumed once, and lives
   // only while the dialog stays on Preferences.
   const [requestedPreferencesAnchor, setRequestedPreferencesAnchor] =
-    createSignal<PreferencesFocusAnchor | null>(null);
+    createSignal<PreferencesAnchorRequest | null>(null);
   createEffect(
     () => {
       const request = preferencesAnchorRequest();
@@ -1204,7 +1205,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     (request) => {
       if (request === null) return;
       if (!consumePreferencesAnchor(request.request)) return;
-      setRequestedPreferencesAnchor(request.anchor);
+      setRequestedPreferencesAnchor(request);
     },
   );
   createEffect(
@@ -1220,7 +1221,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const preferencesAnchor = (): PreferencesFocusAnchor | null => {
     if (shown() !== "preferences") return null;
     const requested = requestedPreferencesAnchor();
-    if (requested !== null) return requested;
+    if (requested !== null) return requested.anchor;
     if (props.section === "notifications") return "notifications";
     if (props.section === "space-labs") return soloLocal() ? "labs" : "space-labs";
     return null;
@@ -1573,6 +1574,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               armedDisable={sections.labs.armedDisable}
               setArmedDisable={sections.labs.setArmedDisable}
               focusAnchor={preferencesAnchor()}
+              focusAnchorRequest={requestedPreferencesAnchor()?.request ?? 0}
               notificationsState={sections.notifications}
               spaceMuted={props.state.spaceMuted}
               onSpaceMuted={props.actions.onSpaceMuted}

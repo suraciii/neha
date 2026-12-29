@@ -346,6 +346,7 @@ fn main() {
         neha::model::SpeechRole,
         neha::model::RealtimeDialogKind,
         neha::surface::LabsSet,
+        neha::surface::SpaceLimitsUpdate,
         neha::surface::FileSummary,
         neha::entity_ref::EntityRefKind,
         neha::surface::ContainerKind,

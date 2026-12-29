@@ -482,7 +482,7 @@ async fn message_send_inner(
                 {
                     *position = position.saturating_add(1);
                     *busy_elsewhere = (*position == 1
-                        && context.runs().executing_main_count(*bot, Some(*run))
+                        && context.core.runs.executing_main_count(*bot, Some(*run))
                             >= context.core.effective_max_concurrent_runs_per_bot() as usize)
                         .then_some(true);
                 }

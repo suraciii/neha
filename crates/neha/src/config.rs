@@ -153,23 +153,20 @@ impl SpaceLimitCeilings {
     /// Returns the effective ceiling for each limit, falling back to the hard
     /// maximum and never exceeding it.
     #[must_use]
-    pub fn effective(&self) -> SpaceLimitCeilings {
-        SpaceLimitCeilings {
-            max_concurrent_runs_per_bot: Some(
-                self.max_concurrent_runs_per_bot
-                    .unwrap_or(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX)
-                    .min(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX),
-            ),
-            max_concurrent_subagents: Some(
-                self.max_concurrent_subagents
-                    .unwrap_or(MAX_CONCURRENT_SUBAGENTS_HARD_MAX)
-                    .min(MAX_CONCURRENT_SUBAGENTS_HARD_MAX),
-            ),
-            automations_concurrent: Some(
-                self.automations_concurrent
-                    .unwrap_or(AUTOMATIONS_CONCURRENT_HARD_MAX)
-                    .min(AUTOMATIONS_CONCURRENT_HARD_MAX),
-            ),
+    pub fn effective(&self) -> ResolvedConcurrencyLimits {
+        ResolvedConcurrencyLimits {
+            max_concurrent_runs_per_bot: self
+                .max_concurrent_runs_per_bot
+                .unwrap_or(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX)
+                .min(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX),
+            max_concurrent_subagents: self
+                .max_concurrent_subagents
+                .unwrap_or(MAX_CONCURRENT_SUBAGENTS_HARD_MAX)
+                .min(MAX_CONCURRENT_SUBAGENTS_HARD_MAX),
+            automations_concurrent: self
+                .automations_concurrent
+                .unwrap_or(AUTOMATIONS_CONCURRENT_HARD_MAX)
+                .min(AUTOMATIONS_CONCURRENT_HARD_MAX),
         }
     }
 }
@@ -268,9 +265,8 @@ impl LimitsConfig {
         ceilings: &SpaceLimitCeilings,
     ) -> ResolvedConcurrencyLimits {
         let ceilings = ceilings.effective();
-        let resolve = |baseline: u32, stored: Option<u32>, ceiling: Option<u32>| {
+        let resolve = |baseline: u32, stored: Option<u32>, ceiling: u32| {
             let raw = stored.unwrap_or(baseline);
-            let ceiling = ceiling.unwrap_or(MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX);
             raw.min(ceiling)
         };
         ResolvedConcurrencyLimits {

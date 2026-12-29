@@ -1179,7 +1179,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v80_objects_present().await?,
         "the oldest supported fixture predates the schema 80 space limits column"
     );
-    // The pinned binary requires the Memory tombstone projection.
+    // The pinned binary carries the schema 79 Workspace archive multipart
+    // upload column.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;

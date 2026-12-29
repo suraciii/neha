@@ -114,6 +114,6 @@ Every Run stops before its next Action when it reaches its wall-clock or Action 
 | Wall-clock time | 24 hours | 1 hour | 30 minutes |
 | Actions | 2,000 | 200 | 100 |
 
-Automations and Subagents use tighter defaults. A Bot runs at most 4 Subagents at once and Subagents do not nest; extra spawns wait in the queue. Up to 8 Subagent delivery wakes may reach the parent between User Messages. The Operator sets these values and the remaining limits in the [limits configuration](deploying.md#work-limits).
+Automations and Subagents use tighter defaults. A Bot runs at most 4 Subagents at once and Subagents do not nest; extra spawns wait in the queue. Up to 8 Subagent delivery wakes may reach the parent between User Messages. A Space Owner or Admin can adjust the concurrency limits for Main Runs, Subagents, and Automations in Settings → Preferences or with `neha space limits set` without restarting the Space. The Operator sets these defaults and the remaining limits in the [limits configuration](deploying.md#work-limits).
 
 An Admin can pause all Automations from the Automations page or with `neha space settings set --pause-automations true`. No Firing starts while paused, and resuming schedules from the resume time without replaying missed Firings.

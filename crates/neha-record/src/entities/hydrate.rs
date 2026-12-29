@@ -1502,15 +1502,25 @@ fn hydrate_hot_projections(
             .limits_json
             .as_deref()
             .map(|text| {
-                serde_json::from_str::<neha::config::SpaceLimitsOverride>(text).map_err(|error| {
-                    invalid(
+                let limits = serde_json::from_str::<neha::config::SpaceLimitsOverride>(text)
+                    .map_err(|error| {
+                        invalid(
+                            "space_settings",
+                            &row.singleton,
+                            format!("limits_json: {error}"),
+                        )
+                    })?;
+                if !limits.is_in_range() {
+                    return Err(invalid(
                         "space_settings",
                         &row.singleton,
-                        format!("limits_json: {error}"),
-                    )
-                })
+                        "limits_json has an out-of-range concurrency limit".to_owned(),
+                    ));
+                }
+                Ok((!limits.is_empty()).then_some(limits))
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
         state.user_order = serde_json::from_str(&row.user_order_json).map_err(|error| {
             invalid(
                 "space_settings",

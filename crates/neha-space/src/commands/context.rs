@@ -455,12 +455,6 @@ impl<'a> CommandContext<'a> {
         self.core.config
     }
 
-    /// Returns the Space's effective limits with the hot concurrency overrides
-    /// and Operator ceilings applied.
-    pub(crate) fn effective_limits(&self) -> neha::config::LimitsConfig {
-        self.core.effective_limits()
-    }
-
     /// The effective per-Bot Main-lane run limit.
     pub(crate) fn effective_max_concurrent_runs_per_bot(&self) -> u32 {
         self.core.effective_max_concurrent_runs_per_bot()

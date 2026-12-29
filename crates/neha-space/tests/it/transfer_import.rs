@@ -2212,6 +2212,24 @@ async fn import_sqlite_archive_rejects_bad_rows_and_blobs() {
         json!("{\"max_concurrent_runs_per_bot\":0}");
     let archive = Box::pin(build_archive(&fixture)).await;
     Box::pin(assert_rejected(&dir, "limits-out-of-range", &archive)).await;
+    for (name, raw) in [
+        (
+            "limits-runs-over-range",
+            "{\"max_concurrent_runs_per_bot\":65}",
+        ),
+        (
+            "limits-subagents-over-range",
+            "{\"max_concurrent_subagents\":65}",
+        ),
+        (
+            "limits-automations-over-range",
+            "{\"automations_concurrent\":101}",
+        ),
+    ] {
+        fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] = json!(raw);
+        let archive = Box::pin(build_archive(&fixture)).await;
+        Box::pin(assert_rejected(&dir, name, &archive)).await;
+    }
     fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] =
         json!("{\"max_concurrent_runs_per_bot\":4,\"unknown\":1}");
     let archive = Box::pin(build_archive(&fixture)).await;

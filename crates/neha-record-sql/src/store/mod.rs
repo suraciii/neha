@@ -366,6 +366,7 @@ pub(crate) async fn space_limits_writable(
         }
     }
 }
+
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

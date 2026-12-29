@@ -88,8 +88,8 @@ pub use upgrades::{
     v66_schema_present, v67_schema_present, v68_schema_present, v69_schema_present,
     v70_schema_present, v71_schema_present, v72_schema_present, v73_schema_present,
     v74_schema_present, v75_schema_present, v76_schema_present, v77_schema_present,
-    v78_schema_present, v79_schema_present, v80_schema_present, verify_existing_space_objects_in_tx,
-    verify_space_baseline_objects_in_tx,
+    v78_schema_present, v79_schema_present, v80_schema_present,
+    verify_existing_space_objects_in_tx, verify_space_baseline_objects_in_tx,
 };
 
 // `postgres/mod.rs` reaches `initialize_connection` through this preserved

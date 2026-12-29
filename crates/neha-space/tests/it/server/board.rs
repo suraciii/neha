@@ -6118,11 +6118,11 @@ async fn raising_subagent_limit_wakes_a_queued_subagent_run() {
     let updated = command(
         &mut socket,
         Id::new(),
-        CommandCall::SpaceLimitsUpdate {
+        CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
             max_concurrent_runs_per_bot: SpaceLimitPatch::Keep,
             max_concurrent_subagents: SpaceLimitPatch::Set(2),
             automations_concurrent: SpaceLimitPatch::Keep,
-        },
+        }),
     )
     .await;
     assert_eq!(
@@ -6184,11 +6184,11 @@ async fn raising_main_limit_claims_a_ready_board_task() {
     let updated = command(
         &mut socket,
         Id::new(),
-        CommandCall::SpaceLimitsUpdate {
+        CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
             max_concurrent_runs_per_bot: SpaceLimitPatch::Set(2),
             max_concurrent_subagents: SpaceLimitPatch::Keep,
             automations_concurrent: SpaceLimitPatch::Keep,
-        },
+        }),
     )
     .await;
     assert_eq!(

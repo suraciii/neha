@@ -2593,11 +2593,11 @@ fn space_limits_update_call(
     max_concurrent_subagents: neha::surface::SpaceLimitPatch,
     automations_concurrent: neha::surface::SpaceLimitPatch,
 ) -> CommandCall {
-    CommandCall::SpaceLimitsUpdate {
+    CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
         max_concurrent_runs_per_bot,
         max_concurrent_subagents,
         automations_concurrent,
-    }
+    })
 }
 
 fn group_root_message(group: Id, bot: Id, text: &str) -> CommandCall {

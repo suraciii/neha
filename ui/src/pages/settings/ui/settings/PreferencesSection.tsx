@@ -131,6 +131,8 @@ export interface PreferencesSectionProps {
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   /** The folded group a deep link inside Preferences lands on. */
   focusAnchor?: PreferencesFocusAnchor | null;
+  /** A monotonic request number so repeating the same anchor re-triggers it. */
+  focusAnchorRequest?: number;
   /** Optional reload callback override for tests; defaults to resetAndReloadApp. */
   onReloadApp?: () => Promise<boolean>;
 }
@@ -922,12 +924,13 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     return anchor !== null;
   };
 
-  let scrolledFor: PreferencesFocusAnchor | null = null;
+  let scrolledFor: string | null = null;
 
   createEffect(
-    () => props.shown && props.focusAnchor === "concurrency",
-    (focus) => {
-      if (focus) setConcurrencyOpen(true);
+    () =>
+      [props.shown, props.focusAnchor === "concurrency", props.focusAnchorRequest ?? 0] as const,
+    ([shown, focus]) => {
+      if (shown && focus) setConcurrencyOpen(true);
     },
   );
 
@@ -939,18 +942,25 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     () => ({
       shown: props.shown,
       anchor: props.focusAnchor ?? null,
+      request: props.focusAnchorRequest ?? 0,
       ready: anchorReady(),
     }),
-    ({ shown, anchor, ready }) => {
+    ({ shown, anchor, request, ready }) => {
       if (!shown || anchor === null) {
         scrolledFor = null;
         return;
       }
-      if (!ready || scrolledFor === anchor) return;
+      const key = `${anchor}:${request}`;
+      if (!ready || scrolledFor === key) return;
       queueMicrotask(() => {
-        if (!props.shown || (props.focusAnchor ?? null) !== anchor || scrolledFor === anchor)
+        if (
+          !props.shown ||
+          (props.focusAnchor ?? null) !== anchor ||
+          (props.focusAnchorRequest ?? 0) !== request ||
+          scrolledFor === key
+        )
           return;
-        if (scrollToAnchor(anchor)) scrolledFor = anchor;
+        if (scrollToAnchor(anchor)) scrolledFor = key;
       });
     },
   );

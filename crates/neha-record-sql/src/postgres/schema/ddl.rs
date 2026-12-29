@@ -826,8 +826,9 @@ pub(crate) const V79_SCHEMA: &[&str] =
 /// The additive schema 80 `space_settings.limits_json` column, also used by
 /// `--expand` and convergence.
 ///
-/// The column is nullable: a schema 79 writer never names it, and readers gate
-/// reading it on `min_reader_version` reaching schema 80.
+/// The column is nullable: a schema 79 writer never names it, and the write
+/// side gates `SpaceLimitsUpdated` on `min_reader_version` reaching schema 80
+/// so older readers never replay that Authority event.
 pub(crate) const V80_SCHEMA: &[&str] =
     &["ALTER TABLE space_settings ADD COLUMN IF NOT EXISTS limits_json TEXT"];
 

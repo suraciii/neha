@@ -3842,7 +3842,7 @@ const app: Record<AppKey, string> = {
   "settings.concurrency.usage.subagents": "当前 {running} 运行中",
   "settings.concurrency.usage.subagentsQueued": "当前 {running} 运行中 · {queued} 排队",
   "settings.concurrency.warning":
-    "较高的并行上限会同时消耗更多模型额度与机器资源，也更可能触发提供商限流（HTTP 429）。",
+    "较高的并行上限会同时消耗更多模型额度与机器资源，也更可能触发提供商限流。",
   "settings.sending.choices": "Bot 正在工作时",
   "settings.sending.error": "设置未保存。",
   "settings.sending.queue": "稍后排队",

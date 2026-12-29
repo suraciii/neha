@@ -201,7 +201,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V77_SCHEMA)
             .chain(V78_SCHEMA)
             .chain(V79_SCHEMA)
-        .chain(V80_SCHEMA)
+            .chain(V80_SCHEMA)
             .chain(V80_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");

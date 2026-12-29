@@ -3076,7 +3076,7 @@ impl ConcurrencyState {
         Ok(())
     }
 
-    /// Lossless 21-bit encoding for fast BFS state indexing.
+    /// Lossless 23-bit encoding for fast BFS state indexing.
     #[inline]
     fn pack(&self) -> u64 {
         let mut bits = 0u64;

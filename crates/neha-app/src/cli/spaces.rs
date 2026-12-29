@@ -7,7 +7,7 @@ use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::surface::{CommandCall, SpaceLimitPatch};
+use neha::surface::{CommandCall, SpaceLimitPatch, SpaceLimitsUpdate};
 use neha_host::{SpaceStatus, SpaceView};
 use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
 use neha_space_api::responses::{
@@ -478,11 +478,11 @@ async fn limits(command: Option<SpaceLimitsCommand>, json: bool) -> Result<()> {
         }) => {
             let result: SpaceLimitsUpdateResult = client::command_typed(
                 &credential,
-                CommandCall::SpaceLimitsUpdate {
+                CommandCall::SpaceLimitsUpdate(SpaceLimitsUpdate {
                     max_concurrent_runs_per_bot: max_concurrent_runs.unwrap_or_default(),
                     max_concurrent_subagents: max_concurrent_subagents.unwrap_or_default(),
                     automations_concurrent: automations_concurrent.unwrap_or_default(),
-                },
+                }),
             )
             .await?;
             if json {
@@ -2189,6 +2189,22 @@ mod tests {
             }
             _ => panic!("all concurrency limit flags parse"),
         }
+        match limits(&["set", "--automations-concurrent", "7"]) {
+            SpaceCommand::Limits {
+                command:
+                    Some(SpaceLimitsCommand::Set {
+                        max_concurrent_runs,
+                        max_concurrent_subagents,
+                        automations_concurrent,
+                    }),
+                json: false,
+            } => {
+                assert_eq!(max_concurrent_runs, None);
+                assert_eq!(max_concurrent_subagents, None);
+                assert_eq!(automations_concurrent, Some(SpaceLimitPatch::Set(7)));
+            }
+            _ => panic!("a single concurrency limit flag parses as a patch"),
+        }
         for refused in [
             vec!["set"],
             vec!["set", "--max-concurrent-runs", "0"],
@@ -2234,5 +2250,22 @@ mod tests {
         assert!(text.contains("source space"));
         assert!(text.contains("platform limit 5"));
         assert!(text.contains("2 running main, 1 queued main"));
+
+        let clamped = SpaceLimitsView {
+            max_concurrent_runs_per_bot: SpaceLimitEntry {
+                clamped: true,
+                ..view.max_concurrent_runs_per_bot.clone()
+            },
+            usage: None,
+            ..view
+        };
+        let mut output = Vec::new();
+        write_space_limits(&mut output, &clamped).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("clamped by platform limit"), "{text}");
+        assert!(
+            !text.contains("active:"),
+            "a member view without usage omits live occupancy: {text}"
+        );
     }
 }

@@ -3,6 +3,8 @@
      lets the numbers wrap on a phone instead of overflowing the summary. */
 
   .settings-concurrency-fold .settings-fold__value {
+    flex: 0 1 auto;
+    max-width: none;
     font-variant-numeric: tabular-nums;
   }
 
@@ -79,6 +81,16 @@
     justify-content: flex-end;
     gap: var(--gap-cluster);
     margin-inline-start: auto;
+  }
+
+  @media (max-width: 900px) {
+    .settings-concurrency-fold .settings-fold__value {
+      flex: 0 1 auto;
+      max-width: none;
+      white-space: normal;
+      text-align: end;
+      overflow-wrap: anywhere;
+    }
   }
 
   @media (max-width: 900px) {

@@ -2072,19 +2072,7 @@ hosted_computers_per_user: number,
 /**
  * How many Hosted Computers the whole Space may hold.
  */
-hosted_computers_per_space: number, } } | { "name": "space_limits_update", "args": {
-/**
- * The per-Bot Main-lane run limit.
- */
-max_concurrent_runs_per_bot?: number | null,
-/**
- * The per-Bot Subagent limit.
- */
-max_concurrent_subagents?: number | null,
-/**
- * The Space-wide Automation limit.
- */
-automations_concurrent?: number | null, } } | { "name": "user_set_role", "args": {
+hosted_computers_per_space: number, } } | { "name": "space_limits_update", "args": SpaceLimitsUpdate } | { "name": "user_set_role", "args": {
 /**
  * The User.
  */
@@ -4550,6 +4538,27 @@ body: string,
  * The replacement scripts; absent keeps the recorded list.
  */
 scripts?: Array<SkillAddScript> | null, };
+
+/**
+ * The arguments of `space_limits_update`.
+ *
+ * Each field is a three-state patch: omitted keeps the Space's current
+ * override, `null` clears it back to the configured baseline, and a number
+ * sets it.
+ */
+export type SpaceLimitsUpdate = {
+/**
+ * The per-Bot Main-lane run limit.
+ */
+max_concurrent_runs_per_bot?: number | null,
+/**
+ * The per-Bot Subagent limit.
+ */
+max_concurrent_subagents?: number | null,
+/**
+ * The Space-wide Automation limit.
+ */
+automations_concurrent?: number | null, };
 
 /**
  * The resolved speech role a Model serves and the layer that supplied it.

@@ -948,7 +948,7 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client names only the two push opt-ins it reads; the Space's
+        // The client names only the four push opt-ins it reads; the Space's
         // hello advertises the rest of the protocol vocabulary, and it
         // tolerates capability strings it does not know.
         const hello: ClientFrame = {

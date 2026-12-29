@@ -224,6 +224,55 @@ fn old_settings_rows_with_a_retired_folder_list_still_decode() {
 }
 
 #[test]
+fn hydrate_validates_and_normalizes_stored_space_limits() {
+    let seq = Seq::from_i64(4).expect("sequence fits");
+    let row = || SpaceSettingsRow::from_state(&State::default(), seq).expect("settings encode");
+
+    let mut empty = row();
+    empty.limits_json = Some("{}".to_owned());
+    let hydrated = hydrate_hot_state(&HotProjectionRows {
+        space_settings: vec![empty],
+        ..Default::default()
+    })
+    .expect("an empty override hydrates");
+    assert_eq!(
+        hydrated.space_limits, None,
+        "an empty override normalizes to no Space override"
+    );
+
+    for (bad, expected) in [
+        ("{\"max_concurrent_runs_per_bot\":0}", "out-of-range"),
+        ("{\"automations_concurrent\":101}", "out-of-range"),
+        ("{\"unknown\":1}", "limits_json"),
+    ] {
+        let mut corrupt = row();
+        corrupt.limits_json = Some(bad.to_owned());
+        let error = hydrate_hot_state(&HotProjectionRows {
+            space_settings: vec![corrupt],
+            ..Default::default()
+        })
+        .expect_err("an invalid or out-of-range override fails closed");
+        assert!(error.contains(expected), "{bad}: {error}");
+    }
+
+    let mut valid = row();
+    valid.limits_json = Some("{\"max_concurrent_subagents\":6}".to_owned());
+    let hydrated = hydrate_hot_state(&HotProjectionRows {
+        space_settings: vec![valid],
+        ..Default::default()
+    })
+    .expect("a valid override hydrates");
+    assert_eq!(
+        hydrated.space_limits,
+        Some(neha::config::SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: None,
+            max_concurrent_subagents: Some(6),
+            automations_concurrent: None,
+        })
+    );
+}
+
+#[test]
 fn bot_starter_prompts_round_trip_through_the_row_and_hydrate_fail_closed() {
     let owner = Id::new();
     let computer = Id::new();

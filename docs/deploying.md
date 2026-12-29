@@ -312,7 +312,7 @@ Three concurrency limits use two-layer governance:
 - For each of the three limits, the effective value is the Space override when set, otherwise the `config.toml` baseline (or built-in default), capped by the Operator ceiling when set. A `config.toml` baseline above a ceiling does not refuse startup; the Space logs a warning and clamps it at runtime.
 - The other 14 `[limits]` keys remain Operator settings in this file and require a Space restart to change. `max_space_file_bytes` can also be set with `NEHA_MAX_SPACE_FILE_BYTES`.
 
-The remaining keys in this file are Operator controls, not a product Settings surface. The Admin-wide Automation pause is on the Automations page or with `neha space settings set --pause-automations true`.
+The Admin-wide Automation pause is on the Automations page or with `neha space settings set --pause-automations true`.
 
 ### Auto review
 

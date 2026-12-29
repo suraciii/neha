@@ -1495,39 +1495,7 @@ pub enum CommandCall {
     },
     /// Changes the Space's concurrency limits. Only the Space Owner or an Admin
     /// may.
-    ///
-    /// Each field is a three-state patch: omitted keeps the Space's current
-    /// override, `null` clears it back to the configured baseline, and a
-    /// number sets it.
-    SpaceLimitsUpdate {
-        /// The per-Bot Main-lane run limit.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_space_limit_patch",
-            skip_serializing_if = "SpaceLimitPatch::is_keep"
-        )]
-        #[ts(optional)]
-        #[ts(type = "number | null")]
-        max_concurrent_runs_per_bot: SpaceLimitPatch,
-        /// The per-Bot Subagent limit.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_space_limit_patch",
-            skip_serializing_if = "SpaceLimitPatch::is_keep"
-        )]
-        #[ts(optional)]
-        #[ts(type = "number | null")]
-        max_concurrent_subagents: SpaceLimitPatch,
-        /// The Space-wide Automation limit.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_space_limit_patch",
-            skip_serializing_if = "SpaceLimitPatch::is_keep"
-        )]
-        #[ts(optional)]
-        #[ts(type = "number | null")]
-        automations_concurrent: SpaceLimitPatch,
-    },
+    SpaceLimitsUpdate(SpaceLimitsUpdate),
     /// Changes a User's role.
     UserSetRole {
         /// The User.
@@ -1581,6 +1549,44 @@ pub enum CommandCall {
 
 const fn default_read_mark_unread() -> bool {
     true
+}
+
+/// The arguments of `space_limits_update`.
+///
+/// Each field is a three-state patch: omitted keeps the Space's current
+/// override, `null` clears it back to the configured baseline, and a number
+/// sets it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceLimitsUpdate {
+    /// The per-Bot Main-lane run limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub max_concurrent_runs_per_bot: SpaceLimitPatch,
+    /// The per-Bot Subagent limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub max_concurrent_subagents: SpaceLimitPatch,
+    /// The Space-wide Automation limit.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_space_limit_patch",
+        skip_serializing_if = "SpaceLimitPatch::is_keep"
+    )]
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    pub automations_concurrent: SpaceLimitPatch,
 }
 
 /// One three-state update to a Space concurrency limit.

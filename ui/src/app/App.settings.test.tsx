@@ -1158,4 +1158,34 @@ describe("the Settings dialog", () => {
     ).toBe("6");
     expect(space.spaceLimitsUpdates).toEqual([]);
   });
+
+  it("exits only the concurrency editor on Escape and leaves the Settings dialog open", async () => {
+    const view = renderApp();
+    await openSettingsSection(view, "Preferences", "preferences");
+    const dialog = within(view.baseElement);
+    const label = await waitFor(() => dialog.getByText("Concurrency limits"));
+    const trigger = label.closest("summary");
+    if (!trigger) throw new Error("no concurrency summary");
+    flush(() => fireEvent.click(trigger));
+    const change = await dialog.findByRole("button", { name: "Change" });
+    await waitFor(() => expect(change).toHaveProperty("disabled", false));
+    flush(() => fireEvent.click(change));
+    await dialog.findByRole("spinbutton", { name: "Max concurrent runs per Bot" });
+
+    // Escape from outside the form still unwinds the editor, not the dialog.
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() =>
+      expect(dialog.queryByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBeNull(),
+    );
+    expect(within(view.baseElement).queryByRole("dialog")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(dialog.getByRole("button", { name: "Change" })),
+    );
+
+    // A second Escape closes the Settings dialog once the editor is closed.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(within(view.baseElement).queryByRole("dialog")).toBeNull());
+  });
 });

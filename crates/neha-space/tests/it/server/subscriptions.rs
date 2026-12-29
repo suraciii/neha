@@ -87,11 +87,11 @@ async fn space_limits_events_are_gated_by_the_new_client_capability() {
     let result = command(
         &mut writer,
         Id::new(),
-        CommandCall::SpaceLimitsUpdate {
+        CommandCall::SpaceLimitsUpdate(neha::surface::SpaceLimitsUpdate {
             max_concurrent_runs_per_bot: neha::surface::SpaceLimitPatch::Set(2),
             max_concurrent_subagents: neha::surface::SpaceLimitPatch::Keep,
             automations_concurrent: neha::surface::SpaceLimitPatch::Keep,
-        },
+        }),
     )
     .await;
     assert_eq!(result["limits"]["max_concurrent_runs_per_bot"]["value"], 2);
@@ -127,6 +127,92 @@ async fn space_limits_events_are_gated_by_the_new_client_capability() {
     legacy_history.close(None).await.unwrap();
     capable.close(None).await.unwrap();
     capable_history.close(None).await.unwrap();
+    writer.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_subscription_keeps_an_earlier_visible_event_when_space_limits_arrives_first() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    let owner = *running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .users
+        .keys()
+        .next()
+        .expect("the Space has an Admin");
+    let before = running.test_fields().store.last_seq().await.unwrap();
+    let mut legacy = open_socket_with(&running, &token, &[]).await;
+    legacy
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: true,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { cursor, .. } = next_frame(&mut legacy, None).await else {
+        panic!("a tail subscription starts with a snapshot");
+    };
+    assert_eq!(cursor, before);
+
+    let appended = running
+        .test_fields()
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy-limits-reordered",
+            vec![
+                EventDraft::new(EventKind::InvitationChanged, Author::User(owner), json!({})),
+                EventDraft::new(
+                    EventKind::SpaceLimitsUpdated,
+                    Author::User(owner),
+                    json!({"max_concurrent_runs_per_bot": 4}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(appended.events.len(), 2);
+    neha_space::test_support::server::broadcast(&running, &[appended.events[1].clone()]);
+    neha_space::test_support::server::broadcast(&running, &[appended.events[0].clone()]);
+
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = Vec::new();
+        loop {
+            match next_frame(&mut legacy, None).await {
+                ServerFrame::Event { event } => seen.push(event.kind),
+                ServerFrame::Snapshot { events, .. } => {
+                    seen.extend(events.into_iter().map(|event| event.kind));
+                }
+                ServerFrame::Heartbeat { .. } => {}
+                other => panic!("expected an event, got {other:?}"),
+            }
+            if seen.contains(&EventKind::InvitationChanged) {
+                return seen;
+            }
+        }
+    })
+    .await
+    .expect("the legacy client catches up to the earlier visible event");
+    assert!(
+        seen.contains(&EventKind::InvitationChanged),
+        "a later SpaceLimitsUpdated must not hide an earlier visible event: {seen:?}"
+    );
+    assert!(
+        !seen.contains(&EventKind::SpaceLimitsUpdated),
+        "the legacy client must never receive the gated event: {seen:?}"
+    );
+
+    legacy.close(None).await.unwrap();
     writer.close(None).await.unwrap();
     running.shutdown().await;
 }

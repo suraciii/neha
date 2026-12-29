@@ -896,12 +896,7 @@ mod tests {
         assert_eq!(parse_orphan_disconnect(None).unwrap(), None);
         assert_eq!(parse_orphan_disconnect(Some("1800")).unwrap(), Some(1800));
         assert_eq!(parse_orphan_disconnect(Some(" 900 ")).unwrap(), Some(900));
-        assert_eq!(
-            parse_worker_limit(Some("  "), "NEHA_MAX_QUEUE_SIZE").unwrap(),
-            None,
-            "blank compose passthrough means unset"
-        );
-        for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
+        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
             let error = parse_orphan_disconnect(Some(raw)).unwrap_err();
             assert!(
                 error
@@ -1054,24 +1049,22 @@ mod tests {
 
     #[test]
     fn worker_limits_are_optional_positive_integers() {
-        assert_eq!(
-            parse_worker_limit(None, "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
-            None
-        );
-        assert_eq!(
-            parse_worker_limit(Some(" 4 "), "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
-            Some(4)
-        );
-        assert_eq!(
-            parse_worker_limit(Some("  "), "NEHA_MAX_QUEUE_SIZE").unwrap(),
-            None,
-            "blank compose passthrough means unset"
-        );
-        for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
-            let error = parse_worker_limit(Some(raw), "NEHA_MAX_ACTIVE_WORKERS").unwrap_err();
-            let message = error.to_string();
-            assert!(message.contains("NEHA_MAX_ACTIVE_WORKERS"), "{message}");
-            assert!(message.contains("positive integer"), "{message}");
+        for name in ["NEHA_MAX_ACTIVE_WORKERS", "NEHA_MAX_QUEUE_SIZE"] {
+            assert_eq!(parse_worker_limit(None, name).unwrap(), None);
+            assert_eq!(parse_worker_limit(Some(" 4 "), name).unwrap(), Some(4));
+            for blank in ["", "  "] {
+                assert_eq!(
+                    parse_worker_limit(Some(blank), name).unwrap(),
+                    None,
+                    "{name} blank compose passthrough means unset"
+                );
+            }
+            for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
+                let error = parse_worker_limit(Some(raw), name).unwrap_err();
+                let message = error.to_string();
+                assert!(message.contains(name), "{message}");
+                assert!(message.contains("positive integer"), "{message}");
+            }
         }
     }
 
