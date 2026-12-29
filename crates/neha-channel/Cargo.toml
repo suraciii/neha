@@ -20,6 +20,7 @@ base64.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
 md-5 = "0.11"
+neha = { path = "../neha" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }

@@ -98,6 +98,7 @@ pub(crate) mod bot_ports;
 mod chats;
 pub(crate) mod computers;
 mod context;
+pub(crate) mod entity_resolve;
 pub(crate) mod expiry_loop;
 pub(crate) mod feature_flags;
 mod file_quota;
@@ -527,6 +528,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::GroupList
         | CommandCall::GroupShow { .. }
         | CommandCall::GroupThreadsList { .. }
+        | CommandCall::EntityResolve(_)
         | CommandCall::TaskList { .. }
         | CommandCall::TaskShow { .. }
         | CommandCall::BoardLibrary { .. }

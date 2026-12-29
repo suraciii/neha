@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+use crate::entity_ref::plain_text_entity_links;
 use crate::id::Id;
 use crate::record::EventDataError;
 
@@ -562,15 +563,15 @@ impl ViewCardInput {
     /// Returns a compact one-line summary for Thread previews.
     #[must_use]
     pub fn summary_line(&self) -> String {
-        let title = self.title.trim();
+        let title = plain_text_entity_links(self.title.trim());
         match self
             .subtitle
             .as_deref()
             .map(str::trim)
             .filter(|subtitle| !subtitle.is_empty())
         {
-            Some(subtitle) => format!("{title} — {subtitle}"),
-            None => title.to_owned(),
+            Some(subtitle) => format!("{title} — {}", plain_text_entity_links(subtitle)),
+            None => title,
         }
     }
 
@@ -593,9 +594,9 @@ impl ViewCardInput {
 
     fn render_plain(&self, include_non_visual_metadata: bool) -> String {
         let mut lines = Vec::new();
-        let title = self.title.trim();
+        let title = plain_text_entity_links(self.title.trim());
         if !title.is_empty() {
-            lines.push(title.to_owned());
+            lines.push(title);
         }
         if let Some(subtitle) = self
             .subtitle
@@ -603,7 +604,7 @@ impl ViewCardInput {
             .map(str::trim)
             .filter(|subtitle| !subtitle.is_empty())
         {
-            lines.push(subtitle.to_owned());
+            lines.push(plain_text_entity_links(subtitle));
         }
         render_nodes_plain(&self.body, 0, include_non_visual_metadata, &mut lines);
         lines.join("\n")
@@ -1599,7 +1600,8 @@ fn render_nodes_plain(
             }
             ViewCardNode::Divider => out.push(format!("{prefix}---")),
             ViewCardNode::Text { text, .. } => {
-                for line in text.trim().lines() {
+                let text = plain_text_entity_links(text.trim());
+                for line in text.lines() {
                     out.push(format!("{prefix}{line}"));
                 }
             }
@@ -1613,12 +1615,18 @@ fn render_nodes_plain(
             }
             ViewCardNode::Tabs { items } => {
                 for tab in items {
-                    out.push(format!("{prefix}[{}]", tab.label.trim()));
+                    out.push(format!(
+                        "{prefix}[{}]",
+                        plain_text_entity_links(tab.label.trim())
+                    ));
                     render_nodes_plain(&tab.body, indent + 1, include_non_visual_metadata, out);
                 }
             }
             ViewCardNode::Fold { title, body, .. } => {
-                out.push(format!("{prefix}[{}]", title.trim()));
+                out.push(format!(
+                    "{prefix}[{}]",
+                    plain_text_entity_links(title.trim())
+                ));
                 render_nodes_plain(body, indent + 1, include_non_visual_metadata, out);
             }
             ViewCardNode::Image { alt, caption, .. } => {
@@ -1633,11 +1641,13 @@ fn render_nodes_plain(
                             .filter(|text| !text.is_empty())
                     });
                     out.push(match label {
-                        Some(label) => format!("{prefix}- [Image: {label}]"),
+                        Some(label) => {
+                            format!("{prefix}- [Image: {}]", plain_text_entity_links(label))
+                        }
                         None => format!("{prefix}- [Image]"),
                     });
                 } else if let Some(caption) = visible_caption {
-                    out.push(format!("{prefix}{caption}"));
+                    out.push(format!("{prefix}{}", plain_text_entity_links(caption)));
                 }
             }
         }
@@ -1655,7 +1665,7 @@ fn is_inline_scalar(node: &ViewCardNode) -> bool {
 }
 
 fn render_scalar_plain(node: &ViewCardNode, include_non_visual_metadata: bool) -> Option<String> {
-    match node {
+    let rendered = match node {
         ViewCardNode::Metric {
             label, value, note, ..
         } => {
@@ -1715,7 +1725,8 @@ fn render_scalar_plain(node: &ViewCardNode, include_non_visual_metadata: bool) -
             Some(format!("{}: {reading}", label.trim()))
         }
         _ => None,
-    }
+    }?;
+    Some(plain_text_entity_links(&rendered))
 }
 
 fn contains_null(value: &Value) -> bool {
@@ -1900,6 +1911,42 @@ mod tests {
         assert!(
             !plain.contains("Draft a full Q3 Page"),
             "footer prompt actions stay out of plain_text"
+        );
+    }
+
+    #[test]
+    fn plain_text_hides_internal_entity_uris_and_preserves_code_spans() {
+        let thread = FILE_ID_A;
+        let page = FILE_ID_B;
+        let code = format!("`[raw](neha:thread/{thread})`");
+        let input = ViewCardInput::from_json_value(&card(vec![
+            json!({
+                "kind": "text",
+                "text": format!(
+                    "Open [Design](neha:thread/{thread}) and [](neha:page/{page}) and {code}."
+                ),
+            }),
+            json!({
+                "kind": "detail",
+                "label": "Page",
+                "value": format!("[Plan](neha:page/{page})"),
+            }),
+        ]))
+        .expect("card with internal entity links validates");
+        let plain = input.plain_text();
+        assert!(
+            plain.contains(&format!("Open Design and Page and {code}.")),
+            "{plain}"
+        );
+        assert!(plain.contains("Page: Plan"), "{plain}");
+        let outside_code = plain.replace(&code, "");
+        assert!(
+            !outside_code.contains("neha:"),
+            "no internal URI leaks outside code spans: {plain}"
+        );
+        assert!(
+            plain.contains(&code),
+            "a code span keeps its internal URI verbatim: {plain}"
         );
     }
 

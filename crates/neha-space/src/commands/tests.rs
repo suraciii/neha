@@ -22,6 +22,7 @@ mod computer_pairing;
 mod computer_policy;
 mod computer_update_policy;
 mod computer_working_dir;
+mod entity_resolve;
 mod event_facts;
 mod file_quota;
 mod landing;

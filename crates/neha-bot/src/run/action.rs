@@ -448,9 +448,21 @@ async fn thread_list(
         .collect();
     // A Board Task's Thread is its work log: the pointer names the Task and
     // its state so the Model knows what the Thread answered.
-    let tasks: HashMap<Id, (Id, TaskState)> = group_tasks
+    let tasks: HashMap<Id, (Id, TaskState, Option<String>)> = group_tasks
         .into_iter()
-        .map(|task| (task.thread, (task.task, task.state)))
+        .map(|task| {
+            let title = task
+                .title
+                .as_deref()
+                .map(|title| {
+                    neha::entity_ref::sanitize_display_text(
+                        title,
+                        neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+                    )
+                })
+                .filter(|title| !title.is_empty());
+            (task.thread, (task.task, task.state, title))
+        })
         .collect();
     let mut entries: Vec<ThreadEntry> = activity
         .into_iter()
@@ -470,10 +482,12 @@ async fn thread_list(
                 }
                 None => (None, None, None),
             };
-            let (task, task_state) = tasks
+            let (task, task_state, task_title) = tasks
                 .get(&thread.thread)
-                .copied()
-                .map_or((None, None), |(task, state)| (Some(task), Some(state)));
+                .cloned()
+                .map_or((None, None, None), |(task, state, title)| {
+                    (Some(task), Some(state), title)
+                });
             Some(ThreadEntry {
                 thread: thread.thread,
                 preview: if enriched {
@@ -489,6 +503,7 @@ async fn thread_list(
                 created,
                 task,
                 task_state,
+                task_title,
             })
         })
         .collect();
@@ -591,11 +606,47 @@ async fn group_thread(
         .files_in_scope(scope.chat, file_ids)
         .await
         .map_err(|error| LoopError::Record(format!("Group Thread files: {error}")))?;
+    let mut page_ids: Vec<Id> = Vec::new();
+    for message in &messages {
+        if let Some(page) = page_reference(message)
+            && !page_ids.contains(&page.page)
+        {
+            page_ids.push(page.page);
+        }
+    }
+    let pages = if page_ids.is_empty() {
+        Vec::new()
+    } else {
+        store
+            .reader()
+            .pages_by_ids(&page_ids, Some(page_ids.len()))
+            .await
+            .map_err(|error| LoopError::Record(format!("Group Thread pages: {error}")))?
+    };
     let state = state
         .read()
         .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    // A Page's title is only readable through the same audience rule every
+    // other Page read applies; an unauthorized Page keeps its compact line.
+    let page_titles: HashMap<Id, String> = pages
+        .into_iter()
+        .filter(|view| state.can_read_page(&view.access, view.owner, view.chat, scope.acting))
+        .filter_map(|view| {
+            let title = neha::entity_ref::sanitize_display_text(
+                &view.title,
+                neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+            );
+            (!title.is_empty()).then_some((view.id, title))
+        })
+        .collect();
 
-    Ok(group_window_output(&state, &files, scope, messages))
+    Ok(group_window_output(
+        &state,
+        &files,
+        &page_titles,
+        scope,
+        messages,
+    ))
 }
 
 /// Searches the whole Group's history at its latest cursor.
@@ -1195,13 +1246,14 @@ fn window_output(
 fn group_window_output(
     state: &State,
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    page_titles: &HashMap<Id, String>,
     scope: &HistoryScope,
     messages: Vec<MessageView>,
 ) -> String {
     let mut entries: Vec<HistoryMessageEntry> = Vec::new();
     let mut truncated = false;
     for message in messages.iter().rev() {
-        let entry = group_history_message(state, files, message);
+        let entry = group_history_message(state, files, page_titles, message);
         // Newest first in the candidate only while it is checked; the answer
         // keeps the ascending order every window uses.
         let mut candidate = Vec::with_capacity(entries.len() + 1);
@@ -1218,7 +1270,7 @@ fn group_window_output(
     {
         // The newest Message is larger than a whole page: answer its opening
         // so the call still says something, and keep the document valid JSON.
-        let entry = group_history_message(state, files, newest);
+        let entry = group_history_message(state, files, page_titles, newest);
         if let Some(partial) = fit_partial_entry(scope, &entry) {
             entries.push(partial);
         }
@@ -1634,6 +1686,7 @@ fn history_message(
 fn group_history_message(
     state: &State,
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
+    page_titles: &HashMap<Id, String>,
     message: &MessageView,
 ) -> HistoryMessageEntry {
     let mut entry = history_message(state, files, message);
@@ -1641,9 +1694,24 @@ fn group_history_message(
         if !entry.text.trim().is_empty() {
             entry.text.push_str("\n\n");
         }
-        entry
-            .text
-            .push_str(&format!("[Page id={} version={}]", page.page, page.version));
+        match page_titles
+            .get(&page.page)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            Some(title) => {
+                let quoted =
+                    serde_json::to_string(title).unwrap_or_else(|_| format!("\"{title}\""));
+                entry.text.push_str(&format!(
+                    "[Page id={} version={} title={quoted}]",
+                    page.page, page.version
+                ));
+            }
+            None => entry
+                .text
+                .push_str(&format!("[Page id={} version={}]", page.page, page.version)),
+        }
     }
 
     entry
@@ -1728,6 +1796,9 @@ struct ThreadEntry {
     /// That Task's live state.
     #[serde(skip_serializing_if = "Option::is_none")]
     task_state: Option<TaskState>,
+    /// That Task's live title, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_title: Option<String>,
 }
 
 /// The JSON one Message window answers with.
@@ -2185,7 +2256,9 @@ mod tests {
         assert_eq!(history.text, text, "history renders every attachment too");
         let mut group = scope();
         group.group = true;
-        let group_answer = group_window_output(&state, &files, &group, vec![entry.clone()]);
+        let no_pages = HashMap::new();
+        let group_answer =
+            group_window_output(&state, &files, &no_pages, &group, vec![entry.clone()]);
         let group: serde_json::Value = serde_json::from_str(&group_answer).unwrap();
         assert_eq!(group["messages"][0]["text"], json!(text));
 
@@ -2216,17 +2289,34 @@ mod tests {
         scope.group = true;
         let state = State::default();
         let files = std::collections::HashMap::new();
+        let page_titles = HashMap::from([(page, "Plan \"Q3\"".to_owned())]);
 
         let group: serde_json::Value = serde_json::from_str(&group_window_output(
             &state,
             &files,
+            &page_titles,
             &scope,
             vec![message.clone()],
         ))
         .unwrap();
         assert_eq!(
             group["messages"][0]["text"],
-            serde_json::json!(format!("[Page id={page} version=3]"))
+            serde_json::json!(format!(
+                "[Page id={page} version=3 title=\"Plan \\\"Q3\\\"\"]"
+            ))
+        );
+        let untitled: serde_json::Value = serde_json::from_str(&group_window_output(
+            &state,
+            &files,
+            &HashMap::new(),
+            &scope,
+            vec![message.clone()],
+        ))
+        .unwrap();
+        assert_eq!(
+            untitled["messages"][0]["text"],
+            serde_json::json!(format!("[Page id={page} version=3]")),
+            "an unknown Page title leaves the reference compact"
         );
 
         // read_history keeps the Message's own text: the Page reference is a
@@ -2273,6 +2363,7 @@ mod tests {
         let first: serde_json::Value = serde_json::from_str(&group_window_output(
             &state,
             &files,
+            &HashMap::new(),
             &scope,
             messages.clone(),
         ))
@@ -2300,8 +2391,14 @@ mod tests {
             .filter(|message| message.seq.as_i64() < next_before)
             .cloned()
             .collect();
-        let second: serde_json::Value =
-            serde_json::from_str(&group_window_output(&state, &files, &scope, older)).unwrap();
+        let second: serde_json::Value = serde_json::from_str(&group_window_output(
+            &state,
+            &files,
+            &HashMap::new(),
+            &scope,
+            older,
+        ))
+        .unwrap();
         let second_seqs = seqs(&second);
         assert!(
             second_seqs.windows(2).all(|pair| pair[0] < pair[1]),

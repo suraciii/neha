@@ -332,9 +332,11 @@ async fn group_space() -> GroupSpace {
                 "group": group,
                 "root_message": root,
                 "owner": owner,
+                "title": "Ship release",
                 "state": "ready",
             }),
-        ),
+        )
+        .at_version(2),
         draft(
             EventKind::TaskStateChanged,
             Author::User(owner),
@@ -474,7 +476,132 @@ async fn a_group_thread_read_names_a_page_deliverable() {
         .iter()
         .find(|message| message["text"].as_str().unwrap().contains("[Page id="))
         .expect("the Page Card Message is in the Thread read");
-    assert_eq!(card["text"], json!(format!("[Page id={page} version=1]")));
+    assert_eq!(
+        card["text"],
+        json!(format!("[Page id={page} version=1 title=\"Plan\"]"))
+    );
+}
+
+#[tokio::test]
+async fn a_group_thread_read_hides_page_titles_the_acting_member_cannot_read() {
+    let space = group_space().await;
+    let page = add_page_card(&space).await;
+    let other = Id::new();
+    space
+        .projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "page-access".to_owned(),
+            vec![
+                draft(
+                    EventKind::UserJoined,
+                    Author::User(other),
+                    json!({"display_name": "Other", "is_admin": false}),
+                ),
+                draft(
+                    EventKind::PageAccessChanged,
+                    Author::User(space.owner),
+                    json!({
+                        "page": page,
+                        "previous": neha::record::PageAccess::Group,
+                        "access": neha::record::PageAccess::OwnerOnly,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let read_as_member = || async {
+        ask(
+            &space,
+            MemoryCall::GroupRead(GroupReadCall {
+                thread: Some(space.root),
+                limit: 50,
+                before: None,
+            }),
+        )
+        .await
+    };
+    let page_text = |read: &Value| {
+        read["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["text"].as_str().unwrap().contains("[Page id="))
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    assert_eq!(
+        page_text(&read_as_member().await),
+        format!("[Page id={page} version=1]")
+    );
+
+    let owner_scope = HistoryScope {
+        acting: space.owner,
+        ..group_scope(&space, true)
+    };
+    let read_as_owner = ask_at(
+        &space,
+        owner_scope,
+        MemoryCall::GroupRead(GroupReadCall {
+            thread: Some(space.root),
+            limit: 50,
+            before: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        page_text(&read_as_owner),
+        format!("[Page id={page} version=1 title=\"Plan\"]")
+    );
+
+    space
+        .projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "page-people".to_owned(),
+            vec![draft(
+                EventKind::PageAccessChanged,
+                Author::User(space.owner),
+                json!({
+                    "page": page,
+                    "previous": neha::record::PageAccess::OwnerOnly,
+                    "access": neha::record::PageAccess::People { users: vec![other] },
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        page_text(&read_as_member().await),
+        format!("[Page id={page} version=1]")
+    );
+
+    space
+        .projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "page-people-member".to_owned(),
+            vec![draft(
+                EventKind::PageAccessChanged,
+                Author::User(space.owner),
+                json!({
+                    "page": page,
+                    "previous": neha::record::PageAccess::People { users: vec![other] },
+                    "access": neha::record::PageAccess::People { users: vec![space.member] },
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        page_text(&read_as_member().await),
+        format!("[Page id={page} version=1 title=\"Plan\"]")
+    );
 }
 
 #[tokio::test]
@@ -500,6 +627,7 @@ async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
         .expect("the Task's Thread is listed");
     assert_eq!(task_thread["task"], json!(space.task));
     assert_eq!(task_thread["task_state"], "completed");
+    assert_eq!(task_thread["task_title"], "Ship release");
     assert_eq!(task_thread["author_kind"], "user");
     assert_eq!(task_thread["author_name"], "Eve");
     assert_eq!(task_thread["reply_count"], 1);
@@ -509,6 +637,7 @@ async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
         .expect("the other Thread is listed");
     assert!(other.get("task").is_none());
     assert!(other.get("task_state").is_none());
+    assert!(other.get("task_title").is_none());
 
     // A long root preview stops at 200 bytes on a character boundary.
     let preview = other["preview"].as_str().unwrap();
@@ -729,6 +858,7 @@ async fn search_history_keeps_its_old_thread_row_while_group_read_enriches_it() 
         "created",
         "task",
         "task_state",
+        "task_title",
     ] {
         assert!(
             root.get(key).is_none(),
@@ -762,6 +892,7 @@ async fn search_history_keeps_its_old_thread_row_while_group_read_enriches_it() 
         .unwrap();
     assert_eq!(root["task"], json!(space.task));
     assert_eq!(root["task_state"], "completed");
+    assert_eq!(root["task_title"], "Ship release");
     assert_eq!(root["author_kind"], "user");
     assert_eq!(root["author_name"], "Eve");
     assert!(root.get("created").is_some());

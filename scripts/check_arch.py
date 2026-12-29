@@ -322,6 +322,7 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "bot_template_link": "bots",
     "bot_temp_chat_link": "bots",
     "chats": "chats",
+    "entity_resolve": "chats",
     "search": "chats",
     "board": "board",
     "page": "page",

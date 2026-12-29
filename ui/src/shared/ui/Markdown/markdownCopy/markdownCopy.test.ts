@@ -85,4 +85,101 @@ describe("markdownToClipboard", () => {
     expect(plain).toContain("- nested");
     expect(plain).not.toContain("##");
   });
+
+  it("drops an internal entity link's URI in both forms and keeps only its readable title", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(
+      `[Group 页面简化](neha:thread/${id}) and [**Bold** alias](neha:page/${id})`,
+    );
+    expect(html).toContain("Group 页面简化");
+    expect(html).toContain("Bold alias");
+    expect(html).not.toContain("<a");
+    expect(html).not.toContain("neha:");
+    expect(plain).toBe("Group 页面简化 and Bold alias");
+    expect(plain).not.toContain("neha:");
+  });
+
+  it("fills an empty or UUID entity link label from the resolver, then the kind word", () => {
+    const id = "01a2bb09-4431-7908-9e12-1042f9d10018";
+    const source = `[](neha:page/${id}) [${id}](neha:thread/${id})`;
+    const defaulted = markdownToClipboard(source);
+    expect(defaulted.html).toBe("<p>Page Thread</p>");
+    expect(defaulted.plain).toBe("Page Thread");
+    expect(defaulted.html).not.toContain("neha:");
+    expect(defaulted.plain).not.toContain(id);
+
+    const resolved = markdownToClipboard(source, (kind, target) =>
+      kind === "page" && target === id ? "设计稿 v3" : undefined,
+    );
+    expect(resolved.html).toBe("<p>设计稿 v3 Thread</p>");
+    expect(resolved.plain).toBe("设计稿 v3 Thread");
+  });
+
+  it("degrades an entity reference link written as a reference definition", () => {
+    const id = "01a2bb4c-7710-73a1-8c11-9b04a2c00319";
+    const { html, plain } = markdownToClipboard(`[File title][ref]\n\n[ref]: neha:file/${id}`);
+    expect(html).toContain("File title");
+    expect(html).not.toContain("neha:");
+    expect(html).not.toContain("<a");
+    expect(plain).toBe("File title");
+  });
+
+  it("escapes a readable entity title in the HTML form", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(`[A & B < C](neha:thread/${id})`);
+    expect(html).toBe("<p>A &amp; B &lt; C</p>");
+    expect(plain).toBe("A & B < C");
+  });
+
+  it("never copies a neha URI as an entity link label", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(
+      `[neha:thread/${id}](neha:thread/${id}) [NEHA:page/${id}](neha:page/${id})`,
+    );
+    expect(html).toBe("<p>Thread Page</p>");
+    expect(plain).toBe("Thread Page");
+    expect(plain.toLowerCase()).not.toContain("neha:");
+  });
+});
+
+describe("markdownToClipboard bare entity resolution", () => {
+  it("replaces a resolved bare UUID with its title and preserves an unresolved one", () => {
+    const known = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const unknown = "01a2bb11-90c4-7120-a118-50e1c9a00002";
+    const source = `See ${known} and ${unknown} and \`${known}\`.`;
+    const { html, plain } = markdownToClipboard(source, undefined, (id) =>
+      id === known ? "Design <review>" : undefined,
+    );
+    expect(plain).toBe(`See Design <review> and ${unknown} and ${known}.`);
+    expect(html).toContain("Design &lt;review&gt;");
+    expect(html).toContain(unknown);
+    expect(html).toContain(`<code>${known}</code>`);
+  });
+
+  it("prefers the live resolver title over an author alias when known", () => {
+    const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const { html, plain } = markdownToClipboard(`[Old alias](neha:thread/${id})`, (kind, target) =>
+      kind === "thread" && target === id ? "Live title" : undefined,
+    );
+    expect(html).toBe("<p>Live title</p>");
+    expect(plain).toBe("Live title");
+  });
+
+  it("caps bare UUIDv7 resolution at sixteen across the whole Message", () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, index) => `0190a5b0-1234-7abc-8def-${(index + 1).toString(16).padStart(12, "0")}`,
+    );
+    const source = ids.map((id, index) => `Line ${index + 1} ${id}`).join("\n\n");
+    const seen: string[] = [];
+    const { html, plain } = markdownToClipboard(source, undefined, (id) => {
+      seen.push(id);
+      return `Title ${seen.length}`;
+    });
+    expect(new Set(seen)).toEqual(new Set(ids.slice(0, 16)));
+    expect(plain.match(/Title \d+/g)).toHaveLength(16);
+    expect(plain).toContain(ids[16] ?? "");
+    expect(html).toContain(ids[39] ?? "");
+    expect(html).not.toContain("Title 17");
+  });
 });

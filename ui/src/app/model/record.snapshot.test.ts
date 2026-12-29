@@ -175,6 +175,7 @@ describe("snapshot cursor persistence", () => {
     const apply = vi.fn();
     const calibrate = vi.fn(async () => {});
     const refreshAfterResume = vi.fn(async () => {});
+    const onResumed = vi.fn();
     const loadMutes = vi.fn(async () => {});
     const command = vi.fn(async (name: string) => {
       if (name === "space_settings") return { solo_local: false };
@@ -196,6 +197,7 @@ describe("snapshot cursor persistence", () => {
       applyMutedEvent: vi.fn(),
       calibrate,
       refreshAfterResume,
+      onResumed,
       loadMutes,
       startPresence: vi.fn(),
       setAutomationsSupported: vi.fn(),
@@ -224,6 +226,7 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenCalledTimes(1);
     expect(calibrate).toHaveBeenCalledWith({ skipListsAndActive: true });
     expect(refreshAfterResume).not.toHaveBeenCalled();
+    expect(onResumed).not.toHaveBeenCalled();
     expect(loadMutes).toHaveBeenCalledTimes(1);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(1);
 
@@ -234,6 +237,7 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenCalledTimes(2);
     expect(calibrate).toHaveBeenLastCalledWith(undefined);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
+    expect(onResumed).toHaveBeenCalledTimes(1);
     expect(loadMutes).toHaveBeenCalledTimes(2);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(2);
   });

@@ -95,6 +95,7 @@ export {
   BOT_PICTURE_COLOURS,
   botColour,
   botColourLabel,
+  botInkColour,
   isBotColour,
   pictureColour,
 } from "./palette";

@@ -538,6 +538,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("chat_open").expect("the map answers chat_open");
                 "chat_open"
             }
+            CommandCall::EntityResolve(_) => {
+                result_type("entity_resolve").expect("the map answers entity_resolve");
+                "entity_resolve"
+            }
             CommandCall::FileList { .. } => {
                 result_type("file_list").expect("the map answers file_list");
                 "file_list"
@@ -1493,7 +1497,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        222,
+        223,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

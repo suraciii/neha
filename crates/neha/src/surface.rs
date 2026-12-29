@@ -15,6 +15,7 @@ use crate::seq::Seq;
 mod bots;
 mod commands;
 mod computers;
+mod entity_ref;
 mod extensions;
 mod library;
 mod messaging;
@@ -37,6 +38,10 @@ pub use computers::{
     BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessStream,
     BackgroundProcessView, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
     ComputerUpdate, SshAuthInput,
+};
+pub use entity_ref::{
+    ContainerKind, EntityResolve, EntityResolveQuery, EntityResolveResult,
+    MAX_ENTITY_RESOLVE_ITEMS, ResolvedEntity,
 };
 pub use extensions::{
     McpAdd, McpAppCall, McpAppResource, McpOAuthClientSource, McpOAuthClientView, McpSignInStart,

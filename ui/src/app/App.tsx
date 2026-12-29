@@ -15,6 +15,7 @@ import { createChatShell } from "@/app/chat/shell";
 import { createChatSurfaces } from "@/app/chat/surfaces";
 import { createAccountActions } from "@/app/model/account";
 import { installDesktopCompanion } from "@/app/model/desktopCompanion";
+import { createEntityRefStore, entityRefEventInvalidates } from "@/app/model/entityRefStore";
 import {
   atConnectRoute,
   bootApp,
@@ -48,6 +49,15 @@ import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import ThisComputerBanner from "@/app/shell/ThisComputerBanner";
+import { BotAvatar } from "@/entities/bot";
+import {
+  desktopFiles,
+  downloadFileInBrowser,
+  FileLightbox,
+  fileReaderKind,
+  isSafeRasterImage,
+  PdfPreview,
+} from "@/entities/file";
 import {
   BoardConfirmDialog,
   BoardFormSheet,
@@ -100,9 +110,10 @@ import {
   computerComputeSupported,
   type Group,
   isLocalDeployment,
+  type ResolvedEntity,
 } from "@/shared/api";
 import { appDownloadStateFrom } from "@/shared/client-apps";
-import { spacePageBridge } from "@/shared/desktop";
+import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
 import { api } from "@/shared/http";
 import { locale, t, useCatalog } from "@/shared/i18n";
 import {
@@ -129,6 +140,7 @@ import {
   isSoloOwnerBoard,
   isSoloOwnerContainer,
   projectAttentionGroups,
+  type TaskTarget,
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -144,6 +156,7 @@ import {
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
+import { EntityRefProvider } from "@/shared/ui/Markdown";
 import PushPromptBanner from "@/shared/ui/PushPromptBanner";
 import { currentVoiceConfig, loadVoiceConfig, resetVoiceConfig } from "@/shared/voice";
 import PageViewer from "@/widgets/page-viewer";
@@ -278,6 +291,14 @@ export default function App() {
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
   let desktopCompanion: ReturnType<typeof installDesktopCompanion> | undefined;
+  let invalidateEntityRefs: (() => void) | null = null;
+  // A resolved File reference opens the same root lightbox or reader a File
+  // card does, above the current surface, without changing the route.
+  const [fileOverlay, setFileOverlay] = createSignal<{
+    kind: "lightbox" | "document" | "pdf";
+    id: string;
+    name: string;
+  } | null>(null);
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -736,6 +757,9 @@ export default function App() {
     },
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
+      // Renames, deletions, and archive changes invalidate the resolved-entity
+      // cache; hot Bot, Group, Board, Task, and File stores stay live in L0.
+      if (entityRefEventInvalidates(event.kind)) invalidateEntityRefs?.();
       desktopCompanion?.onRecordEvent(event);
       if (event.kind.startsWith("neha.automation.") || event.kind === "neha.run.finished") {
         setAutomationEvents((count) => count + 1);
@@ -772,6 +796,7 @@ export default function App() {
             : { tab: "tasks" },
       });
     },
+    onResumed: () => invalidateEntityRefs?.(),
   });
   // The one Task card above whichever surface the reader is on. It owns its
   // phone history step and closes on any move to another surface or session.
@@ -1138,6 +1163,134 @@ export default function App() {
     openBoardTaskFromChat,
     openBoardRequest,
   } = navigation;
+
+  function openEntityFile(entity: ResolvedEntity): void {
+    if (isSafeRasterImage(entity.media_type)) {
+      setFileOverlay({ kind: "lightbox", id: entity.id, name: entity.title });
+      return;
+    }
+    const reader = fileReaderKind(entity.media_type, entity.title);
+    if (reader !== null) {
+      setFileOverlay({ kind: reader, id: entity.id, name: entity.title });
+      return;
+    }
+    if (desktopFiles()) {
+      void Promise.resolve(openSpaceFileInDesktop(entity.id, entity.title)).catch(() => {});
+      return;
+    }
+    downloadFileInBrowser(entity.id, entity.title);
+  }
+
+  async function openResolvedEntity(entity: ResolvedEntity): Promise<void> {
+    switch (entity.kind) {
+      case "thread": {
+        const containerId = entity.container_id;
+        if (containerId === undefined) return;
+        if (entity.container_kind === "board") {
+          const linkedTask = boards
+            .tasks()
+            .find((task) => task.thread === entity.id && task.group === containerId);
+          if (linkedTask !== undefined) {
+            navigation.openTaskCard(
+              {
+                kind: "board",
+                container: containerId,
+                task: linkedTask.task,
+                thread: entity.id,
+              },
+              { origin: "other" },
+              linkedTask,
+              allBoards().find((board) => board.board === containerId) ?? null,
+            );
+            return;
+          }
+          await navigation.openBoardTarget(containerId, { quiet: true });
+          return;
+        }
+        if (chatState.groups.some((group) => group.id === containerId)) {
+          await navigation.openGroupThreadTarget(containerId, entity.id);
+        } else {
+          await navigation.openGroupTarget(containerId, { quiet: true });
+        }
+        return;
+      }
+      case "task": {
+        const target: TaskTarget = {
+          kind: entity.container_kind === "board" ? "board" : "group",
+          container: entity.container_id ?? "",
+          task: entity.id,
+          thread: entity.thread_id ?? "",
+        };
+        const snapshot = boards.tasks().find((task) => task.task === entity.id) ?? null;
+        const containerBoard =
+          allBoards().find((board) => board.board === (entity.container_id ?? "")) ?? null;
+        navigation.openTaskCard(target, { origin: "other" }, snapshot, containerBoard);
+        return;
+      }
+      case "group":
+        await navigation.openGroupTarget(entity.id, { quiet: true });
+        return;
+      case "board":
+        await navigation.openBoardTarget(entity.id, { quiet: true });
+        return;
+      case "bot": {
+        let bot = chatState.bots.find((known) => known.id === entity.id);
+        if (bot === undefined) {
+          await chatRuntime.refreshBots();
+          bot = chatState.bots.find((known) => known.id === entity.id);
+        }
+        if (bot !== undefined) await chatRuntime.openBotChat(bot);
+        return;
+      }
+      case "page": {
+        const conversation = chatState.activeGroup?.id ?? chatState.activeChat?.id;
+        if (view() === "chats" && conversation !== undefined) {
+          requestPageOpen(conversation, entity.id);
+        } else {
+          setStrayPage(entity.id);
+        }
+        return;
+      }
+      case "file":
+        openEntityFile(entity);
+        return;
+    }
+  }
+
+  function openEntity(entity: ResolvedEntity): void {
+    const run = () => {
+      try {
+        void openResolvedEntity(entity).catch(() => {});
+      } catch {
+        // A failed open stays quiet; the resolved reference remains readable.
+      }
+    };
+    if (taskCard.state() !== null) {
+      void taskCard.closeThen(run).catch(() => {});
+    } else {
+      run();
+    }
+  }
+
+  const entityRefStore = createEntityRefStore({
+    commands: {
+      command: (_name, args) => commands.command("entity_resolve", args),
+    },
+    chatState: () => chatState,
+    boards,
+    open: openEntity,
+    renderAvatar: (entity) =>
+      entity.kind === "bot" ? (
+        <BotAvatar name={entity.title} picture={entity.bot_picture} size="sm" showDot={false} />
+      ) : null,
+  });
+  invalidateEntityRefs = () => entityRefStore.invalidate();
+  createEffect(
+    () => shellState.account?.id ?? null,
+    (account, previous) => {
+      if (previous !== undefined && account !== previous) entityRefStore.invalidate();
+    },
+  );
 
   // A profile request belongs to the settings surface it opened: leaving the
   // panel, a phone's Back, or any other surface drops it, so reopening the
@@ -1930,7 +2083,7 @@ export default function App() {
                   }
                 >
                   {(account) => (
-                    <>
+                    <EntityRefProvider value={entityRefStore}>
                       <div class={shellClass()} style={paneWidths.style()}>
                         <Roster
                           account={account()}
@@ -2940,7 +3093,25 @@ export default function App() {
                         )}
                       </Show>
                       <ReconnectNotice commands={commands} />
-                    </>
+                      <Show keyed when={fileOverlay()}>
+                        {(overlay) =>
+                          overlay.kind === "lightbox" ? (
+                            <FileLightbox
+                              id={overlay.id}
+                              name={overlay.name}
+                              onClose={() => setFileOverlay(null)}
+                            />
+                          ) : (
+                            <PdfPreview
+                              id={overlay.id}
+                              name={overlay.name}
+                              document={overlay.kind === "document"}
+                              onClose={() => setFileOverlay(null)}
+                            />
+                          )
+                        }
+                      </Show>
+                    </EntityRefProvider>
                   )}
                 </Show>
               </Show>

@@ -314,8 +314,11 @@ impl SpokenFilter {
             return;
         }
         if !self.token.is_empty() {
-            out.push_str(&self.token);
-            self.token.clear();
+            let token = std::mem::take(&mut self.token);
+            match without_bare_uuidv7s(&token) {
+                Some(cleaned) => out.push_str(&cleaned),
+                None => out.push_str(&token),
+            }
         }
     }
 
@@ -356,6 +359,20 @@ fn is_bare_link(token: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Removes canonical lowercase UUIDv7 tokens from one bare prose token.
+///
+/// UUIDv7 values are short enough to pass the overlong-link filter, yet
+/// reading thirty-six random hex characters aloud is noise. A UUID inside a
+/// Markdown link or URL token is left to the inline cleanup, and adjacent
+/// hex digits or hyphens keep an embedded identifier from matching. Returns
+/// `None` when the token carries no bare UUIDv7.
+fn without_bare_uuidv7s(token: &str) -> Option<String> {
+    if token.starts_with('[') || token.contains("](") || token.contains("://") {
+        return None;
+    }
+    neha::entity_ref::strip_bare_uuidv7s(token)
 }
 
 /// The sentence splitter and the spoken filter together, so every place that
@@ -593,6 +610,49 @@ mod tests {
                 "{reply}"
             );
         }
+    }
+
+    #[test]
+    fn bare_uuidv7_tokens_are_dropped_but_ordinary_tokens_speak() {
+        let id = "01890a5d-ac96-774b-bcce-b302099a8059";
+        let reply = format!("Open thread {id} and continue.");
+        let spoken = feed_whole(&reply);
+        assert!(!spoken.contains(id), "{spoken:?}");
+        assert!(spoken.contains("Open thread"), "{spoken:?}");
+        assert!(spoken.contains("continue."), "{spoken:?}");
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), &reply),
+            spoken,
+            "a delta may split the UUID at any character"
+        );
+
+        let wrapped = format!("See ({id}).");
+        let spoken = feed_whole(&wrapped);
+        assert!(!spoken.contains(id), "{spoken:?}");
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), &wrapped),
+            spoken,
+            "wrapped punctuation survives a split UUID too"
+        );
+
+        let hex = "a".repeat(36);
+        let uuidv4 = "01890a5d-ac96-474b-bcce-b302099a8057";
+        let upper = id.to_uppercase();
+        let embedded = format!("pre{id} {id}-tail");
+        let ordinary = format!("release-2026 {hex} {uuidv4} {upper} {embedded}.");
+        assert_eq!(
+            feed_whole(&ordinary),
+            ordinary,
+            "hex runs, UUIDv4s, uppercase UUIDs, and embedded IDs still speak"
+        );
+        assert_eq!(feed_by_char(&mut SpokenFilter::new(), &ordinary), ordinary);
+
+        let markdown_link = format!("[doc](https://example.com/{id})");
+        assert_eq!(
+            feed_whole(&markdown_link),
+            markdown_link,
+            "a Markdown link URL keeps its target intact"
+        );
     }
 
     #[test]

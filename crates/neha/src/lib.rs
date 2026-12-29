@@ -21,6 +21,7 @@ pub mod config;
 pub mod continuation;
 pub mod deployment;
 pub mod diagnostics;
+pub mod entity_ref;
 pub mod error;
 pub mod event;
 pub mod file;
