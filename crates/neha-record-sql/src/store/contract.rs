@@ -1274,6 +1274,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 rolled_cmd,
                 "quota-policy:rollback",
+                owner,
                 json!({"default_monthly_limit_micro_usd": 1_000_000}),
             )
             .await
@@ -1303,11 +1304,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 limit_cmd,
                 "quota-policy:limit",
+                owner,
                 json!({"limit": 1_000_000}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(limit_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let dep_cmd = Id::new();
     assert!(
@@ -1321,11 +1333,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 dep_cmd,
                 "quota-policy:dep",
+                owner,
                 json!({"default_model": dep_model}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(dep_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let policy = fixture.store.quota_policy().await.unwrap();
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(1_000_000));
@@ -1342,6 +1365,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
             },
             limit_cmd,
             "quota-policy:limit",
+            owner,
             json!({"limit": 9_999_999}),
         )
         .await
@@ -1370,6 +1394,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 limit_cmd,
                 "quota-policy:different",
+                owner,
                 json!({}),
             )
             .await,
@@ -1403,6 +1428,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 }),
                 member_rollback,
                 "member-quota:rollback",
+                owner,
                 json!({"ok": true}),
             )
             .await
@@ -1433,11 +1459,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 }),
                 member_cmd,
                 "member-quota:set",
+                owner,
                 json!({"member": member, "limit": 250_000}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(member_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let member_replay = fixture
         .store
@@ -1445,6 +1482,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
             MemberQuotaWrite::Delete { user: member },
             member_cmd,
             "member-quota:set",
+            owner,
             json!({"member": member, "limit": null}),
         )
         .await
@@ -1463,6 +1501,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 MemberQuotaWrite::Delete { user: member },
                 member_cmd,
                 "member-quota:other",
+                owner,
                 json!({}),
             )
             .await,
@@ -1478,6 +1517,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 MemberQuotaWrite::Delete { user: member },
                 delete_cmd,
                 "member-quota:delete",
+                owner,
                 json!({"deleted": true}),
             )
             .await

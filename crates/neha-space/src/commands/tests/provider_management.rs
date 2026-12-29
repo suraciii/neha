@@ -2542,6 +2542,71 @@ impl crate::server::DelegatedModels for FixedDeploymentCatalog {
 }
 
 #[tokio::test]
+async fn a_deployment_model_default_receipt_names_the_acting_admin() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (_provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:deployment-default-receipt",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let deployment_model = Id::new();
+    let mut view = model_of(&space, models[0]);
+    view.id = deployment_model;
+    view.provider = Id::new();
+    view.scope = neha::usage::ProviderScope::Deployment;
+    view.is_default = false;
+    view.overrides = None;
+    let catalog = DeploymentModelCatalog {
+        providers: Vec::new(),
+        models: vec![view],
+        default_model_id: Some(deployment_model),
+        funded: true,
+        ever_funded: true,
+        web_search: Default::default(),
+    };
+    let delegated: std::sync::Arc<dyn crate::server::DelegatedModels> =
+        std::sync::Arc::new(FixedDeploymentCatalog(catalog));
+    let context = space.context_builder().models(Some(&delegated)).build();
+    let command = Id::new();
+
+    model_default(
+        &context,
+        &admin,
+        command,
+        "model-default:deployment-receipt".to_owned(),
+        deployment_model,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        space
+            .plane
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_deployment_model,
+        Some(deployment_model)
+    );
+    assert_eq!(
+        space
+            .plane
+            .store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(admin.id)
+    );
+}
+
+#[tokio::test]
 async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides() {
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;

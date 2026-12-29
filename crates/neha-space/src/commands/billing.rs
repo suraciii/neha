@@ -359,6 +359,7 @@ pub(super) async fn space_quota_default_set(
             },
             command_id,
             fingerprint,
+            account.id,
             result.clone(),
         )
         .await
@@ -450,7 +451,7 @@ pub(super) async fn space_quota_member_set(
     let result = serde_json::to_value(quota_result).map_err(json_error)?;
     if let Some(record) = context
         .store()
-        .set_member_quota_with_command(write, command_id, fingerprint, result.clone())
+        .set_member_quota_with_command(write, command_id, fingerprint, account.id, result.clone())
         .await
         .map_err(store_error)?
     {

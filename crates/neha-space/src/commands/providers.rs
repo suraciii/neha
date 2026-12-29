@@ -660,7 +660,13 @@ pub(super) async fn model_default(
             };
             if let Some(record) = context
                 .store()
-                .set_quota_policy_with_command(write, command_id, fingerprint, result.clone())
+                .set_quota_policy_with_command(
+                    write,
+                    command_id,
+                    fingerprint,
+                    account.id,
+                    result.clone(),
+                )
                 .await
                 .map_err(store_error)?
             {

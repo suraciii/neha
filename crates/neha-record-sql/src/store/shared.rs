@@ -1012,6 +1012,7 @@ macro_rules! common_usage_methods {
         write: QuotaPolicyWrite,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
@@ -1023,6 +1024,7 @@ macro_rules! common_usage_methods {
                         &write,
                         command,
                         &fingerprint,
+                        actor,
                         &result,
                     )
                     .await?
@@ -1048,6 +1050,7 @@ macro_rules! common_usage_methods {
         write: MemberQuotaWrite,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
@@ -1059,6 +1062,7 @@ macro_rules! common_usage_methods {
                         &write,
                         command,
                         &fingerprint,
+                        actor,
                         &result,
                     )
                     .await?

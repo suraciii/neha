@@ -1328,6 +1328,7 @@ pub async fn set_quota_policy_with_command(
     write: &QuotaPolicyWrite,
     command: Id,
     fingerprint: &str,
+    actor: Id,
     result: &serde_json::Value,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = read_command_in_tx(exec, command).await? {
@@ -1337,7 +1338,7 @@ pub async fn set_quota_policy_with_command(
         return Ok(Some(record));
     }
     apply_quota_policy_write_in_tx(exec, write).await?;
-    insert_zero_seq_command_in_tx(exec, command, fingerprint, result).await?;
+    insert_zero_seq_command_in_tx(exec, command, fingerprint, actor, result).await?;
     Ok(None)
 }
 
@@ -1446,6 +1447,7 @@ pub async fn set_member_quota_with_command(
     write: &MemberQuotaWrite,
     command: Id,
     fingerprint: &str,
+    actor: Id,
     result: &serde_json::Value,
 ) -> Result<Option<CommandRecord>, StoreError> {
     if let Some(record) = read_command_in_tx(exec, command).await? {
@@ -1455,7 +1457,7 @@ pub async fn set_member_quota_with_command(
         return Ok(Some(record));
     }
     apply_member_quota_write_in_tx(exec, write).await?;
-    insert_zero_seq_command_in_tx(exec, command, fingerprint, result).await?;
+    insert_zero_seq_command_in_tx(exec, command, fingerprint, actor, result).await?;
     Ok(None)
 }
 
@@ -1674,6 +1676,7 @@ async fn insert_zero_seq_command_in_tx(
     exec: &mut DbExec<'_>,
     command: Id,
     fingerprint: &str,
+    actor: Id,
     result: &serde_json::Value,
 ) -> Result<(), StoreError> {
     let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
@@ -1683,6 +1686,7 @@ async fn insert_zero_seq_command_in_tx(
         .col("fingerprint", fingerprint)
         .col("first_seq", 0_i64)
         .col("last_seq", 0_i64)
+        .col("actor_id", actor)
         .col("result", stored)
         .col("created_at", neha::time::Timestamp::now().as_microseconds())
         .finish();
