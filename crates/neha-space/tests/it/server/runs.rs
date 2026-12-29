@@ -1022,12 +1022,13 @@ async fn concurrent_requests_keep_their_recorded_order() {
     let (_dir, running, invite) = running().await;
     let (mut admin, token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, _recorded) = gated_provider(vec![text("answer"); 8]).await;
-    let (chat, computer, machine, device) =
+    let (chat, _computer, _machine, mut device) =
         paired_queued_bot(&mut admin, &running, machine_token_n(41), base).await;
+    let bot: Id = serde_json::from_value(chat_view(&mut admin, chat).await["bot"].clone()).unwrap();
 
-    // The offline Computer keeps every arrival in the queue, so the burst
-    // takes its places without any later request stopping an earlier one.
-    take_offline(&mut admin, device, computer).await;
+    // Holding the pump before admit keeps every arrival in the queue, so the
+    // burst takes its places without any later request steering an earlier one.
+    let (_reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
     let mut sockets = Vec::new();
     for _ in 0..8 {
         sockets.push(open_socket(&running, &token).await);
@@ -1074,9 +1075,8 @@ async fn concurrent_requests_keep_their_recorded_order() {
         "each confirmation must name its own place"
     );
 
-    // The Computer returns and the burst drains in the record's order.
-    let mut device = connect_computer(&running, &machine, computer).await;
-    wait_online(&mut admin, computer).await;
+    // Releasing the pump drains the burst in the record's order.
+    release.notify_one();
     for (_, run) in &placed {
         assert_eq!(wait_run(&mut admin, *run).await["status"], "succeeded");
     }

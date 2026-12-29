@@ -35,6 +35,10 @@ pub const MAX_RECALL_POINTERS: usize = 3;
 pub const MAX_RECALL_TOKENS: u32 = 400;
 /// The most Unicode scalars one snippet carries.
 pub const MAX_SNIPPET_CHARS: usize = 120;
+/// The most Unicode scalars one extracted recall search term may carry.
+/// Oversized unbroken tokens (such as pasted blobs or repetitive payloads) are
+/// skipped so precheck searches stay bounded on both SQLite and PostgreSQL.
+pub const MAX_RECALL_TERM_CHARS: usize = 128;
 /// The most two-character Chinese fallback terms one precheck keeps.
 pub const MAX_TWO_CHAR_TERMS: usize = 2;
 
@@ -630,7 +634,7 @@ pub fn extract_terms(text: &str) -> ExtractedTerms {
                 return;
             }
             let token = &text[start..end];
-            if token.chars().count() < 4 {
+            if !(4..=MAX_RECALL_TERM_CHARS).contains(&token.len()) {
                 return;
             }
             let lowered = token.to_ascii_lowercase();
@@ -734,7 +738,8 @@ pub fn extract_terms(text: &str) -> ExtractedTerms {
         }
         let folded = fold_search_text(&raw);
         let folded = folded.trim();
-        if folded.is_empty() || folded.chars().count() < 2 {
+        let folded_chars = folded.chars().count();
+        if !(2..=MAX_RECALL_TERM_CHARS).contains(&folded_chars) {
             continue;
         }
         if !seen.insert(folded.to_owned()) {
@@ -1838,5 +1843,22 @@ mod tests {
         );
         assert!(snippet.starts_with("[matched attachment: pricing-"));
         assert!(snippet.ends_with(']'));
+    }
+
+    #[test]
+    fn extract_terms_skips_oversized_unbroken_tokens() {
+        let huge_word = "x".repeat(MAX_RECALL_TERM_CHARS + 1);
+        let huge_path = format!("dir/{}/file.rs", "a".repeat(MAX_RECALL_TERM_CHARS));
+        let text = format!("budget {huge_word} {huge_path} v2.3");
+        let terms = extract_terms(&text).terms;
+        let order = folded(&terms);
+        assert!(order.contains(&"v2.3"), "normal entity survives: {order:?}");
+        assert!(order.contains(&"budget"), "normal word survives: {order:?}");
+        assert!(
+            terms
+                .iter()
+                .all(|term| term.folded.chars().count() <= MAX_RECALL_TERM_CHARS),
+            "every extracted term stays within MAX_RECALL_TERM_CHARS: {terms:?}"
+        );
     }
 }
