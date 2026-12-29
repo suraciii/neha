@@ -36,12 +36,12 @@ use neha_space_api::responses::{
 };
 
 use super::providers::{
-    catalog_error, check_provider_replay_access, checked_provider_base_url, checked_provider_name,
-    checked_thinking, require_provider_write_access, with_primary_bot_offer,
+    catalog_error, checked_provider_base_url, checked_provider_name, checked_thinking,
+    replay_provider_owned, require_provider_write_access, with_primary_bot_offer,
 };
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, append_request, existing, existing_outcome,
-    json_error, recorded_outcome, store_error,
+    CommandContext, CommandEnvelope, Outcome, append, append_request, json_error, recorded_outcome,
+    store_error,
 };
 use crate::model::deployment::{effective_space_default_model_id, try_load_deployment_catalog};
 use neha_bot::run::provider_protocol;

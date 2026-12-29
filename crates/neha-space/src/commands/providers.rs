@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{ModelView, ProviderView, State};
-use neha_record_sql::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, QuotaPolicyWrite};
 use neha_space_api::responses::{
     CatalogVendor, ModelDefaultResult, ProviderEditResult, ProviderKeyResult,
 };
@@ -24,8 +24,8 @@ use super::provider_metadata::{
     adapt_provider_models_for_protocol, edit_provider_models, ensure_event_fits, recorded_model,
 };
 use super::{
-    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
-    existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot,
+    existing_outcome, json_error, recorded_outcome, replay_owned, replay_owned_with, store_error,
 };
 
 /// The longest Provider name an Admin may set, in UTF-8 bytes.
@@ -62,25 +62,22 @@ pub(super) fn require_provider_write_access(
     Ok(())
 }
 
-/// Refuses replaying a recorded Personal Provider command to another User.
-pub(super) fn check_provider_replay_access(
-    record: &CommandRecord,
+/// Returns a recorded Provider or Model command's outcome, but only to the
+/// User who ran it (falling back to the pre-78 Personal Provider `owner`
+/// marker when `actor_id` and `result["user"]` are absent).
+pub(super) async fn replay_provider_owned(
+    store: &ProjectedStore,
+    command_id: Id,
+    fingerprint: &str,
     account: &Account,
-) -> Result<(), ApiError> {
-    let recorded_owner = record
-        .result
-        .as_ref()
-        .and_then(|result| result.get("owner"))
-        .and_then(Value::as_str)
-        .and_then(|owner| owner.parse::<Id>().ok());
-    if let Some(owner) = recorded_owner
-        && owner != account.id
-    {
-        return Err(ApiError::forbidden(
-            "a recorded command belongs to another User",
-        ));
-    }
-    Ok(())
+) -> Result<Option<Outcome>, ApiError> {
+    replay_owned_with(store, command_id, fingerprint, account, |result| {
+        result
+            .get("owner")
+            .and_then(Value::as_str)
+            .and_then(|owner| owner.parse::<Id>().ok())
+    })
+    .await
 }
 
 // The default-Model helpers live in `crate::model` so the Bot tier can
@@ -242,14 +239,16 @@ pub(super) async fn provider_edit(
     fingerprint: String,
     arguments: ProviderEdit,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let _provider_write = context.locks().provider_writes().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let field_change = arguments.name.is_some()
         || arguments.enabled.is_some()
@@ -483,17 +482,19 @@ pub(super) async fn provider_remove(
     fingerprint: String,
     provider: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let _provider_write = context.locks().provider_writes().await;
     // A Bot selection and an approval answer change under the approvals lock.
     // Holding it orders this removal against them; the removal reads no Bots.
     let _decisions = context.locks().approvals().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let owner = {
         let state = context
@@ -551,16 +552,18 @@ pub(super) async fn model_default(
     fingerprint: String,
     model: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let outcome = {
         let _provider_write = context.locks().provider_writes().await;
         // A default change and a Bot's own selection both change what a Bot runs
         // with. Holding this lock orders them.
         let _decisions = context.locks().approvals().await;
-        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-            return existing_outcome(context.store(), command_id, record).await;
+        if let Some(outcome) =
+            replay_owned(context.store(), command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
         }
         let local_target = {
             let state = context
@@ -713,12 +716,12 @@ pub(super) async fn catalog_status(context: &CommandContext<'_>) -> Result<Outco
 /// Fetches the catalog again.
 pub(super) async fn catalog_refresh(
     context: &CommandContext<'_>,
-    _account: &Account,
+    account: &Account,
     command_id: Id,
     fingerprint: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let refreshed = context.catalog().refresh().await.map_err(catalog_error)?;
     Outcome::read(refreshed)

@@ -44,15 +44,24 @@ pub(crate) async fn append_in_tx(
 
     let mut existing_q = exec.sql();
     existing_q
-        .push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
+        .push("SELECT actor_id, fingerprint, last_seq, result FROM commands WHERE ")
         .where_space()
         .push("command_id = ")
         .bind(request.command);
     if let Some(row) = exec.fetch_optional(existing_q).await? {
+        let stored_actor = row
+            .get_opt_str("actor_id")?
+            .map(|actor| actor.parse::<Id>().map_err(|_| corrupt("command actor")))
+            .transpose()?;
         let fingerprint = row.get_str("fingerprint")?;
         let last = row.get_i64("last_seq")?;
         let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
         let stored = row.get_opt_str("result")?;
+        let owner =
+            stored_actor.or_else(|| stored.as_deref().and_then(auxiliary::legacy_result_actor));
+        if owner != request.actor_id {
+            return Err(StoreError::CommandActorMismatch(request.command));
+        }
         let result = append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
         return Ok(PlannedAppend {
             result: AppendResult {

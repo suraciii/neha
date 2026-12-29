@@ -22,10 +22,7 @@ use neha_record::state::StateCollections as _;
 use neha_record_sql::store::SecretWrite;
 
 use super::authority::require_still_administers;
-use super::{
-    CommandContext, Outcome, append_with_secrets, existing, existing_outcome, recorded_outcome,
-    replay_owned,
-};
+use super::{CommandContext, Outcome, append_with_secrets, recorded_outcome, replay_owned};
 
 /// Confirms this build routes the dedicated backend a configuration names.
 ///
@@ -361,9 +358,6 @@ pub(super) async fn personal_web_search_set(
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(outcome);
-    }
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
     }
     let (allow_personal, previous) = {
         let state = context

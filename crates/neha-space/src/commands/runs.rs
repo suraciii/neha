@@ -110,9 +110,7 @@ use crate::identity::Account;
 use neha_record::state::{RunStatus, RunView};
 use neha_record::store::read::RunUsageRead;
 
-use crate::commands::{
-    CommandContext, Outcome, existing, existing_outcome, json_error, store_error,
-};
+use crate::commands::{CommandContext, Outcome, json_error, replay_owned, store_error};
 
 #[cfg(any(test, feature = "test-support"))]
 mod read_pause {
@@ -243,8 +241,8 @@ pub(crate) async fn run_stop(
     fingerprint: String,
     run: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let (target, _) = stop_target(context, account, run, false).await?;
     // The status read and the end it writes are one step under the Bot's gate:

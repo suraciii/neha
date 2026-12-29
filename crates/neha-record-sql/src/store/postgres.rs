@@ -1907,6 +1907,43 @@ async fn initialize_metadata(
             }
         }
         None => {
+            if neha_record::projection::projection_markers_retired(Some(global_minimum)) {
+                let last_seq_raw: i64 =
+                    sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1")
+                        .bind(space_uuid)
+                        .fetch_one(tx.conn_mut())
+                        .await?;
+                let last_seq = Seq::from_i64(last_seq_raw).ok_or_else(|| {
+                    crate::schema::SchemaError::Refused(
+                        "the saved last_seq is unreadable".to_owned(),
+                    )
+                })?;
+                let rows: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT key, value FROM meta \
+                     WHERE space_id = $1 \
+                       AND key IN ('floor_seq', 'projection_seq', 'rebuild_cursor')",
+                )
+                .bind(space_uuid)
+                .fetch_all(tx.conn_mut())
+                .await?;
+                let mut floor_seq_raw: Option<String> = None;
+                let mut projection_seq_raw: Option<String> = None;
+                let mut rebuild_cursor: Option<String> = None;
+                for (key, value) in rows {
+                    match key.as_str() {
+                        "floor_seq" => floor_seq_raw = Some(value),
+                        "projection_seq" => projection_seq_raw = Some(value),
+                        "rebuild_cursor" => rebuild_cursor = Some(value),
+                        _ => {}
+                    }
+                }
+                crate::schema::verify_pre_retirement_trust_markers(
+                    last_seq,
+                    floor_seq_raw.as_deref(),
+                    projection_seq_raw.as_deref(),
+                    rebuild_cursor.as_deref(),
+                )?;
+            }
             sqlx::query(
                 "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
             )
@@ -7737,5 +7774,54 @@ mod runtime_read_tests {
         projected.checkpoint().await.unwrap();
         drop(projected);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_open_refuses_lagging_pre_78_space_without_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+
+        // Seed a pre-78 Space that has advanced events (`last_seq = 5`),
+        // lagging `projection_seq = 2`, and no per-Space `min_reader_version`
+        // row while `neha_schema.min_reader_version` is already >= 78.
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 5)")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'projection_seq', '2')")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let err = super::PostgresStore::open((*pool).clone(), space)
+            .await
+            .err();
+        assert!(
+            matches!(err, Some(crate::store::SqlError::Refused(_))),
+            "opening a lagging pre-78 Space must refuse before inserting min_reader_version: {err:?}"
+        );
+
+        // Verify min_reader_version was NOT written by the refused open.
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let stored_min: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_optional(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(stored_min, None);
     }
 }

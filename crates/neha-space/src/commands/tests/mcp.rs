@@ -1293,7 +1293,8 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
             "an uncommitted credential must not be exposed during the probe"
         );
         space
-            .record(
+            .record_as(
+                admin.id,
                 command,
                 "another command",
                 vec![EventDraft::new(

@@ -1612,23 +1612,21 @@ pub(crate) fn recorded_actor(
     }
 }
 
-/// The User a recorded command receipt names as its actor, when the result
-/// carries no older owner marker to fall back on.
-pub(crate) fn recorded_actor_strict(record: &CommandRecord) -> Result<Option<Id>, ApiError> {
-    recorded_actor(record, |_| None)
-}
-
 /// Returns a recorded command's outcome, but only to the User who ran it.
-pub(crate) async fn replay_owned(
+///
+/// `fallback` reads an older pre-78 result's command-specific owner marker when
+/// both `actor_id` and `result["user"]` are absent.
+pub(crate) async fn replay_owned_with(
     store: &ProjectedStore,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
+    fallback: impl FnOnce(&Value) -> Option<Id>,
 ) -> Result<Option<Outcome>, ApiError> {
     let Some(record) = store.command(command_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let Some(user) = recorded_actor_strict(&record)? else {
+    let Some(user) = recorded_actor(&record, fallback)? else {
         return Err(ApiError::forbidden(
             "a recorded command has no owner; its result cannot be replayed",
         ));
@@ -1646,6 +1644,16 @@ pub(crate) async fn replay_owned(
         )));
     }
     Ok(Some(existing_outcome(store, command_id, record).await?))
+}
+
+/// Returns a recorded command's outcome, but only to the User who ran it.
+pub(crate) async fn replay_owned(
+    store: &ProjectedStore,
+    command_id: Id,
+    fingerprint: &str,
+    account: &Account,
+) -> Result<Option<Outcome>, ApiError> {
+    replay_owned_with(store, command_id, fingerprint, account, |_| None).await
 }
 
 pub(crate) async fn recorded_outcome(

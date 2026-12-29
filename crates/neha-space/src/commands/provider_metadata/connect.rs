@@ -42,15 +42,17 @@ pub(in crate::commands) async fn provider_add(
         .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_owner(&record, account, owner)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let outcome = {
         let _provider_write = context.locks().provider_writes().await;
-        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-            check_provider_replay_owner(&record, account, owner)?;
-            return existing_outcome(context.store(), command_id, record).await;
+        if let Some(outcome) =
+            replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
         }
         let provider = Id::new();
         let plan = if let Some(vendor) = &arguments.vendor {
@@ -134,15 +136,17 @@ pub(in crate::commands) async fn provider_connect(
             "a Personal Provider cannot set the Space's default Model or thinking level",
         ));
     }
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_owner(&record, account, owner)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let outcome = {
         let _provider_write = context.locks().provider_writes().await;
-        if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-            check_provider_replay_owner(&record, account, owner)?;
-            return existing_outcome(context.store(), command_id, record).await;
+        if let Some(outcome) =
+            replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
         }
         let provider = Id::new();
         let plan = vendor_plan(
@@ -209,30 +213,6 @@ fn check_connect_authority(
         }
         Ok(None)
     }
-}
-
-fn check_provider_replay_owner(
-    record: &neha_record_sql::store::CommandRecord,
-    account: &Account,
-    requested_owner: Option<Id>,
-) -> Result<(), ApiError> {
-    let recorded_owner = record
-        .result
-        .as_ref()
-        .and_then(|result| result.get("owner"))
-        .and_then(Value::as_str)
-        .and_then(|owner| owner.parse::<Id>().ok());
-    if recorded_owner.is_some() && recorded_owner != Some(account.id) {
-        return Err(ApiError::forbidden(
-            "a recorded command belongs to another User",
-        ));
-    }
-    if requested_owner.is_some() && recorded_owner != requested_owner {
-        return Err(ApiError::forbidden(
-            "a recorded command belongs to another User",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {

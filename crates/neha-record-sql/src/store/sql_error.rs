@@ -21,6 +21,9 @@ pub enum SqlError {
     /// A command identifier was reused with different parameters.
     #[error("command {0} was reused with different parameters")]
     IdempotencyConflict(Id),
+    /// A command identifier belongs to another User.
+    #[error("command {0} belongs to another User")]
+    CommandActorMismatch(Id),
     /// A reader requested events starting before the pruned `floor_seq`.
     #[error("event cursor {cursor:?} was pruned (floor_seq={floor_seq:?})")]
     CursorExpired {
@@ -90,6 +93,7 @@ impl From<StoreError> for SqlError {
             StoreError::Database(message) => Self::Database(sqlx::Error::Protocol(message)),
             StoreError::Home(message) => Self::Home(message),
             StoreError::IdempotencyConflict(id) => Self::IdempotencyConflict(id),
+            StoreError::CommandActorMismatch(id) => Self::CommandActorMismatch(id),
             StoreError::CursorExpired { cursor, floor_seq } => {
                 Self::CursorExpired { cursor, floor_seq }
             }
@@ -116,6 +120,7 @@ impl From<SqlError> for StoreError {
             SqlError::Database(error) => Self::Database(error.to_string()),
             SqlError::Home(message) => Self::Home(message),
             SqlError::IdempotencyConflict(id) => Self::IdempotencyConflict(id),
+            SqlError::CommandActorMismatch(id) => Self::CommandActorMismatch(id),
             SqlError::CursorExpired { cursor, floor_seq } => {
                 Self::CursorExpired { cursor, floor_seq }
             }

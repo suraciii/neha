@@ -17,10 +17,7 @@ use neha_space_api::responses::{
 };
 
 use super::authority::require_still_administers;
-use super::{
-    CommandContext, Outcome, append, existing, existing_outcome, json_error, recorded_outcome,
-    replay_owned,
-};
+use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
 
 /// Reads the caller's sending preferences.
 pub(super) async fn preference_list(
@@ -155,15 +152,15 @@ pub(super) async fn space_review_model_set(
     fingerprint: String,
     model: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
     let _roles = context.locks().roles().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     require_still_administers(
         context,

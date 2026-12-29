@@ -37,15 +37,17 @@ pub(in crate::commands) async fn model_set_enabled(
     if set.models.is_empty() {
         return Err(ApiError::invalid_argument("no Models were named"));
     }
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let _provider_write = context.locks().provider_writes().await;
     let _decisions = context.locks().approvals().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     // The Model a Space must keep enabled is the effective default: a
     // Deployment default wins over the local one, so the local Model that
@@ -379,15 +381,17 @@ async fn edit_model(
     model: Id,
     edit: Edit,
 ) -> Result<Outcome, ApiError> {
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let _provider_write = context.locks().provider_writes().await;
     let _decisions = context.locks().approvals().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        check_provider_replay_access(&record, account)?;
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) =
+        replay_provider_owned(context.store(), command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
     }
     let policy = context
         .store()

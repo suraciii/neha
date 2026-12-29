@@ -934,3 +934,118 @@ async fn slow_probe_cap_isolates_reads_and_serial_writes_preserving_causal_order
     slow_task.abort();
     running.shutdown().await;
 }
+
+/// Non-admin Members cannot replay an Admin's recorded Space-scoped Provider
+/// or Quota commands, and a pre-78 Personal Provider receipt carrying only
+/// `result["owner"]` (no `actor_id` and no `result["user"]`) still replays for
+/// its owner while refusing other Users.
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_and_quota_command_replays_require_their_actor() {
+    let (_dir, running, invite) = running().await;
+    let (mut admin_socket, _token) = admin(&running, &invite).await;
+    let grace = add_joined_account(&running, "Grace").await;
+    let mut grace_socket = open_socket(&running, &grace).await;
+
+    // 1. Admin sets the Space's default monthly Member quota limit; Member
+    // replaying that command_id must receive Forbidden.
+    let quota_cmd = Id::new();
+    let quota_call = CommandCall::SpaceQuotaDefaultSet(neha::surface::SpaceQuotaDefaultSet {
+        monthly_limit_micro_usd: Some(25_000_000),
+    });
+    let quota_result = command(&mut admin_socket, quota_cmd, quota_call.clone()).await;
+    assert_eq!(
+        command(&mut admin_socket, quota_cmd, quota_call.clone()).await,
+        quota_result
+    );
+    let refused = try_command(&mut grace_socket, quota_cmd, quota_call).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "a Member must not replay an Admin's quota command: {refused:?}"
+    );
+
+    // 2. Admin adds and edits a Space Provider; Member replaying ProviderEdit
+    // (or ProviderAdd) must receive Forbidden.
+    let (base, provider_task, _seen) = recording_provider().await;
+    let add_cmd = Id::new();
+    let add_call = provider_add(base);
+    let added = command(&mut admin_socket, add_cmd, add_call.clone()).await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+
+    let edit_cmd = Id::new();
+    let edit_call = CommandCall::ProviderEdit(neha::surface::ProviderEdit {
+        provider,
+        name: Some("Renamed Space Provider".to_owned()),
+        enabled: None,
+        base_url: None,
+        protocol: None,
+        metadata_vendor: None,
+        api_key: None,
+        add_models: Vec::new(),
+        remove_models: Vec::new(),
+    });
+    let edited = command(&mut admin_socket, edit_cmd, edit_call.clone()).await;
+    assert_eq!(
+        command(&mut admin_socket, edit_cmd, edit_call.clone()).await,
+        edited
+    );
+    let refused = try_command(&mut grace_socket, edit_cmd, edit_call).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "a Member must not replay an Admin's Space ProviderEdit command: {refused:?}"
+    );
+
+    // 3. Pre-78 Personal Provider owner fallback: a receipt with actor_id=NULL
+    // and only `result["owner"]` (no `result["user"]`) still replays for its
+    // owner and is refused for another User.
+    let grace_id: Id = {
+        let users = command(&mut admin_socket, Id::new(), CommandCall::UserList).await;
+        users
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["display_name"] == "Grace")
+            .map(|u| serde_json::from_value(u["id"].clone()).unwrap())
+            .expect("Grace user id")
+    };
+    let personal_provider = Id::new();
+    let personal_remove_cmd = Id::new();
+    let personal_remove_call = CommandCall::ProviderRemove {
+        provider: personal_provider,
+    };
+    let legacy_personal_result = json!({
+        "provider": personal_provider,
+        "owner": grace_id,
+    });
+    running
+        .test_fields()
+        .store
+        .record_command_result(
+            personal_remove_cmd,
+            &command_fingerprint(&personal_remove_call),
+            grace_id,
+            legacy_personal_result.clone(),
+        )
+        .await
+        .unwrap();
+    forget_receipt_actor(&running, personal_remove_cmd).await;
+
+    let owner_replay = command(
+        &mut grace_socket,
+        personal_remove_cmd,
+        personal_remove_call.clone(),
+    )
+    .await;
+    assert_eq!(owner_replay, legacy_personal_result);
+
+    let admin_refused =
+        try_command(&mut admin_socket, personal_remove_cmd, personal_remove_call).await;
+    assert!(
+        matches!(admin_refused, Err((ErrorCode::Forbidden, _))),
+        "another User must not replay a pre-78 Personal Provider command: {admin_refused:?}"
+    );
+
+    admin_socket.close(None).await.unwrap();
+    grace_socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

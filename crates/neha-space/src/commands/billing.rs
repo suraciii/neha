@@ -18,7 +18,7 @@ use neha_record::billing::{
 };
 use neha_record_sql::store::{MemberQuotaWrite, QuotaPolicyWrite};
 
-use super::{CommandContext, Outcome, existing, existing_outcome, json_error, store_error};
+use super::{CommandContext, Outcome, existing_outcome, json_error, replay_owned, store_error};
 
 /// Wakes this Space's Hosted Computers because a Member's monthly limit moved.
 ///
@@ -324,8 +324,8 @@ pub(super) async fn space_quota_default_set(
     arguments: SpaceQuotaDefaultSet,
 ) -> Result<Outcome, ApiError> {
     let _roles = context.locks().roles().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     let owns = context
         .state()
@@ -384,8 +384,8 @@ pub(super) async fn space_quota_member_set(
     arguments: SpaceQuotaMemberSet,
 ) -> Result<Outcome, ApiError> {
     let _roles = context.locks().roles().await;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
-        return existing_outcome(context.store(), command_id, record).await;
+    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+        return Ok(outcome);
     }
     require_still_administers(
         context,

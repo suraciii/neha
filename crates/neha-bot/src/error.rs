@@ -114,6 +114,9 @@ impl BotError {
             StoreError::IdempotencyConflict(id) => Self::idempotency_conflict(format!(
                 "command {id} was reused with different parameters"
             )),
+            StoreError::CommandActorMismatch(_) => {
+                Self::forbidden("a recorded command belongs to another User")
+            }
             StoreError::UpgradeRequired { kind } => {
                 Self::unsupported_version(format!("this Space must be upgraded to read {kind}"))
             }

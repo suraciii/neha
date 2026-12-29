@@ -286,7 +286,7 @@ impl ProjectionMetadata {
     /// `last_seq`. Once every reader is at
     /// [`MARKER_RETIREMENT_SCHEMA_VERSION`] or newer, writers stop maintaining
     /// the markers and this check stops.
-    fn compatibility_gate(&self) -> Result<(), String> {
+    pub fn compatibility_gate(&self) -> Result<(), String> {
         if self.last_seq == Seq::ZERO {
             return Ok(());
         }
