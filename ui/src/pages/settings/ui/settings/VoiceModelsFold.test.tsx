@@ -10,7 +10,7 @@ import {
   voiceMicDeviceId,
 } from "@/shared/dictation";
 import { loadAllCatalogs, setLocale } from "@/shared/i18n";
-import { currentSpeakId, speakText, stopSpeak } from "@/shared/voice";
+import { currentSpeakId, setVoiceConfigSnapshot, speakText, stopSpeak } from "@/shared/voice";
 import VoiceModelsFold, { type VoiceModelsFoldProps } from "./VoiceModelsFold";
 
 vi.mock("@/shared/voice", async (importOriginal) => {
@@ -50,6 +50,7 @@ const openaiTts: VoiceModelOption = {
   model_id: "m-tts-1",
   model: "tts-1",
   display_name: "TTS 1",
+  api: "openai",
 };
 
 const groqTts: VoiceModelOption = {
@@ -59,6 +60,17 @@ const groqTts: VoiceModelOption = {
   model_id: "m-tts-2",
   model: "playai-tts",
   display_name: "PlayAI TTS",
+  api: "openai",
+};
+
+const cartesiaTts: VoiceModelOption = {
+  provider_id: "p-cartesia",
+  provider_name: "Cartesia",
+  provider_scope: "space",
+  model_id: "m-sonic",
+  model: "sonic-3.6-2026-08-27",
+  display_name: "Sonic 3.6",
+  api: "cartesia",
 };
 
 function config(overrides: Partial<VoiceConfig> = {}): VoiceConfig {
@@ -172,6 +184,7 @@ function renderFold(overrides: Partial<VoiceModelsFoldProps> = {}) {
 }
 
 beforeEach(async () => {
+  setVoiceConfigSnapshot(null);
   setLocale("en-US");
   await loadAllCatalogs("en-US");
   await loadAllCatalogs("zh-CN");
@@ -208,6 +221,37 @@ describe("VoiceModelsFold", () => {
     ).toBeTruthy();
     expect(selectOf("synthesize").value).toBe("auto");
     expect(voice).toHaveBeenCalledOnce();
+  });
+
+  it("lists Cartesia TTS only under Read aloud and selects it for previews", async () => {
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(
+      config({
+        tts: { available: true, auto: cartesiaTts, models: [cartesiaTts, openaiTts] },
+      }),
+    );
+    const view = renderFold();
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · OpenAI, Cartesia"));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("synthesize")).toBeTruthy());
+    expect(Array.from(selectOf("synthesize").options).map((option) => option.textContent)).toEqual([
+      "Auto (recommended)",
+      "Cartesia · Sonic 3.6 · Space",
+      "OpenAI · TTS 1 · Space",
+    ]);
+    // Cartesia is TTS-only: its Model never appears as a dictation candidate.
+    expect(Array.from(selectOf("transcribe").options).map((option) => option.textContent)).toEqual([
+      "Auto (recommended)",
+      "OpenAI · GPT-4o Transcribe · Space",
+      "Groq · Whisper Large v3 Turbo · Space",
+    ]);
+    flush(() =>
+      fireEvent.change(selectOf("synthesize"), {
+        target: { value: JSON.stringify(["p-cartesia", "m-sonic"]) },
+      }),
+    );
+    expect(speechVoiceChoice()).toEqual({ providerId: "p-cartesia", modelId: "m-sonic" });
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Preview" })));
+    expect(speakText).toHaveBeenCalled();
   });
 
   it("stores each role's chosen Model on this device and clears it when Auto returns", async () => {

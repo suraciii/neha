@@ -17,14 +17,22 @@ import type {
   ResponseMode,
   Skill,
   User,
+  VoiceConfig,
+  VoiceModelOption,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/dictation";
+import {
+  botVoiceChoice,
+  SPEECH_VOICES,
+  setBotVoiceChoice,
+  setSpeechVoiceChoice,
+} from "@/shared/dictation";
 import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import { CARTESIA_DEFAULT_VOICE, CARTESIA_VOICES, setVoiceConfigSnapshot } from "@/shared/voice";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyAutomations } from "../../model/automation";
 import BotPanel from "../BotPanel";
@@ -74,6 +82,8 @@ interface Options {
   skills?: Skill[];
   computeSupported?: boolean;
   onToggleTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
+  voiceConfig?: VoiceConfig | null;
+  voiceSpeech?: boolean;
 }
 
 const TEMPLATE_FILE = "a".repeat(64);
@@ -117,7 +127,10 @@ function channel(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
 }
 
 function renderPanel(options: Options = {}) {
-  const commands = new FakeCommands() as unknown as Commands;
+  const commands = new FakeCommands() as unknown as Commands & {
+    supportsVoiceSpeech?: () => boolean;
+  };
+  if (options.voiceSpeech === true) commands.supportsVoiceSpeech = () => true;
   const answer = vi.fn(async () => true);
   const accessAnswer = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
   const standing = emptyAutomations();
@@ -141,6 +154,7 @@ function renderPanel(options: Options = {}) {
       computers={options.computers ?? []}
       models={options.models ?? []}
       providers={options.providers ?? []}
+      voiceConfig={options.voiceConfig}
       deploymentCredit={options.deploymentCredit}
       allowPersonalProviders={options.allowPersonalProviders}
       rules={[]}
@@ -374,6 +388,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  setVoiceConfigSnapshot(null);
   setLocale("en-US");
   space.reset();
   space.holds = {};
@@ -2623,6 +2638,127 @@ describe("the Bot's reading voice", () => {
     if (!element) throw new Error("no reading voice select");
     return element;
   }
+  function voiceOption(
+    providerId: string,
+    modelId: string,
+    api: "openai" | "cartesia",
+  ): VoiceModelOption {
+    return {
+      provider_id: providerId,
+      provider_name: providerId === "p-cartesia" ? "Cartesia" : "OpenAI",
+      provider_scope: "space",
+      model_id: modelId,
+      model: modelId,
+      display_name: modelId,
+      api,
+    };
+  }
+
+  function cartesiaVoiceConfig(): VoiceConfig {
+    const cartesia = voiceOption("p-cartesia", "sonic-3.6-2026-08-27", "cartesia");
+    return {
+      available: true,
+      auto: null,
+      models: [],
+      tts: { available: true, auto: cartesia, models: [cartesia] },
+    };
+  }
+
+  function mixedVoiceConfig(): VoiceConfig {
+    const cartesia = voiceOption("p-cartesia", "sonic-3.6-2026-08-27", "cartesia");
+    const openai = voiceOption("p-openai", "tts-1", "openai");
+    return {
+      available: true,
+      auto: null,
+      models: [],
+      tts: { available: true, auto: cartesia, models: [openai, cartesia] },
+    };
+  }
+
+  it("offers Cartesia's curated voices and custom id when the TTS API is Cartesia", () => {
+    const view = renderPanel({ voiceConfig: cartesiaVoiceConfig() });
+    const select = voiceSelect(view);
+    expect(select.value).toBe(CARTESIA_DEFAULT_VOICE);
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      ...CARTESIA_VOICES.map((voice) => voice.id),
+      "__custom__",
+    ]);
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Skylar (default)",
+      "Daniel",
+      "Jacqueline",
+      "Gemma",
+      "Archie",
+      t("bot.settings.voice.custom"),
+    ]);
+    expect(select.textContent).not.toContain("alloy");
+
+    flush(() => fireEvent.change(select, { target: { value: CARTESIA_VOICES[1]?.id } }));
+    expect(botVoiceChoice(space.bot.id)).toBe(CARTESIA_VOICES[1]?.id);
+    expect(JSON.parse(localStorage.getItem("neha.voice.speech.botVoice") ?? "null")).toEqual({
+      [space.bot.id]: CARTESIA_VOICES[1]?.id,
+    });
+
+    flush(() => fireEvent.change(select, { target: { value: "__custom__" } }));
+    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_voice_custom"]');
+    expect(input?.value).toBe(CARTESIA_VOICES[1]?.id);
+    flush(() =>
+      fireEvent.input(input as HTMLInputElement, {
+        target: { value: "11111111-2222-3333-4444-555555555555" },
+      }),
+    );
+    expect(botVoiceChoice(space.bot.id)).toBe("11111111-2222-3333-4444-555555555555");
+    expect(voiceSelect(view).value).toBe("__custom__");
+  });
+
+  it("keeps OpenAI's voice list when the selected TTS Model speaks OpenAI", () => {
+    setSpeechVoiceChoice({ providerId: "p-openai", modelId: "tts-1" });
+    setBotVoiceChoice(space.bot.id, "nova");
+    const view = renderPanel({ voiceConfig: mixedVoiceConfig() });
+    const select = voiceSelect(view);
+    expect(select.value).toBe("nova");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "",
+      ...SPEECH_VOICES,
+      "__custom__",
+    ]);
+    expect(select.textContent).not.toContain("Skylar");
+  });
+
+  it("falls back to Cartesia's default and clears a legacy OpenAI voice", async () => {
+    setBotVoiceChoice(space.bot.id, "alloy");
+    const view = renderPanel({ voiceConfig: cartesiaVoiceConfig() });
+    const select = voiceSelect(view);
+    expect(select.value).toBe(CARTESIA_DEFAULT_VOICE);
+    expect(Array.from(select.options).map((option) => option.value)).not.toContain("alloy");
+    await waitFor(() => expect(botVoiceChoice(space.bot.id)).toBeNull());
+  });
+
+  it("loads the shared speech Models when the panel owns the read", async () => {
+    setBotVoiceChoice(space.bot.id, "alloy");
+    const fetch = vi.spyOn(api, "voiceConfig").mockResolvedValue(cartesiaVoiceConfig());
+    const view = renderPanel({ voiceSpeech: true });
+    await waitFor(() => expect(voiceSelect(view).value).toBe(CARTESIA_DEFAULT_VOICE));
+    expect(Array.from(voiceSelect(view).options).map((option) => option.value)).not.toContain(
+      "alloy",
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    await waitFor(() => expect(botVoiceChoice(space.bot.id)).toBeNull());
+  });
+
+  it("renders the Cartesia default voice copy in Chinese", () => {
+    setLocale("zh-CN");
+    const view = renderPanel({ voiceConfig: cartesiaVoiceConfig() });
+    const select = voiceSelect(view);
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Skylar（默认）",
+      "Daniel",
+      "Jacqueline",
+      "Gemma",
+      "Archie",
+      t("bot.settings.voice.custom"),
+    ]);
+  });
 
   it("offers the default voice and the shared voices, saved on this device", () => {
     const view = renderPanel();

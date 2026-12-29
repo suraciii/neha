@@ -1539,13 +1539,22 @@ fn protocol_wire(protocol: ProviderProtocol) -> String {
 
 /// The message a protocol's error payload carries.
 fn provider_error(value: &Value, fallback: &str) -> String {
-    value
-        .pointer("/error/message")
-        .or_else(|| value.pointer("/response/error/message"))
-        .or_else(|| value.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or(fallback)
-        .to_owned()
+    [
+        "/error/message",
+        "/response/error/message",
+        "/message",
+        "/title",
+        "/error_code",
+    ]
+    .into_iter()
+    .find_map(|pointer| {
+        value
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|message| !message.trim().is_empty())
+    })
+    .unwrap_or(fallback)
+    .to_owned()
 }
 
 fn map_status(

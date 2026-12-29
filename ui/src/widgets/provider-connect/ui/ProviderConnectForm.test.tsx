@@ -1767,6 +1767,152 @@ describe("ProviderConnectForm in Settings", () => {
     expect(rowNames(view.container)).toEqual([]);
   });
 
+  it("offers catalog Cartesia in the voice directory and connects speech-only without a default", async () => {
+    const cartesia: CatalogVendor = {
+      ...vendor("cartesia", "Cartesia", "https://api.cartesia.ai"),
+      selectable: false,
+      supports_speech: true,
+    };
+    const view = form({ vendors: [cartesia], connectedProviders: [], voiceOnly: true });
+    expect(rowNames(view.container)).toEqual(["vendor:cartesia"]);
+    const row = view.container.querySelector<HTMLButtonElement>('button[name="vendor:cartesia"]');
+    if (!row) throw new Error("no Cartesia row");
+    flush(() => fireEvent.click(row));
+    input(view.container, "api_key", "sk-cartesia");
+    const submitButton = view.container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitButton?.disabled).toBe(false);
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalledTimes(1));
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    if (!sent) throw new Error("no connect input");
+    expect(sent.vendor).toBe("cartesia");
+    expect(sent.defaultModel).toBeUndefined();
+    expect(vendorConnectArguments(sent).default_model).toBeUndefined();
+  });
+
+  it("shows a speech-only Cartesia preview hint without requiring tools or a default", async () => {
+    const cartesia: CatalogVendor = {
+      ...vendor("cartesia", "Cartesia", "https://api.cartesia.ai"),
+      selectable: false,
+      supports_speech: true,
+    };
+    const preview = providerPreview(
+      "cartesia",
+      [
+        previewModel("sonic-3.6-2026-08-27", {
+          tools: false,
+          speech: "synthesize",
+          display_name: "Sonic 3.6",
+        }),
+      ],
+      null,
+    );
+    const view = form({
+      vendors: [cartesia],
+      connectedProviders: [],
+      voiceOnly: true,
+      onPreviewProvider: async () => preview,
+    });
+    const row = view.container.querySelector<HTMLButtonElement>('button[name="vendor:cartesia"]');
+    if (!row) throw new Error("no Cartesia row");
+    flush(() => fireEvent.click(row));
+    input(view.container, "api_key", "sk-cartesia");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "These are speech Models. They connect without a default chat Model.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain(
+      "Keep at least one tool-capable Model enabled.",
+    );
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      false,
+    );
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalledTimes(1));
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    if (!sent) throw new Error("no connect input");
+    expect(sent.vendor).toBe("cartesia");
+    expect(sent.defaultModel).toBeUndefined();
+    expect(vendorConnectArguments(sent).default_model).toBeUndefined();
+  });
+
+  it("still connects catalog Cartesia when its preview fails", async () => {
+    const cartesia: CatalogVendor = {
+      ...vendor("cartesia", "Cartesia", "https://api.cartesia.ai"),
+      selectable: false,
+      supports_speech: true,
+    };
+    const view = form({
+      vendors: [cartesia],
+      connectedProviders: [],
+      voiceOnly: true,
+      previewError: new ApiError(400, "invalid_argument", "Cartesia preview is unavailable"),
+    });
+    const row = view.container.querySelector<HTMLButtonElement>('button[name="vendor:cartesia"]');
+    if (!row) throw new Error("no Cartesia row");
+    flush(() => fireEvent.click(row));
+    input(view.container, "api_key", "sk-cartesia");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Cartesia preview is unavailable"),
+    );
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      false,
+    );
+    submit(view.container);
+    await waitFor(() => expect(view.onConnect).toHaveBeenCalledTimes(1));
+    const sent = view.onConnect.mock.calls[0]?.[0];
+    expect(sent?.vendor).toBe("cartesia");
+    expect(sent?.defaultModel).toBeUndefined();
+  });
+
+  it("connects a manual sonic Model with Cartesia metadata and a speech role", async () => {
+    const cartesia: CatalogVendor = {
+      ...vendor("cartesia", "Cartesia", "https://api.cartesia.ai"),
+      selectable: false,
+      supports_speech: true,
+    };
+    const view = form({ vendors: [cartesia], initialMode: "custom" });
+    input(view.container, "base_url", "https://proxy.example/v1");
+    input(view.container, "api_key", "sk-cartesia");
+    input(view.container, "model", "sonic-3.6-2026-08-27");
+    const role = view.getByLabelText<HTMLSelectElement>("Model role");
+    flush(() => fireEvent.change(role, { target: { value: "synthesize" } }));
+    expect(view.container.textContent).toContain(
+      "Speech Models are not used as the default chat Model.",
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Metadata vendor (optional)"]',
+        ) as HTMLButtonElement,
+      ),
+    );
+    const option = await waitFor(() => {
+      const found = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+      ).find((entry) => entry.textContent?.trim() === "Cartesia");
+      if (!found) throw new Error("missing Cartesia metadata option");
+      return found;
+    });
+    flush(() => fireEvent.click(option));
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.metadataVendor).toBe("cartesia");
+    expect(sent.overrides).toEqual({ speech: "synthesize" });
+    const args = customProviderArguments(sent);
+    expect(args.metadata_vendor).toBe("cartesia");
+    expect(args.declarations).toEqual([
+      { name: "sonic-3.6-2026-08-27", overrides: { speech: "synthesize" } },
+    ]);
+    expect(args.default_model).toBeUndefined();
+  });
+
   it("names an empty voice directory and keeps the custom endpoint reachable", () => {
     const stated: CatalogVendor[] = brandDirectory.map((entry) => ({
       ...entry,

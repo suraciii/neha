@@ -40,8 +40,15 @@ import type {
   Skill,
   ThinkingLevel,
   User,
+  VoiceConfig,
 } from "@/shared/api";
-import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/dictation";
+import {
+  botVoiceChoice,
+  SPEECH_VOICES,
+  setBotVoiceChoice,
+  speechVoiceChoice,
+  speechVoiceChoiceRevision,
+} from "@/shared/dictation";
 import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import {
@@ -70,6 +77,15 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import SwitchControl from "@/shared/ui/Switch";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import {
+  CARTESIA_DEFAULT_VOICE,
+  CARTESIA_VOICES,
+  type CartesiaVoice,
+  currentVoiceConfig,
+  loadVoiceConfig,
+  ttsApiForConfig,
+  voiceCompatibleWithApi,
+} from "@/shared/voice";
 import type { AutomationState } from "../model/automation";
 import type { MemorySave } from "../model/botPage";
 import {
@@ -303,6 +319,9 @@ interface BotPanelProps {
   allowPersonalProviders?: boolean;
   // The catalog vendors, so each group carries the name Readers know.
   vendors?: CatalogVendor[];
+  // The Space's speech Models, read once by the shell. The listed TTS API
+  // decides which voice list this device offers; absent lets the panel read it.
+  voiceConfig?: VoiceConfig | null;
   rules: Rule[];
   // The entries the Bot keeps, and the room each kind has left.
   memories: MemoryList;
@@ -582,27 +601,91 @@ export default function BotPanel(props: BotPanelProps) {
   };
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
   // The reading voice is a device preference, not a Bot field: any reader's
-  // choice stays in this browser and never travels through bot_update.
+  // choice stays in this browser and never travels through bot_update. Which
+  // list it offers follows the selected TTS Model's API from the Space rather
+  // than guessing from Model names.
   const CUSTOM_VOICE = "__custom__";
+  const panelVoiceConfig = () => props.voiceConfig ?? currentVoiceConfig();
+  const ttsApi = createMemo(() => {
+    speechVoiceChoiceRevision();
+    return ttsApiForConfig(panelVoiceConfig(), speechVoiceChoice());
+  });
+  const cartesiaTts = () => ttsApi() === "cartesia";
+  const sanitizedStoredVoice = (botId: string, api: ReturnType<typeof ttsApi>) => {
+    const stored = botVoiceValue(botVoiceChoice(botId));
+    return stored !== "" && voiceCompatibleWithApi(stored, api) ? stored : "";
+  };
+  const effectiveVoice = () => {
+    const current = voice();
+    return current !== "" && voiceCompatibleWithApi(current, ttsApi()) ? current : "";
+  };
   const [voice, setVoice] = createSignal(
-    untrack(() => (props.bot === null ? "" : botVoiceValue(botVoiceChoice(props.bot.id)))),
+    untrack(() => (props.bot === null ? "" : sanitizedStoredVoice(props.bot.id, ttsApi()))),
   );
   const [voiceCustom, setVoiceCustom] = createSignal(false);
   const [voiceDraft, setVoiceDraft] = createSignal("");
+  // The shell normally loads the shared VoiceConfig; a panel in another shell
+  // may start the same cached read when the Space advertises read-aloud.
   createEffect(
-    () => props.bot?.id ?? "",
-    (botId) => {
-      setVoice(botId === "" ? "" : botVoiceValue(botVoiceChoice(botId)));
+    () => {
+      if (props.voiceConfig != null) return false;
+      const commands = props.commands;
+      if (commands && typeof commands.connectionRevision === "function") {
+        commands.connectionRevision();
+      }
+      return typeof commands?.supportsVoiceSpeech === "function" && commands.supportsVoiceSpeech();
+    },
+    (shouldLoad) => {
+      if (!shouldLoad) return;
+      void loadVoiceConfig().catch(() => undefined);
+    },
+  );
+  createEffect(
+    () => ({ botId: props.bot?.id ?? "", api: ttsApi() }),
+    ({ botId, api }) => {
+      setVoice(botId === "" ? "" : sanitizedStoredVoice(botId, api));
       setVoiceCustom(false);
       setVoiceDraft("");
     },
   );
+  // Changing the selected TTS Model changes the API. A voice saved for the
+  // previous API is cleared so an old OpenAI name is never sent to Cartesia.
+  createEffect(
+    () => ({ botId: props.bot?.id ?? "", api: ttsApi() }),
+    ({ botId, api }) => {
+      if (botId === "" || api === null) return;
+      const stored = botVoiceValue(botVoiceChoice(botId));
+      if (stored === "" || voiceCompatibleWithApi(stored, api)) return;
+      setBotVoiceChoice(botId, null);
+      setVoice("");
+      setVoiceCustom(false);
+      setVoiceDraft("");
+    },
+  );
+  const voiceSelectValue = () => {
+    if (voiceCustom()) return CUSTOM_VOICE;
+    const current = effectiveVoice();
+    return cartesiaTts() && current === "" ? CARTESIA_DEFAULT_VOICE : current;
+  };
+  const extraVoiceOption = () => {
+    const current = effectiveVoice();
+    if (current === "") return "";
+    if (cartesiaTts()) {
+      return CARTESIA_VOICES.some((entry) => entry.id === current) ? "" : current;
+    }
+    return SPEECH_VOICES.includes(current) ? "" : current;
+  };
+  function cartesiaVoiceLabel(entry: CartesiaVoice): string {
+    return entry.default === true
+      ? t("bot.settings.voice.cartesiaDefault", { voice: entry.name })
+      : entry.name;
+  }
   function chooseVoice(value: string) {
     const botId = props.bot?.id;
     if (botId === undefined) return;
     if (value === CUSTOM_VOICE) {
       setVoiceCustom(true);
-      setVoiceDraft(voice());
+      setVoiceDraft(effectiveVoice());
       return;
     }
     const next = botVoiceValue(value === "" ? null : value);
@@ -615,7 +698,8 @@ export default function BotPanel(props: BotPanelProps) {
     setVoiceDraft(value);
     const botId = props.bot?.id;
     if (botId === undefined) return;
-    const next = botVoiceValue(value);
+    const candidate = botVoiceValue(value);
+    const next = candidate !== "" && voiceCompatibleWithApi(candidate, ttsApi()) ? candidate : "";
     if (next !== "") {
       setBotVoiceChoice(botId, next);
       setVoice(next);
@@ -2078,15 +2162,28 @@ export default function BotPanel(props: BotPanelProps) {
                           size="sm"
                           inline
                           ariaLabel={t("bot.settings.voice")}
-                          value={voiceCustom() ? CUSTOM_VOICE : voice()}
+                          value={voiceSelectValue()}
                           onChange={(event) => chooseVoice(event.currentTarget.value)}
                         >
-                          <option value="">{t("bot.settings.voice.default")}</option>
-                          <For each={SPEECH_VOICES}>
-                            {(option) => <option value={option}>{option}</option>}
-                          </For>
-                          <Show when={voice() !== "" && !SPEECH_VOICES.includes(voice())}>
-                            <option value={voice()}>{voice()}</option>
+                          <Show when={!cartesiaTts()}>
+                            <option value="">{t("bot.settings.voice.default")}</option>
+                          </Show>
+                          <Show
+                            when={cartesiaTts()}
+                            fallback={
+                              <For each={SPEECH_VOICES}>
+                                {(option) => <option value={option}>{option}</option>}
+                              </For>
+                            }
+                          >
+                            <For each={CARTESIA_VOICES}>
+                              {(entry) => (
+                                <option value={entry.id}>{cartesiaVoiceLabel(entry)}</option>
+                              )}
+                            </For>
+                          </Show>
+                          <Show when={extraVoiceOption() !== ""}>
+                            <option value={extraVoiceOption()}>{extraVoiceOption()}</option>
                           </Show>
                           <option value={CUSTOM_VOICE}>{t("bot.settings.voice.custom")}</option>
                         </Select>

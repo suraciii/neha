@@ -26,7 +26,10 @@ use axum::response::{IntoResponse, Response};
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::model::{SpeechRole, streaming_only_transcribe, streaming_transcribe_kind};
+use neha::model::{
+    CARTESIA_DEFAULT_VOICE, SpeechApi, SpeechRole, streaming_only_transcribe,
+    streaming_transcribe_kind, tts_api_for,
+};
 use neha::surface::ProviderProtocol;
 use neha::usage::{ModelPricing, ProviderScope, Usage};
 use neha_model_client::{
@@ -37,7 +40,8 @@ use neha_record::billing::{DeploymentModelCatalog, RunUsageMeter, provider_label
 use neha_record::state::{ModelView, ProviderView, State as RecordState, StateAccess as _};
 use neha_record::store::read::MessagePageQuery;
 use neha_space_api::voice::{
-    VoiceConfig, VoiceModelOption, VoiceRoleConfig, VoiceSpeechRequest, VoiceTranscribeResult,
+    VoiceConfig, VoiceModelOption, VoiceRoleConfig, VoiceSpeechApi, VoiceSpeechRequest,
+    VoiceTranscribeResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,6 +65,14 @@ pub(crate) const MAX_SPEECH_CHARS: usize = 4096;
 /// The voice OpenAI's speech endpoints require when a client asks for no
 /// particular voice.
 const DEFAULT_SPEECH_VOICE: &str = "alloy";
+
+/// OpenAI's built-in voice names. A device that saved one for an older TTS
+/// Model must not send it to Cartesia, whose voice ids are different; the
+/// server drops these defensively and falls back to Cartesia's default.
+const OPENAI_BUILTIN_VOICES: &[&str] = &[
+    "alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage",
+    "shimmer", "verse",
+];
 
 /// The longest reply read aloud as written; a longer one is first rewritten
 /// into a spoken script.
@@ -306,11 +318,16 @@ pub(super) struct Candidate {
     protocol: ProviderProtocol,
     scope: ProviderScope,
     deployment: bool,
+    role: SpeechRole,
 }
 
 impl Candidate {
     /// Projects the candidate into the wire option.
     fn option(&self) -> VoiceModelOption {
+        let api = (self.role == SpeechRole::Synthesize).then(|| match self.tts_api() {
+            SpeechApi::OpenAi => VoiceSpeechApi::OpenAi,
+            SpeechApi::Cartesia => VoiceSpeechApi::Cartesia,
+        });
         VoiceModelOption {
             provider_id: self.provider.id,
             provider_name: provider_display_name(&self.provider),
@@ -323,7 +340,17 @@ impl Candidate {
                 .clone()
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| self.model.name.clone()),
+            api,
         }
+    }
+
+    /// The HTTP synthesis API this candidate speaks; transcription ignores it.
+    fn tts_api(&self) -> SpeechApi {
+        tts_api_for(
+            &self.model.name,
+            self.provider.vendor.as_deref(),
+            self.provider.metadata_vendor.as_deref(),
+        )
     }
 
     /// Returns whether a realtime transcription session can feed this
@@ -353,6 +380,7 @@ pub(super) struct Target {
     pub(super) model_id: Id,
     pub(super) scope: ProviderScope,
     pub(super) protocol: ProviderProtocol,
+    pub(super) tts_api: SpeechApi,
     pub(super) pricing: Option<ModelPricing>,
 }
 
@@ -1115,15 +1143,12 @@ pub(super) async fn speech(
     let spoken = speech_text(&server, account.id, &request.text).await;
     let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
 
-    let voice = request
-        .voice
-        .as_deref()
-        .or_else(|| default_voice_for(&target.model_name));
+    let voice = speech_voice_for(target.tts_api, &target.model_name, request.voice.as_deref());
     let (stream, format) = match synthesize_with_format_fallback(
         &server,
         &target,
         &spoken.text,
-        voice,
+        voice.as_deref(),
         request.format,
         true,
     )
@@ -1385,6 +1410,7 @@ fn state_candidates(
                 protocol,
                 scope,
                 deployment: false,
+                role,
             })
         })
         .collect()
@@ -1431,6 +1457,7 @@ fn deployment_candidates(
                 protocol,
                 scope: ProviderScope::Deployment,
                 deployment: true,
+                role,
             })
         })
         .collect()
@@ -1605,6 +1632,11 @@ pub(super) async fn resolve_target(
             )));
         }
         let provider_label = provider_label(&runtime.provider);
+        let tts_api = tts_api_for(
+            &runtime.model.name,
+            runtime.provider.vendor.as_deref(),
+            runtime.provider.metadata_vendor.as_deref(),
+        );
         return Ok(Target {
             base_url: runtime.provider.base_url,
             api_key: runtime.api_key,
@@ -1614,6 +1646,7 @@ pub(super) async fn resolve_target(
             model_id: runtime.model.id,
             scope: ProviderScope::Deployment,
             protocol,
+            tts_api,
             pricing: runtime.model.pricing,
         });
     }
@@ -1643,6 +1676,7 @@ pub(super) async fn resolve_target(
         model_id: candidate.model.id,
         scope: candidate.scope,
         protocol: candidate.protocol,
+        tts_api: candidate.tts_api(),
         pricing: candidate.model.pricing.clone(),
     })
 }
@@ -1836,7 +1870,11 @@ pub(super) async fn synthesize_with_format_fallback(
         voice,
         format,
     };
-    match server.model.synthesize_stream(build(format)).await {
+    let result = match target.tts_api {
+        SpeechApi::Cartesia => server.model.synthesize_cartesia_stream(build(format)).await,
+        SpeechApi::OpenAi => server.model.synthesize_stream(build(format)).await,
+    };
+    match result {
         Ok(stream) => return Ok((stream, format)),
         // Only a refusal of the format itself is worth a second attempt; an
         // authorization or rate-limit refusal, or a server failure, answers
@@ -1855,10 +1893,20 @@ pub(super) async fn synthesize_with_format_fallback(
         model = %target.model_name,
         "the Provider refused pcm; asking for mp3 once"
     );
-    let stream = server
-        .model
-        .synthesize_stream(build(SpeechAudioFormat::Mpeg))
-        .await?;
+    let stream = match target.tts_api {
+        SpeechApi::Cartesia => {
+            server
+                .model
+                .synthesize_cartesia_stream(build(SpeechAudioFormat::Mpeg))
+                .await
+        }
+        SpeechApi::OpenAi => {
+            server
+                .model
+                .synthesize_stream(build(SpeechAudioFormat::Mpeg))
+                .await
+        }
+    }?;
     Ok((stream, SpeechAudioFormat::Mpeg))
 }
 
@@ -1874,6 +1922,33 @@ pub(super) fn default_voice_for(model: &str) -> Option<&'static str> {
         "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts" | "gpt-4o-tts"
     ) || (name.contains("gpt-4o") && name.contains("tts"));
     openai_tts.then_some(DEFAULT_SPEECH_VOICE)
+}
+
+/// Resolves the voice one synthesis request carries for its API.
+///
+/// Cartesia ids are its own; when no voice is given (or an old device sends
+/// an OpenAI built-in name), its default Skylar voice is used. OpenAI keeps
+/// its existing `Default` resolution and still accepts an explicit voice for
+/// custom synthesis Models.
+pub(super) fn speech_voice_for(
+    api: SpeechApi,
+    model: &str,
+    requested: Option<&str>,
+) -> Option<String> {
+    match api {
+        SpeechApi::Cartesia => {
+            let requested = requested.map(str::trim).filter(|voice| {
+                !voice.is_empty()
+                    && !OPENAI_BUILTIN_VOICES
+                        .iter()
+                        .any(|builtin| voice.eq_ignore_ascii_case(builtin))
+            });
+            Some(requested.unwrap_or(CARTESIA_DEFAULT_VOICE).to_owned())
+        }
+        SpeechApi::OpenAi => requested
+            .map(str::to_owned)
+            .or_else(|| default_voice_for(model).map(str::to_owned)),
+    }
 }
 
 /// Wraps one synthesis stream in the audio response.
@@ -3232,11 +3307,11 @@ mod tests {
         MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD, acceptable_polish, acceptable_script,
         acceptable_voice, clean_polish_name, context_terms_from_history, context_terms_prompt,
         default_voice_for, flag_enabled, is_table_separator, needs_summary, normalize_content_type,
-        preference_rank, speech_markdown, strip_inline,
+        preference_rank, speech_markdown, speech_voice_for, strip_inline,
     };
     use axum::http::HeaderMap;
     use axum::http::header::CONTENT_TYPE;
-    use neha::model::SpeechRole;
+    use neha::model::{CARTESIA_DEFAULT_VOICE, SpeechApi, SpeechRole};
 
     #[test]
     fn content_types_normalize_to_the_upstream_audio_types() {
@@ -3378,6 +3453,41 @@ mod tests {
         ] {
             assert_eq!(default_voice_for(model), None, "{model}");
         }
+    }
+
+    #[test]
+    fn speech_voice_resolution_follows_the_synthesis_api() {
+        for model in ["sonic-3.6-2026-08-27", "custom-voice"] {
+            assert_eq!(
+                speech_voice_for(SpeechApi::Cartesia, model, None).as_deref(),
+                Some(CARTESIA_DEFAULT_VOICE)
+            );
+            for legacy in ["alloy", "Alloy", "ash", "echo", "nova", "shimmer", "verse"] {
+                assert_eq!(
+                    speech_voice_for(SpeechApi::Cartesia, model, Some(legacy)).as_deref(),
+                    Some(CARTESIA_DEFAULT_VOICE),
+                    "{legacy} is an OpenAI voice and must not reach Cartesia"
+                );
+            }
+        }
+        assert_eq!(
+            speech_voice_for(
+                SpeechApi::Cartesia,
+                "sonic-3.6-2026-08-27",
+                Some("my-cartesia-voice")
+            )
+            .as_deref(),
+            Some("my-cartesia-voice")
+        );
+        assert_eq!(
+            speech_voice_for(SpeechApi::OpenAi, "tts-1", None).as_deref(),
+            Some("alloy")
+        );
+        assert_eq!(
+            speech_voice_for(SpeechApi::OpenAi, "tts-1", Some("nova")).as_deref(),
+            Some("nova")
+        );
+        assert_eq!(speech_voice_for(SpeechApi::OpenAi, "kokoro", None), None);
     }
 
     #[test]

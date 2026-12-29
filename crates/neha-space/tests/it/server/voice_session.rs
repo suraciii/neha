@@ -54,6 +54,7 @@ struct RecordedTts {
     model: String,
     voice: Option<String>,
     format: String,
+    cartesia_version: Option<String>,
 }
 
 /// A reply the chat Model streams, one `data:` frame per chunk; the chunk at
@@ -225,6 +226,7 @@ impl FakeUpstream {
         let app = Router::new()
             .route("/v1/audio/transcriptions", post(stt_handler))
             .route("/v1/audio/speech", post(tts_handler))
+            .route("/v1/tts/bytes", post(tts_handler))
             .route("/v1/chat/completions", post(chat_handler))
             .route("/v1/realtime", get(realtime_handler))
             .route("/api-ws/v1/inference", get(cosyvoice_handler))
@@ -563,22 +565,46 @@ async fn tts_handler(
         headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
         Some("Bearer sk-voice-test")
     );
-    let format = body["response_format"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let cartesia = body.get("output_format").is_some();
+    let format = if cartesia {
+        match body["output_format"]["container"].as_str() {
+            Some("raw") => "pcm",
+            Some("mp3") => "mp3",
+            _ => "",
+        }
+    } else {
+        body["response_format"].as_str().unwrap_or_default()
+    }
+    .to_owned();
     assert!(
         matches!(format.as_str(), "pcm" | "mp3"),
         "the speech endpoint received an unexpected format: {format}"
     );
-    let input = body["input"].as_str().unwrap_or_default().to_owned();
-    let model = body["model"].as_str().unwrap_or_default().to_owned();
-    let voice = body["voice"].as_str().map(str::to_owned);
+    let input = if cartesia {
+        body["transcript"].as_str().unwrap_or_default().to_owned()
+    } else {
+        body["input"].as_str().unwrap_or_default().to_owned()
+    };
+    let model = if cartesia {
+        body["model_id"].as_str().unwrap_or_default().to_owned()
+    } else {
+        body["model"].as_str().unwrap_or_default().to_owned()
+    };
+    let voice = if cartesia {
+        body["voice"]["id"].as_str().map(str::to_owned)
+    } else {
+        body["voice"].as_str().map(str::to_owned)
+    };
+    let cartesia_version = headers
+        .get("cartesia-version")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     state.tts_requests.lock().unwrap().push(RecordedTts {
         input: input.clone(),
         model,
         voice,
         format: format.clone(),
+        cartesia_version,
     });
     let refused = state
         .tts_refuse_formats
@@ -588,6 +614,16 @@ async fn tts_handler(
         .any(|refused| refused == &format);
     if refused {
         let status = *state.tts_refuse_status.lock().unwrap();
+        if cartesia {
+            return (
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                axum::Json(json!({
+                    "message": format!("{format} is not supported"),
+                    "error_code": "invalid_format",
+                })),
+            )
+                .into_response();
+        }
         return (
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
             axum::Json(json!({"error": {"message": format!("{format} is not supported")}})),
@@ -1053,6 +1089,16 @@ async fn add_speech_models_as(
     models: &[&str],
     personal: bool,
 ) {
+    add_speech_models_priced(socket, base_url, models, speech_pricing(), personal).await;
+}
+
+async fn add_speech_models_priced(
+    socket: &mut Socket,
+    base_url: &str,
+    models: &[&str],
+    pricing: ModelPricing,
+    personal: bool,
+) {
     let declarations: Vec<ModelDeclaration> = models
         .iter()
         .map(|model| ModelDeclaration {
@@ -1063,7 +1109,7 @@ async fn add_speech_models_as(
                 reads_images: Some(false),
                 tools: None,
                 thinking: None,
-                pricing: Some(speech_pricing()),
+                pricing: Some(pricing.clone()),
                 speech: None,
                 enabled: None,
             },
@@ -5807,6 +5853,127 @@ async fn a_session_query_selects_an_http_stt_language_and_a_speech_voice() {
     assert_eq!(speech[0].model, "tts-1-hd");
     assert_eq!(speech[0].voice.as_deref(), Some("nova"));
     assert_eq!(speech[0].input, "A chosen HTTP voice speaks this sentence.");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_voice_session_speaks_cartesia_sentences_and_bills_by_chars() {
+    let mut fixture = fixture(&["whisper-1"], &[]).await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["sonic-3.6-2026-08-27"],
+        ModelPricing {
+            tts_per_million_chars: Some(65_000_000),
+            ..ModelPricing::free()
+        },
+        false,
+    )
+    .await;
+    fixture.upstream.set_reply(&[
+        "A sentence that is long enough to speak.",
+        "Another sentence that is long enough too.",
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts"], json!("sonic-3.6-2026-08-27"));
+    assert_eq!(ready["tts_wire"], json!("http"));
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    voice.until("done").await;
+
+    let speech = fixture.upstream.speech_requests();
+    assert_eq!(speech.len(), 2, "{speech:?}");
+    assert!(speech.iter().all(|request| {
+        request.model == "sonic-3.6-2026-08-27"
+            && request.voice.as_deref() == Some("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4")
+            && request.format == "pcm"
+            && request.cartesia_version.as_deref() == Some("2026-08-14")
+    }));
+    let mut inputs = fixture.upstream.speech_inputs();
+    inputs.sort();
+    let mut expected_inputs = vec![
+        "A sentence that is long enough to speak.".to_owned(),
+        "Another sentence that is long enough too.".to_owned(),
+    ];
+    expected_inputs.sort();
+    assert_eq!(inputs, expected_inputs);
+
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "{rows:?}");
+    assert!(speech.iter().all(|row| {
+        row.model_name == "sonic-3.6-2026-08-27"
+            && row.pricing_status == neha::usage::PricingStatus::Priced
+            && row.bot_id == Some(fixture.bot)
+    }));
+    let mut expected_costs: Vec<u64> = expected_inputs
+        .iter()
+        .map(|input| u64::try_from(input.chars().count()).unwrap() * 65)
+        .collect();
+    expected_costs.sort_unstable();
+    let mut actual_costs: Vec<u64> = speech.iter().map(|row| row.cost_micro_usd).collect();
+    actual_costs.sort_unstable();
+    assert_eq!(actual_costs, expected_costs, "65 micro-USD per character");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cartesia_barge_in_while_speech_waits_for_headers_bills_nothing() {
+    let mut fixture = fixture(&["whisper-1"], &[]).await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["sonic-3.6-2026-08-27"],
+        ModelPricing {
+            tts_per_million_chars: Some(65_000_000),
+            ..ModelPricing::free()
+        },
+        false,
+    )
+    .await;
+    fixture
+        .upstream
+        .set_reply(&["A short reply that is spoken."]);
+    let (arrived, release) = fixture
+        .upstream
+        .hold_speech_for("A short reply that is spoken.");
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the Cartesia synthesis request reaches the endpoint");
+    voice.send(json!({"type": "barge_in"})).await;
+    loop {
+        let (state, _) = voice.until("state").await;
+        if state["state"] == json!("listening") {
+            break;
+        }
+    }
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    voice.send(json!({"type": "ping"})).await;
+    let (_, seen) = voice.until("pong").await;
+    assert!(
+        audio_log(&seen).is_empty(),
+        "no audio arrives for the cancelled Cartesia sentence: {seen:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.call_kind == UsageCallKind::Speech),
+        "a Cartesia sentence cancelled before headers is not billed: {rows:?}"
+    );
 
     voice.close().await;
     shutdown(fixture).await;

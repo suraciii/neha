@@ -580,6 +580,7 @@ const app: Record<AppKey, string> = {
   "bot.settings.instructions.error": "指令未保存，请重试。",
   "bot.settings.voice": "语音",
   "bot.settings.voice.default": "默认",
+  "bot.settings.voice.cartesiaDefault": "{voice}（默认）",
   "bot.settings.voice.custom": "自定义音色…",
   "bot.settings.voice.customPlaceholder": "输入音色标识",
   "bot.settings.memory.one": "1 条",

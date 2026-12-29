@@ -10,4 +10,5 @@ export * from "./pcmPlayer";
 export * from "./resample";
 export * from "./speech";
 export * from "./streamingDictation";
+export * from "./voiceConfig";
 export * from "./voiceSession";

@@ -495,7 +495,10 @@ pub(super) async fn vendor_plan(
             .collect()
     };
 
-    let (mut models, discovery_mode, metadata_vendor, suggested_base_url) = if input.discover {
+    // Cartesia's fixed catalog overlay has no discoverable listing; connecting
+    // it always uses the catalog snapshot directly.
+    let discover = input.discover && !provider.discovery_disabled();
+    let (mut models, discovery_mode, metadata_vendor, suggested_base_url) = if discover {
         match discover_for_plan(
             &base_url,
             &input.api_key,
@@ -564,21 +567,20 @@ pub(super) async fn vendor_plan(
         && input.enabled_models.is_empty()
         && input.default_model.is_none()
     {
-        let chosen = provider.default_model_name();
-        if chosen.is_none() {
+        if let Some(chosen) = provider.default_model_name() {
+            Some(chosen)
+        } else if models.iter().all(|model| model.speech.is_some()) {
+            // A speech-only catalog vendor (Cartesia) connects without a chat
+            // or tool default; read-aloud uses its explicit speech Models.
+            None
+        } else {
             return Err(ApiError::invalid_argument(format!(
                 "the catalog vendor {vendor:?} names no Model that can call tools"
             )));
         }
-        chosen
     } else {
         resolve_default_model(&models, input.default_model, Some(vendor))?
     };
-    if discovery_mode == ProviderDiscoveryMode::Catalog && default_model.is_none() {
-        return Err(ApiError::invalid_argument(format!(
-            "the catalog vendor {vendor:?} names no Model that can call tools"
-        )));
-    }
 
     Ok(ProviderPlan {
         protocol,

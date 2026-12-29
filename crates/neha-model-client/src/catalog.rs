@@ -16,7 +16,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use neha::catalog::CatalogConfig;
-use neha::model::{SpeechRole, speech_role_for_listing_type, speech_role_for_name};
+use neha::model::{
+    CARTESIA_DEFAULT_MODEL, CARTESIA_VENDOR, SpeechRole, speech_role_for_listing_type,
+    speech_role_for_name,
+};
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
@@ -517,13 +520,14 @@ impl CatalogStore {
 /// Runs on a blocking worker: the file read and JSON parse are blocking work.
 fn read_cache(cache: &CatalogCache) -> Option<(Catalog, CacheMetadata)> {
     let bytes = std::fs::read(cache.path()?).ok()?;
-    let envelope: CacheEnvelope = serde_json::from_slice(&bytes).ok()?;
+    let mut envelope: CacheEnvelope = serde_json::from_slice(&bytes).ok()?;
     if envelope.version != CACHE_VERSION {
         return None;
     }
     if envelope.catalog.providers.is_empty() || envelope.catalog.model_count() == 0 {
         return None;
     }
+    envelope.catalog.apply_speech_defaults();
 
     Some((
         envelope.catalog,
@@ -620,13 +624,14 @@ impl Catalog {
     fn from_json(bytes: &[u8]) -> Result<Self, String> {
         let wire: BTreeMap<String, WireProvider> = serde_json::from_slice(bytes)
             .map_err(|error| format!("it is not a provider map: {error}"))?;
-        let catalog = Self::from_wire(wire);
+        let mut catalog = Self::from_wire(wire);
         if catalog.providers.is_empty() {
             return Err("it names no providers".to_owned());
         }
         if catalog.model_count() == 0 {
             return Err("it names no models".to_owned());
         }
+        catalog.apply_speech_defaults();
 
         Ok(catalog)
     }
@@ -674,12 +679,10 @@ impl Catalog {
             })
             .collect();
 
-        let mut catalog = Self {
+        Self {
             providers,
             lookup_index: lookup::LookupIndexCell::default(),
-        };
-        catalog.apply_speech_defaults();
-        catalog
+        }
     }
 
     /// Adds the shipped speech-to-text entries a seed or cache lacks.
@@ -687,10 +690,12 @@ impl Catalog {
     /// models.dev names some vendors' transcription Models (Groq's Whisper,
     /// DashScope's Qwen3-ASR) but omits OpenAI's and SiliconFlow's. The
     /// built-in defaults make those Providers offer dictation as soon as they
-    /// are connected. An existing entry with the same id always wins, and a
-    /// Provider the catalog does not know is never invented. OpenAI's
-    /// text-to-speech Models are missing the same way, so read-aloud gets its
-    /// entries here too.
+    /// are connected. An existing entry with the same id always wins for those
+    /// vendor defaults, and a Provider the catalog does not know is never
+    /// invented there. OpenAI's text-to-speech Models are missing the same way,
+    /// so read-aloud gets its entries here too. The Neha-owned Cartesia
+    /// overlay is the explicit exception: it ships its own fixed vendor and
+    /// snapshot below.
     fn apply_speech_defaults(&mut self) {
         if let Some(openai) = self.providers.get_mut("openai") {
             openai
@@ -794,6 +799,32 @@ impl Catalog {
                     )
                 });
         }
+        // Neha owns the Cartesia overlay: models.dev does not describe
+        // Cartesia's speech-only HTTP surface, so the fixed Sonic snapshot,
+        // root base URL, and conservative per-character price ship here.
+        self.providers.insert(
+            CARTESIA_VENDOR.to_owned(),
+            CatalogProvider {
+                id: CARTESIA_VENDOR.to_owned(),
+                name: "Cartesia".to_owned(),
+                npm: "@ai-sdk/openai-compatible".to_owned(),
+                api: Some("https://api.cartesia.ai".to_owned()),
+                env: vec!["CARTESIA_API_KEY".to_owned()],
+                doc: Some("https://docs.cartesia.ai".to_owned()),
+                models: BTreeMap::from([(
+                    CARTESIA_DEFAULT_MODEL.to_owned(),
+                    CatalogModel::speech_entry(
+                        CARTESIA_DEFAULT_MODEL,
+                        "Sonic 3.6",
+                        SpeechRole::Synthesize,
+                        SPEECH_INPUT_CHARACTERS,
+                        SPEECH_INPUT_CHARACTERS,
+                        Some(character_pricing(65_000_000)),
+                        Some("2026-08-27"),
+                    ),
+                )]),
+            },
+        );
     }
 }
 
@@ -885,14 +916,25 @@ impl CatalogProvider {
             && self.default_model_name().is_some()
     }
 
+    /// Whether this catalog vendor uses live `/models` discovery.
+    ///
+    /// Cartesia's catalog overlay is fixed and speech-only, so connecting it
+    /// uses the catalog snapshot directly and never probes an OpenAI-style
+    /// `/models` endpoint.
+    #[must_use]
+    pub fn discovery_disabled(&self) -> bool {
+        self.id == CARTESIA_VENDOR
+    }
+
     /// Whether the catalog can offer this Provider for voice.
     ///
-    /// A catalog speech tag must be on a connectable Provider whose protocol
-    /// serves speech; the voice routes use the explicit role after connection.
+    /// A catalog speech tag needs a protocol that serves speech and a base
+    /// address; a speech-only vendor needs no chat/tool default to offer
+    /// read-aloud. The voice routes use the explicit role after connection.
     #[must_use]
     pub fn supports_speech(&self) -> bool {
-        self.selectable()
-            && self.protocol().is_some_and(ProviderProtocol::serves_speech)
+        self.protocol().is_some_and(ProviderProtocol::serves_speech)
+            && self.base_url().is_some()
             && self.models.values().any(|model| model.speech.is_some())
     }
 

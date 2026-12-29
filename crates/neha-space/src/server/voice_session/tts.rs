@@ -299,24 +299,26 @@ pub(super) async fn speak_http(
     } else {
         SpeechAudioFormat::Pcm
     };
-    let voice = synthesis
-        .voice
-        .as_deref()
-        .or_else(|| default_voice_for(&synthesis.target.model_name))
-        .or_else(|| {
-            // A CosyVoice sentence that fell back to the HTTP endpoint
-            // still needs the model-family voice it would have used on
-            // the socket.
-            streaming_tts_kind(&synthesis.target.model_name)
-                .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
-        });
+    let voice = speech_voice_for(
+        synthesis.target.tts_api,
+        &synthesis.target.model_name,
+        synthesis.voice.as_deref(),
+    )
+    .or_else(|| {
+        // A CosyVoice sentence that fell back to the HTTP endpoint
+        // still needs the model-family voice it would have used on
+        // the socket.
+        streaming_tts_kind(&synthesis.target.model_name)
+            .and_then(|_| default_cosyvoice_voice(&synthesis.target.model_name))
+            .map(str::to_owned)
+    });
     let (stream, format) = tokio::select! {
         _ = epoch_rx.changed() => return Err(TtsFailure::Superseded),
         synthesized = synthesize_with_format_fallback(
             &synthesis.server,
             &synthesis.target,
             &synthesis.text,
-            voice,
+            voice.as_deref(),
             requested,
             synthesis.allow_mp3,
         ) => synthesized.map_err(TtsFailure::Upstream)?,

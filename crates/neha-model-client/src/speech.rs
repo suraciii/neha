@@ -8,6 +8,7 @@
 //! live WebSocket instead.
 
 use futures_util::StreamExt;
+use neha::model::{CARTESIA_DEFAULT_VOICE, CARTESIA_VERSION};
 use neha::surface::ProviderProtocol;
 use neha::usage::{ProviderScope, Usage};
 use serde::Serialize;
@@ -208,6 +209,102 @@ impl ModelClient {
         Ok(SynthesizeStream {
             format: request.format,
             response,
+            first_chunk: None,
+        })
+    }
+
+    /// Synthesizes one spoken script through Cartesia's HTTP `/tts/bytes`.
+    ///
+    /// The request uses Cartesia's own JSON shape and version header, streams
+    /// the audio bytes in the requested format, and is attempted exactly once:
+    /// a non-2xx refusal, a JSON/empty/invalid success body, or a mid-stream
+    /// transport error is reported without a retry. Dropping the returned
+    /// stream cancels the upstream response read.
+    pub async fn synthesize_cartesia_stream(
+        &self,
+        request: SynthesizeRequest<'_>,
+    ) -> Result<SynthesizeStream, ModelError> {
+        match request.protocol {
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {}
+            ProviderProtocol::AnthropicMessages => {
+                return Err(request_error(
+                    "the Anthropic Messages protocol does not support speech synthesis",
+                ));
+            }
+        }
+        let url = format!("{}/tts/bytes", request.base_url.trim_end_matches('/'));
+        let voice = request
+            .voice
+            .map(str::trim)
+            .filter(|voice| !voice.is_empty())
+            .unwrap_or(CARTESIA_DEFAULT_VOICE);
+        let body = CartesiaSpeechBody {
+            model_id: request.model,
+            transcript: request.input,
+            voice: CartesiaVoice { id: voice },
+            output_format: CartesiaOutputFormat::for_format(request.format),
+        };
+        let mut builder = self
+            .post_stream_for_scope(&url, request.provider_scope)?
+            .header("Cartesia-Version", CARTESIA_VERSION)
+            .json(&body);
+        if !request.api_key.trim().is_empty() {
+            builder = builder.bearer_auth(request.api_key);
+        }
+        let mut response = builder
+            .send()
+            .await
+            .map_err(|error| super::transport_error(&error))?;
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = super::retry_after(response.headers());
+            let body = read_error_body(response).await;
+            let detail = super::response_detail(status, &body, request.protocol, request.base_url);
+            return Err(map_status(status, retry_after, detail, body));
+        }
+        // A successful status carrying JSON, text, or an empty body is a
+        // protocol mismatch, not audio; reject it before any audio reaches a
+        // listener and without retrying.
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_ascii_lowercase());
+        let invalid_content_type = content_type
+            .as_deref()
+            .is_some_and(|value| value.contains("json") || value.starts_with("text/"));
+        if invalid_content_type || response.content_length() == Some(0) {
+            return Err(protocol_error());
+        }
+        // Read the first non-empty chunk so a chunked success that turns out
+        // to be empty, or an undeclared JSON error object, is a protocol error
+        // before the caller can write a ledger row or play audio. The rest of
+        // the body stays streaming; the first chunk is replayed first.
+        let first_chunk = loop {
+            match response
+                .chunk()
+                .await
+                .map_err(|error| super::transport_error(&error))?
+            {
+                Some(chunk) if chunk.is_empty() => continue,
+                Some(chunk) => break chunk.to_vec(),
+                None => return Err(protocol_error()),
+            }
+        };
+        let trimmed: Vec<u8> = first_chunk
+            .iter()
+            .copied()
+            .skip_while(u8::is_ascii_whitespace)
+            .collect();
+        if (trimmed.first() == Some(&b'{') || trimmed.first() == Some(&b'['))
+            && serde_json::from_slice::<Value>(&trimmed).is_ok()
+        {
+            return Err(protocol_error());
+        }
+        Ok(SynthesizeStream {
+            format: request.format,
+            response,
+            first_chunk: Some(first_chunk),
         })
     }
 }
@@ -276,6 +373,49 @@ struct SpeechBody<'a> {
     voice: Option<&'a str>,
 }
 
+/// The JSON body of one Cartesia `/tts/bytes` request.
+#[derive(Serialize)]
+struct CartesiaSpeechBody<'a> {
+    model_id: &'a str,
+    transcript: &'a str,
+    voice: CartesiaVoice<'a>,
+    output_format: CartesiaOutputFormat,
+}
+
+#[derive(Serialize)]
+struct CartesiaVoice<'a> {
+    id: &'a str,
+}
+
+#[derive(Serialize)]
+struct CartesiaOutputFormat {
+    container: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encoding: Option<&'static str>,
+    sample_rate: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bit_rate: Option<u32>,
+}
+
+impl CartesiaOutputFormat {
+    fn for_format(format: SpeechAudioFormat) -> Self {
+        match format {
+            SpeechAudioFormat::Pcm => Self {
+                container: "raw",
+                encoding: Some("pcm_s16le"),
+                sample_rate: 24_000,
+                bit_rate: None,
+            },
+            SpeechAudioFormat::Mpeg => Self {
+                container: "mp3",
+                encoding: None,
+                sample_rate: 24_000,
+                bit_rate: Some(128_000),
+            },
+        }
+    }
+}
+
 /// A successful synthesis reply whose audio streams on demand.
 ///
 /// Only a 2xx answer yields a stream; a refused or failed request comes back
@@ -288,6 +428,8 @@ pub struct SynthesizeStream {
     /// The audio container the Provider was asked for.
     pub format: SpeechAudioFormat,
     response: reqwest::Response,
+    /// The first audio chunk read while validating a streaming reply.
+    first_chunk: Option<Vec<u8>>,
 }
 
 impl SynthesizeStream {
@@ -299,10 +441,16 @@ impl SynthesizeStream {
     pub fn into_byte_stream(
         self,
     ) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
-        self.response.bytes_stream().map(|chunk| match chunk {
+        let first = futures_util::stream::iter(
+            self.first_chunk
+                .into_iter()
+                .map(Ok::<Vec<u8>, std::io::Error>),
+        );
+        let rest = self.response.bytes_stream().map(|chunk| match chunk {
             Ok(bytes) => Ok(bytes.to_vec()),
             Err(error) => Err(std::io::Error::other(super::transport_error(&error))),
-        })
+        });
+        first.chain(rest)
     }
 }
 
@@ -521,6 +669,7 @@ fn round_milliseconds(seconds: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -540,10 +689,19 @@ mod tests {
     };
     use crate::{ModelClient, ModelError, ProviderProtocol, ProviderScope, Usage};
 
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     #[derive(Clone, Debug)]
     struct Captured {
         authorization: Option<String>,
         content_type: String,
+        cartesia_version: Option<String>,
         body: Vec<u8>,
     }
 
@@ -580,6 +738,10 @@ mod tests {
                             .and_then(|value| value.to_str().ok())
                             .unwrap_or_default()
                             .to_owned(),
+                        cartesia_version: headers
+                            .get("cartesia-version")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned),
                         body: body.to_vec(),
                     };
                     handler(captured).await
@@ -1126,6 +1288,12 @@ mod tests {
         }
     }
 
+    fn cartesia_request<'a>(base_url: &'a str, api_key: &'a str) -> SynthesizeRequest<'a> {
+        let mut request = speech_request(base_url, api_key);
+        request.model = "sonic-3.6-2026-08-27";
+        request
+    }
+
     #[tokio::test]
     async fn synthesis_streams_the_audio_chunks_in_order_without_buffering() {
         let release = Arc::new(Semaphore::new(0));
@@ -1351,6 +1519,363 @@ mod tests {
         assert_eq!(audio, vec![9]);
         assert_eq!(seen.lock().unwrap().len(), 1);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn cartesia_streams_pcm_with_its_headers_and_body() {
+        let release = Arc::new(Semaphore::new(0));
+        let seen: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let chunks = vec![Bytes::from_static(&[1, 2, 3]), Bytes::from_static(&[4, 5])];
+        let handler_release = Arc::clone(&release);
+        let (base, task) = fake_endpoint("/v1/tts/bytes", move |captured| {
+            let recorded = Arc::clone(&recorded);
+            let chunks = chunks.clone();
+            let release = Arc::clone(&handler_release);
+            async move {
+                recorded.lock().unwrap().push(captured);
+                let body = Body::from_stream(futures_util::stream::unfold(
+                    (chunks.into_iter(), false, release),
+                    |(mut chunks, held, release)| async move {
+                        let chunk = chunks.next()?;
+                        if held {
+                            let _permit = Arc::clone(&release).acquire_owned().await;
+                        }
+                        Some((Ok::<_, std::io::Error>(chunk), (chunks, true, release)))
+                    },
+                ));
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/octet-stream")
+                    .body(body)
+                    .unwrap()
+            }
+        })
+        .await;
+        let reply = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-cartesia"))
+            .await
+            .unwrap();
+        assert_eq!(reply.format, SpeechAudioFormat::Pcm);
+        let mut stream = reply.into_byte_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the first Cartesia chunk streams before the body ends")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, vec![1, 2, 3]);
+        release.add_permits(1);
+        let rest: Vec<Vec<u8>> =
+            tokio::time::timeout(Duration::from_secs(5), stream.collect::<Vec<_>>())
+                .await
+                .expect("the held Cartesia chunk arrives")
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+        assert_eq!(rest, vec![vec![4, 5]]);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].authorization.as_deref(), Some("Bearer sk-cartesia"));
+        assert_eq!(seen[0].cartesia_version.as_deref(), Some("2026-08-14"));
+        assert!(seen[0].content_type.starts_with("application/json"));
+        assert_eq!(
+            seen[0].json(),
+            serde_json::json!({
+                "model_id": "sonic-3.6-2026-08-27",
+                "transcript": "hello world",
+                "voice": {"id": neha::model::CARTESIA_DEFAULT_VOICE},
+                "output_format": {
+                    "container": "raw",
+                    "encoding": "pcm_s16le",
+                    "sample_rate": 24000,
+                },
+            })
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn cartesia_requests_mp3_and_an_explicit_voice() {
+        let seen: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let (base, task) = fake_endpoint("/v1/tts/bytes", move |captured| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                recorded.lock().unwrap().push(captured);
+                Response::builder()
+                    .header(CONTENT_TYPE, "audio/mpeg")
+                    .body(Body::from(vec![0xff, 0xfb]))
+                    .unwrap()
+            }
+        })
+        .await;
+        let mut request = cartesia_request(&base, "sk-cartesia");
+        request.format = SpeechAudioFormat::Mpeg;
+        request.voice = Some("my-voice-id");
+        request.input = "你好";
+        let reply = client().synthesize_cartesia_stream(request).await.unwrap();
+        assert_eq!(reply.format, SpeechAudioFormat::Mpeg);
+        assert_eq!(audio_bytes(reply).await, vec![0xff, 0xfb]);
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0].json(),
+            serde_json::json!({
+                "model_id": "sonic-3.6-2026-08-27",
+                "transcript": "你好",
+                "voice": {"id": "my-voice-id"},
+                "output_format": {
+                    "container": "mp3",
+                    "sample_rate": 24000,
+                    "bit_rate": 128000,
+                },
+            })
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn cartesia_error_details_read_top_level_fields_without_retry() {
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            status_response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"message":"bad key","error_code":"unauthorized"}"#,
+            )
+        })
+        .await;
+        let error = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Unauthorized { status: 401, ref detail } if detail.contains("bad key")
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            status_response(
+                StatusCode::FORBIDDEN,
+                r#"{"title":"forbidden title","error_code":"forbidden"}"#,
+            )
+        })
+        .await;
+        let error = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Unauthorized { status: 403, ref detail } if detail.contains("forbidden title")
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header(CONTENT_TYPE, "application/json")
+                .header("retry-after", "3")
+                .body(Body::from(
+                    r#"{"title":"slow down","error_code":"rate_limited"}"#,
+                ))
+                .unwrap()
+        })
+        .await;
+        let error = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::RateLimited {
+                status: 429,
+                retry_after: Some(delay),
+                ref detail,
+            } if delay == Duration::from_secs(3) && detail.contains("slow down")
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            status_response(StatusCode::BAD_REQUEST, r#"{"error_code":"invalid_voice"}"#)
+        })
+        .await;
+        let error = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Request { status: 400, ref detail, .. } if detail.contains("invalid_voice")
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"message":"upstream exploded"}"#,
+            )
+        })
+        .await;
+        let error = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Server { status: 500, ref detail, .. } if detail.contains("upstream exploded")
+        ));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn cartesia_rejects_successful_json_text_and_empty_bodies() {
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            json_response(r#"{"error":"not audio"}"#)
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+                .await,
+            Err(ModelError::Protocol { .. })
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            Response::builder()
+                .header(CONTENT_TYPE, "text/plain")
+                .body(Body::from("not audio"))
+                .unwrap()
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+                .await,
+            Err(ModelError::Protocol { .. })
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            Response::builder()
+                .header(CONTENT_TYPE, "application/octet-stream")
+                .body(Body::empty())
+                .unwrap()
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+                .await,
+            Err(ModelError::Protocol { .. })
+        ));
+        task.abort();
+
+        // An undeclared JSON object on a 2xx is rejected as well.
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            Response::builder()
+                .body(Body::from(r#"{"error":"not audio"}"#))
+                .unwrap()
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+                .await,
+            Err(ModelError::Protocol { .. })
+        ));
+        task.abort();
+
+        // A chunked 200 with no chunks is empty, not an empty audio reply.
+        let (base, task) = fake_endpoint("/v1/tts/bytes", |_| async {
+            Response::builder()
+                .header(CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from_stream(futures_util::stream::empty::<
+                    Result<Bytes, std::io::Error>,
+                >()))
+                .unwrap()
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+                .await,
+            Err(ModelError::Protocol { .. })
+        ));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn dropping_a_cartesia_stream_cancels_the_upstream_body() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let handler_cancelled = Arc::clone(&cancelled);
+        let (base, task) = fake_endpoint("/v1/tts/bytes", move |_| {
+            let cancelled = Arc::clone(&handler_cancelled);
+            async move {
+                let guard = DropSignal(cancelled);
+                let stream =
+                    futures_util::stream::unfold((guard, false), |(guard, sent)| async move {
+                        if !sent {
+                            Some((
+                                Ok::<Bytes, std::io::Error>(Bytes::from_static(&[1, 2])),
+                                (guard, true),
+                            ))
+                        } else {
+                            std::future::pending::<()>().await;
+                            None
+                        }
+                    });
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from_stream(stream))
+                    .unwrap()
+            }
+        })
+        .await;
+        let reply = client()
+            .synthesize_cartesia_stream(cartesia_request(&base, "sk-test"))
+            .await
+            .unwrap();
+        let mut stream = reply.into_byte_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the first chunk arrives")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, vec![1, 2]);
+        drop(stream);
+        let mut dropped = false;
+        for _ in 0..50 {
+            if cancelled.load(Ordering::SeqCst) {
+                dropped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            dropped,
+            "dropping the Cartesia stream cancels the upstream response body"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn cartesia_streaming_uses_the_strict_egress_policy() {
+        let strict = ModelClient::new(neha_net::net::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let error = strict
+            .synthesize_cartesia_stream(cartesia_request("http://127.0.0.1:1/v1", "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Transport {
+                kind: crate::TransportKind::Policy,
+                ..
+            }
+        ));
     }
 
     /// Reads one reply to the end as the audio bytes it carried, in order.
