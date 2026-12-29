@@ -4289,3 +4289,47 @@ async fn a_departing_members_rules_leave_with_the_user_and_their_local_computer(
         "the departing Member's Local Computer leaves the roster with them"
     );
 }
+
+/// Freezing an Account withdraws its live Local Computer channel at once; the
+/// paired machine's credential stays, so an unfrozen Account reconnects it.
+#[tokio::test(flavor = "multi_thread")]
+async fn freezing_an_account_closes_its_local_computer_channel() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
+        panic!("the channel begins with its Welcome frame");
+    };
+    assert!(matches!(
+        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
+        HostFrame::Welcome { .. }
+    ));
+
+    let server = neha_space::test_support::server::server_for_test(&running);
+    let owner = server.state.read().unwrap().computers[&computer].owner;
+    let subject = server
+        .identity
+        .delegated_subject(owner)
+        .await
+        .unwrap()
+        .expect("the paired machine has a delegated owner");
+    assert!(server.freeze_delegated_account(&subject).await.unwrap());
+
+    assert!(
+        closed(&mut device).await,
+        "the frozen Account's Computer channel closes without waiting for a frame"
+    );
+    assert!(running.test_fields().links.link(computer).is_none());
+    assert_eq!(
+        server
+            .identity
+            .authenticate_computer(&machine)
+            .await
+            .unwrap(),
+        Some(computer),
+        "freezing withdraws the live channel, not the paired credential"
+    );
+    running.shutdown().await;
+}

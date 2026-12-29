@@ -522,6 +522,7 @@ impl SpaceServer {
             let _ = self.revoke_p2p_peers_for_session(session).await;
             let _ = self.revocations.send(session);
         }
+        let disconnected = self.close_local_computer_links(account).await;
         // Screen readers do not register in the command fanout. Cancel their
         // relays directly so departure never waits for the 30-second liveness
         // poll, then settle held or reconnect-grace control through the
@@ -544,6 +545,7 @@ impl SpaceServer {
         } else {
             false
         };
+        disconnected.map_err(ApiError::internal)?;
         Ok(push_pending)
     }
 

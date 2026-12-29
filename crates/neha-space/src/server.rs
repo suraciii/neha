@@ -171,7 +171,7 @@ const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// `neha-space` does not depend on `neha-host`; the deployment tests assert
 /// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
 /// cannot silently drift from exported source metadata.
-pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 23;
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 24;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
@@ -541,21 +541,19 @@ impl SpaceServer {
     /// Stops Runs for one delegated Account after the deployment froze it.
     #[doc(hidden)]
     pub async fn freeze_delegated_account(self: &Arc<Self>, subject: &str) -> Result<bool, String> {
-        let stopped = self.stop_delegated_account_work(subject).await?;
-        if stopped {
-            let account = self
-                .plane
-                .identity
-                .delegated_account(DELEGATED_ISSUER, subject)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "the delegated Account is gone".to_owned())?;
-            let _ = self
-                .end_delegated_sessions(account.id)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(stopped)
+        let Some(account) = self
+            .identity
+            .delegated_account(DELEGATED_ISSUER, subject)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(false);
+        };
+        // Withdraw sockets even if stopping a hosted Worker fails, and vice versa.
+        let sessions = self.end_delegated_sessions(account.id).await;
+        self.stop_runs_and_workers(account.id).await?;
+        sessions.map_err(|error| error.to_string())?;
+        Ok(true)
     }
 
     /// Stops one delegated Account's Runs and owned Workers without ending its
@@ -571,9 +569,16 @@ impl SpaceServer {
         else {
             return Ok(false);
         };
+        let disconnected = self.close_local_computer_links(account.id).await;
+        self.stop_runs_and_workers(account.id).await?;
+        disconnected?;
+        Ok(true)
+    }
+
+    async fn stop_runs_and_workers(&self, account: Id) -> Result<(), String> {
         let queued = self
             .plane
-            .stop_account_runs(account.id)
+            .stop_account_runs(account)
             .await
             .map_err(|error| error.to_string())?;
         for bot in queued {
@@ -586,7 +591,7 @@ impl SpaceServer {
                 .map_err(|_| "the Space state is locked".to_owned())?
                 .computers
                 .values()
-                .filter(|computer| computer.owner == account.id && computer.kind == "hosted")
+                .filter(|computer| computer.owner == account && computer.kind == "hosted")
                 .map(|computer| computer.id)
                 .collect::<Vec<_>>();
             for computer in computers {
@@ -599,7 +604,43 @@ impl SpaceServer {
                     .map_err(|error| error.to_string())?;
             }
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// Closes every live Local Computer channel one Account owns.
+    ///
+    /// A frozen or departed Account must not keep a machine channel open until
+    /// its next frame or heartbeat notices the Membership is gone. Only the
+    /// live channel is withdrawn; the paired machine's credential stays, so an
+    /// unfrozen Account reconnects with the same token.
+    async fn close_local_computer_links(&self, account: Id) -> Result<(), String> {
+        // A handshake that passed its final check must not publish a link
+        // behind this closure; the revocation gate orders the two.
+        let _revoking = self.links.lock_revocations().await;
+        let computers = self
+            .state
+            .read()
+            .map_err(|_| "the Space state is locked".to_owned())?
+            .computers
+            .values()
+            .filter(|computer| computer.owner == account && computer.kind == "local")
+            .map(|computer| computer.id)
+            .collect::<Vec<_>>();
+        let mut failed = Vec::new();
+        for computer in computers {
+            // Keep closing the other devices when one writer refuses to stop;
+            // the caller's retry awaits that same writer.
+            if !self.links.disconnect_channels(computer).await {
+                failed.push(computer);
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the Local Computer channels did not stop: {failed:?}"
+            ))
+        }
     }
 
     /// Returns the authority the browser uses for this Space.
