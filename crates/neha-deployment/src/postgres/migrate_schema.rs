@@ -2676,9 +2676,10 @@ mod tests {
     async fn offline_contract_catches_up_memory_deletions_from_a_previous_writer() {
         use neha::id::Id;
         use neha::memory::MemoryScope;
-        use neha::record::{Author, EventKind};
-        use neha_record_sql::store::Store;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_record_sql::store::{AppendRequest, Store};
         use serde_json::json;
+        use std::sync::Arc;
 
         let Some(url) = test_database_url() else {
             return;
@@ -2686,14 +2687,6 @@ mod tests {
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
-        // An expanded schema 75 database: every additive object is present
-        // and empty, and the previous release still writes only events. This
-        // build refuses to open it, so the old writer's events are seeded the
-        // way its append left them.
-        sqlx::query("UPDATE neha_schema SET version = 75, min_reader_version = 75")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
         let (space, bot, user, memory) = (Id::new(), Id::new(), Id::new(), Id::new());
         sqlx::query(
             "INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at) \
@@ -2703,11 +2696,71 @@ mod tests {
         .execute(&mut *conn)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 2)")
-            .bind(*space.as_uuid())
+        // Establish the live Bot and User that the memory belongs to before
+        // rewinding to the previous release's schema gate.
+        let (computer, chat) = (Id::new(), Id::new());
+        let store = Arc::new(
+            Store::open_postgres((*runtime).clone(), space)
+                .await
+                .unwrap(),
+        );
+        {
+            let projected = store.open_projected().await.unwrap();
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "old-memory-writer:setup",
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(user),
+                            json!({"display_name": "Ada", "is_admin": true}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(user),
+                            json!({
+                                "computer": computer,
+                                "owner": user,
+                                "kind": "hosted",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(user),
+                            json!({
+                                "bot": bot,
+                                "owner": user,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(user),
+                            json!({"chat": chat, "owner": user, "bot": bot}),
+                        ),
+                    ],
+                ))
+                .await
+                .unwrap();
+        }
+        drop(store);
+        // A pre-76 writer records the memory events without updating the new
+        // table. Rewind the schema gate and seed them the way its append left
+        // them, after the live setup rows exist.
+        sqlx::query("UPDATE neha_schema SET version = 75, min_reader_version = 75")
             .execute(&mut *conn)
             .await
             .unwrap();
+        let last_seq: i64 =
+            sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
         let events = [
             (
                 EventKind::MemoryAdded,
@@ -2726,6 +2779,7 @@ mod tests {
                 json!({"memory":memory}),
             ),
         ];
+        let event_count = events.len() as i64;
         {
             let mut tx = conn.begin().await.unwrap();
             sqlx::query("SELECT set_config('neha.space_id', $1, true)")
@@ -2733,8 +2787,8 @@ mod tests {
                 .execute(&mut *tx)
                 .await
                 .unwrap();
-            for (seq, (kind, author, acting, data)) in events.into_iter().enumerate() {
-                let seq = seq as i64 + 1;
+            for (offset, (kind, author, acting, data)) in events.into_iter().enumerate() {
+                let seq = last_seq + offset as i64 + 1;
                 sqlx::query(
                     "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
                      VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)",
@@ -2752,8 +2806,20 @@ mod tests {
                 .await
                 .unwrap();
             }
+            sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .bind(last_seq + event_count)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             tx.commit().await.unwrap();
         }
+        // Offline migration requires every Pod stopped; the setup Store's
+        // lease row is the only live heartbeat in this disposable database.
+        sqlx::query("DELETE FROM cluster_nodes")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
         assert_eq!(
             count_space_rows(&mut conn, space, "memory_tombstones").await,
             0
