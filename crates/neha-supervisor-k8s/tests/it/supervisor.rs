@@ -5352,6 +5352,75 @@ async fn cancel_archive_fences_a_wake_and_preserves_its_volume() {
 }
 
 #[tokio::test]
+async fn cancel_archive_retries_harmless_job_status_conflict_and_preserves_completed_race() {
+    // (a) A harmless status update (active: 1) changes resourceVersion between
+    // GET and DELETE; cancel_archive_worker re-fetches, confirms the Job is
+    // still uncommitted, and deletes it.
+    let app = Arc::new(TestApp::new());
+    create_worker(&app).await;
+    let archive = worker_uri(COMPUTER, "archive");
+    let cancel = format!("{archive}&generation=7");
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive,
+            Some(archive_body(COMPUTER, 7)),
+            Some(3),
+            true
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let job = transfer_job_name("archive", COMPUTER, 7);
+    let secret = transfer_secret_name(COMPUTER, 7);
+    let (reached, release) = app.mock.pause_after_get("jobs", &job);
+    let task = spawn_call(Arc::clone(&app), "DELETE", cancel.clone(), None, Some(3));
+    await_reached(&reached).await;
+    app.mock.update_status("jobs", &job, json!({ "active": 1 }));
+    release.notify_one();
+    assert_eq!(task.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert!(app.mock.get("jobs", &job).is_none());
+    assert!(app.mock.get("secrets", &secret).is_none());
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+
+    // (b) If the Job reaches Complete=True in the same race window, the retry
+    // must return 409 Conflict and preserve the completed Job evidence.
+    let app = Arc::new(TestApp::new());
+    create_worker(&app).await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive,
+            Some(archive_body(COMPUTER, 7)),
+            Some(3),
+            true
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let (reached, release) = app.mock.pause_after_get("jobs", &job);
+    let task = spawn_call(Arc::clone(&app), "DELETE", cancel, None, Some(3));
+    await_reached(&reached).await;
+    app.mock.update_status(
+        "jobs",
+        &job,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    release.notify_one();
+    assert_eq!(task.await.unwrap().0, StatusCode::CONFLICT);
+    assert!(
+        app.mock.get("jobs", &job).is_some(),
+        "a completed archive Job must survive a racing cancellation"
+    );
+}
+
+#[tokio::test]
 async fn archive_creates_a_fenced_transfer_job_and_secret_without_exposing_credentials() {
     let app = TestApp::new();
     app.call(
@@ -10382,6 +10451,11 @@ async fn stopping_a_bound_worker_creates_a_restricted_hold_pod() {
         }])
     );
     assert_eq!(hold["metadata"]["annotations"]["neha.epoch"], "3");
+    assert!(
+        hold["metadata"]["annotations"]
+            .get("karpenter.sh/do-not-disrupt")
+            .is_none()
+    );
     let spec = &hold["spec"];
     assert_eq!(spec["automountServiceAccountToken"], false);
     assert_eq!(spec["terminationGracePeriodSeconds"], 0);
@@ -10492,6 +10566,10 @@ async fn karpenter_protection_marks_workers_archive_jobs_and_holds() {
         StatusCode::NO_CONTENT
     );
     let hold = app.mock.get("pods", &hold_pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        hold["metadata"]["annotations"]["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
     assert_eq!(hold["spec"]["tolerations"], tolerations);
 
     assert_eq!(
@@ -10665,4 +10743,185 @@ async fn purging_a_space_reconciles_its_work_holds() {
         app.mock.get("pods", &hold_pod_name(COMPUTER)).is_none(),
         "the purged Space's hold is reconciled away"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_space_workers_creates_holds_only_for_bound_workers_when_keeping_data() {
+    let app = hold_app(true, true);
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.call("POST", &worker_uri(computer, "start"), None, Some(2), true)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    // Bind COMPUTER; leave COMPUTER_2 Pending/unbound.
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
+
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    assert!(app.mock.get("pods", &pod_name(COMPUTER_2)).is_none());
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER_2))
+            .is_some()
+    );
+    let hold = app
+        .mock
+        .get("pods", &hold_pod_name(COMPUTER))
+        .expect("bound Worker gets a Hold Pod on keep_data=true");
+    assert_eq!(hold["metadata"]["annotations"]["neha.epoch"], "3");
+    assert_eq!(
+        hold["metadata"]["annotations"]["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER_2)).is_none(),
+        "unbound Pending Worker does not get a Hold Pod"
+    );
+
+    // On keep_data=false, even a bound Worker gets no Hold Pod and PVCs are purged.
+    let purge_app = hold_app(true, true);
+    assert_eq!(
+        purge_app
+            .call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(COMPUTER, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        purge_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    bind_pod(&purge_app.mock, &pod_name(COMPUTER), "node-b");
+    assert_eq!(
+        purge_app
+            .call(
+                "DELETE",
+                &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+                None,
+                Some(3),
+                true,
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(purge_app.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    assert!(
+        purge_app
+            .mock
+            .get("pods", &hold_pod_name(COMPUTER))
+            .is_none(),
+        "keep_data=false must not create a Hold Pod"
+    );
+    assert!(
+        purge_app
+            .mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_none()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn deleting_a_space_with_three_bound_workers_shares_one_hold_wait_budget() {
+    let app = hold_app(true, true);
+    let workers = [
+        (COMPUTER, "node-a"),
+        (COMPUTER_2, "node-b"),
+        (COMPUTER_3, "node-c"),
+    ];
+    for (computer, _) in workers {
+        assert_eq!(
+            app.call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(computer, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::CREATED
+        );
+    }
+    for (computer, node) in workers {
+        assert_eq!(
+            app.call("POST", &worker_uri(computer, "start"), None, Some(2), true)
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+        bind_pod(&app.mock, &pod_name(computer), node);
+    }
+
+    // All 3 Hold Pods remain Pending; sharing one 3s wait deadline keeps the
+    // Space freeze well within the 9s REQUEST_BUDGET.
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=true"),
+            None,
+            Some(3),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    for (computer, node) in workers {
+        assert!(app.mock.get("pods", &pod_name(computer)).is_none());
+        assert!(
+            app.mock
+                .get("persistentvolumeclaims", &pvc_name(computer))
+                .is_some()
+        );
+        let hold = app
+            .mock
+            .get("pods", &hold_pod_name(computer))
+            .expect("each bound Worker gets a Hold Pod");
+        let affinity = &hold["spec"]["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+            ["nodeSelectorTerms"][0]["matchExpressions"][0];
+        assert_eq!(affinity["values"], json!([node]));
+    }
 }

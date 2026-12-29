@@ -2508,6 +2508,54 @@ mod archive_tests {
         fixture.close().await;
     }
 
+    /// A wake arriving while the durable ledger is `archiving` but the
+    /// Supervisor never recorded that generation (DELETE returns 409, GET
+    /// reports `state: "none", generation: 0`) rolls back to `active` without
+    /// launching a new archive Job and starts the Worker on the next tick.
+    #[tokio::test]
+    async fn waking_during_an_unrecorded_archive_rolls_back_without_starting_a_job() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.supervisor.set_archive_cancel_supported(true);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archiving,
+                1,
+                Some(fixture.object_key(1)),
+                None,
+                None,
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        let mut state = fixture.stopped_state();
+
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        assert_eq!(row.archive_generation, 1);
+        assert_eq!(fixture.calls("archive_cancel"), 1);
+        assert_eq!(
+            fixture.calls("archive"),
+            0,
+            "a wake must not launch a fresh archive Job"
+        );
+        assert_eq!(fixture.calls("delete"), 0, "the original PVC is kept");
+        assert_eq!(fixture.calls("start"), 0);
+        assert!(fixture.runtime.held(fixture.computer));
+
+        fixture.tick(&mut state).await;
+        assert!(
+            fixture.calls("start") >= 1,
+            "the Worker starts on the next tick"
+        );
+        assert_eq!(fixture.calls("archive"), 0);
+        assert_eq!(fixture.calls("delete"), 0);
+        fixture.close().await;
+    }
+
     /// A cancellation the Supervisor does not confirm keeps the original
     /// polling path: the PVC is never released early, the failed request is
     /// not charged as an archive failure, and it is asked once per generation.
