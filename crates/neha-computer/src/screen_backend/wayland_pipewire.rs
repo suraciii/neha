@@ -200,8 +200,8 @@ impl CaptureStream {
     /// size, which the stream reports back. A missing or unusable hint still
     /// connects.
     ///
-    /// The fd ownership passes to PipeWire, which closes it on disconnect or
-    /// when a failed connect returns; this function never closes it itself.
+    /// `OwnedFd` handles early errors. Once handed to `pw_context_connect_fd`,
+    /// PipeWire closes the descriptor on failure or disconnect.
     pub(super) fn connect(
         fd: OwnedFd,
         node_id: u32,
@@ -795,7 +795,7 @@ impl ReadMapping {
         // SAFETY: fstat fills the provided storage on success. mmap alone
         // would accept a short fd and deliver SIGBUS when reading past EOF.
         if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0
-            || unsafe { stat.assume_init() }.st_size < length as i64
+            || usize::try_from(unsafe { stat.assume_init() }.st_size).unwrap_or(0) < length
         {
             return Err("incomplete PipeWire memory file".into());
         }
@@ -851,25 +851,12 @@ struct PwApi {
     properties_new_string: unsafe extern "C" fn(*const c_char) -> *mut c_void,
 }
 
+#[derive(thiserror::Error, Debug)]
 enum LoadError {
+    #[error("the PipeWire client library is not available: {0}")]
     Unavailable(String),
+    #[error("the PipeWire client library is missing `{0}`")]
     MissingSymbol(String),
-}
-
-impl std::fmt::Display for LoadError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unavailable(detail) => {
-                write!(
-                    formatter,
-                    "the PipeWire client library is not available: {detail}"
-                )
-            }
-            Self::MissingSymbol(name) => {
-                write!(formatter, "the PipeWire client library is missing `{name}`")
-            }
-        }
-    }
 }
 
 impl PwApi {

@@ -13,19 +13,18 @@ use ashpd::desktop::{PersistMode, ResponseError, Session};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use super::wayland::SESSION_TIMEOUT;
 use super::wayland_capture::{
     load_restore_token, remove_restore_token, restore_token_path, store_restore_token,
 };
 use super::wayland_pipewire::{self, CaptureStream, RawFrame, StreamState};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_BACKOFF: Duration = Duration::from_secs(300);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(750);
 
-pub(super) struct CaptureRequest {
-    deadline: Instant,
-    reply: oneshot::Sender<Arc<RawFrame>>,
-}
+type CaptureRequest = oneshot::Sender<Arc<RawFrame>>;
 
 #[derive(Clone)]
 pub(super) struct CaptureStreams(mpsc::Sender<CaptureRequest>);
@@ -37,10 +36,9 @@ impl CaptureStreams {
     }
 
     pub(super) async fn frame(&self, wait: Duration) -> Option<Arc<RawFrame>> {
-        let deadline = Instant::now() + wait;
-        timeout_at(deadline, async {
+        timeout(wait, async {
             let (reply, response) = oneshot::channel();
-            self.0.send(CaptureRequest { deadline, reply }).await.ok()?;
+            self.0.send(reply).await.ok()?;
             response.await.ok()
         })
         .await
@@ -52,7 +50,7 @@ impl CaptureStreams {
 pub(super) async fn run(mut requests: mpsc::Receiver<CaptureRequest>) {
     let mut retry_at = Instant::now();
     while let Some(request) = requests.recv().await {
-        if request.reply.is_closed() || Instant::now() < retry_at {
+        if request.is_closed() || Instant::now() < retry_at {
             continue;
         }
         if !wayland_pipewire::library_ready() {
@@ -87,13 +85,13 @@ enum OpenError {
     Stream(String),
 }
 
-/// Use a single deadline across initial consent, a possible stale grant, and
-/// the first frame. Each SelectSources attempt requires a fresh session.
+/// A frame timeout does not dismiss a person's chooser. Keep listening for
+/// the grant so later frames can use it without requesting access again.
 async fn serve_stream(
     request: CaptureRequest,
     requests: &mut mpsc::Receiver<CaptureRequest>,
 ) -> Result<(), OpenError> {
-    let deadline = request.deadline;
+    let deadline = Instant::now() + SESSION_TIMEOUT;
     let portal = timeout_at(deadline, Screencast::new()).await??;
     let path = restore_token_path().filter(|_| portal.version() >= 4);
     let mut token = path.as_deref().and_then(load_restore_token);
@@ -187,7 +185,8 @@ async fn consume(
     let hint = monitor
         .size()
         .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)));
-    let stream = timeout_at(first.deadline, async {
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let stream = timeout_at(deadline, async {
         let fd = portal
             .open_pipe_wire_remote(session, OpenPipeWireRemoteOptions::default())
             .await?;
@@ -197,7 +196,7 @@ async fn consume(
             .map_err(OpenError::Stream)
     })
     .await??;
-    let result = frames(&stream, first, requests).await;
+    let result = frames(&stream, first, requests, deadline).await;
     // Stopping the PipeWire thread loop may block; the portal also serves input.
     let _ = tokio::task::spawn_blocking(move || drop(stream)).await;
     result
@@ -207,17 +206,18 @@ async fn frames(
     stream: &CaptureStream,
     first: CaptureRequest,
     requests: &mut mpsc::Receiver<CaptureRequest>,
+    deadline: Instant,
 ) -> Result<(), OpenError> {
-    let wait = first.deadline.saturating_duration_since(Instant::now());
+    let wait = deadline.saturating_duration_since(Instant::now());
     let frame = stream
         .wait_first_frame(wait)
         .await
         .map_err(OpenError::Stream)?;
-    let _ = first.reply.send(frame);
+    let _ = first.send(frame);
     while let Ok(Some(request)) = timeout(IDLE_TIMEOUT, requests.recv()).await {
         match stream.state() {
             StreamState::Frame(frame) => {
-                let _ = request.reply.send(frame);
+                let _ = request.send(frame);
             }
             StreamState::Waiting => continue,
             StreamState::Failed(reason) => return Err(OpenError::Stream(reason)),

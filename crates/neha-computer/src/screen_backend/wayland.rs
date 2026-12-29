@@ -122,9 +122,9 @@ const PROBE_WAIT: Duration = Duration::from_millis(1_700);
 /// stops waiting, but a later authorization is retained so the viewer can
 /// retry without seeing the consent dialog again.
 const INPUT_WAIT: Duration = Duration::from_secs(10);
-/// How long the portal may take to answer the remote-control session request,
-/// including the user's consent dialog.
-const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Allow time for a person to approve viewing or control independently of
+/// the shorter deadlines for individual frames and input events.
+pub(super) const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long after a refused or failed session request input waits before
 /// asking the portal again. Without it a cancelled dialog would reopen on every
 /// pointer move.
@@ -999,8 +999,8 @@ impl Portal {
         Ok(frame)
     }
 
-    /// Try ScreenCast first. A slow stream leaves the rest of the capture
-    /// budget to Screenshot; never race the two permission requests.
+    /// A slow stream leaves the rest of the frame budget to Screenshot.
+    /// A pending ScreenCast grant can still serve a later frame.
     async fn capture_picture(
         &self,
         preference: CaptureMode,
