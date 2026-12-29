@@ -249,7 +249,7 @@ pub(in crate::commands) async fn edit_provider_models(
         heal_derived_speech_model(model);
     }
     if add.is_empty() {
-        if !kept.iter().all(|model| model.speech.is_some()) && !kept.iter().any(|model| model.tools)
+        if !kept.iter().all(|model| model.is_voice_only()) && !kept.iter().any(|model| model.tools)
         {
             return Err(ApiError::invalid_argument(
                 "a Provider needs at least one Model that can call tools",
@@ -336,7 +336,7 @@ pub(in crate::commands) async fn edit_provider_models(
             provider.scope,
         ));
     }
-    if !kept.iter().all(|model| model.speech.is_some()) && !kept.iter().any(|model| model.tools) {
+    if !kept.iter().all(|model| model.is_voice_only()) && !kept.iter().any(|model| model.tools) {
         return Err(ApiError::invalid_argument(
             "a Provider needs at least one Model that can call tools",
         ));
@@ -513,12 +513,13 @@ async fn edit_model(
             };
             let mut default_model =
                 default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
-            if default_model == Some(model) && edited.speech.is_some() {
-                if edited
-                    .overrides
-                    .as_ref()
-                    .and_then(|overrides| overrides.speech)
-                    .is_some()
+            if default_model == Some(model) && edited.is_voice_only() {
+                if edited.realtime.is_none()
+                    && edited
+                        .overrides
+                        .as_ref()
+                        .and_then(|overrides| overrides.speech)
+                        .is_some()
                 {
                     return Err(ApiError::invalid_argument(
                         "the Space's default Model cannot be a speech Model; choose another default first",
@@ -698,12 +699,13 @@ async fn edit_model(
         let mut default_model =
             default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
         if default_model == Some(model) {
-            if edited.speech.is_some() {
-                if edited
-                    .overrides
-                    .as_ref()
-                    .and_then(|overrides| overrides.speech)
-                    .is_some()
+            if edited.is_voice_only() {
+                if edited.realtime.is_none()
+                    && edited
+                        .overrides
+                        .as_ref()
+                        .and_then(|overrides| overrides.speech)
+                        .is_some()
                 {
                     return Err(ApiError::invalid_argument(
                         "the Space's default Model cannot be a speech Model; choose another default first",
@@ -786,7 +788,7 @@ fn resolve_edit(
             resolved.context_limit = overrides.context_limit.unwrap_or(selected.context_limit);
             resolved.max_output = overrides.max_output.unwrap_or(selected.max_output);
             resolved.reads_images = overrides.reads_images.unwrap_or(selected.reads_images);
-            resolved.tools = if resolved.speech.is_some() {
+            resolved.tools = if resolved.is_voice_only() {
                 false
             } else {
                 effective_overrides.tools.unwrap_or(selected.tools)
@@ -952,6 +954,39 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
             model.overrides.as_ref(),
             model.field_sources.as_ref(),
         );
+        let realtime = new_protocol
+            .serves_speech()
+            .then(|| neha::model::realtime_dialog_kind_for_name(&model.name))
+            .flatten();
+        if realtime.is_some() {
+            let mut cleared_overrides = false;
+            if let Some(overrides) = model.overrides.as_mut()
+                && (overrides.speech.is_some() || overrides.tools.is_some())
+            {
+                overrides.speech = None;
+                overrides.tools = None;
+                cleared_overrides = true;
+            }
+            if cleared_overrides {
+                if model
+                    .overrides
+                    .as_ref()
+                    .is_some_and(neha::surface::ModelOverrides::is_empty)
+                {
+                    model.overrides = None;
+                }
+                changed = true;
+            }
+            if let Some(sources) = model.field_sources.as_mut()
+                && sources.tools == "custom"
+            {
+                sources.tools = "fallback".to_owned();
+            }
+            if model.tools {
+                model.tools = false;
+                changed = true;
+            }
+        }
         if speech.is_some()
             && explicit_speech
             && model
@@ -982,8 +1017,8 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
             }
             changed = true;
         }
-        if model.is_default && speech.is_some() {
-            if explicit_speech {
+        if model.is_default && (speech.is_some() || realtime.is_some()) {
+            if explicit_speech && speech.is_some() {
                 return Err(ApiError::invalid_argument(
                     "the Space's default Model cannot be a speech Model; choose another default first",
                 ));
@@ -991,6 +1026,10 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
             // An old default whose name now resolves as speech loses the
             // default rather than blocking the protocol change.
             model.is_default = false;
+            changed = true;
+        }
+        if model.realtime != realtime {
+            model.realtime = realtime;
             changed = true;
         }
         if model.speech != speech {
@@ -1008,7 +1047,7 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
             .as_ref()
             .and_then(|overrides| overrides.tools)
             .is_some();
-        if speech.is_some() && model.tools {
+        if (speech.is_some() || realtime.is_some()) && model.tools {
             model.tools = false;
             if !tools_overridden
                 && !stale_tools_cleared
@@ -1118,7 +1157,10 @@ fn kept_default_model(kept: &[ModelView]) -> Result<Option<Id>, ApiError> {
     let Some(model) = kept.iter().find(|model| model.is_default) else {
         return Ok(None);
     };
-    if model.speech.is_some() {
+    if model.is_voice_only() {
+        if model.realtime.is_some() {
+            return Ok(None);
+        }
         if model
             .overrides
             .as_ref()

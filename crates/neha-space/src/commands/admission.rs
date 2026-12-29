@@ -116,7 +116,12 @@ fn bound_fingerprint(
     Ok(secrets.command_fingerprint(domain, &payload))
 }
 
-pub(crate) fn fingerprint(command: &CommandCall) -> Result<String, ApiError> {
+/// Returns the unkeyed fingerprint of one command payload.
+///
+/// A `CommandCall` keeps its exact bytes; another serializable payload, such
+/// as the voice smalltalk record that has no public command variant, hashes by
+/// the same rule.
+pub(crate) fn fingerprint<T: serde::Serialize>(command: &T) -> Result<String, ApiError> {
     let bytes = serde_json::to_vec(command).map_err(|_| ApiError::internal("bad command"))?;
     let digest = Sha256::digest(&bytes);
 

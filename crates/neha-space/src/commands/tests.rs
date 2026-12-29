@@ -52,4 +52,5 @@ mod test_support;
 mod trust_core;
 mod ui_interaction;
 mod vault;
+mod voice_dialog;
 mod web_search;

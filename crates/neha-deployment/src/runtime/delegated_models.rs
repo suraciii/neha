@@ -224,6 +224,7 @@ fn host_model_to_view(
         .as_ref()
         .is_some_and(neha::surface::Thinking::is_thinking);
     let speech = neha_record::state::speech_role_of(&model.name, protocol);
+    let realtime = neha_record::state::realtime_dialog_of(&model.name, protocol);
     ModelView {
         id: model.id,
         provider: model.provider_id,
@@ -232,7 +233,7 @@ fn host_model_to_view(
         max_output: model.max_output,
         reads_images: model.reads_images,
         thinks,
-        tools: model.tools,
+        tools: model.tools && realtime.is_none(),
         thinking: model.thinking.clone(),
         thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
         source: Some(neha::surface::ModelSource::Fallback),
@@ -241,6 +242,7 @@ fn host_model_to_view(
         status: None,
         release_date: None,
         speech,
+        realtime,
         metadata_unavailable: Some(false),
         field_sources: Some(neha::surface::ModelFieldSources {
             context_limit: "operator".to_owned(),

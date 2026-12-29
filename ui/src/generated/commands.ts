@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
@@ -3554,7 +3554,12 @@ pricing?: ModelPricing | null,
 /**
  * The speech role the Model serves under the Provider's protocol.
  */
-speech?: SpeechRole | null, };
+speech?: SpeechRole | null,
+/**
+ * The native realtime dialog dialect the Model serves under the
+ * Provider's protocol, when it is a realtime Model.
+ */
+realtime?: RealtimeDialogKind | null, };
 
 /**
  * The Provider fields an edit changed.

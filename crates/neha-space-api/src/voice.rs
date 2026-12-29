@@ -57,6 +57,36 @@ pub struct VoiceRoleConfig {
     pub models: Vec<VoiceModelOption>,
 }
 
+/// One native realtime dialog Model the Space can open a Talker session with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceRealtimeModelOption {
+    /// The Provider that serves the Model.
+    pub provider_id: Id,
+    /// The Provider's display name.
+    pub provider_name: String,
+    /// Whether the Provider belongs to the User, the Space, or the Deployment.
+    pub provider_scope: ProviderScope,
+    /// The Model's identifier in the Space.
+    pub model_id: Id,
+    /// The name the Provider expects.
+    pub model: String,
+    /// The name the Settings page shows.
+    pub display_name: String,
+}
+
+/// The native realtime dialog choices the Space can offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub struct VoiceRealtimeConfig {
+    /// Whether native realtime dialog is available right now.
+    pub available: bool,
+    /// The automatic native Model, when one exists.
+    pub auto: Option<VoiceRealtimeModelOption>,
+    /// Every native Model the reader may use.
+    pub models: Vec<VoiceRealtimeModelOption>,
+}
+
 /// The answer to `GET /api/voice/config`.
 ///
 /// The transcription fields stay at the top level as before; `tts` is the
@@ -74,6 +104,10 @@ pub struct VoiceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub tts: Option<VoiceRoleConfig>,
+    /// The native realtime dialog choices; an older Space omits them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub realtime: Option<VoiceRealtimeConfig>,
 }
 
 /// The body of `POST /api/voice/speech`.
@@ -235,6 +269,20 @@ pub enum VoiceClientFrame {
         #[ts(optional = nullable)]
         audio_formats: Option<Vec<String>>,
     },
+    /// Reports how much of one sentence's audio the client actually played.
+    Playback {
+        /// The sentence's sequence number.
+        seq: u32,
+        /// Rendered milliseconds of that sentence, clamped by the Space.
+        played_ms: u64,
+    },
+    /// Interrupts the Bot's speech at a precise played position.
+    BargeInAt {
+        /// The sentence's sequence number.
+        seq: u32,
+        /// Rendered milliseconds of that sentence before the interruption.
+        played_ms: u64,
+    },
     /// Keeps the socket alive.
     Ping,
 }
@@ -264,6 +312,21 @@ pub enum VoiceServerFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional = nullable)]
         server_vad: Option<bool>,
+        /// The chosen engine: `native` or `cascade`; older Spaces omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        engine: Option<String>,
+        /// The native realtime Model's name, when the engine is `native`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        dialog_model: Option<String>,
+    },
+    /// The conversation switched engines while the socket stayed open.
+    EngineChanged {
+        /// The engine now in use: `native` or `cascade`.
+        engine: String,
+        /// A stable code explaining why the engine changed.
+        reason: String,
     },
     /// The Space changed whether hands-free audio streams continuously.
     ///

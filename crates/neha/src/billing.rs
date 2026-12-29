@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::id::Id;
 use crate::time::Timestamp;
-use crate::usage::{ModelPricing, ProviderScope, Usage};
+use crate::usage::{ModelPricing, ProviderScope, RealtimeUsage, Usage};
 
 /// Generic user-facing message for upstream Deployment Model failures.
 pub const DEPLOYMENT_MODEL_UNAVAILABLE_MESSAGE: &str = "the Deployment's hosted Model service is temporarily unavailable; ask your Deployment Operator to check upstream status";
@@ -76,6 +76,30 @@ pub fn estimate_call_reservation_micro_usd(
         })
         .cost_micro_usd
         .saturating_add(rates.calculate_audio_input(estimate.audio_milliseconds));
+    if let Some(realtime) = rates.realtime.as_deref()
+        && !realtime.is_free()
+    {
+        let output = if estimate.max_output_tokens == 0 {
+            FALLBACK_ESTIMATE_OUTPUT_TOKENS
+        } else {
+            u64::from(estimate.max_output_tokens)
+        };
+        // Realtime audio is tokenized; roughly ten audio tokens per second
+        // (one token per 100 ms) is the conservative estimate used for the
+        // in-flight reservation. Output is reserved at the audio output rate,
+        // the more expensive of the two output rates.
+        let audio_tokens = estimate.audio_milliseconds / 100;
+        let reserved = realtime.calculate(RealtimeUsage {
+            input_tokens: estimate.estimated_input_tokens.saturating_add(audio_tokens),
+            output_tokens: output,
+            input_text_tokens: estimate.estimated_input_tokens,
+            input_audio_tokens: audio_tokens,
+            output_text_tokens: 0,
+            output_audio_tokens: output,
+            cached_input_tokens: 0,
+        });
+        return reserved.cost_micro_usd.max(1);
+    }
     // A speech synthesis call bills its input text by the character on top of
     // the token fallback, so the exact text length sizes the reservation.
     let cost = cost.saturating_add(rates.calculate_tts_characters(estimate.tts_characters));
@@ -111,6 +135,93 @@ pub struct ReservationGuard {
     tracker: Arc<QuotaReservations>,
     deployment: Option<(Id, u64)>,
     member: Option<(Id, u64)>,
+    deployment_budget: Option<DeploymentBudget>,
+    member_budget: Option<MemberBudget>,
+}
+
+impl ReservationGuard {
+    /// Replaces this guard's held reservation atomically under the tracker's
+    /// lock, checking the budget snapshots captured at admission.
+    ///
+    /// This is the incremental renewal path for long-lived calls such as a
+    /// native realtime conversation: the guard is never dropped and reacquired
+    /// (which would release the hold and open a race), and the active count
+    /// stays one. A renewal that would exceed the captured remaining budget
+    /// leaves the previous hold untouched and returns the refusal.
+    pub fn renew(&mut self, reserve_micro_usd: u64) -> Result<(), QuotaRefusal> {
+        let mut state = self
+            .tracker
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(budget) = self.deployment_budget {
+            let (reserved, _) = state
+                .deployment
+                .get(&budget.user_id)
+                .copied()
+                .unwrap_or((0, 0));
+            let held = self.deployment.map_or(0, |(_, amount)| amount);
+            let others = reserved.saturating_sub(held);
+            let total = others.saturating_add(reserve_micro_usd);
+            if total > budget.effective_remaining_micro_usd {
+                return Err(QuotaRefusal::AccountCreditExhausted {
+                    granted_micro_usd: budget.granted_micro_usd,
+                    spent_micro_usd: budget
+                        .effective_spent_micro_usd
+                        .saturating_add(total)
+                        .min(budget.granted_micro_usd),
+                    for_owner: true,
+                });
+            }
+        }
+        if let Some(budget) = self.member_budget {
+            let (reserved, _) = state
+                .members
+                .get(&budget.user_id)
+                .copied()
+                .unwrap_or((0, 0));
+            let held = self.member.map_or(0, |(_, amount)| amount);
+            let others = reserved.saturating_sub(held);
+            let total = others.saturating_add(reserve_micro_usd);
+            if total > budget.remaining_micro_usd {
+                return Err(QuotaRefusal::MemberLimitExceeded {
+                    spent_micro_usd: budget
+                        .spent_micro_usd
+                        .saturating_add(total)
+                        .min(budget.limit_micro_usd),
+                    limit_micro_usd: budget.limit_micro_usd,
+                    resets_at: budget.resets_at,
+                    for_owner: true,
+                });
+            }
+        }
+        if let Some((user_id, old)) = self.deployment {
+            let entry = state.deployment.entry(user_id).or_default();
+            entry.0 = entry
+                .0
+                .saturating_sub(old)
+                .saturating_add(reserve_micro_usd);
+            self.deployment = Some((user_id, reserve_micro_usd));
+        }
+        if let Some((user_id, old)) = self.member {
+            let entry = state.members.entry(user_id).or_default();
+            entry.0 = entry
+                .0
+                .saturating_sub(old)
+                .saturating_add(reserve_micro_usd);
+            self.member = Some((user_id, reserve_micro_usd));
+        }
+        Ok(())
+    }
+
+    /// Returns how much this guard currently reserves.
+    #[must_use]
+    pub fn reserved_micro_usd(&self) -> u64 {
+        self.deployment
+            .map(|(_, amount)| amount)
+            .or_else(|| self.member.map(|(_, amount)| amount))
+            .unwrap_or(0)
+    }
 }
 
 impl Drop for ReservationGuard {
@@ -142,7 +253,7 @@ impl Drop for ReservationGuard {
 }
 
 /// Snapshot of Deployment credit remaining budget passed to `QuotaReservations`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct DeploymentBudget {
     /// Acting User whose Account Deployment credit is checked.
     pub user_id: Id,
@@ -155,7 +266,7 @@ pub struct DeploymentBudget {
 }
 
 /// Snapshot of a Member's monthly quota remaining budget passed to `QuotaReservations`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct MemberBudget {
     /// Member whose monthly quota is checked.
     pub user_id: Id,
@@ -241,6 +352,8 @@ impl QuotaReservations {
             tracker: Arc::clone(self),
             deployment: deployment_entry,
             member: member_entry,
+            deployment_budget: deployment,
+            member_budget: member,
         }))
     }
 
@@ -575,6 +688,75 @@ mod tests {
             .check_or_reserve(None, member, Some(200_000))
             .expect("admitted again after release");
         drop(guard);
+    }
+
+    #[test]
+    fn realtime_reservation_estimates_audio_and_output_tokens() {
+        let realtime = crate::usage::ModelPricing {
+            realtime: Some(Box::new(crate::usage::RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..crate::usage::ModelPricing::free()
+        };
+        assert_eq!(
+            estimate_call_reservation_micro_usd(
+                Some(&realtime),
+                CallEstimate {
+                    audio_milliseconds: 60_000,
+                    max_output_tokens: 4_096,
+                    ..CallEstimate::default()
+                }
+            ),
+            // 600 audio input tokens * $32 + 4,096 output tokens * $64.
+            19_200 + 262_144
+        );
+    }
+
+    #[test]
+    fn reservation_guard_renew_replaces_the_hold_atomically() {
+        let reservations = Arc::new(QuotaReservations::default());
+        let user = Id::new();
+        let resets_at = Timestamp::now();
+        let member = Some(MemberBudget {
+            user_id: user,
+            limit_micro_usd: 150_000,
+            spent_micro_usd: 0,
+            remaining_micro_usd: 150_000,
+            resets_at,
+        });
+        let mut guard = reservations
+            .check_or_reserve(None, member, Some(50_000))
+            .expect("first call is admitted")
+            .expect("guard acquired");
+        assert_eq!(guard.reserved_micro_usd(), 50_000);
+        assert_eq!(reservations.member_snapshot(user), (50_000, 1));
+        guard.renew(100_000).expect("renewal within budget");
+        assert_eq!(guard.reserved_micro_usd(), 100_000);
+        assert_eq!(
+            reservations.member_snapshot(user),
+            (100_000, 1),
+            "the active count stays one and the hold is replaced in place"
+        );
+        assert!(matches!(
+            guard.renew(200_000),
+            Err(QuotaRefusal::MemberLimitExceeded { .. })
+        ));
+        assert_eq!(
+            reservations.member_snapshot(user),
+            (100_000, 1),
+            "a refused renewal keeps the previous hold"
+        );
+        guard.renew(150_000).expect("full remaining budget");
+        assert!(matches!(
+            reservations.check_or_reserve(None, member, Some(1)),
+            Err(QuotaRefusal::MemberLimitExceeded { .. })
+        ));
+        drop(guard);
+        assert_eq!(reservations.member_snapshot(user), (0, 0));
     }
 
     #[test]

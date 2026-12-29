@@ -33,7 +33,7 @@ import {
   vendorMatchesQuery,
 } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { providerSourceName } from "@/shared/lib/models";
+import { isVoiceOnlyModel, providerSourceName } from "@/shared/lib/models";
 import type { ProviderConnectFormProps } from "./arguments";
 import { curatePreviewModels, isPreferredDefault, rankPreviewModels } from "./modelCuration";
 
@@ -240,7 +240,9 @@ export function createProviderConnectModel(
   const speechOnlySelection = createMemo(() => {
     const selected = pickedModels();
     return (
-      discovery() !== null && selected.length > 0 && selected.every((entry) => entry.speech != null)
+      discovery() !== null &&
+      selected.length > 0 &&
+      selected.every((entry) => isVoiceOnlyModel(entry))
     );
   });
   const isCuratedSubset = () => {
@@ -260,11 +262,11 @@ export function createProviderConnectModel(
     const curated = curatedDefault();
     if (curated && picked().has(curated)) {
       const matched = preview.models.find((entry) => entry.name === curated);
-      if (matched?.tools && matched.speech == null) return matched.name;
+      if (matched?.tools && !isVoiceOnlyModel(matched)) return matched.name;
     }
     if (preview.default_model && picked().has(preview.default_model)) {
       const matched = preview.models.find((entry) => entry.name === preview.default_model);
-      if (matched && matched.speech == null && isPreferredDefault(matched, vendorId)) {
+      if (matched && !isVoiceOnlyModel(matched) && isPreferredDefault(matched, vendorId)) {
         return matched.name;
       }
     }
@@ -277,9 +279,9 @@ export function createProviderConnectModel(
     return (
       ordered.find(
         (entry) =>
-          picked().has(entry.name) && entry.tools && entry.speech == null && !deprecated(entry),
+          picked().has(entry.name) && entry.tools && !isVoiceOnlyModel(entry) && !deprecated(entry),
       )?.name ??
-      ordered.find((entry) => picked().has(entry.name) && entry.tools && entry.speech == null)
+      ordered.find((entry) => picked().has(entry.name) && entry.tools && !isVoiceOnlyModel(entry))
         ?.name ??
       null
     );
@@ -308,9 +310,9 @@ export function createProviderConnectModel(
     if (ranked.length > 0) return ranked[0]?.name ?? null;
     return (
       baseDiscoveredModels().find(
-        (entry) => entry.tools && entry.speech == null && !deprecated(entry),
+        (entry) => entry.tools && !isVoiceOnlyModel(entry) && !deprecated(entry),
       )?.name ??
-      baseDiscoveredModels().find((entry) => entry.tools && entry.speech == null)?.name ??
+      baseDiscoveredModels().find((entry) => entry.tools && !isVoiceOnlyModel(entry))?.name ??
       baseDiscoveredModels()[0]?.name ??
       null
     );

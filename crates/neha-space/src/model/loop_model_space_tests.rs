@@ -96,6 +96,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
         tts_per_million_chars: None,
 
         web_search_per_1k: None,
+        realtime: None,
     };
 
     let attempts = Arc::new(AtomicUsize::new(0));

@@ -1,0 +1,1659 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{SinkExt, StreamExt};
+use neha::surface::ProviderProtocol;
+use neha::usage::{ProviderScope, Usage};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+use super::super::ws::Resampler16To24;
+use super::{
+    DialogControl, INPUT_QUEUE_CAPACITY, OpenAiRealtimeDialogSession, RealtimeDialogEvent,
+    RealtimeDialogRequest, RealtimeDialogSession, RealtimeUsage, openai_realtime_endpoint,
+    realtime_usage, session_update,
+};
+use crate::{ModelClient, ModelError, TransportKind};
+
+type Socket = WebSocketStream<TcpStream>;
+type Shared = Arc<Mutex<Seen>>;
+
+/// What the fake Provider saw: its handshake, every frame, and its pings.
+#[derive(Debug, Default)]
+struct Seen {
+    uri: String,
+    headers: BTreeMap<String, String>,
+    frames: Vec<Value>,
+    closed: bool,
+    pings: usize,
+}
+
+/// Starts one fake Provider WebSocket on loopback and returns the base URL a
+/// request names and the handle to what it saw.
+async fn fake_socket<F, Fut>(handler: F) -> (String, tokio::task::JoinHandle<Shared>)
+where
+    F: FnOnce(Socket, Shared) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: Shared = Arc::new(Mutex::new(Seen::default()));
+    let task = tokio::spawn({
+        let seen = Arc::clone(&seen);
+        async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let recorded = Arc::clone(&seen);
+            let socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |request: &Request, response: Response| {
+                    let mut seen = recorded.lock().unwrap();
+                    seen.uri = request.uri().to_string();
+                    seen.headers = request
+                        .headers()
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.as_str().to_owned(),
+                                value.to_str().unwrap_or_default().to_owned(),
+                            )
+                        })
+                        .collect();
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            handler(socket, Arc::clone(&seen)).await;
+            seen
+        }
+    });
+
+    (format!("http://{addr}/v1"), task)
+}
+
+/// Reads the next frame as JSON and records it.
+async fn next_json(socket: &mut Socket, seen: &Shared) -> Value {
+    let message = socket
+        .next()
+        .await
+        .expect("a frame")
+        .expect("a clean frame");
+    let Message::Text(text) = message else {
+        panic!("expected a text frame, got {message:?}");
+    };
+    let value: Value = serde_json::from_str(text.as_str()).expect("a JSON frame");
+    seen.lock().unwrap().frames.push(value.clone());
+    value
+}
+
+async fn send_json(socket: &mut Socket, frame: &Value) {
+    socket.send(Message::text(frame.to_string())).await.unwrap();
+}
+
+/// Closes the socket from the Provider's side and reads the client's echo.
+async fn close_from_server(socket: &mut Socket) {
+    socket.send(Message::Close(None)).await.unwrap();
+    let _ = socket.next().await;
+}
+
+/// Reads until the client closes the socket, records every frame, and
+/// completes the closing handshake.
+async fn read_until_close(socket: &mut Socket, seen: &Shared) {
+    while let Some(frame) = socket.next().await {
+        match frame {
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(Message::Binary(_)) => {}
+            Ok(Message::Text(text)) => seen
+                .lock()
+                .unwrap()
+                .frames
+                .push(serde_json::from_str(text.as_str()).unwrap()),
+            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
+        }
+    }
+    let _ = socket.close(None).await;
+    seen.lock().unwrap().closed = true;
+}
+
+/// The next dialog event; a session that stays silent fails the test.
+async fn next_event(
+    events: &mut mpsc::UnboundedReceiver<RealtimeDialogEvent>,
+) -> RealtimeDialogEvent {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("an event in time")
+        .expect("the session stays open")
+}
+
+/// Asserts the session sent no event after its last `Closed`.
+async fn no_more_events(events: &mut mpsc::UnboundedReceiver<RealtimeDialogEvent>) {
+    let next = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("the event stream ends");
+    assert!(next.is_none(), "no event follows Closed, got {next:?}");
+}
+
+/// The next event from the session, borrowing the event channel only for the
+/// read so the session can still take audio or control calls in between.
+async fn next_session_event(session: &mut Box<dyn RealtimeDialogSession>) -> RealtimeDialogEvent {
+    next_event(session.events()).await
+}
+
+async fn no_more_session_events(session: &mut Box<dyn RealtimeDialogSession>) {
+    no_more_events(session.events()).await;
+}
+
+fn request<'a>(base_url: &'a str) -> RealtimeDialogRequest<'a> {
+    RealtimeDialogRequest {
+        base_url,
+        api_key: "sk-test",
+        model: "gpt-realtime",
+        provider: "openai",
+        provider_scope: ProviderScope::Space,
+        protocol: ProviderProtocol::ChatCompletions,
+        instructions: "You are Neha's live voice.",
+        voice: None,
+    }
+}
+
+fn client() -> ModelClient {
+    ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap()
+}
+
+/// Answers the session negotiation: sends `session.created`, reads the
+/// client's `session.update`, and confirms 24 kHz PCM in `session.updated`.
+async fn complete_handshake(socket: &mut Socket, seen: &Shared) -> Value {
+    send_json(
+        socket,
+        &json!({
+            "type": "session.created",
+            "session": {"id": "sess_1", "object": "realtime.session", "type": "realtime"},
+        }),
+    )
+    .await;
+    let update = next_json(socket, seen).await;
+    assert_eq!(update["type"], "session.update");
+    send_json(
+        socket,
+        &json!({
+            "type": "session.updated",
+            "session": {
+                "id": "sess_1",
+                "object": "realtime.session",
+                "type": "realtime",
+                "model": "gpt-realtime",
+                "audio": {
+                    "input": {"format": {"type": "audio/pcm", "rate": 24000}},
+                    "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+                },
+            },
+        }),
+    )
+    .await;
+    update
+}
+
+/// 100 ms of a 16 kHz ascending ramp, 3200 bytes.
+fn ramp() -> Vec<u8> {
+    (0..1600_i32)
+        .flat_map(|sample| i16::try_from(sample * 7).unwrap().to_le_bytes())
+        .collect()
+}
+
+/// The audio every append frame carried, decoded and concatenated.
+fn appended_audio(seen: &Seen) -> Vec<u8> {
+    seen.frames
+        .iter()
+        .filter(|frame| frame["type"] == "input_audio_buffer.append")
+        .flat_map(|frame| STANDARD.decode(frame["audio"].as_str().unwrap()).unwrap())
+        .collect()
+}
+
+fn resampled_ramp(repeats: usize) -> Vec<u8> {
+    let mut input = Vec::new();
+    for _ in 0..repeats {
+        input.extend(ramp());
+    }
+    Resampler16To24::default().push(&input)
+}
+
+fn usage_json() -> Value {
+    json!({
+        "total_tokens": 120,
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "input_token_details": {
+            "text_tokens": 30,
+            "audio_tokens": 70,
+            "cached_tokens": 10,
+            "cached_tokens_details": {"text_tokens": 8, "audio_tokens": 2},
+        },
+        "output_token_details": {"text_tokens": 5, "audio_tokens": 15},
+    })
+}
+
+#[tokio::test]
+async fn openai_realtime_dialog_speaks_the_ga_protocol_and_maps_events() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let update = complete_handshake(&mut socket, &seen).await;
+        assert_eq!(
+            update,
+            json!({
+                "type": "session.update",
+                "session": {
+                    "type": "realtime",
+                    "model": "gpt-realtime",
+                    "instructions": "You are Neha's live voice.",
+                    "audio": {
+                        "input": {
+                            "format": {"type": "audio/pcm", "rate": 24000},
+                            "transcription": {"model": "gpt-4o-transcribe"},
+                            "turn_detection": {
+                                "type": "semantic_vad",
+                                "eagerness": "auto",
+                                "interrupt_response": true,
+                            },
+                        },
+                        "output": {
+                            "format": {"type": "audio/pcm", "rate": 24000},
+                            "voice": "alloy",
+                        },
+                    },
+                    "tools": [{
+                        "type": "function",
+                        "name": "delegate_to_bot",
+                        "description": "Delegate a request that needs the Bot's tools, Memory, or Space data, and wait for the Bot's result before answering.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "instruction": {
+                                    "type": "string",
+                                    "description": "What the Bot should do or answer, in the user's words.",
+                                },
+                            },
+                            "required": ["instruction"],
+                            "additionalProperties": false,
+                        },
+                    }],
+                    "tool_choice": "auto",
+                },
+            })
+        );
+        let append = next_json(&mut socket, &seen).await;
+        assert_eq!(append["type"], "input_audio_buffer.append");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "input_audio_buffer.speech_started",
+                "item_id": "item_u1",
+                "audio_start_ms": 0,
+            }),
+        )
+        .await;
+        let append = next_json(&mut socket, &seen).await;
+        assert_eq!(append["type"], "input_audio_buffer.append");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "input_audio_buffer.speech_stopped",
+                "item_id": "item_u1",
+                "audio_end_ms": 100,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.delta",
+                "item_id": "item_u1",
+                "content_index": 0,
+                "delta": "hel",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "item_u1",
+                "content_index": 0,
+                "transcript": "hello",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_1", "object": "realtime.response", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "item_1",
+                    "object": "realtime.item",
+                    "type": "message",
+                    "status": "in_progress",
+                    "role": "assistant",
+                    "content": [],
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_audio.delta",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": STANDARD.encode([1_u8, 2, 3, 4]),
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_audio_transcript.delta",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "Hel",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_audio_transcript.done",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "transcript": "Hello",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.done",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "item_1",
+                    "type": "message",
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [],
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {
+                    "id": "resp_1",
+                    "object": "realtime.response",
+                    "status": "completed",
+                    "output": [],
+                    "usage": usage_json(),
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(!session.is_closed());
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+
+    assert!(session.send_pcm16(&ramp()));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::InputStarted
+    ));
+    assert!(session.send_pcm16(&ramp()));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputDelta { item_id, delta } => {
+            assert_eq!(item_id, "item_u1");
+            assert_eq!(delta, "hel");
+        }
+        other => panic!("expected an input transcript delta, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputFinished {
+            item_id,
+            text,
+            duration_ms,
+        } => {
+            assert_eq!(item_id, "item_u1");
+            assert_eq!(text, "hello");
+            assert_eq!(
+                duration_ms, 100,
+                "the audio between speech_started and stopped"
+            );
+        }
+        other => panic!("expected a finished input transcript, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputStarted {
+            item_id,
+            response_id,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(response_id, "resp_1");
+        }
+        other => panic!("expected an output start, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputAudio { item_id, bytes } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(bytes, vec![1, 2, 3, 4]);
+        }
+        other => panic!("expected output audio, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputTranscriptDelta { item_id, delta } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(delta, "Hel");
+        }
+        other => panic!("expected an output transcript delta, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputTranscriptDone {
+            item_id,
+            transcript,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(transcript, "Hello");
+        }
+        other => panic!("expected a finished output transcript, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputFinished {
+            item_id,
+            response_id,
+            status,
+        } => {
+            assert_eq!(item_id, "item_1");
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected a finished output item, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Usage(usage) => assert_eq!(
+            usage,
+            RealtimeUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                input_text_tokens: 30,
+                input_audio_tokens: 70,
+                output_text_tokens: 5,
+                output_audio_tokens: 15,
+                cached_input_tokens: 10,
+            }
+        ),
+        other => panic!("expected usage before the response finishes, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected a finished response, got {other:?}"),
+    }
+    session.close();
+    assert!(session.is_closed());
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    no_more_session_events(&mut session).await;
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.uri, "/v1/realtime?model=gpt-realtime");
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    assert!(
+        !seen.headers.contains_key("openai-beta"),
+        "the GA protocol carries no beta header"
+    );
+    assert_eq!(
+        appended_audio(&seen),
+        resampled_ramp(2),
+        "16 kHz input reaches the Provider as 24 kHz PCM"
+    );
+    assert_eq!(seen.frames.len(), 3, "the update and two audio frames");
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn ready_waits_for_session_created_update_and_updated() {
+    // A Provider error before `session.updated` fails the connection; no
+    // session is returned, so no Ready event is ever produced.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_1"}}),
+        )
+        .await;
+        let update = next_json(&mut socket, &seen).await;
+        assert_eq!(update["type"], "session.update");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {"message": "session negotiation failed for sk-test"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let error = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .err()
+        .expect("an error before session.updated fails");
+    match error {
+        ModelError::ProviderStream { message, .. } => {
+            assert_eq!(message, "session negotiation failed for [redacted]");
+        }
+        other => panic!("expected a scrubbed provider error, got {other:?}"),
+    }
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    // An effective session that is not 24 kHz PCM on both legs is a protocol
+    // error, before any event is produced.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_1"}}),
+        )
+        .await;
+        next_json(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "session.updated",
+                "session": {
+                    "type": "realtime",
+                    "audio": {
+                        "input": {"format": {"type": "audio/pcm", "rate": 16000}},
+                        "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+                    },
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let error = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .err()
+        .expect("a 16 kHz session is not accepted");
+    assert!(matches!(error, ModelError::Protocol { .. }), "{error:?}");
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn session_update_waits_for_created_and_ready_waits_for_updated() {
+    let update_seen = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_update = Arc::clone(&update_seen);
+    let handler_release = Arc::clone(&release);
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        let early = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
+        assert!(
+            early.is_err(),
+            "the client waits for session.created before sending session.update"
+        );
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_1"}}),
+        )
+        .await;
+        let update = next_json(&mut socket, &seen).await;
+        assert_eq!(update["type"], "session.update");
+        handler_update.notify_one();
+        handler_release.notified().await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "session.updated",
+                "session": {
+                    "type": "realtime",
+                    "audio": {
+                        "input": {"format": {"type": "audio/pcm", "rate": 24000}},
+                        "output": {"format": {"type": "audio/pcm", "rate": 24000}},
+                    },
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let connect_base = base.clone();
+    let mut connect = Box::pin(tokio::spawn(async move {
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        client
+            .connect_openai_realtime_dialog(request(&connect_base))
+            .await
+    }));
+    tokio::time::timeout(Duration::from_secs(5), update_seen.notified())
+        .await
+        .expect("the client sends session.update after session.created");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut connect)
+            .await
+            .is_err(),
+        "the connection waits for session.updated before returning"
+    );
+    release.notify_one();
+    let mut session = tokio::time::timeout(Duration::from_secs(5), connect)
+        .await
+        .expect("the connection returns after session.updated")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_never_becomes_ready_times_out() {
+    let (base, task) = fake_socket(|socket, _seen| async move {
+        // Accept the WebSocket but never send `session.created`.
+        let _held = socket;
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let error = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .err()
+        .expect("an unanswered negotiation times out");
+    assert!(
+        matches!(
+            error,
+            ModelError::Transport {
+                kind: TransportKind::Timeout,
+                ref detail,
+            } if detail == "the realtime dialog session did not become ready in time"
+        ),
+        "{error:?}"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn resampling_carries_odd_chunks_across_input_frames() {
+    let expected = resampled_ramp(1);
+    let expected_len = expected.len();
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        let mut received = 0_usize;
+        loop {
+            let frame = next_json(&mut socket, &seen).await;
+            assert_eq!(frame["type"], "input_audio_buffer.append");
+            received += STANDARD
+                .decode(frame["audio"].as_str().unwrap())
+                .unwrap()
+                .len();
+            if received == expected_len {
+                break;
+            }
+        }
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "item_u1",
+                "content_index": 0,
+                "transcript": "odd chunks",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    let ramp = ramp();
+    for chunk in [
+        &ramp[..1],
+        &ramp[1..4],
+        &ramp[4..5],
+        &ramp[5..1333],
+        &ramp[1333..],
+    ] {
+        assert!(session.send_pcm16(chunk));
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::InputFinished {
+            item_id,
+            text,
+            duration_ms,
+        } => {
+            assert_eq!(item_id, "item_u1");
+            assert_eq!(text, "odd chunks");
+            assert_eq!(duration_ms, 0, "no speech markers were reported");
+        }
+        other => panic!("expected a finished input transcript, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    assert_eq!(appended_audio(&seen.lock().unwrap()), expected);
+}
+
+#[tokio::test]
+async fn function_calls_return_output_and_wait_for_the_active_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "delegate_to_bot",
+                    "arguments": "",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.function_call_arguments.delta",
+                "response_id": "resp_1",
+                "item_id": "fc_1",
+                "output_index": 0,
+                "delta": "{\"instruction\":",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.function_call_arguments.done",
+                "response_id": "resp_1",
+                "item_id": "fc_1",
+                "output_index": 0,
+                "arguments": "{\"instruction\":\"summarize\"}",
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.done",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {
+                    "id": "fc_1",
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "delegate_to_bot",
+                    "arguments": "{\"instruction\":\"summarize\"}",
+                },
+            }),
+        )
+        .await;
+        let output = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            output,
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "{\"status\":\"ok\"}",
+                },
+            })
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), socket.next())
+                .await
+                .is_err(),
+            "response.create waits for the active response to finish"
+        );
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {
+                    "id": "resp_1",
+                    "status": "completed",
+                    "usage": {"input_tokens": 10, "output_tokens": 2},
+                },
+            }),
+        )
+        .await;
+        let create = next_json(&mut socket, &seen).await;
+        assert_eq!(create, json!({"type": "response.create"}));
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ToolCall {
+            call_id,
+            item_id,
+            name,
+            arguments,
+        } => {
+            assert_eq!(call_id, "call_1");
+            assert_eq!(item_id, "fc_1");
+            assert_eq!(name, "delegate_to_bot");
+            assert_eq!(arguments, "{\"instruction\":\"summarize\"}");
+        }
+        other => panic!("expected one tool call, got {other:?}"),
+    }
+    session
+        .send_tool_output("call_1", "{\"status\":\"ok\"}")
+        .unwrap();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Usage(usage) => {
+            assert_eq!(usage.input_tokens, 10);
+            assert_eq!(usage.output_tokens, 2);
+        }
+        other => panic!("expected usage, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected a finished response, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 3, "update, tool output item, response");
+    assert_eq!(seen.frames[1]["item"]["type"], "function_call_output");
+    assert_eq!(seen.frames[2]["type"], "response.create");
+    assert!(seen.closed);
+}
+
+#[test]
+fn usage_maps_text_audio_and_cached_tokens() {
+    let usage = realtime_usage(&usage_json());
+    assert_eq!(
+        usage,
+        RealtimeUsage {
+            input_tokens: 100,
+            output_tokens: 20,
+            input_text_tokens: 30,
+            input_audio_tokens: 70,
+            output_text_tokens: 5,
+            output_audio_tokens: 15,
+            cached_input_tokens: 10,
+        }
+    );
+    let folded: Usage = usage.into();
+    assert_eq!(
+        folded,
+        Usage {
+            uncached_input: 90,
+            cache_read: 10,
+            cache_write: 0,
+            output: 20,
+            reasoning: 0,
+            web_search_requests: 0,
+        }
+    );
+
+    // A Provider that reports only the detailed counters still yields totals,
+    // and cached details fill in when the flat cached count is absent.
+    let usage = realtime_usage(&json!({
+        "input_token_details": {
+            "text_tokens": 12,
+            "audio_tokens": 8,
+            "cached_tokens_details": {"text_tokens": 3, "audio_tokens": 1},
+        },
+        "output_token_details": {"text_tokens": 2, "audio_tokens": 6},
+    }));
+    assert_eq!(
+        usage,
+        RealtimeUsage {
+            input_tokens: 20,
+            output_tokens: 8,
+            input_text_tokens: 12,
+            input_audio_tokens: 8,
+            output_text_tokens: 2,
+            output_audio_tokens: 6,
+            cached_input_tokens: 4,
+        }
+    );
+}
+
+#[tokio::test]
+async fn truncate_sends_exact_parameters_and_cancel_reaches_an_active_response() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {"id": "item_1", "type": "message", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_audio.delta",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": STANDARD.encode([9_u8, 9]),
+            }),
+        )
+        .await;
+        let truncate = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            truncate,
+            json!({
+                "type": "conversation.item.truncate",
+                "item_id": "item_1",
+                "content_index": 0,
+                "audio_end_ms": 1234,
+            })
+        );
+        let cancel = next_json(&mut socket, &seen).await;
+        assert_eq!(cancel, json!({"type": "response.cancel"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_1", "status": "cancelled"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputStarted { .. }
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::OutputAudio { bytes, .. } => assert_eq!(bytes, vec![9, 9]),
+        other => panic!("expected output audio, got {other:?}"),
+    }
+    session.truncate("item_1", 0, 1234);
+    session.cancel();
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_1");
+            assert_eq!(status, "cancelled");
+        }
+        other => panic!("expected a cancelled response, got {other:?}"),
+    }
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    // Cancelling with no active response sends no frame, so an idle barge-in
+    // never draws a Provider error.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.cancel();
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 1, "only the session update was written");
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn a_truncate_rejection_ends_the_session_with_an_error_and_one_closed() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "response.created", "response": {"id": "resp_1"}}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_1",
+                "output_index": 0,
+                "item": {"id": "item_1", "type": "message", "status": "in_progress"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_audio.delta",
+                "response_id": "resp_1",
+                "item_id": "item_1",
+                "delta": STANDARD.encode([1_u8]),
+            }),
+        )
+        .await;
+        let truncate = next_json(&mut socket, &seen).await;
+        assert_eq!(truncate["type"], "conversation.item.truncate");
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {"message": "truncate failed for sk-test"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputStarted { .. }
+    ));
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::OutputAudio { .. }
+    ));
+    session.truncate("item_1", 0, 0);
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(error) => match error {
+            ModelError::ProviderStream { message, .. } => {
+                assert_eq!(message, "truncate failed for [redacted]");
+            }
+            other => panic!("expected a provider error, got {other:?}"),
+        },
+        other => panic!("expected an error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn provider_failures_are_scrubbed_and_end_with_one_closed() {
+    // A Provider `error` event ends the session after one scrubbed error.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": "sk-test is not accepted here"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(error) => match error {
+            ModelError::ProviderStream { message, .. } => {
+                assert_eq!(message, "[redacted] is not accepted here");
+            }
+            other => panic!("expected a provider error, got {other:?}"),
+        },
+        other => panic!("expected an error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    // A failed input transcription cannot be recorded, so the session ends
+    // the same way.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.failed",
+                "error": {"message": "the utterance failed for sk-test"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(error) => match error {
+            ModelError::ProviderStream { message, .. } => {
+                assert_eq!(message, "the utterance failed for [redacted]");
+            }
+            other => panic!("expected a provider error, got {other:?}"),
+        },
+        other => panic!("expected an error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    // A Provider-initiated close is a transport failure, not a clean end.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        close_from_server(&mut socket).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(error) => assert!(
+            matches!(
+                error,
+                ModelError::Transport {
+                    kind: TransportKind::Stream,
+                    ..
+                }
+            ),
+            "{error:?}"
+        ),
+        other => panic!("expected a transport error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn tenant_sessions_are_refused_under_an_outbound_proxy_and_deployments_are_trusted() {
+    let proxied = neha_net::net::SecurityPolicy {
+        outbound_proxy: Some("http://127.0.0.1:9".into()),
+        ..neha_net::net::SecurityPolicy::default()
+    };
+    let error = ModelClient::new(proxied)
+        .unwrap()
+        .connect_openai_realtime_dialog(request("http://127.0.0.1:1/v1"))
+        .await
+        .err()
+        .expect("a proxied tenant session is refused");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Policy,
+            ..
+        }
+    ));
+
+    let strict = neha_net::net::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..neha_net::net::SecurityPolicy::default()
+    };
+    let mut personal = request("http://127.0.0.1:1/v1");
+    personal.provider_scope = ProviderScope::Personal;
+    let error = ModelClient::new(strict)
+        .unwrap()
+        .connect_openai_realtime_dialog(personal)
+        .await
+        .err()
+        .expect("a loopback tenant session is refused");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Policy,
+            ..
+        }
+    ));
+
+    // A Deployment Provider is trusted even under the proxy.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy {
+        outbound_proxy: Some("http://127.0.0.1:9".into()),
+        ..neha_net::net::SecurityPolicy::default()
+    })
+    .unwrap();
+    let mut request = request(&base);
+    request.provider_scope = ProviderScope::Deployment;
+    let mut session = client
+        .connect_openai_realtime_dialog(request)
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn context_injections_are_system_items_with_optional_voice_and_disabled_tools() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        let first = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            first,
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "record event 1"}],
+                },
+            })
+        );
+        let second = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            second,
+            json!({
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "record event 2"}],
+                },
+            })
+        );
+        let create = next_json(&mut socket, &seen).await;
+        assert_eq!(
+            create,
+            json!({
+                "type": "response.create",
+                "response": {"tool_choice": "none"},
+            }),
+            "an injected context response never calls a tool"
+        );
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session
+        .inject_context("record event 1".to_owned(), false)
+        .unwrap();
+    session.inject_context("   ".to_owned(), true).unwrap();
+    session
+        .inject_context("record event 2".to_owned(), true)
+        .unwrap();
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames
+            .iter()
+            .filter(|frame| frame["type"] == "response.create")
+            .count(),
+        1,
+        "a blank injection asks for no response"
+    );
+    assert!(seen.closed);
+}
+
+#[test]
+fn the_input_queue_is_bounded_while_control_work_still_queues() {
+    let (audio, mut audio_rx) = mpsc::channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
+    let (control, mut control_rx) = mpsc::unbounded_channel();
+    let (_events_tx, events) = mpsc::unbounded_channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let session = OpenAiRealtimeDialogSession {
+        audio,
+        control,
+        events,
+        closed: Arc::clone(&closed),
+    };
+    for _ in 0..INPUT_QUEUE_CAPACITY {
+        assert!(session.send_pcm16(&[0, 0]));
+    }
+    assert!(
+        !session.send_pcm16(&[0, 0]),
+        "a full input queue answers congestion with false"
+    );
+    assert!(
+        session.inject_context("context".to_owned(), false).is_ok(),
+        "control work is not dropped when input saturates"
+    );
+    assert!(matches!(
+        control_rx.try_recv(),
+        Ok(DialogControl::InjectContext { .. })
+    ));
+    assert_eq!(audio_rx.try_recv().unwrap(), vec![0, 0]);
+    assert!(
+        session.send_pcm16(&[0, 0]),
+        "space in the queue admits audio"
+    );
+
+    closed.store(true, Ordering::SeqCst);
+    assert!(!session.send_pcm16(&[0, 0]));
+    assert!(session.inject_context("x".to_owned(), false).is_err());
+    assert!(session.send_tool_output("call_1", "{}").is_err());
+}
+
+#[tokio::test]
+async fn closing_and_dropping_end_the_session_and_close_the_socket() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    session.close();
+    assert!(session.is_closed());
+    assert!(!session.send_pcm16(&[0, 0]));
+    assert!(session.inject_context("x".to_owned(), false).is_err());
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+
+    // Dropping the session without `close` still closes its socket.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.closed, "dropping the session closes the socket");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_pings_the_provider_every_twenty_seconds() {
+    let pinged = Arc::new(tokio::sync::Notify::new());
+    let notifier = Arc::clone(&pinged);
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        while let Some(frame) = socket.next().await {
+            match frame {
+                Ok(Message::Ping(_)) => {
+                    seen.lock().unwrap().pings += 1;
+                    notifier.notify_one();
+                }
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(Message::Text(text)) => seen
+                    .lock()
+                    .unwrap()
+                    .frames
+                    .push(serde_json::from_str(text.as_str()).unwrap()),
+                Ok(Message::Binary(_) | Message::Pong(_) | Message::Frame(_)) => {}
+            }
+        }
+        let _ = socket.close(None).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    tokio::time::timeout(Duration::from_secs(60), pinged.notified())
+        .await
+        .expect("the session pings the Provider every 20 seconds");
+    session.close();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().pings >= 1);
+}
+
+#[test]
+fn endpoint_and_session_update_follow_the_ga_realtime_protocol() {
+    let endpoint = openai_realtime_endpoint(&request("https://api.openai.com/v1")).unwrap();
+    assert_eq!(
+        endpoint.url,
+        "wss://api.openai.com/v1/realtime?model=gpt-realtime"
+    );
+    assert_eq!(
+        endpoint.headers,
+        vec![("authorization", "Bearer sk-test".to_owned())]
+    );
+    assert!(
+        endpoint
+            .headers
+            .iter()
+            .all(|(name, _)| *name != "openai-beta"),
+        "GA carries no beta header"
+    );
+
+    let prefixed = openai_realtime_endpoint(&request("https://gw.example.com/openai/v1/")).unwrap();
+    assert_eq!(
+        prefixed.url,
+        "wss://gw.example.com/openai/v1/realtime?model=gpt-realtime"
+    );
+    let bare = openai_realtime_endpoint(&request("http://127.0.0.1:1234")).unwrap();
+    assert_eq!(bare.url, "ws://127.0.0.1:1234/realtime?model=gpt-realtime");
+
+    let mut keyed = request("https://api.openai.com/v1");
+    keyed.api_key = " sk-test ";
+    assert_eq!(
+        openai_realtime_endpoint(&keyed).unwrap().headers[0],
+        ("authorization", "Bearer sk-test".to_owned())
+    );
+    let mut keyless = request("https://api.openai.com/v1");
+    keyless.api_key = "";
+    assert!(
+        openai_realtime_endpoint(&keyless)
+            .unwrap()
+            .headers
+            .is_empty()
+    );
+    assert!(openai_realtime_endpoint(&request("ftp://example.com/v1")).is_err());
+
+    let update = session_update(&request("https://api.openai.com/v1"), "marin");
+    assert_eq!(update["session"]["audio"]["output"]["voice"], "marin");
+    assert_eq!(
+        update["session"]["audio"]["input"]["turn_detection"]["interrupt_response"],
+        true
+    );
+}

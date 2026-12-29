@@ -339,7 +339,12 @@ tts_per_million_chars?: number,
  * `Some(0)` marks free native search (DeepSeek), distinct from a Model
  * whose native search rate is unknown (`None`).
  */
-web_search_per_1k?: number, };
+web_search_per_1k?: number,
+/**
+ * Native realtime dialog rates, when the Model serves full-duplex
+ * speech-to-speech over a realtime socket.
+ */
+realtime?: RealtimePricing, };
 
 /**
  * Usage aggregated by Provider scope and Model.
@@ -444,6 +449,74 @@ allow_personal_providers: boolean,
  * Whether the Operator paused Hosted Compute deployment-wide.
  */
 hosted_compute_paused: boolean, };
+
+/**
+ * Per-million-token pricing for a native realtime dialog Model.
+ *
+ * The rates are separate because the same response can contain text and
+ * audio input and output tokens, each with its own Provider price.
+ */
+export type RealtimePricing = {
+/**
+ * Text input rate in micro-USD per 1,000,000 tokens.
+ */
+text_input_per_million: number,
+/**
+ * Text output rate in micro-USD per 1,000,000 tokens.
+ */
+text_output_per_million: number,
+/**
+ * Audio input rate in micro-USD per 1,000,000 tokens.
+ */
+audio_input_per_million: number,
+/**
+ * Audio output rate in micro-USD per 1,000,000 tokens.
+ */
+audio_output_per_million: number,
+/**
+ * Cached text input rate in micro-USD per 1,000,000 tokens.
+ *
+ * Absent means cached text input bills at the ordinary text input rate.
+ */
+cached_text_input_per_million?: number, };
+
+/**
+ * Token counts reported by a native realtime dialog Provider for one
+ * response.
+ *
+ * The detailed text/audio split is retained because realtime Providers price
+ * text and audio tokens differently; [`Self::to_usage`] folds it into the
+ * shared [`Usage`] vocabulary for ledger rows.
+ */
+export type RealtimeUsage = {
+/**
+ * Total input tokens, including cached input and both text and audio.
+ */
+input_tokens: number,
+/**
+ * Total output tokens, including both text and audio.
+ */
+output_tokens: number,
+/**
+ * Input text tokens.
+ */
+input_text_tokens: number,
+/**
+ * Input audio tokens.
+ */
+input_audio_tokens: number,
+/**
+ * Output text tokens.
+ */
+output_text_tokens: number,
+/**
+ * Output audio tokens.
+ */
+output_audio_tokens: number,
+/**
+ * Cached input tokens.
+ */
+cached_input_tokens: number, };
 
 /**
  * The parameters of `space_quota_default_set`.

@@ -21,7 +21,23 @@ aec_active: boolean,
  * The audio formats this client can decode, when it can do more than
  * 24 kHz Int16LE PCM (`pcm`, `mp3`). Omitted by older clients.
  */
-audio_formats?: Array<string> | null, } | { "type": "ping" };
+audio_formats?: Array<string> | null, } | { "type": "playback",
+/**
+ * The sentence's sequence number.
+ */
+seq: number,
+/**
+ * Rendered milliseconds of that sentence, clamped by the Space.
+ */
+played_ms: number, } | { "type": "barge_in_at",
+/**
+ * The sentence's sequence number.
+ */
+seq: number,
+/**
+ * Rendered milliseconds of that sentence before the interruption.
+ */
+played_ms: number, } | { "type": "ping" };
 
 /**
  * The answer to `GET /api/voice/config`.
@@ -45,7 +61,11 @@ models: Array<VoiceModelOption>,
 /**
  * The text-to-speech choices; an older Space omits them.
  */
-tts?: VoiceRoleConfig | null, };
+tts?: VoiceRoleConfig | null,
+/**
+ * The native realtime dialog choices; an older Space omits them.
+ */
+realtime?: VoiceRealtimeConfig | null, };
 
 /**
  * One frame a client sends on `/api/voice/dictate`.
@@ -152,6 +172,52 @@ display_name: string,
 api?: VoiceSpeechApi | null, };
 
 /**
+ * The native realtime dialog choices the Space can offer.
+ */
+export type VoiceRealtimeConfig = {
+/**
+ * Whether native realtime dialog is available right now.
+ */
+available: boolean,
+/**
+ * The automatic native Model, when one exists.
+ */
+auto: VoiceRealtimeModelOption | null,
+/**
+ * Every native Model the reader may use.
+ */
+models: Array<VoiceRealtimeModelOption>, };
+
+/**
+ * One native realtime dialog Model the Space can open a Talker session with.
+ */
+export type VoiceRealtimeModelOption = {
+/**
+ * The Provider that serves the Model.
+ */
+provider_id: string,
+/**
+ * The Provider's display name.
+ */
+provider_name: string,
+/**
+ * Whether the Provider belongs to the User, the Space, or the Deployment.
+ */
+provider_scope: ProviderScope,
+/**
+ * The Model's identifier in the Space.
+ */
+model_id: string,
+/**
+ * The name the Provider expects.
+ */
+model: string,
+/**
+ * The name the Settings page shows.
+ */
+display_name: string, };
+
+/**
  * The Models of one speech role, in the order the automatic choice follows.
  */
 export type VoiceRoleConfig = {
@@ -199,7 +265,23 @@ mode: string,
  * Whether hands-free audio may stream continuously for the Space's
  * upstream voice activity detection, without client `start`/`stop`.
  */
-server_vad?: boolean | null, } | { "type": "turn_detection",
+server_vad?: boolean | null,
+/**
+ * The chosen engine: `native` or `cascade`; older Spaces omit it.
+ */
+engine?: string | null,
+/**
+ * The native realtime Model's name, when the engine is `native`.
+ */
+dialog_model?: string | null, } | { "type": "engine_changed",
+/**
+ * The engine now in use: `native` or `cascade`.
+ */
+engine: string,
+/**
+ * A stable code explaining why the engine changed.
+ */
+reason: string, } | { "type": "turn_detection",
 /**
  * Whether the Space still drives utterances from upstream VAD.
  */

@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-use neha::model::SpeechRole;
+use neha::model::{SpeechRole, realtime_dialog_kind_for_name};
 use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel, ThinkingOption};
 use neha::usage::ModelPricing;
 
@@ -683,7 +683,10 @@ impl Catalog {
         let mut groups: HashMap<String, Vec<(&str, &CatalogModel)>> = HashMap::new();
         for provider in self.providers() {
             for model in provider.models.values() {
-                if model.speech.is_some() || !is_likely_chat_model(&model.id) {
+                if model.speech.is_some()
+                    || realtime_dialog_kind_for_name(&model.id).is_some()
+                    || !is_likely_chat_model(&model.id)
+                {
                     continue;
                 }
                 let tail = normalized_tail_id(&model.id);

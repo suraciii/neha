@@ -7723,6 +7723,7 @@ mod lifecycle {
                 pricing: None,
                 scope: neha::usage::ProviderScope::Space,
                 is_default: true,
+                realtime: None,
             },
             provider: ProviderView {
                 id: Id::new(),

@@ -248,6 +248,7 @@ interface CallbackMocks {
   onLevel: ReturnType<typeof vi.fn>;
   onMode: ReturnType<typeof vi.fn>;
   onMute: ReturnType<typeof vi.fn>;
+  onEngineChanged: ReturnType<typeof vi.fn>;
   onReady: ReturnType<typeof vi.fn>;
   onAec: ReturnType<typeof vi.fn>;
   onClose: ReturnType<typeof vi.fn>;
@@ -278,6 +279,7 @@ function makeCallbacks(): CallbackMocks {
     onLevel: vi.fn(),
     onMode: vi.fn(),
     onMute: vi.fn(),
+    onEngineChanged: vi.fn(),
     onReady: vi.fn(),
     onAec: vi.fn(),
     onClose: vi.fn(),
@@ -415,10 +417,10 @@ afterEach(() => {
 describe("voice session transport", () => {
   it("builds the session URL from the page location", () => {
     expect(voiceSessionUrl("chat 1", { protocol: "https:", host: "space.example" })).toBe(
-      "wss://space.example/api/voice/session?chat=chat%201",
+      "wss://space.example/api/voice/session?chat=chat%201&voice_protocol=2",
     );
     expect(voiceSessionUrl("abc", { protocol: "http:", host: "localhost:8080" })).toBe(
-      "ws://localhost:8080/api/voice/session?chat=abc",
+      "ws://localhost:8080/api/voice/session?chat=abc&voice_protocol=2",
     );
     expect(
       voiceSessionUrl(
@@ -435,12 +437,12 @@ describe("voice session transport", () => {
         },
       ),
     ).toBe(
-      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p%20openai&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=zh-CN&locale=zh-CN",
+      "wss://space.example/api/voice/session?chat=chat%201&voice_protocol=2&stt_provider=p%20openai&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=zh-CN&locale=zh-CN",
     );
     // The locale is its own query key, encoded like every other preference.
     expect(
       voiceSessionUrl("abc", { protocol: "http:", host: "localhost:8080" }, { locale: "zh CN" }),
-    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&locale=zh%20CN");
+    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&voice_protocol=2&locale=zh%20CN");
     // Unset or blank preferences leave no key behind, keeping the old Space's
     // query contract intact.
     expect(
@@ -455,7 +457,18 @@ describe("voice session transport", () => {
           locale: "   ",
         },
       ),
-    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&voice=nova");
+    ).toBe("ws://localhost:8080/api/voice/session?chat=abc&voice_protocol=2&voice=nova");
+    // A new client names its mode so the Space can consider a native hands-free
+    // engine; an older Space simply ignores the extra query keys.
+    expect(
+      voiceSessionUrl(
+        "abc",
+        { protocol: "http:", host: "localhost:8080" },
+        { mode: "hands_free", voice: "nova" },
+      ),
+    ).toBe(
+      "ws://localhost:8080/api/voice/session?chat=abc&voice_protocol=2&mode=hands_free&voice=nova",
+    );
   });
 
   it("passes the Device speech preferences through the session URL", async () => {
@@ -470,7 +483,7 @@ describe("voice session transport", () => {
     });
     await open(env);
     expect(env.transportFactory).toHaveBeenCalledWith(
-      "wss://space.example/api/voice/session?chat=chat%201&stt_provider=p-stt&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=en-US&locale=en-US",
+      "wss://space.example/api/voice/session?chat=chat%201&voice_protocol=2&stt_provider=p-stt&stt_model=m-stt&tts_provider=p-tts&tts_model=m-tts&voice=nova&language=en-US&locale=en-US",
     );
     env.session.hangUp();
   });
@@ -479,7 +492,7 @@ describe("voice session transport", () => {
     const env = setup();
     await open(env);
     expect(env.transportFactory).toHaveBeenCalledWith(
-      "wss://space.example/api/voice/session?chat=chat%201",
+      "wss://space.example/api/voice/session?chat=chat%201&voice_protocol=2",
     );
     env.session.hangUp();
   });
@@ -493,7 +506,7 @@ describe("voice session transport", () => {
     ]);
     expect(FakeContext.instances.every((context) => context.resumed === 1)).toBe(true);
     expect(env.transportFactory).toHaveBeenCalledWith(
-      "wss://space.example/api/voice/session?chat=chat%201",
+      "wss://space.example/api/voice/session?chat=chat%201&voice_protocol=2",
     );
     expect(env.transport.binaryType).toBe("arraybuffer");
     env.transport.open();
@@ -520,7 +533,9 @@ describe("voice session transport", () => {
       ttsWire: "http",
       mode: "hands_free",
       serverVad: false,
+      engine: "cascade",
     });
+    expect(env.session.engine()).toBe("cascade");
     expect(env.callbacks.onPhase.mock.calls.map((call) => call[0])).toEqual([
       "connecting",
       "listening",
@@ -1818,6 +1833,7 @@ describe("server-VAD continuous streaming", () => {
       ttsWire: "http",
       mode: "hands_free",
       serverVad: true,
+      engine: "cascade",
     });
     expect(env.session.ready()?.serverVad).toBe(true);
 
@@ -2602,5 +2618,234 @@ describe("voice session lifecycle and echo cancellation", () => {
     });
     expect(env.transport.closed).toBe(true);
     expect(FakeContext.instances.every((context) => context.closed)).toBe(true);
+  });
+});
+
+describe("native engine negotiation and playback clock", () => {
+  it("parses native Ready with its dialog Model and waits for the client mic", async () => {
+    const env = setup({ RTCPeerConnection: undefined });
+    const starting = env.session.start();
+    env.transport.open();
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+    env.transport.message({
+      ...READY_FRAME,
+      engine: "native",
+      dialog_model: "gpt-realtime",
+      server_vad: false,
+    });
+    await starting;
+    await flush();
+    expect(env.callbacks.onReady).toHaveBeenCalledWith({
+      stt: "gpt-4o-transcribe",
+      tts: "tts-1",
+      streamingStt: true,
+      ttsWire: "http",
+      mode: "hands_free",
+      serverVad: false,
+      engine: "native",
+      dialogModel: "gpt-realtime",
+    });
+    expect(env.session.engine()).toBe("native");
+    expect(env.session.ready()?.dialogModel).toBe("gpt-realtime");
+
+    // Native is full-duplex: quiet frames and frames while the Bot speaks still
+    // stream, and the client never sends utterance start/stop.
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Hello." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(env.session.aecActive()).toBe(false);
+    emitCapture(0, pcmFrame(1));
+    emitCapture(0, pcmFrame(2));
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    env.session.hangUp();
+  });
+
+  it("keeps cascade behavior when Ready omits the new fields", async () => {
+    const env = setup();
+    await open(env);
+    expect(env.callbacks.onReady).toHaveBeenCalledWith({
+      stt: "gpt-4o-transcribe",
+      tts: "tts-1",
+      streamingStt: true,
+      ttsWire: "http",
+      mode: "hands_free",
+      serverVad: false,
+      engine: "cascade",
+    });
+    expect(env.session.engine()).toBe("cascade");
+    env.session.hangUp();
+  });
+
+  it("sends native Playback from worklet progress, throttled and reset per stream", async () => {
+    const env = setup();
+    await open(env, { engine: "native", dialog_model: "gpt-realtime" });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 4, text: "A long answer." });
+    env.transport.binary(serverAudio(4, [0x4000, 0x4000]));
+    expect(playbackCalls(playback, "pcm")[0]).toMatchObject({ type: "pcm", seq: 4 });
+    vi.useFakeTimers();
+
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 2400, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 4,
+      played_ms: 100,
+    });
+    // A rapid second report is held for the trailing throttle window.
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 4800, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "playback")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 4,
+      played_ms: 200,
+    });
+
+    // An ended stream sends its final progress even inside the throttle
+    // window, then clears the native clock for the next sentence.
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 6000, sample_rate: 24000 },
+    });
+    playback.port.onmessage?.({ data: { type: "ended" } });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 4,
+      played_ms: 250,
+    });
+
+    // The next turn may reuse the same seq; its clock starts again at zero.
+    env.transport.message({ type: "speaking", seq: 4, text: "Again." });
+    env.transport.binary(serverAudio(4, [0x4000]));
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 4, rendered_samples: 1200, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 4,
+      played_ms: 50,
+    });
+    env.session.hangUp();
+  });
+
+  it("sends BargeInAt with the played position for native interruption and falls back to barge_in for cascade", async () => {
+    const env = setup();
+    await open(env, { engine: "native" });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 2, text: "Interrupt me." });
+    env.transport.binary(serverAudio(2, [0x4000]));
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 2, rendered_samples: 1200, sample_rate: 24000 },
+    });
+    env.session.bargeIn();
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "barge_in_at",
+      seq: 2,
+      played_ms: 50,
+    });
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "barge_in")).toBe(false);
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+
+    // Acknowledging the barge clears the pending gate; a later interruption
+    // without a new progress report uses the current sentence and 0 ms.
+    env.transport.message({ type: "state", state: "listening" });
+    env.transport.message({ type: "speaking", seq: 5, text: "Next." });
+    env.session.bargeIn();
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "barge_in_at",
+      seq: 5,
+      played_ms: 0,
+    });
+    env.session.hangUp();
+
+    const cascade = setup();
+    await open(cascade);
+    const cascadePlayback = worklet("neha-pcm-player");
+    cascade.transport.message({ type: "state", state: "speaking" });
+    cascade.transport.message({ type: "speaking", seq: 1, text: "Cascade." });
+    cascade.transport.binary(serverAudio(1, [0x4000]));
+    cascadePlayback.port.onmessage?.({
+      data: { type: "progress", seq: 1, rendered_samples: 1200, sample_rate: 24000 },
+    });
+    expect(
+      cascade.transport.jsonFrames().filter((frame) => frame.type === "playback"),
+    ).toHaveLength(0);
+    cascade.session.bargeIn();
+    expect(cascade.transport.jsonFrames()).toContainEqual({ type: "barge_in" });
+    expect(cascade.transport.jsonFrames().some((frame) => frame.type === "barge_in_at")).toBe(
+      false,
+    );
+    cascade.session.hangUp();
+  });
+
+  it("switches native to cascade on EngineChanged, resets playback/VAD, and reports the change", async () => {
+    const env = setup();
+    await open(env, { engine: "native", dialog_model: "gpt-realtime" });
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Native." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 1, rendered_samples: 1200, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames()).toContainEqual({
+      type: "playback",
+      seq: 1,
+      played_ms: 50,
+    });
+
+    env.transport.message({ type: "engine_changed", engine: "cascade", reason: "flag_off" });
+    expect(env.callbacks.onEngineChanged).toHaveBeenCalledWith({
+      engine: "cascade",
+      reason: "flag_off",
+    });
+    expect(env.session.engine()).toBe("cascade");
+    expect(env.session.ready()?.engine).toBe("cascade");
+    expect(env.session.ready()?.serverVad).toBe(false);
+    expect(playbackCalls(playback, "stop").length).toBeGreaterThanOrEqual(1);
+
+    // Late native progress is ignored after the switch.
+    const playbackCount = env.transport
+      .jsonFrames()
+      .filter((frame) => frame.type === "playback").length;
+    playback.port.onmessage?.({
+      data: { type: "progress", seq: 1, rendered_samples: 24000, sample_rate: 24000 },
+    });
+    expect(env.transport.jsonFrames().filter((frame) => frame.type === "playback")).toHaveLength(
+      playbackCount,
+    );
+
+    // VAD is back on the cascade local gate: two loud frames open an utterance
+    // with start instead of native's continuous streaming.
+    env.transport.message({ type: "state", state: "listening" });
+    emitCapture(0.05, pcmFrame(1));
+    emitCapture(0.05, pcmFrame(2));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    env.session.hangUp();
+  });
+
+  it("maps the native error codes to recoverable failure kinds without ending the session", async () => {
+    const env = setup();
+    await open(env, { engine: "native" });
+    for (const [code, kind] of [
+      ["realtime_failed", "realtime-failed"],
+      ["realtime_unavailable", "realtime-unavailable"],
+      ["voice_delegation_blocked", "voice-delegation-blocked"],
+    ] as const) {
+      env.transport.message({ type: "error", code, message: "upstream detail" });
+      expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+        kind,
+        message: "upstream detail",
+        recoverable: true,
+      });
+      expect(env.session.phase()).not.toBe("failed");
+    }
+    env.session.hangUp();
   });
 });

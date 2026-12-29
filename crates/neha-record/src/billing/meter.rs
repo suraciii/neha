@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use neha::id::Id;
-use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind};
+use neha::usage::{
+    ModelPricing, PricingStatus, ProviderScope, RealtimeUsage, Usage, UsageCallKind,
+};
 
 use super::{
     BillingNotifier, BoxMeterFuture, CallEstimate, DelegatedModels, DeploymentUsageDebit,
@@ -424,6 +426,52 @@ impl RunUsageMeter {
         }
     }
 
+    /// Builds a meter for one native realtime dialog session.
+    ///
+    /// Every response is billed as its own `UsageCallKind::Speech` row,
+    /// attributed to the acting User and the Bot whose conversation is
+    /// speaking, with no `run_id`. The caller records each response with
+    /// [`Self::record_realtime_attempt`].
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn realtime(
+        store: Arc<dyn RecordBackend>,
+        clock: Arc<dyn crate::clock::Clock>,
+        delegated_models: Option<Arc<dyn DelegatedModels>>,
+        space_id: Option<Id>,
+        acting_user_id: Id,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            delegated_models,
+            subject_resolver: None,
+            space_id,
+            reservations: None,
+            worker_runtime: None,
+            acting_user_id,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Speech,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            skip_when_low_budget: false,
+            shared_audience: false,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
     /// Attributes this meter's ledger rows to one Bot, such as the Bot whose
     /// reply a speech synthesis call reads aloud.
     #[must_use]
@@ -504,6 +552,55 @@ impl RunUsageMeter {
             pricing_status,
         )
         .await;
+    }
+
+    /// Records one native realtime response.
+    ///
+    /// Each response writes one row even when its token counters total zero;
+    /// a Provider error that still reported usage reaches this method too.
+    /// The detailed realtime tokens bill at the realtime rate table, while
+    /// the ledger row carries the folded [`Usage`] vocabulary.
+    pub async fn record_realtime_attempt(
+        &self,
+        attempt: u32,
+        usage: RealtimeUsage,
+        reported_cost_micro_usd: Option<u64>,
+    ) {
+        let (cost_micro_usd, cache_savings_micro_usd, pricing_status) = calculate_realtime_billing(
+            self.scope,
+            self.pricing.as_ref(),
+            usage,
+            reported_cost_micro_usd,
+        );
+        self.write_usage_row(
+            attempt,
+            usage.to_usage(),
+            cost_micro_usd,
+            cache_savings_micro_usd,
+            pricing_status,
+        )
+        .await;
+    }
+
+    /// Renews one in-flight reservation for a long-lived call.
+    ///
+    /// The reservation amount is recomputed from the same estimate shape
+    /// [`Self::begin_attempt`] uses and replaced atomically under the
+    /// reservation tracker's lock; the guard is never dropped and reacquired.
+    /// Refusals use the same privacy mapping as admission.
+    pub async fn renew_attempt(
+        &self,
+        guard: &mut ReservationGuard,
+        estimate: CallEstimate,
+    ) -> Result<(), String> {
+        let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
+        guard.renew(reserve).map_err(|refusal| {
+            if self.shared_audience || self.call_kind == UsageCallKind::Group {
+                refusal.privacy_safe().message()
+            } else {
+                refusal.message()
+            }
+        })
     }
 
     /// Writes one immutable ledger row and runs its notifications and
@@ -798,6 +895,40 @@ fn calculate_speech_billing(
     })
 }
 
+/// Computes `(cost_micro_usd, cache_savings_micro_usd, pricing_status)` for
+/// one native realtime response.
+///
+/// The realtime rate table prices text, audio and cached text input
+/// separately; a gateway-reported exact cost covers the response for Space
+/// and Personal Models, while Deployment Models always bill from the
+/// Operator's published realtime rates.
+#[must_use]
+fn calculate_realtime_billing(
+    scope: ProviderScope,
+    pricing: Option<&ModelPricing>,
+    usage: RealtimeUsage,
+    reported_cost_micro_usd: Option<u64>,
+) -> (u64, u64, PricingStatus) {
+    let realtime = pricing.and_then(|rates| rates.realtime_pricing());
+    if scope != ProviderScope::Deployment
+        && let Some(reported) = reported_cost_micro_usd
+    {
+        let savings = realtime.map_or(0, |rates| rates.calculate(usage).cache_savings_micro_usd);
+        return (reported, savings, PricingStatus::Reported);
+    }
+    match realtime {
+        Some(rates) => {
+            let calculation = rates.calculate(usage);
+            (
+                calculation.cost_micro_usd,
+                calculation.cache_savings_micro_usd,
+                PricingStatus::Priced,
+            )
+        }
+        None => (0, 0, PricingStatus::Unpriced),
+    }
+}
+
 /// Bills one call by token usage plus a surcharge its measured quantity adds.
 ///
 /// The surcharge is added only when the call was priced from the rate table:
@@ -827,9 +958,13 @@ fn calculate_call_billing_with_surcharge(
 
 #[cfg(test)]
 mod tests {
-    use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage};
+    use neha::usage::{
+        ModelPricing, PricingStatus, ProviderScope, RealtimePricing, RealtimeUsage, Usage,
+    };
 
-    use super::{calculate_speech_billing, calculate_transcription_billing};
+    use super::{
+        calculate_realtime_billing, calculate_speech_billing, calculate_transcription_billing,
+    };
 
     fn pricing(input: u64, output: u64, audio: Option<u64>) -> ModelPricing {
         ModelPricing {
@@ -842,6 +977,7 @@ mod tests {
             audio_input_per_minute: audio,
             tts_per_million_chars: None,
             web_search_per_1k: None,
+            realtime: None,
         }
     }
 
@@ -874,6 +1010,56 @@ mod tests {
         assert_eq!(cost, 2_006_000);
         assert_eq!(savings, 0);
         assert_eq!(status, PricingStatus::Priced);
+    }
+
+    #[test]
+    fn realtime_billing_prices_audio_text_and_cached_input() {
+        let rates = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        };
+        let usage = RealtimeUsage {
+            input_tokens: 1_500_000,
+            output_tokens: 300_000,
+            input_text_tokens: 1_000_000,
+            input_audio_tokens: 500_000,
+            output_text_tokens: 200_000,
+            output_audio_tokens: 100_000,
+            cached_input_tokens: 250_000,
+        };
+        let (cost, savings, status) =
+            calculate_realtime_billing(ProviderScope::Space, Some(&rates), usage, None);
+        assert_eq!(cost, 28_700_000);
+        assert_eq!(savings, 900_000);
+        assert_eq!(status, PricingStatus::Priced);
+
+        let (reported, _, status) =
+            calculate_realtime_billing(ProviderScope::Space, Some(&rates), usage, Some(42_000));
+        assert_eq!(reported, 42_000);
+        assert_eq!(status, PricingStatus::Reported);
+
+        let (deployment, _, status) = calculate_realtime_billing(
+            ProviderScope::Deployment,
+            Some(&rates),
+            usage,
+            Some(42_000),
+        );
+        assert_eq!(deployment, 28_700_000, "Deployment uses operator rates");
+        assert_eq!(status, PricingStatus::Priced);
+
+        let unpriced = calculate_realtime_billing(
+            ProviderScope::Space,
+            Some(&ModelPricing::free()),
+            usage,
+            None,
+        );
+        assert_eq!(unpriced, (0, 0, PricingStatus::Unpriced));
     }
 
     #[test]

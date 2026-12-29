@@ -93,6 +93,8 @@ pub enum FeatureFlag {
     ChannelTelegram,
     /// Enables 1:1 real-time voice conversations (`/api/voice/session`).
     VoiceRealtime,
+    /// Enables the native full-duplex Talker engine for voice conversations.
+    VoiceLiveTalker,
     /// Enables Local Computer native app control tools (`app_windows`,
     /// `app_observe`, `app_act`).
     LocalAppControl,
@@ -122,6 +124,7 @@ impl FeatureFlag {
         Self::ChannelWeixin,
         Self::ChannelTelegram,
         Self::VoiceRealtime,
+        Self::VoiceLiveTalker,
         Self::LocalAppControl,
         Self::InteractiveWidgets,
         Self::BotTempChatLink,
@@ -162,6 +165,16 @@ impl FeatureFlag {
                 owner: "voice",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
+            },
+            Self::VoiceLiveTalker => FlagMeta {
+                key: "voice_live_talker",
+                stage: FlagStage::Labs {
+                    scope: LabsScope::User,
+                },
+                default: false,
+                owner: "voice",
+                introduced_in: "2026.12",
+                review_by: Some("2027.04"),
             },
             Self::LocalAppControl => FlagMeta {
                 key: "local_app_control",
@@ -710,6 +723,58 @@ mod tests {
         assert!(!eval.base_enabled);
         assert_eq!(eval.reason, FlagReason::KillSwitch);
         assert!(eval.locked_off);
+    }
+
+    #[test]
+    fn voice_live_talker_is_a_user_labs_flag_with_force_off() {
+        let meta = FeatureFlag::VoiceLiveTalker.meta();
+        assert_eq!(meta.key, "voice_live_talker");
+        assert_eq!(
+            meta.stage,
+            FlagStage::Labs {
+                scope: LabsScope::User
+            }
+        );
+        assert!(!meta.default);
+        assert_eq!(meta.owner, "voice");
+        assert_eq!(meta.introduced_in, "2026.12");
+        assert_eq!(meta.review_by, Some("2027.04"));
+        let mut rules = FlagRuleSet::new();
+        assert!(
+            !rules
+                .evaluate(
+                    FeatureFlag::VoiceLiveTalker,
+                    LabsOverride {
+                        space_enabled: None,
+                        user_enabled: None,
+                    },
+                )
+                .enabled,
+            "Labs flags default off"
+        );
+        assert!(
+            rules
+                .evaluate(
+                    FeatureFlag::VoiceLiveTalker,
+                    LabsOverride {
+                        space_enabled: None,
+                        user_enabled: Some(true),
+                    },
+                )
+                .enabled,
+            "a User Labs opt-in enables the Talker"
+        );
+        rules.set(FeatureFlag::VoiceLiveTalker, FlagRule::ForceOff);
+        let forced = rules.evaluate(
+            FeatureFlag::VoiceLiveTalker,
+            LabsOverride {
+                space_enabled: Some(true),
+                user_enabled: Some(true),
+            },
+        );
+        assert!(!forced.enabled);
+        assert!(forced.locked_off);
+        assert_eq!(forced.reason, FlagReason::KillSwitch);
     }
 
     fn arb_rule() -> impl Strategy<Value = FlagRule> {

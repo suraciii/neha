@@ -4017,6 +4017,9 @@ const app = {
   "settings.labs.voiceRealtime.title": "Real-time voice conversation",
   "settings.labs.voiceRealtime.description":
     "Talk hands-free with a Bot in your Chats. Audio and echo handling may vary across devices.",
+  "settings.labs.voiceLiveTalker.title": "Live voice",
+  "settings.labs.voiceLiveTalker.description":
+    "Add a lower-latency live voice mode to hands-free conversations when it is available. Also turn on Real-time voice conversation.",
   "settings.labs.botTempChatLink.title": "24-hour temporary Bot chat links",
   "settings.labs.botTempChatLink.description":
     "Let Bot owners create revocable 24-hour text-only chat links for guests outside this Space.",

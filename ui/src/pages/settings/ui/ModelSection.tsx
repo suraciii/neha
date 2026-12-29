@@ -20,6 +20,7 @@ import type {
 import { t } from "@/shared/i18n";
 import {
   isFreeDeploymentModel,
+  isVoiceOnlyModel,
   modelProviderSource,
   modelUsable,
   providerSourceName,
@@ -267,7 +268,7 @@ export default function ModelSection(props: ModelSectionProps) {
     },
   );
   function openConfig(model: Model) {
-    if (!canManage() || model.scope === "deployment" || model.speech) return;
+    if (!canManage() || model.scope === "deployment" || isVoiceOnlyModel(model)) return;
     setAdding(null);
     setConfiguring(model);
   }
@@ -285,7 +286,9 @@ export default function ModelSection(props: ModelSectionProps) {
         current &&
         props.providersStatus === "ready" &&
         (!managed().some((provider) => provider.id === current.provider) ||
-          !modelsFor(current.provider).some((entry) => entry.id === current.id && !entry.speech));
+          !modelsFor(current.provider).some(
+            (entry) => entry.id === current.id && !isVoiceOnlyModel(entry),
+          ));
       return { allowed: canManage(), lostTarget };
     },
     ({ allowed, lostTarget }) => {

@@ -19,6 +19,7 @@ import {
   deploymentCreditGateOf,
   isDeploymentModelBlocked,
   isFreeDeploymentModel,
+  isVoiceOnlyModel,
   modelEnabled,
   modelLabel,
   modelProviderSource,
@@ -61,7 +62,8 @@ export default function DefaultModel(props: {
       .filter(providerEnabled)
       .flatMap((provider) =>
         props.models.filter(
-          (entry) => entry.provider === provider.id && modelEnabled(entry) && !entry.speech,
+          (entry) =>
+            entry.provider === provider.id && modelEnabled(entry) && !isVoiceOnlyModel(entry),
         ),
       )
       .map((entry) => {

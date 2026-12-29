@@ -211,6 +211,25 @@ describe("modelCuration", () => {
     expect(result.defaultModel).toBeNull();
   });
 
+  it("never prefers or ranks realtime Models as a default", () => {
+    const realtime = {
+      ...model("gpt-realtime", { tools: true, release_date: "2026-11-20" }),
+      realtime: "OpenAiRealtime" as const,
+    };
+    const chat = model("gpt-chat");
+    expect(isPreferredDefault(realtime, "openai")).toBe(false);
+    expect(rankPreviewModels([realtime, chat], "openai").map((entry) => entry.name)).toEqual([
+      "gpt-chat",
+    ]);
+    const result = curatePreviewModels(
+      [realtime, chat, ...Array.from({ length: 6 }, (_, i) => model(`gpt-${i}`))],
+      "gpt-realtime",
+      "openai",
+    );
+    expect(result.defaultModel).toBe("gpt-chat");
+    expect(result.selected).not.toContain("gpt-realtime");
+  });
+
   it("still opens with a small selection when only one Model can call tools", () => {
     const models = [
       model("acme-tool"),

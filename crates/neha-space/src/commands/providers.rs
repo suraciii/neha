@@ -743,10 +743,12 @@ fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
             "a paused Model cannot be the Space's default Model",
         ));
     }
-    if model.speech.is_some() {
-        return Err(ApiError::invalid_argument(
-            "a speech Model cannot be the Space's default Model",
-        ));
+    if model.is_voice_only() {
+        return Err(ApiError::invalid_argument(if model.realtime.is_some() {
+            "a realtime Model cannot be the Space's default Model"
+        } else {
+            "a speech Model cannot be the Space's default Model"
+        }));
     }
     if !model.tools {
         return Err(ApiError::invalid_argument(

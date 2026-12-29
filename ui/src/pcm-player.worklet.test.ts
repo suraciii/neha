@@ -18,7 +18,7 @@ interface Calls {
   subarray: number;
 }
 
-function loadProcessor(): {
+function loadProcessor(sampleRate = 48000): {
   name: string;
   processor: Processor;
   postMessage: ReturnType<typeof vi.fn>;
@@ -36,6 +36,7 @@ function loadProcessor(): {
     registerProcessor: (name: string, ctor: new () => Processor) => {
       registered = { name, ctor };
     },
+    sampleRate,
     __calls: calls,
   });
   // Instrument the realm's own array methods before the worklet runs, so the
@@ -70,9 +71,17 @@ function loadProcessor(): {
   };
 }
 
-function sendPcm(processor: Processor, samples: number[]): void {
+function sendPcm(processor: Processor, samples: number[], seq?: number): void {
   const data = new Float32Array(samples);
-  processor.port.onmessage?.({ data: { type: "pcm", buffer: data.buffer } });
+  processor.port.onmessage?.({
+    data: { type: "pcm", buffer: data.buffer, ...(seq === undefined ? {} : { seq }) },
+  });
+}
+
+function progressMessages(postMessage: ReturnType<typeof vi.fn>): Array<Record<string, unknown>> {
+  return postMessage.mock.calls
+    .map(([message]) => message as Record<string, unknown>)
+    .filter((message) => message.type === "progress");
 }
 
 function quantum(processor: Processor, frames: number, channels = 1): Float32Array[] {
@@ -173,11 +182,17 @@ describe("PCM player worklet", () => {
 
     const tail = quantum(processor, 2);
     expect(Array.from(tail[0] ?? [])).toEqual([0, 0]);
-    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledTimes(2);
+    expect(postMessage.mock.calls[0]?.[0]).toEqual({
+      type: "progress",
+      seq: 0,
+      rendered_samples: 1,
+      sample_rate: 48000,
+    });
     expect(postMessage).toHaveBeenLastCalledWith({ type: "ended" });
 
     quantum(processor, 2);
-    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledTimes(2);
   });
 
   it("reports the end at once for an empty drained stream", () => {
@@ -196,7 +211,7 @@ describe("PCM player worklet", () => {
     expect(postMessage).not.toHaveBeenCalled();
 
     quantum(processor, 2);
-    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage.mock.calls.filter(([message]) => message.type === "ended")).toHaveLength(1);
     expect(postMessage).toHaveBeenLastCalledWith({ type: "ended", id: 7 });
   });
 
@@ -214,6 +229,76 @@ describe("PCM player worklet", () => {
     sendPcm(processor, [0.25]);
     const resumed = quantum(processor, 1);
     expect(Array.from(resumed[0] ?? [])).toEqual([0.25]);
+  });
+
+  it("counts only rendered samples and emits progress about every 100 ms", () => {
+    const { processor, postMessage } = loadProcessor(48000);
+    sendPcm(processor, new Array(2400).fill(0.5), 3);
+    // The first quantum empties this 50 ms chunk and then underruns: the
+    // trailing silence is not played audio and must not count as progress.
+    quantum(processor, 4800);
+    expect(progressMessages(postMessage)).toEqual([]);
+    sendPcm(processor, new Array(2400).fill(0.25), 3);
+    quantum(processor, 4800);
+    expect(progressMessages(postMessage)).toEqual([
+      { type: "progress", seq: 3, rendered_samples: 4800, sample_rate: 48000 },
+    ]);
+    // Repeating silence while empty emits nothing more.
+    quantum(processor, 4800);
+    expect(progressMessages(postMessage)).toHaveLength(1);
+  });
+
+  it("sends a final progress for short audio before ended and reports the context rate", () => {
+    const { processor, postMessage } = loadProcessor(44100);
+    sendPcm(processor, new Array(882).fill(0.5), 9); // 20 ms at 44.1 kHz
+    quantum(processor, 2048);
+    processor.port.onmessage?.({ data: { type: "drain", id: 4 } });
+    quantum(processor, 128);
+    expect(progressMessages(postMessage)).toEqual([
+      { type: "progress", seq: 9, rendered_samples: 882, sample_rate: 44100 },
+    ]);
+    expect(postMessage).toHaveBeenLastCalledWith({ type: "ended", id: 4 });
+  });
+
+  it("seals the old seq on a sequence change and resets counters for a reused seq", () => {
+    const { processor, postMessage } = loadProcessor(48000);
+    sendPcm(processor, new Array(100).fill(0.5), 1);
+    sendPcm(processor, new Array(50).fill(0.25), 2);
+    quantum(processor, 200);
+    expect(progressMessages(postMessage)).toEqual([
+      { type: "progress", seq: 1, rendered_samples: 100, sample_rate: 48000 },
+    ]);
+    processor.port.onmessage?.({ data: { type: "drain" } });
+    quantum(processor, 128);
+    expect(progressMessages(postMessage)).toEqual([
+      { type: "progress", seq: 1, rendered_samples: 100, sample_rate: 48000 },
+      { type: "progress", seq: 2, rendered_samples: 50, sample_rate: 48000 },
+    ]);
+    expect(postMessage).toHaveBeenLastCalledWith({ type: "ended" });
+
+    // A later turn numbers its sentence from 1 again; it starts from zero.
+    sendPcm(processor, new Array(30).fill(0.5), 1);
+    quantum(processor, 64);
+    processor.port.onmessage?.({ data: { type: "drain" } });
+    quantum(processor, 128);
+    expect(progressMessages(postMessage).at(-1)).toEqual({
+      type: "progress",
+      seq: 1,
+      rendered_samples: 30,
+      sample_rate: 48000,
+    });
+  });
+
+  it("emits final progress for rendered audio before stopped and never ended", () => {
+    const { processor, postMessage } = loadProcessor(24000);
+    sendPcm(processor, new Array(240).fill(0.5), 5); // 10 ms
+    quantum(processor, 256);
+    processor.port.onmessage?.({ data: { type: "stop" } });
+    expect(progressMessages(postMessage)).toEqual([
+      { type: "progress", seq: 5, rendered_samples: 240, sample_rate: 24000 },
+    ]);
+    expect(postMessage).toHaveBeenLastCalledWith({ type: "stopped" });
+    expect(postMessage.mock.calls.some(([message]) => message.type === "ended")).toBe(false);
   });
 
   it("stays a classic worklet script with no imports, awaits, or shared memory", () => {

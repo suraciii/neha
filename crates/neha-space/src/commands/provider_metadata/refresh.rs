@@ -156,10 +156,11 @@ pub(in crate::commands) async fn provider_refresh(
             "the Provider listed no Models; keep the current ones",
         ));
     }
-    // A Provider whose Models are all speech needs no chat/tool Model. A
-    // mixed Provider still needs at least one Model that can call tools.
-    let all_speech = models.iter().all(|model| model.speech.is_some());
-    if !all_speech && !models.iter().any(|model| model.tools) {
+    // A Provider whose Models are all voice-only (speech or native realtime)
+    // needs no chat/tool Model. A mixed Provider still needs at least one
+    // Model that can call tools.
+    let all_voice_only = models.iter().all(|model| model.is_voice_only());
+    if !all_voice_only && !models.iter().any(|model| model.tools) {
         return Err(ApiError::invalid_argument(
             "the Provider needs at least one Model that can call tools",
         ));
@@ -172,14 +173,14 @@ pub(in crate::commands) async fn provider_refresh(
             models.iter().any(|model| {
                 &model.name == name
                     && model.overrides.enabled != Some(false)
-                    && model.speech.is_none()
+                    && !model.is_voice_only()
             })
         });
         if let Some(name) = kept {
             Some(name.to_owned())
-        } else if all_speech {
-            // The old default became a speech Model (or stayed one from a
-            // legacy record) and every enabled Model is speech: clear the
+        } else if all_voice_only {
+            // The old default became a voice-only Model (or stayed one from a
+            // legacy record) and every enabled Model is voice-only: clear the
             // default instead of failing the whole refresh.
             None
         } else {
@@ -227,10 +228,12 @@ pub(in crate::commands) async fn provider_refresh(
     });
     let _decisions = context.locks().approvals().await;
     if let Some(view) = default_view {
-        if view.speech.is_some() {
-            return Err(ApiError::invalid_argument(
-                "a speech Model cannot be the default Model",
-            ));
+        if view.is_voice_only() {
+            return Err(ApiError::invalid_argument(if view.realtime.is_some() {
+                "a realtime Model cannot be the default Model"
+            } else {
+                "a speech Model cannot be the default Model"
+            }));
         }
         if !view.tools {
             return Err(ApiError::invalid_argument(
@@ -327,11 +330,16 @@ fn resolved_from_view(old: &ModelView) -> ResolvedModel {
         context_limit: old.context_limit,
         max_output: old.max_output,
         reads_images: old.reads_images,
-        tools: if derived_speech { false } else { old.tools },
+        tools: if old.is_voice_only() {
+            false
+        } else {
+            old.tools
+        },
         thinking: old.thinking.clone(),
         // The projection already resolved the role against the Provider's
         // protocol, so a refreshed Model keeps what the record projects.
         speech: old.speech,
+        realtime: old.realtime,
         display_name: old.display_name.clone(),
         status: old.status.clone(),
         release_date: old.release_date.clone(),
@@ -533,12 +541,12 @@ pub(super) fn reset_legacy_fields(
                 .to_owned();
             }
             ModelOverrideField::Tools => {
-                resolved.tools = if resolved.speech.is_some() {
+                resolved.tools = if resolved.is_voice_only() {
                     false
                 } else {
                     entry.is_none_or(|metadata| metadata.tools)
                 };
-                resolved.field_sources.tools = if resolved.speech.is_some() {
+                resolved.field_sources.tools = if resolved.is_voice_only() {
                     "fallback"
                 } else if entry.is_some() {
                     "catalog"
@@ -568,11 +576,15 @@ pub(super) fn reset_legacy_fields(
                 );
             }
             ModelOverrideField::Speech => {
-                let speech = entry
-                    .and_then(|metadata| metadata.speech)
-                    .or_else(|| neha_record::state::speech_role_of(&resolved.name, Some(protocol)));
+                let speech = if resolved.realtime.is_some() {
+                    None
+                } else {
+                    entry.and_then(|metadata| metadata.speech).or_else(|| {
+                        neha_record::state::speech_role_of(&resolved.name, Some(protocol))
+                    })
+                };
                 resolved.speech = speech;
-                if speech.is_some() {
+                if speech.is_some() || resolved.realtime.is_some() {
                     resolved.tools = false;
                     resolved.field_sources.tools = "fallback".to_owned();
                 }

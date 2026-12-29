@@ -44,6 +44,9 @@ use serde_json::{Value, json};
 use crate::computer_link::ComputerLinks;
 use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
+pub(crate) use crate::dispatch::send::{
+    VOICE_DELEGATION_BLOCKED, is_voice_delegation_blocked, message_send_voice,
+};
 use crate::identity::Account;
 use neha_blob::blobs::Blobs;
 use neha_bot::error::BotError;
@@ -153,9 +156,9 @@ pub(crate) use computers::{
     computer_grant_add, computer_grant_remove, computer_reset, discard_hosted_workspace,
     fresh_hosted, hosted_workspace, local_computer, offer_computer,
 };
-// The tests drive the delegated check and the unkeyed fingerprint on their
-// own, so the module keeps both reachable without exporting them to callers.
-#[cfg(any(test, feature = "test-support"))]
+// The voice delegation path fingerprints its MessageSend through the same
+// admission function, and the tests drive the delegated check and the unkeyed
+// fingerprint on their own.
 pub(crate) use admission::fingerprint;
 mod page;
 mod plugins;
@@ -177,6 +180,7 @@ pub(crate) mod space_info;
 pub(crate) mod subagents;
 pub(crate) mod suggestions;
 mod vault;
+pub(crate) mod voice_dialog;
 mod web_search;
 use crate::commands::approvals::{RuleInput, approval_decide, rule_add, rule_remove};
 use crate::commands::automation::{

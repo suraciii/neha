@@ -927,6 +927,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                         .and_then(|p| p.audio_input_per_minute),
                     tts_per_million_chars: existing.as_ref().and_then(|p| p.tts_per_million_chars),
                     web_search_per_1k: existing.as_ref().and_then(|p| p.web_search_per_1k),
+                    realtime: None,
                 })
             } else {
                 None
@@ -1954,6 +1955,7 @@ mod tests {
             display_name: None,
             status: None,
             release_date: None,
+            realtime: None,
             speech: None,
             metadata_unavailable: None,
             field_sources: None,

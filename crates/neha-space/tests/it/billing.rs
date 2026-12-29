@@ -34,6 +34,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let usage = Usage {
             uncached_input: 500_000,
@@ -128,6 +129,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let call_usage = Usage {
             uncached_input: 1_000, // $0.01 = 10_000 micro-USD
@@ -231,6 +233,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
@@ -471,6 +474,7 @@ mod tests {
                 pricing: Some(ModelPricing::free()),
                 scope: ProviderScope::Deployment,
                 is_default: true,
+                realtime: None,
             }],
             default_model_id: Some(model_id),
             funded: true,
@@ -1220,6 +1224,7 @@ mod tests {
                 pricing: None,
                 scope,
                 is_default: false,
+                realtime: None,
             }
         };
         let runnable = Id::new();
@@ -1896,7 +1901,10 @@ mod proptests {
 
     use neha::id::Id;
     use neha::time::Timestamp;
-    use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind};
+    use neha::usage::{
+        ModelPricing, PricingStatus, ProviderScope, RealtimePricing, RealtimeUsage, Usage,
+        UsageCallKind,
+    };
     use neha_record::billing::RunUsageMeter;
     use neha_space::home::Home;
     use neha_space::seam::DelegatedModels;
@@ -2041,6 +2049,7 @@ mod proptests {
             tts_per_million_chars: Some(15_000_000),
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let metered = RunUsageMeter::speech(
             store.backend(),
@@ -2248,6 +2257,7 @@ mod proptests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let metered = RunUsageMeter::transcribe(
             store.backend(),
@@ -2515,6 +2525,7 @@ mod proptests {
                 audio_input_per_minute: None,
                 tts_per_million_chars: None,
                 web_search_per_1k: None,
+                realtime: None,
             }),
         )
         .with_subject_resolver(resolver_dyn.clone());
@@ -2615,5 +2626,77 @@ mod proptests {
             assert_eq!(compute_debits[0].subject.as_deref(), Some("subj-member-a"));
         }
         assert!(store.unsynced_compute_usage().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn realtime_meter_records_every_response_at_realtime_rates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let bot_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let pricing = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        };
+        let usage = RealtimeUsage {
+            input_tokens: 1_500_000,
+            output_tokens: 300_000,
+            input_text_tokens: 1_000_000,
+            input_audio_tokens: 500_000,
+            output_text_tokens: 200_000,
+            output_audio_tokens: 100_000,
+            cached_input_tokens: 250_000,
+        };
+        let meter = RunUsageMeter::realtime(
+            store.backend(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-realtime".to_owned(),
+            Some(pricing),
+        )
+        .with_bot(bot_id, "Ada".to_owned());
+        meter.record_realtime_attempt(0, usage, None).await;
+        meter.record_realtime_attempt(1, usage, Some(42_000)).await;
+        meter
+            .record_realtime_attempt(2, RealtimeUsage::default(), None)
+            .await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(rows.len(), 3, "each response writes its own row");
+        assert!(rows.iter().all(|row| row.call_kind == UsageCallKind::Speech
+            && row.run_id.is_none()
+            && row.bot_id == Some(bot_id)
+            && row.bot_name.as_deref() == Some("Ada")
+            && row.model_name == "gpt-realtime"));
+        assert_eq!(rows[0].usage, usage.to_usage());
+        assert_eq!(rows[0].cost_micro_usd, 28_700_000);
+        assert_eq!(rows[0].pricing_status, PricingStatus::Priced);
+        assert_eq!(rows[1].cost_micro_usd, 42_000);
+        assert_eq!(rows[1].pricing_status, PricingStatus::Reported);
+        assert_eq!(rows[2].usage, Usage::default());
+        assert_eq!(rows[2].cost_micro_usd, 0);
     }
 }

@@ -489,6 +489,54 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
             "{vendor} qwen3-asr-flash"
         );
     }
+
+    // Native realtime dialog Models ship with fixed realtime rates and never
+    // become a chat default or a catalog search hit.
+    for (id, name, text_in, text_out, audio_in, audio_out, cached) in [
+        (
+            "gpt-realtime",
+            "GPT-Realtime",
+            4_000_000u64,
+            16_000_000,
+            32_000_000,
+            64_000_000,
+            400_000,
+        ),
+        (
+            "gpt-realtime-mini",
+            "GPT-Realtime mini",
+            600_000,
+            2_400_000,
+            10_000_000,
+            20_000_000,
+            60_000,
+        ),
+    ] {
+        let realtime = &openai.models[id];
+        assert_eq!(realtime.name, name);
+        assert_eq!(realtime.speech, None);
+        assert!(!realtime.tool_call);
+        let rates = realtime
+            .pricing
+            .as_ref()
+            .and_then(|pricing| pricing.realtime.as_deref())
+            .unwrap_or_else(|| panic!("{id} realtime rates"));
+        assert_eq!(rates.text_input_per_million, text_in);
+        assert_eq!(rates.text_output_per_million, text_out);
+        assert_eq!(rates.audio_input_per_million, audio_in);
+        assert_eq!(rates.audio_output_per_million, audio_out);
+        assert_eq!(rates.cached_text_input_per_million, Some(cached));
+    }
+    assert_ne!(openai.default_model_name().as_deref(), Some("gpt-realtime"));
+    assert_ne!(
+        openai.default_model_name().as_deref(),
+        Some("gpt-realtime-mini")
+    );
+    assert!(
+        catalog
+            .search_models("gpt realtime", ProviderProtocol::OpenAiResponses, 10)
+            .is_empty()
+    );
 }
 
 #[test]

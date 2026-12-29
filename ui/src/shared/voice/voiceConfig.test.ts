@@ -66,6 +66,15 @@ describe("voice API metadata", () => {
     expect(voiceCompatibleWithApi(CARTESIA_DEFAULT_VOICE, "openai")).toBe(false);
   });
 
+  it("keeps the optional realtime choices separate from TTS API selection", () => {
+    const value: VoiceConfig = {
+      ...config(),
+      realtime: { available: true, auto: null, models: [] },
+    };
+    expect(ttsApiForConfig(value, null)).toBe("cartesia");
+    expect(ttsApiForConfig(value, { providerId: "p-openai", modelId: "tts-1" })).toBe("openai");
+  });
+
   it("caches one VoiceConfig read and forces a fresh read on request", async () => {
     const fetch = vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
     const [first, second] = await Promise.all([loadVoiceConfig(), loadVoiceConfig()]);

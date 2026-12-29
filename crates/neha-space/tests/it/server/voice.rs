@@ -1568,7 +1568,8 @@ async fn validation_rejects_empty_bad_types_and_missing_models() {
     assert!(added["provider"].is_string());
 
     let config = voice_config(&running, &token).await;
-    // The additive `tts` half is empty here; the transcription half is as before.
+    // The additive `tts` and `realtime` halves are empty here; the
+    // transcription half is as before.
     assert_eq!(
         config,
         json!({
@@ -1576,6 +1577,7 @@ async fn validation_rejects_empty_bad_types_and_missing_models() {
             "auto": null,
             "models": [],
             "tts": {"available": false, "auto": null, "models": []},
+            "realtime": {"available": false, "auto": null, "models": []},
         })
     );
     let response = post_voice(

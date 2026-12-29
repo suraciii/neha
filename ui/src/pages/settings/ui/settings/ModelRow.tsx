@@ -3,7 +3,7 @@ import ModelCaps from "@/entities/provider-model";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, maxOutputIsAuto, metadataUnavailable } from "@/shared/lib/domain";
-import { modelEnabled, modelLabel } from "@/shared/lib/models";
+import { isVoiceOnlyModel, modelEnabled, modelLabel } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
@@ -68,7 +68,9 @@ export default function ModelRow(props: {
   const model = () => props.model;
   const name = () => modelLabel(model());
   const role = () => modelRole(model());
-  const chat = () => role() === "chat";
+  // Realtime voice Models keep no chat controls or configuration page; their
+  // native engine settings belong to the voice path, not this chat row.
+  const chat = () => role() === "chat" && !isVoiceOnlyModel(model());
   const enabled = () => modelEnabled(model());
   const checked = () => toggling() ?? enabled();
   const canConfigure = () =>

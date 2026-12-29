@@ -148,6 +148,15 @@ export function modelThinks(model: Model): boolean {
   return model.thinking !== null || (model.thinking_levels?.length ?? 0) > 0;
 }
 
+// A voice-only Model serves speech transcription, read-aloud, or realtime
+// conversation rather than a Bot's chat Runs. This mirrors the server's
+// `is_voice_only_model` rule; `realtime` is absent on older Spaces' records.
+export function isVoiceOnlyModel(
+  model: { speech?: unknown; realtime?: unknown } | null | undefined,
+): boolean {
+  return model != null && (model.speech != null || model.realtime != null);
+}
+
 // Whether a Provider may serve its Models. The record defaults an absent
 // field to enabled, so only an explicit false pauses it.
 export function providerEnabled(provider: Provider): boolean {
@@ -162,7 +171,7 @@ export function modelEnabled(model: Model): boolean {
 // Speech endpoints can be enabled for dictation or read-aloud without being
 // candidates for a Bot's Runs. A Deployment Model may lack a Space Provider row.
 export function modelUsable(model: Model, providers: readonly Provider[]): boolean {
-  if (model.speech || !modelEnabled(model)) return false;
+  if (isVoiceOnlyModel(model) || !modelEnabled(model)) return false;
   const provider = providers.find((known) => known.id === model.provider);
   return provider === undefined || providerEnabled(provider);
 }

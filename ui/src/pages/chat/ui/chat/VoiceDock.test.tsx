@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceSessionMode } from "@/shared/dictation";
 import { setLocale, t } from "@/shared/i18n";
 import type {
+  VoiceSessionEngine,
   VoiceSessionFailure,
   VoiceSessionLevel,
   VoiceSessionPhase,
@@ -26,6 +27,7 @@ function mount(
   options: {
     mode?: VoiceSessionMode;
     phase?: VoiceSessionPhase;
+    engine?: VoiceSessionEngine;
     botName?: string;
     canAnswerAloud?: boolean;
     transcript?: string | null;
@@ -34,6 +36,7 @@ function mount(
 ) {
   const [phase, setPhase] = createSignal<VoiceSessionPhase>(options.phase ?? "listening");
   const [mode, setMode] = createSignal<VoiceSessionMode>(options.mode ?? "hands_free");
+  const [engine, setEngine] = createSignal<VoiceSessionEngine>(options.engine ?? "cascade");
   const [muted, setMuted] = createSignal(false);
   const [waiting, setWaiting] = createSignal<VoiceSessionWait | null>(null);
   const [error, setError] = createSignal<VoiceSessionFailure | null>(null);
@@ -52,6 +55,7 @@ function mount(
       botName={options.botName ?? "Scout"}
       phase={phase()}
       mode={mode()}
+      engine={engine()}
       muted={muted()}
       level={level()}
       waiting={waiting()}
@@ -76,6 +80,7 @@ function mount(
     onJumpToWait,
     setPhase: (value: VoiceSessionPhase) => flush(() => setPhase(value)),
     setMode: (value: VoiceSessionMode) => flush(() => setMode(value)),
+    setEngine: (value: VoiceSessionEngine) => flush(() => setEngine(value)),
     setMuted: (value: boolean) => flush(() => setMuted(value)),
     setWaiting: (value: VoiceSessionWait | null) => flush(() => setWaiting(value)),
     setError: (value: VoiceSessionFailure | null) => flush(() => setError(value)),
@@ -136,6 +141,46 @@ describe("VoiceDock", () => {
     dock.setPhase("listening");
     expect(state()).toBe("Scout 在听");
     expect(hint()).toBe("说完就会发送");
+  });
+
+  it("shows a quiet live voice tag only while the native engine is active", () => {
+    const dock = mount({ engine: "native" });
+    expect(dock.view.getByText("Live voice")).toBeTruthy();
+    expect(dock.view.container.textContent).not.toContain("gpt");
+    expect(dock.view.container.textContent).not.toContain("native");
+
+    dock.setPhase("speaking");
+    expect(dock.view.getByText("Live voice")).toBeTruthy();
+    dock.setEngine("cascade");
+    expect(dock.view.queryByText("Live voice")).toBeNull();
+    dock.setEngine("native");
+    dock.setPhase("failed");
+    expect(dock.view.queryByText("Live voice")).toBeNull();
+
+    dock.setPhase("listening");
+    flush(() => setLocale("zh-CN"));
+    expect(dock.view.getByText("实时语音")).toBeTruthy();
+  });
+
+  it("maps realtime and delegation errors to calm messages", () => {
+    const dock = mount();
+    dock.setPhase("failed");
+    for (const [kind, text] of [
+      ["realtime-failed", "Live voice ran into a problem. The conversation can continue."],
+      [
+        "realtime-unavailable",
+        "Live voice is unavailable right now. The conversation can continue.",
+      ],
+      ["voice-delegation-blocked", "Finish the pending request first, then try again."],
+    ] as const) {
+      dock.setError({ kind, recoverable: true });
+      expect(dock.view.getByRole("alert").textContent).toContain(text);
+    }
+    flush(() => setLocale("zh-CN"));
+    dock.setError({ kind: "voice-delegation-blocked", recoverable: true });
+    expect(dock.view.getByRole("alert").textContent).toContain(
+      "请先处理当前待处理事项，再试一次。",
+    );
   });
 
   it("switches mode with a distinct hands-free control, mutes with a microphone, and holds to talk", () => {

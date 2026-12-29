@@ -57,10 +57,12 @@ use super::voice::{
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 
 mod conversation;
+mod record_tail;
 mod sentence;
 mod spoken_filter;
 mod state;
 mod stt;
+mod talker;
 mod tts;
 mod tts_turn;
 
@@ -192,6 +194,10 @@ pub(super) struct SessionQuery {
     language: Option<String>,
     locale: Option<String>,
     vad: Option<String>,
+    /// The client's voice engine protocol; `2` advertises native support.
+    voice_protocol: Option<u32>,
+    /// The client's starting speaking mode.
+    mode: Option<String>,
 }
 
 /// The voice-activity-detection preference of one session query.
@@ -221,6 +227,8 @@ struct SessionPreferences {
     locale: Locale,
     /// The upstream voice-activity-detection preference.
     vad: VadPreference,
+    /// The client's starting speaking mode: `hands_free` or `push_to_talk`.
+    mode: &'static str,
 }
 
 impl SessionPreferences {
@@ -267,6 +275,10 @@ impl SessionPreferences {
             language: parse_language_hint(query.language.as_deref())?,
             locale: session_locale(query.locale.as_deref()),
             vad,
+            mode: match query.mode.as_deref().map(str::trim) {
+                Some("push_to_talk") => "push_to_talk",
+                _ => "hands_free",
+            },
         })
     }
 }
@@ -317,12 +329,47 @@ pub(super) async fn session(
             })?,
     )));
     let (stt, tts) = conversation_targets(&server, account.id, &preferences).await?;
+    // Always resolve the Cascade plans first; the native Talker is attempted
+    // only when the client speaks native, asked for hands-free VAD, and has
+    // the Live Talker flag. Every native failure drops its session and
+    // reservation and falls through to the Cascade plans.
+    let native = if preferences.mode == "hands_free"
+        && preferences.vad != VadPreference::Off
+        && query.voice_protocol.unwrap_or(0) >= 2
+        && {
+            let context = server.command_context();
+            crate::commands::feature_flags::evaluate_flag(
+                &context,
+                neha::flags::FeatureFlag::VoiceLiveTalker,
+                &account,
+            )
+            .enabled
+        } {
+        talker::plan_native(talker::NativePlanRequest {
+            server: &server,
+            account: &account,
+            chat,
+            bot,
+            bot_name: &bot_name,
+            preferences: &preferences,
+        })
+        .await
+    } else {
+        None
+    };
+    let engine = if native.is_some() {
+        "native"
+    } else {
+        "cascade"
+    };
     tracing::info!(
         target: "neha::voice",
         event = "voice.session.open",
         chat_id = %chat,
         bot_id = %bot,
         account_id = %account.id,
+        engine,
+        dialog_model = native.as_ref().map(|native| native.dialog_model.as_str()),
         stt_model = stt.as_ref().map(|plan| plan.target.model_name.as_str()),
         tts_model = tts.as_ref().map(|plan| plan.target.model_name.as_str()),
         streaming_stt = stt.as_ref().is_some_and(|plan| plan.streaming),
@@ -357,6 +404,8 @@ pub(super) async fn session(
                     bot_name,
                     stt,
                     tts,
+                    native,
+                    mode: preferences.mode,
                     slot,
                     locale: preferences.locale,
                 }))
@@ -494,88 +543,60 @@ struct SessionSetup {
     bot_name: String,
     stt: Option<SttPlan>,
     tts: Option<TtsPlan>,
+    /// The native Talker already opened before the upgrade, when any.
+    native: Option<talker::NativeHandoff>,
+    /// The client's starting speaking mode.
+    mode: &'static str,
     slot: Arc<StdMutex<Option<SessionSlot>>>,
     locale: Locale,
 }
 
-/// Serves one conversation until either end closes the socket.
-async fn serve(setup: SessionSetup) {
-    let SessionSetup {
+/// Everything one Cascade conversation is built from.
+struct ConversationParts {
+    server: Arc<SpaceServer>,
+    account: Account,
+    credential: Credential,
+    chat: Id,
+    bot: Id,
+    bot_name: String,
+    stt: Option<SttPlan>,
+    tts: Option<TtsPlan>,
+    locale: Locale,
+    mode: &'static str,
+    slot: SessionSlot,
+    out: mpsc::Sender<Message>,
+    events: mpsc::UnboundedSender<LoopEvent>,
+    audio: mpsc::Sender<AudioEvent>,
+    epoch: watch::Sender<u64>,
+}
+
+/// Builds a Cascade conversation and registers the Chat's voice sink.
+///
+/// Registering the sink before the conversation hydrates ensures a Run step
+/// that starts while the socket opens is not lost. Native never calls this
+/// until it switches to Cascade, so a native session has no VoiceSink.
+fn new_conversation(parts: ConversationParts) -> Conversation {
+    let ConversationParts {
         server,
-        socket,
-        credential,
         account,
+        credential,
         chat,
         bot,
         bot_name,
         stt,
         tts,
-        slot,
         locale,
-    } = setup;
-    let slot = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    let Some(slot) = slot else {
-        return;
-    };
-    let started = Instant::now();
-    // A sign-in that ended between the request's authentication and this
-    // point must still end the socket: state the session is live before
-    // anything is said on it.
-    if !server
-        .session_is_live_with_source(account.id, &credential)
-        .await
-        .unwrap_or(false)
-    {
-        log_refused(&server, chat, bot, "unauthorized", started);
-        return;
-    }
-    if server.is_closed() {
-        log_refused(&server, chat, bot, "stopping", started);
-        return;
-    }
-    let (mut sink, mut stream) = socket.split();
-    let (out, mut pending) = mpsc::channel::<Message>(OUT_CHANNEL_CAPACITY);
-    let close_server = Arc::clone(&server);
-    // The loop learns when the writer has gone, so a client that keeps its
-    // socket open without reading cannot pin the Chat's slot or a Provider
-    // stream after the writer's bounded send gives up.
-    let (writer_done, writer_done_rx) = oneshot::channel::<()>();
-    let writer = tokio::spawn(async move {
-        while let Some(frame) = pending.recv().await {
-            // A listener that stopped reading ends the conversation rather
-            // than holding the Chat's slot and a Provider stream open.
-            match tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.send(frame)).await {
-                Ok(Ok(())) => {}
-                _ => break,
-            }
-        }
-        let _ = writer_done.send(());
-        // A Space that closed for a drain ends the socket with the standard
-        // 1012, so the browser reconnects silently to the new Owner.
-        if close_server.is_closed() && close_server.pod_draining() {
-            let _ = sink.send(stopping_close(true)).await;
-        }
-        // Answer a listener's close frame with the Space's own, so a client
-        // that waits for the handshake knows the conversation ended.
-        let _ = tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.close()).await;
-    });
-    let (events, mut events_rx) = mpsc::unbounded_channel::<LoopEvent>();
-    let (audio, mut audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
-    let (epoch, _) = watch::channel(0_u64);
-    // Subscribing first means a sign-in that ended before this point is
-    // still caught, by the record rather than by the broadcast.
-    let mut revocations = server.revocations.subscribe();
-    let mut run_events = server.events.subscribe();
-    let mut stopping = server.subscribe_stopping();
-    let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
-    liveness.tick().await;
+        mode,
+        slot,
+        out,
+        events,
+        audio,
+        epoch,
+    } = parts;
     let reply_events = events.clone();
     let restart_events = events.clone();
     // The Chat's voice sink: every Run step in this Chat streams its text
-    // here, and the registration leaves with the socket.
+    // here, and the registration leaves with the conversation.
     let registration = server.plane.voice.register(
         chat,
         VoiceSink {
@@ -588,8 +609,8 @@ async fn serve(setup: SessionSetup) {
             }),
         },
     );
-    let mut conversation = Conversation {
-        server: Arc::clone(&server),
+    Conversation {
+        server,
         account,
         credential,
         chat,
@@ -598,12 +619,12 @@ async fn serve(setup: SessionSetup) {
         stt,
         tts,
         locale,
-        mode: "hands_free",
+        mode,
         _registration: registration,
         _slot: slot,
-        out: out.clone(),
+        out,
         state: None,
-        events: events.clone(),
+        events,
         audio,
         epoch,
         synthesizing: 0,
@@ -640,96 +661,351 @@ async fn serve(setup: SessionSetup) {
         working_tool: None,
         working_announced: false,
         working_spoken: false,
+    }
+}
+
+/// Serves one conversation until either end closes the socket.
+async fn serve(setup: SessionSetup) {
+    let SessionSetup {
+        server,
+        socket,
+        credential,
+        account,
+        chat,
+        bot,
+        bot_name,
+        stt,
+        tts,
+        native,
+        mode,
+        slot,
+        locale,
+    } = setup;
+    let mut mode = mode;
+    let slot = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let Some(slot) = slot else {
+        return;
     };
-    // A socket can open while the Chat already waits on an Approval,
-    // Credential, takeover, or Question. Restore those exact Runs before the
-    // client is told the session is ready; if the directory cannot be read,
-    // refusing is safer than starting without the wait.
-    let state_unavailable = !conversation.hydrate_record_state();
-    // Re-check after subscribing to `server.events` so a `labs_set` disable
-    // that landed between the HTTP upgrade check and subscription cannot slip
-    // past and open a session.
-    let feature_disabled = !conversation.voice_realtime_enabled();
-    // The greeting names the Models, so the client can tell a streaming
-    // setup from a turn-based one. A missing Model ends the socket here,
-    // before any microphone prompt on the client.
-    let missing = match (
-        feature_disabled,
-        state_unavailable,
-        conversation.stt.is_none(),
-        conversation.tts.is_none(),
-    ) {
-        (true, _, _, _) => Some((
-            "feature_disabled",
-            "This experimental feature is not enabled.",
-        )),
-        (false, true, _, _) => Some((
-            "internal",
-            "The conversation state is unavailable. Try again in a moment.",
-        )),
-        (false, false, true, _) => Some((
-            "no_model",
-            "No speech-to-text Model is connected yet. Add one in Settings → Models.",
-        )),
-        (false, false, false, true) => Some((
-            "no_tts",
-            "No speech synthesis Model is connected yet. Add one in Settings → Models.",
-        )),
-        (false, false, false, false) => None,
-    };
-    if let Some((code, message)) = missing {
-        let close_reason = match code {
-            "feature_disabled" => "this experimental feature is not enabled",
-            "internal" => "the conversation state is unavailable",
-            _ => "the voice conversation has no Model to use",
-        };
-        let _ = out.send(error_frame(code, message)).await;
-        let _ = out
-            .send(Message::Close(Some(CloseFrame {
-                code: NORMAL_CLOSE,
-                reason: close_reason.into(),
-            })))
-            .await;
-        log_refused(&server, chat, bot, code, started);
-    } else {
+    let started = Instant::now();
+    // A sign-in that ended between the request's authentication and this
+    // point must still end the socket: state the session is live before
+    // anything is said on it.
+    if !server
+        .session_is_live_with_source(account.id, &credential)
+        .await
+        .unwrap_or(false)
+    {
+        log_refused(&server, chat, bot, "unauthorized", started);
+        return;
+    }
+    if server.is_closed() {
+        log_refused(&server, chat, bot, "stopping", started);
+        return;
+    }
+    let (mut sink, mut stream) = socket.split();
+    let (out, mut pending) = mpsc::channel::<Message>(OUT_CHANNEL_CAPACITY);
+    let close_server = Arc::clone(&server);
+    // The loop learns when the writer has gone, so a client that keeps its
+    // socket open without reading cannot pin the Chat's slot or a Provider
+    // stream after the writer's bounded send gives up.
+    let (writer_done, mut writer_done_rx) = oneshot::channel::<()>();
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = pending.recv().await {
+            // A listener that stopped reading ends the conversation rather
+            // than holding the Chat's slot and a Provider stream open.
+            match tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.send(frame)).await {
+                Ok(Ok(())) => {}
+                _ => break,
+            }
+        }
+        let _ = writer_done.send(());
+        // A Space that closed for a drain ends the socket with the standard
+        // 1012, so the browser reconnects silently to the new Owner.
+        if close_server.is_closed() && close_server.pod_draining() {
+            let _ = sink.send(stopping_close(true)).await;
+        }
+        // Answer a listener's close frame with the Space's own, so a client
+        // that waits for the handshake knows the conversation ended.
+        let _ = tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.close()).await;
+    });
+    let (events, mut events_rx) = mpsc::unbounded_channel::<LoopEvent>();
+    let (audio, mut audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
+    let (epoch, _) = watch::channel(0_u64);
+    // Subscribing first means a sign-in that ended before this point is
+    // still caught, by the record rather than by the broadcast.
+    let mut revocations = server.revocations.subscribe();
+    let mut run_events = server.events.subscribe();
+    let mut stopping = server.subscribe_stopping();
+    let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
+    liveness.tick().await;
+    let mut cascade_slot = Some(slot);
+    let mut switch_reason: Option<String> = None;
+    if let Some(handoff) = native {
         let frame = text_frame(VoiceServerFrame::Ready {
-            stt: conversation
-                .stt
-                .as_ref()
-                .map(|plan| plan.target.model_name.clone()),
-            tts: conversation
-                .tts
-                .as_ref()
-                .map(|plan| plan.target.model_name.clone()),
-            streaming_stt: conversation.stt.as_ref().is_some_and(|plan| plan.streaming),
-            tts_wire: conversation
-                .tts
-                .as_ref()
-                .map(|plan| plan.wire.as_str().to_owned()),
-            mode: conversation.mode.to_owned(),
-            server_vad: Some(
-                conversation
-                    .stt
-                    .as_ref()
-                    .is_some_and(|plan| plan.turn_detection.is_some()),
-            ),
+            stt: None,
+            tts: None,
+            streaming_stt: false,
+            tts_wire: None,
+            mode: mode.to_owned(),
+            server_vad: Some(true),
+            engine: Some("native".to_owned()),
+            dialog_model: Some(handoff.dialog_model.clone()),
         });
         if out.send(frame).await.is_ok() {
-            conversation.announce_hydrated_waits().await;
-            run_loop(
-                &mut conversation,
-                LoopChannels {
-                    stream: &mut stream,
-                    events_rx: &mut events_rx,
-                    audio_rx: &mut audio_rx,
-                    revocations: &mut revocations,
-                    run_events: &mut run_events,
-                    stopping: &mut stopping,
-                    liveness: &mut liveness,
-                    writer_done: writer_done_rx,
-                },
-            )
-            .await;
+            if let Some(open_slot) = cascade_slot.take() {
+                let mut talker = talker::TalkerCoordinator::new(
+                    talker::TalkerSetup {
+                        server: Arc::clone(&server),
+                        account: account.clone(),
+                        credential: credential.clone(),
+                        chat,
+                        locale,
+                        slot: open_slot,
+                        out: out.clone(),
+                    },
+                    handoff,
+                );
+                talker.announce_ready().await;
+                match talker
+                    .run(talker::TalkerChannels {
+                        stream: &mut stream,
+                        revocations: &mut revocations,
+                        stopping: &mut stopping,
+                        liveness: &mut liveness,
+                        writer_done: &mut writer_done_rx,
+                    })
+                    .await
+                {
+                    talker::TalkerExit::Closed => {}
+                    talker::TalkerExit::SwitchToCascade { reason, slot } => {
+                        cascade_slot = slot;
+                        switch_reason = Some(reason);
+                    }
+                }
+            }
+        } else {
+            // The writer is gone; there is no client to continue for.
+            cascade_slot = None;
+        }
+    }
+    if let Some(slot) = cascade_slot {
+        if switch_reason.as_deref() == Some("mode_changed") {
+            mode = "push_to_talk";
+        }
+        let switched = switch_reason.take();
+        let mut conversation = new_conversation(ConversationParts {
+            server: Arc::clone(&server),
+            account,
+            credential,
+            chat,
+            bot,
+            bot_name,
+            stt,
+            tts,
+            locale,
+            mode,
+            slot,
+            out: out.clone(),
+            events: events.clone(),
+            audio,
+            epoch,
+        });
+        // A socket can open while the Chat already waits on an Approval,
+        // Credential, takeover, or Question. Restore those exact Runs before
+        // the client is told the session is ready; if the directory cannot be
+        // read, refusing is safer than starting without the wait.
+        let state_unavailable = !conversation.hydrate_record_state();
+        // Re-check after subscribing to `server.events` so a `labs_set` disable
+        // that landed between the HTTP upgrade check and subscription cannot
+        // slip past and open a session.
+        let feature_disabled = !conversation.voice_realtime_enabled();
+        let missing = match (
+            feature_disabled,
+            state_unavailable,
+            conversation.stt.is_none(),
+            conversation.tts.is_none(),
+        ) {
+            (true, _, _, _) => Some((
+                "feature_disabled",
+                "This experimental feature is not enabled.",
+            )),
+            (false, true, _, _) => Some((
+                "internal",
+                "The conversation state is unavailable. Try again in a moment.",
+            )),
+            (false, false, true, _) => Some((
+                "no_model",
+                "No speech-to-text Model is connected yet. Add one in Settings → Models.",
+            )),
+            (false, false, false, true) => Some((
+                "no_tts",
+                "No speech synthesis Model is connected yet. Add one in Settings → Models.",
+            )),
+            (false, false, false, false) => None,
+        };
+        if let Some(reason) = switched {
+            // The browser is already attached to the native session; signal
+            // the engine change first so it resets its playback epoch and VAD
+            // state before any Cascade frame arrives.
+            let ready = missing.is_none();
+            if ready {
+                let _ = out
+                    .send(text_frame(VoiceServerFrame::EngineChanged {
+                        engine: "cascade".to_owned(),
+                        reason,
+                    }))
+                    .await;
+                let _ = out
+                    .send(text_frame(VoiceServerFrame::TurnDetection {
+                        server_vad: conversation
+                            .stt
+                            .as_ref()
+                            .is_some_and(|plan| plan.turn_detection.is_some()),
+                    }))
+                    .await;
+                conversation.announce_hydrated_waits().await;
+                if conversation.waiting.is_empty() {
+                    conversation.force_state("listening", None).await;
+                }
+                // Active Runs already wrote reply text the native engine did
+                // not stream to a VoiceSink: replay it into the Cascade lane so
+                // the listener still hears what the Bot produced.
+                let active_replies: Vec<(Id, Id)> = server
+                    .state
+                    .read()
+                    .map(|state| {
+                        conversation
+                            .runs
+                            .iter()
+                            .filter(|(_, track)| track.eligible && !track.quiet)
+                            .filter_map(|(run, _)| {
+                                state
+                                    .runs
+                                    .get(run)
+                                    .and_then(|view| view.reply)
+                                    .map(|reply| (*run, reply))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (run, reply) in active_replies {
+                    let text = server
+                        .store
+                        .reader()
+                        .message_page(neha_record::store::read::MessagePageQuery {
+                            chat,
+                            thread: None,
+                            roots_only: false,
+                            after: None,
+                            before: None,
+                            message: Some(reply),
+                            limit: 1,
+                        })
+                        .await
+                        .ok()
+                        .and_then(|page| {
+                            page.messages
+                                .into_iter()
+                                .find(|message| message.id == reply)
+                        })
+                        .map(|message| message.text.trim().to_owned())
+                        .filter(|text| !text.is_empty());
+                    if let Some(text) = text {
+                        conversation
+                            .on_loop_event(LoopEvent::Reply(ReplyEvent::Delta(run, text)))
+                            .await;
+                    }
+                }
+                run_loop(
+                    &mut conversation,
+                    LoopChannels {
+                        stream: &mut stream,
+                        events_rx: &mut events_rx,
+                        audio_rx: &mut audio_rx,
+                        revocations: &mut revocations,
+                        run_events: &mut run_events,
+                        stopping: &mut stopping,
+                        liveness: &mut liveness,
+                        writer_done: &mut writer_done_rx,
+                    },
+                )
+                .await;
+            } else {
+                let message = if feature_disabled {
+                    "This experimental feature is not enabled."
+                } else if state_unavailable {
+                    "The conversation state is unavailable. Try again in a moment."
+                } else {
+                    "The live voice session ended and no speech Model is available; check Models settings."
+                };
+                let _ = out.send(error_frame("realtime_failed", message)).await;
+                let _ = out
+                    .send(Message::Close(Some(CloseFrame {
+                        code: NORMAL_CLOSE,
+                        reason: "the live voice session ended".into(),
+                    })))
+                    .await;
+                log_refused(&server, chat, bot, "realtime_failed", started);
+            }
+        } else if let Some((code, message)) = missing {
+            let close_reason = match code {
+                "feature_disabled" => "this experimental feature is not enabled",
+                "internal" => "the conversation state is unavailable",
+                _ => "the voice conversation has no Model to use",
+            };
+            let _ = out.send(error_frame(code, message)).await;
+            let _ = out
+                .send(Message::Close(Some(CloseFrame {
+                    code: NORMAL_CLOSE,
+                    reason: close_reason.into(),
+                })))
+                .await;
+            log_refused(&server, chat, bot, code, started);
+        } else {
+            let frame = text_frame(VoiceServerFrame::Ready {
+                stt: conversation
+                    .stt
+                    .as_ref()
+                    .map(|plan| plan.target.model_name.clone()),
+                tts: conversation
+                    .tts
+                    .as_ref()
+                    .map(|plan| plan.target.model_name.clone()),
+                streaming_stt: conversation.stt.as_ref().is_some_and(|plan| plan.streaming),
+                tts_wire: conversation
+                    .tts
+                    .as_ref()
+                    .map(|plan| plan.wire.as_str().to_owned()),
+                mode: conversation.mode.to_owned(),
+                server_vad: Some(
+                    conversation
+                        .stt
+                        .as_ref()
+                        .is_some_and(|plan| plan.turn_detection.is_some()),
+                ),
+                engine: Some("cascade".to_owned()),
+                dialog_model: None,
+            });
+            if out.send(frame).await.is_ok() {
+                conversation.announce_hydrated_waits().await;
+                run_loop(
+                    &mut conversation,
+                    LoopChannels {
+                        stream: &mut stream,
+                        events_rx: &mut events_rx,
+                        audio_rx: &mut audio_rx,
+                        revocations: &mut revocations,
+                        run_events: &mut run_events,
+                        stopping: &mut stopping,
+                        liveness: &mut liveness,
+                        writer_done: &mut writer_done_rx,
+                    },
+                )
+                .await;
+            }
         }
         tracing::info!(
             target: "neha::voice",
@@ -742,7 +1018,6 @@ async fn serve(setup: SessionSetup) {
     }
     // The conversation owns the slot and the sink; both leave before the
     // writer flushes its last frame.
-    drop(conversation);
     drop(events);
     drop(out);
     let _ = writer.await;
@@ -757,7 +1032,7 @@ struct LoopChannels<'a> {
     run_events: &'a mut tokio::sync::broadcast::Receiver<Arc<Event>>,
     stopping: &'a mut tokio::sync::broadcast::Receiver<()>,
     liveness: &'a mut tokio::time::Interval,
-    writer_done: oneshot::Receiver<()>,
+    writer_done: &'a mut oneshot::Receiver<()>,
 }
 
 /// The conversation loop: each turn is driven by whichever side spoke,
@@ -771,7 +1046,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
         run_events,
         stopping,
         liveness,
-        mut writer_done,
+        writer_done,
     } = channels;
     let far_ahead = Duration::from_secs(3600);
     let mut working = Box::pin(tokio::time::sleep(far_ahead));
@@ -823,7 +1098,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
         tokio::select! {
             biased;
             _ = stopping.recv() => break,
-            _ = &mut writer_done => break,
+            _ = &mut *writer_done => break,
             revoked = revocations.recv() => {
                 if revocation_ends(&conversation.server, conversation.account.id, &conversation.credential, revoked).await {
                     break;

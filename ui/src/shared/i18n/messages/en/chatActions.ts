@@ -82,6 +82,7 @@ const chatActions = {
   // A live voice conversation in a single Chat. The dock names its state, its
   // controls, the waits the screen answers, and each calm failure it can
   // recover from. High-risk approvals and credentials stay on screen.
+  "chatActions.voiceDock.liveVoice": "Live voice",
   "chatActions.voiceDock.open": "Talk · Start a voice conversation, sends when you finish speaking",
   "chatActions.voiceDock.openTitle": "Start a voice conversation. Speech sends automatically.",
   "chatActions.voiceDock.close": "Close voice conversation",
@@ -130,6 +131,12 @@ const chatActions = {
   "chatActions.voiceDock.noTts": "No speech Model is connected yet. Add one in Settings → Models.",
   "chatActions.voiceDock.sessionFailed":
     "The voice conversation could not continue. Try again in a moment.",
+  "chatActions.voiceDock.realtimeFailed":
+    "Live voice ran into a problem. The conversation can continue.",
+  "chatActions.voiceDock.realtimeUnavailable":
+    "Live voice is unavailable right now. The conversation can continue.",
+  "chatActions.voiceDock.voiceDelegationBlocked":
+    "Finish the pending request first, then try again.",
   "chatActions.voiceDock.rateLimited": "The voice service is busy. Try again shortly.",
   "chatActions.voiceDock.quota": "Voice usage has reached its limit for now.",
   "chatActions.voiceDock.permissionDenied":

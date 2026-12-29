@@ -17,6 +17,7 @@ import {
   listMicrophones,
   type MicrophoneDevice,
   type VoiceSession,
+  type VoiceSessionEngine,
   type VoiceSessionFailure,
   type VoiceSessionFailureKind,
   type VoiceSessionLevel,
@@ -40,6 +41,8 @@ export interface VoiceDockProps {
   botName: string;
   phase: VoiceSessionPhase;
   mode: VoiceSessionMode;
+  // The engine the Space negotiated; omitted or cascade hides the native tag.
+  engine?: VoiceSessionEngine;
   muted: boolean;
   level: VoiceSessionLevel;
   waiting: VoiceSessionWait | null;
@@ -95,6 +98,12 @@ function failureMessageKey(kind: VoiceSessionFailureKind): MessageKey {
       return "chatActions.voiceDock.rateLimited";
     case "quota":
       return "chatActions.voiceDock.quota";
+    case "realtime-failed":
+      return "chatActions.voiceDock.realtimeFailed";
+    case "realtime-unavailable":
+      return "chatActions.voiceDock.realtimeUnavailable";
+    case "voice-delegation-blocked":
+      return "chatActions.voiceDock.voiceDelegationBlocked";
     default:
       return "chatActions.voiceDock.sessionFailed";
   }
@@ -251,6 +260,7 @@ export default function VoiceDock(props: VoiceDockProps) {
 
   const ended = () => props.phase === "failed" || props.phase === "closed";
   const connecting = () => props.phase === "connecting";
+  const liveVoice = () => props.engine === "native" && !ended();
   const pausedWait = () => props.waiting !== null && props.waiting.kind !== "question";
   const questionWait = () => props.waiting?.kind === "question";
   const controlsDisabled = () => ended();
@@ -588,6 +598,9 @@ export default function VoiceDock(props: VoiceDockProps) {
           </Show>
         </span>
         <div class="voice-dock__caption">
+          <Show when={liveVoice()}>
+            <span class="voice-dock__engine">{t("chatActions.voiceDock.liveVoice")}</span>
+          </Show>
           <div class="voice-dock__status" role="status" aria-live="polite">
             <p class="voice-dock__state">{stateText()}</p>
             <Show when={hintText()}>{(hint) => <p class="voice-dock__hint">{hint()}</p>}</Show>

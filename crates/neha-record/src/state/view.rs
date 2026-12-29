@@ -57,6 +57,9 @@ pub fn speech_role_of_recorded(
     field_sources: Option<&neha::surface::ModelFieldSources>,
 ) -> Option<neha::model::SpeechRole> {
     let protocol = protocol.filter(|protocol| protocol.serves_speech())?;
+    if neha::model::realtime_dialog_kind_for_name(name).is_some() {
+        return None;
+    }
     if let Some(role) = overrides.and_then(|overrides| overrides.speech) {
         return Some(role);
     }
@@ -72,6 +75,23 @@ pub fn speech_role_of_recorded(
         }
     }
     speech_role_of(name, Some(protocol))
+}
+
+/// The native realtime dialog dialect a recorded Model names under its
+/// Provider's current protocol.
+///
+/// Like the speech role, this is derived rather than persisted: an old record
+/// gains the capability when the name and protocol imply it, and a protocol
+/// without speech endpoints carries none.
+#[must_use]
+pub fn realtime_dialog_of(
+    name: &str,
+    protocol: Option<neha::surface::ProviderProtocol>,
+) -> Option<neha::model::RealtimeDialogKind> {
+    let kind = neha::model::realtime_dialog_kind_for_name(name)?;
+    protocol
+        .is_some_and(neha::surface::ProviderProtocol::serves_speech)
+        .then_some(kind)
 }
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
@@ -196,6 +216,14 @@ pub struct ModelView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub speech: Option<neha::model::SpeechRole>,
+    /// The native realtime dialog dialect this Model serves under its
+    /// Provider's protocol, when it is a full-duplex realtime Model.
+    ///
+    /// Derived from the Model name and protocol, never persisted; old records
+    /// and readers without the field read `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub realtime: Option<neha::model::RealtimeDialogKind>,
     /// Whether at least one capability uses the conservative fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_unavailable: Option<bool>,
@@ -213,6 +241,13 @@ pub struct ModelView {
 }
 
 impl ModelView {
+    /// Whether this Model is voice-only and must stay out of chat defaults and
+    /// STT/TTS candidate lists.
+    #[must_use]
+    pub fn is_voice_only(&self) -> bool {
+        neha::model::is_voice_only_model(self.speech, self.realtime)
+    }
+
     /// Whether `max_output` came from an authoritative source (an explicit
     /// override, catalog metadata, endpoint discovery, or a legacy record)
     /// rather than the conservative fallback.

@@ -603,6 +603,12 @@ type ChatRecordState = (HashMap<Id, RunTrack>, Vec<(Waiting, String)>);
 
 pub(super) fn read_chat_state(server: &SpaceServer, chat: Id) -> Option<ChatRecordState> {
     let state = server.state.read().ok()?;
+    // The wait rules live in one authority; this snapshot keeps the Runs'
+    // record order while mapping each active wait for the Dock.
+    let active: HashMap<Id, neha_record::state::waits::ActiveWait> =
+        neha_record::state::waits::active_waits_for_chat(&*state, chat)
+            .into_iter()
+            .collect();
     let mut runs = HashMap::new();
     let mut waits = Vec::new();
     for run in state.chat_all_active_runs(chat) {
@@ -613,43 +619,11 @@ pub(super) fn read_chat_state(server: &SpaceServer, chat: Id) -> Option<ChatReco
                 speak_eligible(run.quiet, run.subagent, run.origin),
             ),
         );
-        if run.approval.is_some() {
-            waits.push((
-                Waiting::Approval { run: run.id },
-                "The Bot asks to allow an action.".to_owned(),
-            ));
-        } else if let Some(question) = run.question {
-            let (summary, options, multi) = state
-                .question(question)
-                .map(|view| {
-                    (
-                        view.input.text.clone(),
-                        view.input.options.clone().unwrap_or_default(),
-                        view.input.multi == Some(true),
-                    )
-                })
-                .unwrap_or_else(|| ("The Bot asks a question.".to_owned(), Vec::new(), false));
-            waits.push((
-                Waiting::Question {
-                    run: run.id,
-                    question,
-                    options,
-                    multi,
-                },
-                summary,
-            ));
-        } else if let Some(waiting) = &run.waiting {
-            waits.push((
-                Waiting::ControlRequest { run: run.id },
-                waiting
-                    .text
-                    .clone()
-                    .unwrap_or_else(|| "The Bot waits for the screen.".to_owned()),
-            ));
-        } else if run.status == RunStatus::Waiting && run.vault_request.is_some() {
-            waits.push((
-                Waiting::Credential { run: run.id },
-                "The Bot needs a credential.".to_owned(),
+        if let Some(wait) = active.get(&run.id) {
+            waits.push(super::record_tail::waiting_from_active(
+                &state,
+                run.id,
+                wait.clone(),
             ));
         }
     }
