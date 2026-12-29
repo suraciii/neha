@@ -14,7 +14,8 @@ use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     MAX_FRAME_BYTES, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
     ModelSet, ModelSetEnabled, ModelSource, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
-    ProviderPreview, ProviderProtocol, ProviderTest, Thinking, ThinkingLevel, ThinkingOverride,
+    ProviderPreview, ProviderProtocol, ProviderTest, SpeechFieldSource, Thinking, ThinkingLevel,
+    ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};

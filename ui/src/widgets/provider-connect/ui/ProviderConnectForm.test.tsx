@@ -56,6 +56,7 @@ function previewModel(name: string, overrides: Partial<PreviewModel> = {}): Prev
     tools: true,
     thinking: null,
     thinking_levels: [],
+    speech: null,
     ...overrides,
   };
 }
@@ -812,6 +813,200 @@ describe("ProviderConnectForm", () => {
     submit(view.container);
     await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
     expect(view.submitted()?.overrides).toEqual({ max_output: 4096 });
+  });
+
+  it("connects a manual speech-only Model without setting a default chat Model", async () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-stt, acme-tts");
+    const role = view.getByLabelText<HTMLSelectElement>("Model role");
+    expect(role.value).toBe("");
+    expect([...role.options].map((option) => option.textContent)).toEqual([
+      "Chat",
+      "Speech-to-text",
+      "Text-to-speech",
+    ]);
+    flush(() => fireEvent.change(role, { target: { value: "synthesize" } }));
+    expect(view.container.textContent).toContain(
+      "Speech Models are not used as the default chat Model.",
+    );
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.overrides).toEqual({ speech: "synthesize" });
+    expect(sent.discover).toBeUndefined();
+    expect(sent.defaultModel).toBeUndefined();
+    expect(sent.models).toEqual(["acme-stt", "acme-tts"]);
+    const args = customProviderArguments(sent);
+    expect(args.declarations).toEqual([
+      { name: "acme-stt", overrides: { speech: "synthesize" } },
+      { name: "acme-tts", overrides: { speech: "synthesize" } },
+    ]);
+    expect(args.default_model).toBeUndefined();
+
+    // A successful save clears the draft role back to Chat.
+    await waitFor(() =>
+      expect(view.getByLabelText<HTMLSelectElement>("Model role").value).toBe(""),
+    );
+  });
+
+  it("renders the manual Model role copy in Chinese", () => {
+    setLocale("zh-CN");
+    const view = form({ initialMode: "custom" });
+    const role = view.getByLabelText<HTMLSelectElement>("模型角色");
+    expect([...role.options].map((option) => option.textContent)).toEqual([
+      "聊天",
+      "语音识别",
+      "语音合成",
+    ]);
+    expect(view.container.textContent).toContain("语音模型不会作为默认聊天模型。");
+  });
+
+  it("hides the manual Model role for Anthropic endpoints and clears a chosen speech role", async () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    const role = view.getByLabelText<HTMLSelectElement>("Model role");
+    flush(() => fireEvent.change(role, { target: { value: "synthesize" } }));
+    const protocol = view.container.querySelector<HTMLSelectElement>('select[name="protocol"]');
+    if (!protocol) throw new Error("no protocol select");
+    flush(() => fireEvent.change(protocol, { target: { value: "anthropic_messages" } }));
+    expect(view.queryByLabelText("Model role")).toBeNull();
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.protocol).toBe("anthropic_messages");
+    expect(sent.overrides).toEqual({});
+    expect(customProviderArguments(sent).default_model).toBe("acme-chat");
+
+    // Returning to a speech-capable protocol shows the role again, defaulted to
+    // Chat because the invalid speech override was dropped on the switch.
+    const remaining = view.container.querySelector<HTMLSelectElement>('select[name="protocol"]');
+    if (!remaining) throw new Error("no protocol select after connect");
+    flush(() => fireEvent.change(remaining, { target: { value: "chat_completions" } }));
+    expect(view.getByLabelText<HTMLSelectElement>("Model role").value).toBe("");
+  });
+
+  it("keeps the manual default chat Model when the role is Chat", async () => {
+    const view = form({ initialMode: "custom" });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-test");
+    input(view.container, "model", "acme-chat");
+    const role = view.getByLabelText<HTMLSelectElement>("Model role");
+    flush(() => fireEvent.change(role, { target: { value: "transcribe" } }));
+    flush(() => fireEvent.change(role, { target: { value: "" } }));
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.overrides).toEqual({});
+    expect(customProviderArguments(sent).default_model).toBe("acme-chat");
+  });
+
+  it("allows a discovered speech-only selection to connect without a default or tools Model", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-stt", { tools: false, speech: "transcribe" }),
+        previewModel("acme-tts", { tools: false, speech: "synthesize" }),
+      ],
+      "acme-stt",
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "These are speech Models. They connect without a default chat Model.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain(
+      "Keep at least one tool-capable Model enabled.",
+    );
+    expect(view.container.textContent).not.toContain("Default: acme-stt");
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      false,
+    );
+
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.discover).toBe(true);
+    expect(sent.defaultModel).toBeUndefined();
+    expect(sent.enabledModels).toBeUndefined();
+    expect(sent.model).toBe("acme-stt");
+    const args = customProviderArguments(sent);
+    expect(args.discover).toBe(true);
+    expect(args.default_model).toBeUndefined();
+    expect(args.declarations).toBeUndefined();
+  });
+
+  it("connects a large all-speech discovery with its curated speech subset and no default", async () => {
+    const preview = providerPreview(
+      "acme",
+      Array.from({ length: 12 }, (_, index) =>
+        previewModel(`acme-speech-${index}`, { tools: false, speech: "transcribe" }),
+      ),
+      null,
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "These are speech Models. They connect without a default chat Model.",
+      ),
+    );
+    const submitButton = view.container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitButton?.disabled).toBe(false);
+    expect(submitButton?.textContent).toBe("Connect & enable 2 Models");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.discover).toBe(true);
+    expect(sent.enabledModels).toEqual(["acme-speech-0", "acme-speech-1"]);
+    expect(sent.defaultModel).toBeUndefined();
+    const args = customProviderArguments(sent);
+    expect(args.enabled_models).toEqual(["acme-speech-0", "acme-speech-1"]);
+    expect(args.default_model).toBeUndefined();
+  });
+
+  it("still requires a tools default when a discovered selection mixes speech and chat Models", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-stt", { tools: false, speech: "transcribe" }),
+        previewModel("acme-text", { tools: false }),
+      ],
+      null,
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Keep at least one tool-capable Model enabled."),
+    );
+    expect(view.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+      true,
+    );
   });
 
   it("turns only the field that failed red", () => {

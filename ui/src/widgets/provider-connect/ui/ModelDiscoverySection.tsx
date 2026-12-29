@@ -223,6 +223,11 @@ export default function ModelDiscoverySection(props: { model: ProviderConnectMod
                   </div>
                 )}
               </Show>
+              <Show when={m.speechOnlySelection()}>
+                <p class="caption" role="status">
+                  {t("settings.models.preview.speechOnly")}
+                </p>
+              </Show>
               <Show when={m.missingToolModel()}>
                 <p class="field__error" role="alert">
                   {t("settings.models.preview.atLeastOneTool")}

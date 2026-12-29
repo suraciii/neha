@@ -805,6 +805,9 @@ pub struct ModelOverrides {
     /// The Model's per-million-token pricing override in micro-USD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<crate::usage::ModelPricing>,
+    /// The speech role the Admin states, when the Model serves voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<crate::model::SpeechRole>,
     /// Whether the Model is offered to readers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -821,6 +824,7 @@ impl ModelOverrides {
             && self.tools.is_none()
             && self.thinking.is_none()
             && self.pricing.is_none()
+            && self.speech.is_none()
     }
 
     /// Returns whether the Admin stated no field.
@@ -832,6 +836,7 @@ impl ModelOverrides {
             && self.tools.is_none()
             && self.thinking.is_none()
             && self.pricing.is_none()
+            && self.speech.is_none()
             && self.enabled.is_none()
     }
 }
@@ -854,6 +859,22 @@ pub struct ModelFieldSources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pricing: Option<String>,
+    /// The resolved speech role and where it came from: `custom`, `catalog`,
+    /// `discovered`, `name`, or `legacy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub speech: Option<SpeechFieldSource>,
+}
+
+/// The resolved speech role a Model serves and the layer that supplied it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SpeechFieldSource {
+    /// The resolved role under the Provider's protocol, when the Model serves voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::model::SpeechRole>,
+    /// `custom`, `catalog`, `discovered`, `name`, or `legacy`.
+    pub source: String,
 }
 
 /// What an Admin states about a Model's thinking levels.
@@ -884,6 +905,8 @@ pub enum ModelOverrideField {
     Thinking,
     /// The per-million-token pricing.
     Pricing,
+    /// The speech role.
+    Speech,
     /// Whether the Model is offered to readers.
     Enabled,
 }

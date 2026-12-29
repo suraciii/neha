@@ -2,13 +2,17 @@
 // protocol, the official-vendor offer, and the manual Model and Advanced
 // controls. The model owns every draft; this view draws the controls.
 import { Show } from "solid-js";
+import type { ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { protocolServesSpeech } from "@/shared/lib/domain";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import type { ProviderConnectModel } from "./createProviderConnectModel";
+
+type SpeechRole = NonNullable<ModelOverrides["speech"]>;
 
 export default function CustomEndpointStep(props: { model: ProviderConnectModel }) {
   const m = props.model;
@@ -187,6 +191,34 @@ export function CustomAdvancedStep(props: { model: ProviderConnectModel }) {
             />
             <span class="field__hint">{t("settings.models.preview.manualHint")}</span>
           </label>
+          <Show when={m.pickedNames().length === 0 && protocolServesSpeech(m.customProtocol())}>
+            <div class="field">
+              <label class="field__label" for="provider-model-role">
+                {t("settings.providers.modelRole")}
+              </label>
+              <Select
+                id="provider-model-role"
+                name="manual_model_role"
+                ariaLabel={t("settings.providers.modelRole")}
+                value={m.manualOverrides().speech ?? ""}
+                onChange={(event) => {
+                  m.touchCustom();
+                  const value = event.currentTarget.value;
+                  m.setManualOverrides((current) => {
+                    const next = { ...current };
+                    if (value === "") delete next.speech;
+                    else next.speech = value as SpeechRole;
+                    return next;
+                  });
+                }}
+              >
+                <option value="">{t("settings.providers.modelRole.chat")}</option>
+                <option value="transcribe">{t("settings.providers.modelRole.transcribe")}</option>
+                <option value="synthesize">{t("settings.providers.modelRole.synthesize")}</option>
+              </Select>
+              <span class="field__hint">{t("settings.providers.modelRole.hint")}</span>
+            </div>
+          </Show>
         </Show>
       </div>
 

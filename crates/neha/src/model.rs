@@ -57,6 +57,22 @@ pub enum SpeechRole {
     Synthesize,
 }
 
+/// Classifies an explicit listing `type`/`model_type` value as a speech role.
+///
+/// Catalog and discovery listings may state what a Model does directly rather
+/// than only encoding it in the identifier. Unknown or non-speech kinds return
+/// `None`, leaving the name classifier to decide the fallback.
+#[must_use]
+pub fn speech_role_for_listing_type(kind: &str) -> Option<SpeechRole> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "transcription" | "transcribe" | "speech-to-text" | "stt" | "asr" => {
+            Some(SpeechRole::Transcribe)
+        }
+        "speech" | "tts" | "text-to-speech" | "synthesis" => Some(SpeechRole::Synthesize),
+        _ => None,
+    }
+}
+
 /// Classifies a Model identifier by the speech role its name implies.
 ///
 /// This is the single authority catalog seeding, discovery, and the voice

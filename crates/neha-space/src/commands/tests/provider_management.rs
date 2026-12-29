@@ -5,16 +5,17 @@
 //! reads the recorded payload and replays it into a fresh `State`.
 
 use neha::id::Id;
+use neha::model::SpeechRole;
 use neha::seq::Seq;
 use neha::surface::{
-    ModelDeclaration, ModelOverrides, ModelSet, ModelSetEnabled, ProviderAdd, ProviderEdit,
-    ProviderProtocol, Thinking, ThinkingOverride,
+    ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled, ProviderAdd,
+    ProviderEdit, ProviderProtocol, Thinking, ThinkingOverride,
 };
 
 use super::super::providers::try_load_deployment_catalog;
 use super::super::{
-    effective_space_default_model_id, model_default, model_list, model_set, model_set_enabled,
-    provider_add, provider_edit, provider_list, provider_refresh,
+    effective_space_default_model_id, model_default, model_list, model_reset, model_set,
+    model_set_enabled, provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::identity::Account;
@@ -2744,5 +2745,988 @@ async fn model_list_marks_speech_models_and_keeps_them_out_of_the_chat_default()
     assert!(
         replayed.providers[&provider].id == provider,
         "the replay keeps the Provider the Models belong to"
+    );
+}
+
+#[tokio::test]
+async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_tools() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let speech_declaration = |name: &str| ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides {
+            speech: Some(SpeechRole::Transcribe),
+            ..ModelOverrides::default()
+        },
+    };
+    let add = |declarations: Vec<ModelDeclaration>, default_model: Option<String>| ProviderAdd {
+        name: None,
+        declarations,
+        metadata_vendor: None,
+        protocol: ProviderProtocol::ChatCompletions,
+        base_url: "http://127.0.0.1:12/v1".to_owned(),
+        api_key: "sk-speech-only".to_owned(),
+        default_model,
+        thinking: None,
+        vendor: None,
+        discover: false,
+        selected_models: Vec::new(),
+        enabled_models: Vec::new(),
+        personal: false,
+    };
+
+    // A speech Model can never be named the default, even when it is the only
+    // Model the Provider declares.
+    let refused = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:speech-default".to_owned(),
+        add(
+            vec![speech_declaration("custom-voice")],
+            Some("custom-voice".to_owned()),
+        ),
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("speech"), "{error:?}");
+    assert!(space.plane.state.read().unwrap().providers.is_empty());
+
+    // Without a chat Model the Provider connects with no default and no tool
+    // capability, and the explicit speech role is persisted.
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:speech-only".to_owned(),
+        add(vec![speech_declaration("custom-voice")], None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.result["default_model"], Value::Null);
+    let provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    let model: Id = serde_json::from_value(outcome.result["models"][0]["id"].clone()).unwrap();
+    assert_eq!(outcome.result["models"][0]["tools"], json!(false));
+    assert_eq!(
+        outcome.result["models"][0]["field_sources"]["speech"]["source"],
+        json!("custom")
+    );
+    let view = model_of(&space, model);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    let replayed = replay(&space).await;
+    assert_eq!(replayed.models[&model].speech, Some(SpeechRole::Transcribe));
+    assert_eq!(
+        replayed.models[&model]
+            .field_sources
+            .as_ref()
+            .and_then(|sources| sources.speech.as_ref())
+            .map(|speech| speech.source.as_str()),
+        Some("custom")
+    );
+
+    // A named refresh keeps the speech-only Provider without a default.
+    let refreshed = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:speech-only".to_owned(),
+        provider,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.result["default_model"], Value::Null);
+    assert_eq!(model_of(&space, model).speech, Some(SpeechRole::Transcribe));
+
+    // Another speech Model may be added without a tools Model.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:speech-add".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: None,
+            add_models: vec![speech_declaration("second-voice")],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // A mixed Provider still needs at least one tools Model.
+    let refused = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:mixed-no-tools".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: None,
+            add_models: vec![ModelDeclaration {
+                name: "chat-without-tools".to_owned(),
+                overrides: ModelOverrides {
+                    tools: Some(false),
+                    ..ModelOverrides::default()
+                },
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+    // Removing one speech Model leaves the speech-only Provider valid.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:speech-remove".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: vec!["custom-voice".to_owned()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .models
+            .values()
+            .any(|model| model.name == "second-voice")
+    );
+
+    // Adding a tools Model makes the Provider mixed and still succeeds.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:mixed-with-tools".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: None,
+            add_models: vec![ModelDeclaration {
+                name: "chat-with-tools".to_owned(),
+                overrides: ModelOverrides {
+                    tools: Some(true),
+                    ..ModelOverrides::default()
+                },
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .models
+            .values()
+            .filter(|model| model.provider == provider)
+            .all(|model| !model.is_default),
+        "adding a tools Model does not silently move the Space default"
+    );
+}
+
+#[tokio::test]
+async fn speech_override_edits_reset_and_default_refusal() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:speech-edit",
+        "http://127.0.0.1:13/v1",
+        &["chat-model", "custom-voice"],
+    )
+    .await;
+    let (chat, custom) = (models[0], models[1]);
+    assert!(model_of(&space, chat).is_default);
+
+    // A non-name Model becomes a speech Model through its explicit override;
+    // the Provider keeps its chat default.
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:custom-speech".to_owned(),
+        ModelSet {
+            model: custom,
+            overrides: ModelOverrides {
+                speech: Some(SpeechRole::Transcribe),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, custom);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools, "a speech Model defaults tools off");
+    assert_eq!(
+        view.field_sources
+            .as_ref()
+            .and_then(|sources| sources.speech.as_ref())
+            .map(|speech| (speech.role, speech.source.as_str())),
+        Some((Some(SpeechRole::Transcribe), "custom"))
+    );
+    assert_eq!(model_of(&space, chat).speech, None);
+    assert!(model_of(&space, chat).is_default);
+    assert_eq!(
+        replay(&space).await.models[&custom].speech,
+        Some(SpeechRole::Transcribe)
+    );
+
+    // tools=true and an explicit speech role are refused together.
+    let refused = model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:speech-tools-conflict".to_owned(),
+        ModelSet {
+            model: custom,
+            overrides: ModelOverrides {
+                speech: Some(SpeechRole::Transcribe),
+                tools: Some(true),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("speech"), "{error:?}");
+
+    // The default Model cannot be made a speech Model.
+    let refused = model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:default-speech".to_owned(),
+        ModelSet {
+            model: chat,
+            overrides: ModelOverrides {
+                speech: Some(SpeechRole::Transcribe),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("default"), "{error:?}");
+    assert_eq!(model_of(&space, chat).speech, None);
+    assert!(model_of(&space, chat).is_default);
+
+    // A speech Model cannot be selected as the Space default.
+    let refused = model_default(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-default:speech".to_owned(),
+        custom,
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("speech"), "{error:?}");
+    assert!(model_of(&space, chat).is_default);
+
+    // Resetting Speech restores the non-name Model's inherited chat role and
+    // tools capability, and replay agrees.
+    model_reset(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-reset:speech".to_owned(),
+        custom,
+        vec![ModelOverrideField::Speech],
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, custom);
+    assert_eq!(view.speech, None);
+    assert!(view.tools);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.speech),
+        None
+    );
+    let replayed = replay(&space).await;
+    assert_eq!(replayed.models[&custom].speech, None);
+    assert!(replayed.models[&custom].tools);
+    assert_eq!(replayed.providers[&provider].id, provider);
+}
+
+#[tokio::test]
+async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, model) = {
+        let outcome = provider_add(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-add:protocol-speech-name".to_owned(),
+            ProviderAdd {
+                name: None,
+                declarations: vec![ModelDeclaration {
+                    name: "whisper-1".to_owned(),
+                    overrides: ModelOverrides::default(),
+                }],
+                metadata_vendor: None,
+                protocol: ProviderProtocol::ChatCompletions,
+                base_url: "http://127.0.0.1:14/v1".to_owned(),
+                api_key: "sk-protocol".to_owned(),
+                default_model: None,
+                thinking: None,
+                vendor: None,
+                discover: false,
+                selected_models: Vec::new(),
+                enabled_models: Vec::new(),
+                personal: false,
+            },
+        )
+        .await
+        .unwrap();
+        (
+            serde_json::from_value(outcome.result["provider"].clone()).unwrap(),
+            serde_json::from_value(outcome.result["models"][0]["id"].clone()).unwrap(),
+        )
+    };
+    assert_eq!(model_of(&space, model).speech, Some(SpeechRole::Transcribe));
+
+    // A name-derived role disappears on a protocol without speech endpoints
+    // and returns when the protocol serves speech again.
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:protocol-anthropic".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::AnthropicMessages),
+            metadata_vendor: None,
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(model_of(&space, model).speech, None);
+    assert_eq!(replay(&space).await.models[&model].speech, None);
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:protocol-openai".to_owned(),
+        ProviderEdit {
+            provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            metadata_vendor: None,
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(model_of(&space, model).speech, Some(SpeechRole::Transcribe));
+    assert_eq!(
+        replay(&space).await.models[&model].speech,
+        Some(SpeechRole::Transcribe)
+    );
+
+    // An explicit custom speech role is refused when the protocol can no
+    // longer serve speech, and the Provider keeps its previous protocol.
+    let outcome = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:protocol-speech-custom".to_owned(),
+        ProviderAdd {
+            name: None,
+            declarations: vec![ModelDeclaration {
+                name: "custom-voice".to_owned(),
+                overrides: ModelOverrides {
+                    speech: Some(SpeechRole::Synthesize),
+                    ..ModelOverrides::default()
+                },
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:15/v1".to_owned(),
+            api_key: "sk-protocol".to_owned(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .unwrap();
+    let custom_provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
+    let refused = provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:protocol-custom-anthropic".to_owned(),
+        ProviderEdit {
+            provider: custom_provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::AnthropicMessages),
+            metadata_vendor: None,
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        provider_of(&space, custom_provider).protocol,
+        "chat_completions"
+    );
+}
+
+/// Records a pre-speech-metadata Provider whose name-derived speech Model
+/// still carries `overrides.tools=true` and holds the Space default.
+async fn record_old_whisper_provider(
+    space: &TestSpace,
+    admin: &Account,
+    provider: Id,
+    model: Id,
+    fingerprint: &str,
+    source: Option<Value>,
+) {
+    let mut model_json = json!({
+        "id": model,
+        "name": "whisper-old",
+        "context_limit": 16_000,
+        "max_output": 2_000,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "thinking_levels": [],
+        "overrides": {"tools": true},
+        "field_sources": {
+            "context_limit": "legacy",
+            "max_output": "legacy",
+            "reads_images": "legacy",
+            "tools": "custom",
+            "thinking": "legacy",
+            "pricing": "unpriced",
+        },
+    });
+    if let Some(source) = source {
+        model_json["source"] = source;
+    }
+    space
+        .record(
+            Id::new(),
+            fingerprint,
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:17/v1",
+                    "discovery_mode": "named",
+                    "models": [model_json],
+                    "default_model": model,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_provider_key(provider, "sk-old-whisper")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol_edit() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+
+    // Refresh an old legacy record: its stale tools override is dropped, the
+    // speech Model loses tools, and its all-speech default clears instead of
+    // failing the refresh.
+    let (refresh_provider, refresh_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        refresh_provider,
+        refresh_model,
+        "seed-old-whisper-refresh",
+        None,
+    )
+    .await;
+    assert!(model_of(&space, refresh_model).is_default);
+    assert!(model_of(&space, refresh_model).tools);
+    assert_eq!(
+        model_of(&space, refresh_model).speech,
+        Some(SpeechRole::Transcribe)
+    );
+    let refreshed = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:old-whisper".to_owned(),
+        refresh_provider,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.result["default_model"], Value::Null);
+    let view = model_of(&space, refresh_model);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools, "derived speech forces tools false");
+    assert!(
+        !view.is_default,
+        "an all-speech Provider clears its old default"
+    );
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None,
+        "the stale tools override is cleared"
+    );
+    assert_ne!(
+        view.field_sources
+            .as_ref()
+            .map(|sources| sources.tools.as_str()),
+        Some("custom")
+    );
+    let replayed = replay(&space).await;
+    assert_eq!(
+        replayed.models[&refresh_model].speech,
+        Some(SpeechRole::Transcribe)
+    );
+    assert!(!replayed.models[&refresh_model].tools);
+    assert!(!replayed.models[&refresh_model].is_default);
+
+    // A mixed Provider with another tools Model migrates the old speech
+    // default to that Model instead of failing or leaving a speech default.
+    let (mixed_provider, mixed_whisper, mixed_chat) = (Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "seed-old-whisper-mixed",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": mixed_provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:17/v1",
+                    "discovery_mode": "named",
+                    "models": [
+                        {
+                            "id": mixed_whisper,
+                            "name": "whisper-old",
+                            "context_limit": 16_000,
+                            "max_output": 2_000,
+                            "reads_images": false,
+                            "thinks": false,
+                            "tools": true,
+                            "thinking_levels": [],
+                            "overrides": {"tools": true},
+                        },
+                        {
+                            "id": mixed_chat,
+                            "name": "chat-model",
+                            "context_limit": 128_000,
+                            "max_output": 8_192,
+                            "reads_images": false,
+                            "thinks": false,
+                            "tools": true,
+                            "thinking_levels": [],
+                        }
+                    ],
+                    "default_model": mixed_whisper,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_provider_key(mixed_provider, "sk-old-whisper")
+        .await
+        .unwrap();
+    let refreshed = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:old-whisper-mixed".to_owned(),
+        mixed_provider,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.result["default_model"], json!(mixed_chat));
+    assert!(model_of(&space, mixed_chat).is_default);
+    assert!(!model_of(&space, mixed_whisper).is_default);
+    assert!(!model_of(&space, mixed_whisper).tools);
+
+    // A mixed Provider that still has no tools Model remains refused.
+    let (blocked_provider, blocked_whisper, blocked_chat) = (Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "seed-old-whisper-mixed-no-tools",
+            vec![EventDraft::new(
+                EventKind::ProviderAdded,
+                Author::User(admin.id),
+                json!({
+                    "provider": blocked_provider,
+                    "protocol": "chat_completions",
+                    "base_url": "http://127.0.0.1:17/v1",
+                    "discovery_mode": "named",
+                    "models": [
+                        {
+                            "id": blocked_whisper,
+                            "name": "whisper-old",
+                            "context_limit": 16_000,
+                            "max_output": 2_000,
+                            "reads_images": false,
+                            "thinks": false,
+                            "tools": true,
+                            "thinking_levels": [],
+                            "overrides": {"tools": true},
+                        },
+                        {
+                            "id": blocked_chat,
+                            "name": "chat-model",
+                            "context_limit": 128_000,
+                            "max_output": 8_192,
+                            "reads_images": false,
+                            "thinks": false,
+                            "tools": false,
+                            "thinking_levels": [],
+                        }
+                    ],
+                    "default_model": blocked_whisper,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_provider_key(blocked_provider, "sk-old-whisper")
+        .await
+        .unwrap();
+    let refused = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:old-whisper-mixed-no-tools".to_owned(),
+        blocked_provider,
+    )
+    .await;
+    let error = error_of(refused);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().contains("tools"), "{error:?}");
+
+    // ModelSet on an old fallback-source record heals and clears the default.
+    let (edit_provider, edit_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        edit_provider,
+        edit_model,
+        "seed-old-whisper-edit",
+        Some(json!({"kind": "fallback"})),
+    )
+    .await;
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:old-whisper".to_owned(),
+        ModelSet {
+            model: edit_model,
+            overrides: ModelOverrides {
+                context_limit: Some(32_000),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, edit_model);
+    assert_eq!(view.context_limit, 32_000);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None
+    );
+
+    // Pausing an old record takes the availability-only edit path; it also
+    // heals the stale tools override and clears the derived-speech default.
+    let (pause_provider, pause_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        pause_provider,
+        pause_model,
+        "seed-old-whisper-pause",
+        Some(json!({"kind": "fallback"})),
+    )
+    .await;
+    model_set(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-set:old-whisper-pause".to_owned(),
+        ModelSet {
+            model: pause_model,
+            overrides: ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, pause_model);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled),
+        Some(false)
+    );
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None
+    );
+    assert!(!view.tools);
+    assert!(!view.is_default);
+
+    // Resetting the stale Tools override on a legacy record succeeds and
+    // keeps speech's tools invariant; the old default clears.
+    let (tools_provider, tools_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        tools_provider,
+        tools_model,
+        "seed-old-whisper-reset-tools",
+        None,
+    )
+    .await;
+    model_reset(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-reset:old-whisper-tools".to_owned(),
+        tools_model,
+        vec![ModelOverrideField::Tools],
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, tools_model);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None
+    );
+
+    // Resetting Speech backfills the resolved role from the name (P2-2) and
+    // synchronizes tools, instead of only rewriting field_sources.
+    let (speech_provider, speech_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        speech_provider,
+        speech_model,
+        "seed-old-whisper-reset-speech",
+        None,
+    )
+    .await;
+    model_reset(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "model-reset:old-whisper-speech".to_owned(),
+        speech_model,
+        vec![ModelOverrideField::Speech],
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, speech_model);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    assert_eq!(
+        view.field_sources
+            .as_ref()
+            .and_then(|sources| sources.speech.as_ref())
+            .map(|speech| (speech.role, speech.source.as_str())),
+        Some((Some(SpeechRole::Transcribe), "name"))
+    );
+
+    // Adding a Model to an old record's Provider heals the kept speech Model
+    // and clears its derived-speech default in the same write.
+    let (add_provider, add_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        add_provider,
+        add_model,
+        "seed-old-whisper-add-model",
+        Some(json!({"kind": "fallback"})),
+    )
+    .await;
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:old-whisper-add-model".to_owned(),
+        ProviderEdit {
+            provider: add_provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: None,
+            metadata_vendor: None,
+            api_key: None,
+            add_models: vec![ModelDeclaration {
+                name: "chat-added".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, add_model);
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None
+    );
+    assert!(
+        !space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .models
+            .values()
+            .any(|model| model.provider == add_provider && model.is_default),
+        "the old derived-speech default clears instead of moving silently"
+    );
+
+    // Changing the protocol to another speech-capable one heals the override,
+    // clears the derived-speech default, and does not fail the edit.
+    let (protocol_provider, protocol_model) = (Id::new(), Id::new());
+    record_old_whisper_provider(
+        &space,
+        &admin,
+        protocol_provider,
+        protocol_model,
+        "seed-old-whisper-protocol",
+        Some(json!({"kind": "fallback"})),
+    )
+    .await;
+    provider_edit(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-edit:old-whisper-protocol".to_owned(),
+        ProviderEdit {
+            provider: protocol_provider,
+            name: None,
+            enabled: None,
+            base_url: None,
+            protocol: Some(ProviderProtocol::OpenAiResponses),
+            metadata_vendor: None,
+            api_key: None,
+            add_models: Vec::new(),
+            remove_models: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let view = model_of(&space, protocol_model);
+    assert_eq!(view.speech, Some(SpeechRole::Transcribe));
+    assert!(!view.tools);
+    assert!(!view.is_default);
+    assert_eq!(
+        view.overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None
+    );
+    assert_eq!(
+        provider_of(&space, protocol_provider).protocol,
+        "openai_responses"
     );
 }

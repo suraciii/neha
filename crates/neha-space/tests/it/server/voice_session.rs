@@ -1061,9 +1061,10 @@ async fn add_speech_models_as(
                 context_limit: Some(16_000),
                 max_output: Some(2_000),
                 reads_images: Some(false),
-                tools: Some(true),
+                tools: None,
                 thinking: None,
                 pricing: Some(speech_pricing()),
+                speech: None,
                 enabled: None,
             },
         })

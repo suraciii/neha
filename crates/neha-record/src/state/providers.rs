@@ -98,10 +98,15 @@ fn recorded_model(
     } else {
         model.thinking_levels
     };
-    // The record carries no speech flag: the name and the Provider's protocol
-    // are the one authority, so a replay classifies exactly as the voice
-    // routes do.
-    let speech = speech_role_of(&model.name, protocol);
+    // Prefer the explicit role the Record's overrides or field sources carry,
+    // then fall back to the name classifier; both are gated by the Provider's
+    // protocol so replay agrees with hydration and the voice routes.
+    let speech = speech_role_of_recorded(
+        &model.name,
+        protocol,
+        model.overrides.as_ref(),
+        model.field_sources.as_ref(),
+    );
     ModelView {
         id: model.id,
         provider,
@@ -225,7 +230,12 @@ pub(super) fn apply_updated<S: StateAccess>(
         state.update_models_where(
             |_, model| model.provider == data.provider,
             |_, model| {
-                model.speech = speech_role_of(&model.name, protocol);
+                model.speech = speech_role_of_recorded(
+                    &model.name,
+                    protocol,
+                    model.overrides.as_ref(),
+                    model.field_sources.as_ref(),
+                );
             },
         );
     }

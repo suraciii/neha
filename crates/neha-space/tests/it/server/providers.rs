@@ -982,6 +982,127 @@ async fn discovery_adds_only_the_selected_model_names() {
     endpoint_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discovered_speech_only_provider_connects_and_refreshes_without_a_default() {
+    use axum::Router;
+    use axum::routing::get;
+
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|| async {
+            axum::Json(json!({"data": [
+                {"id": "custom-stt", "type": "transcription"},
+                {"id": "custom-tts", "model_type": "tts"},
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: None,
+            base_url: format!("http://{addr}/v1"),
+            protocol: Some(ProviderProtocol::ChatCompletions),
+            api_key: Some(String::new()),
+            metadata_vendor: None,
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    let preview_models = preview["models"].as_array().unwrap();
+    let preview_role = |name: &str| {
+        preview_models
+            .iter()
+            .find(|model| model["name"] == name)
+            .expect("the preview offers the discovered Model")
+    };
+    assert_eq!(preview_role("custom-stt")["speech"], json!("transcribe"));
+    assert_eq!(preview_role("custom-tts")["speech"], json!("synthesize"));
+    assert_eq!(preview_role("custom-stt")["tools"], json!(false));
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    assert_eq!(
+        added["default_model"],
+        Value::Null,
+        "a speech-only Provider connects without a chat/default Model"
+    );
+    let models = added["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    let listed = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let listed_models = listed.as_array().unwrap();
+    let role_of = |name: &str| {
+        listed_models
+            .iter()
+            .find(|model| model["name"] == name)
+            .expect("the discovered Model is recorded")
+    };
+    assert_eq!(role_of("custom-stt")["speech"], json!("transcribe"));
+    assert_eq!(role_of("custom-tts")["speech"], json!("synthesize"));
+    for model in listed_models {
+        assert_eq!(model["tools"], json!(false));
+        assert_eq!(
+            model["field_sources"]["speech"]["source"],
+            json!("discovered")
+        );
+    }
+
+    let refreshed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    assert_eq!(
+        refreshed["default_model"],
+        Value::Null,
+        "refresh keeps the speech-only Provider without a default"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["speech"].is_string() && model["tools"] == json!(false)),
+        "{listed}"
+    );
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_write_waits_for_the_bot_selection_lock() {
     use axum::Router;

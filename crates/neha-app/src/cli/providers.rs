@@ -938,6 +938,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                 tools: stated_bool(tools, no_tools),
                 thinking: no_thinking.then_some(ThinkingOverride::Disabled),
                 pricing,
+                speech: None,
                 enabled: None,
             };
             if !levels.is_empty() {

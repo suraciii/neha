@@ -223,6 +223,7 @@ fn host_model_to_view(
         .thinking
         .as_ref()
         .is_some_and(neha::surface::Thinking::is_thinking);
+    let speech = neha_record::state::speech_role_of(&model.name, protocol);
     ModelView {
         id: model.id,
         provider: model.provider_id,
@@ -239,7 +240,7 @@ fn host_model_to_view(
         display_name: model.display_name.clone(),
         status: None,
         release_date: None,
-        speech: neha_record::state::speech_role_of(&model.name, protocol),
+        speech,
         metadata_unavailable: Some(false),
         field_sources: Some(neha::surface::ModelFieldSources {
             context_limit: "operator".to_owned(),
@@ -248,6 +249,10 @@ fn host_model_to_view(
             tools: "operator".to_owned(),
             thinking: "operator".to_owned(),
             pricing: Some("operator".to_owned()),
+            speech: Some(neha::surface::SpeechFieldSource {
+                role: speech,
+                source: "name".to_owned(),
+            }),
         }),
         pricing: model.pricing.clone(),
         scope: neha::usage::ProviderScope::Deployment,

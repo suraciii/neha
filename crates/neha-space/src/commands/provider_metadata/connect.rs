@@ -325,16 +325,21 @@ async fn record_provider(
             (view.clone(), recorded_model_view(&view))
         })
         .collect();
+    if let Some(default_name) = &plan.default_model
+        && entries
+            .iter()
+            .any(|(view, _)| &view.name == default_name && view.speech.is_some())
+    {
+        return Err(ApiError::invalid_argument(
+            "a speech Model cannot be the default Model",
+        ));
+    }
     let (default_model, default_model_name, thinking) = if owner.is_some() || has_default {
         (Value::Null, None, None)
-    } else {
-        let default_index = plan
-            .default_model
-            .as_ref()
-            .and_then(|name| plan.models.iter().position(|model| &model.name == name))
-            .unwrap_or(0);
+    } else if let Some(default_name) = &plan.default_model {
         let default_view = entries
-            .get(default_index)
+            .iter()
+            .find(|(view, _)| &view.name == default_name)
             .map(|(view, _)| view.clone())
             .ok_or_else(|| ApiError::invalid_argument("the default Model is not declared"))?;
         if default_view
@@ -347,6 +352,11 @@ async fn record_provider(
                 "the default Model cannot be paused",
             ));
         }
+        if default_view.speech.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a speech Model cannot be the default Model",
+            ));
+        }
         if !default_view.tools {
             return Err(ApiError::invalid_argument(
                 "the Model cannot call tools, so a Bot cannot use it",
@@ -354,9 +364,13 @@ async fn record_provider(
         }
         (
             json!(default_view.id),
-            plan.default_model.clone(),
+            Some(default_name.clone()),
             thinking.or(Some(ThinkingLevel::Medium)),
         )
+    } else {
+        // Every enabled Model is a speech Model: the Provider may connect
+        // without a chat/default Model, and the Space default stays untouched.
+        (Value::Null, None, None)
     };
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
     let _decisions = context.locks().approvals().await;

@@ -24,7 +24,8 @@ use crate::state::{
     AccessView, ActionView, ApprovalExceptionView, AutomationView, BoardView, BotView, ChatStatus,
     ChatView, ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView,
     ModelView, PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
-    State, StateCollections as _, StepView, UserView, VaultView, recorded_protocol, speech_role_of,
+    State, StateCollections as _, StepView, UserView, VaultView, recorded_protocol,
+    speech_role_of_recorded,
 };
 
 use super::dto::{
@@ -1681,6 +1682,19 @@ fn hydrate_hot_projections(
         let scope =
             serde_json::from_value(parse_scalar("models", &row.model_id, "scope", &row.scope))
                 .map_err(|error| invalid("models", &row.model_id, format!("scope: {error}")))?;
+        // The Model table stores no speech column; the persisted field
+        // sources and overrides carry any explicit role, with the name and
+        // projected protocol as the fallback, so a hydrated State classifies
+        // exactly as a replay does.
+        let speech = speech_role_of_recorded(
+            &row.name,
+            state
+                .providers
+                .get(&provider)
+                .and_then(|source| recorded_protocol(&source.protocol)),
+            overrides.as_ref(),
+            field_sources.as_ref(),
+        );
         let view = ModelView {
             id,
             provider,
@@ -1697,16 +1711,7 @@ fn hydrate_hot_projections(
             display_name: row.display_name.clone(),
             status: row.status.clone(),
             release_date: row.release_date.clone(),
-            // The Model table stores no speech flag; the name and the
-            // Provider's projected protocol are the one authority, so a
-            // hydrated State classifies exactly as a replay does.
-            speech: speech_role_of(
-                &row.name,
-                state
-                    .providers
-                    .get(&provider)
-                    .and_then(|source| recorded_protocol(&source.protocol)),
-            ),
+            speech,
             metadata_unavailable,
             field_sources,
             pricing,
@@ -3307,14 +3312,22 @@ mod tests {
     fn a_hydrated_model_classifies_speech_as_the_replay_does() {
         let owner = Id::new();
         let provider = Id::new();
-        let names = ["chat-model", "whisper-1", "tts-1"];
+        let names = [
+            "chat-model",
+            "whisper-1",
+            "tts-1",
+            "custom-voice",
+            "sourced-voice",
+            "whisper-old",
+        ];
         let ids: Vec<Id> = names.iter().map(|_| Id::new()).collect();
         let mut replayed = State::default();
         let models: Vec<serde_json::Value> = ids
             .iter()
             .zip(names)
-            .map(|(id, name)| {
-                serde_json::json!({
+            .enumerate()
+            .map(|(index, (id, name))| {
+                let mut model = serde_json::json!({
                     "id": id,
                     "name": name,
                     "context_limit": 1000,
@@ -3323,7 +3336,31 @@ mod tests {
                     "thinks": false,
                     "tools": true,
                     "thinking_levels": [],
-                })
+                });
+                match index {
+                    3 => {
+                        model["tools"] = serde_json::json!(false);
+                        model["overrides"] = serde_json::json!({"speech": "synthesize"});
+                    }
+                    4 => {
+                        model["tools"] = serde_json::json!(false);
+                        model["field_sources"] = serde_json::json!({
+                            "context_limit": "fallback",
+                            "max_output": "fallback",
+                            "reads_images": "fallback",
+                            "tools": "fallback",
+                            "thinking": "fallback",
+                            "speech": {"role": "transcribe", "source": "catalog"},
+                        });
+                    }
+                    5 => {
+                        // A pre-speech-metadata record: the name made this a
+                        // transcriber, yet its old tools override is still true.
+                        model["overrides"] = serde_json::json!({"tools": true});
+                    }
+                    _ => {}
+                }
+                model
             })
             .collect();
         for event in [
@@ -3369,8 +3406,8 @@ mod tests {
 
         let hydrated = hydrate_hot_state(&hot).expect("model rows hydrate");
 
-        // Neither path persists the role; both derive it from the Model name
-        // and its Provider's protocol.
+        // Old rows fall back to the name and protocol; newer rows restore an
+        // explicit role from overrides or persisted field sources.
         assert_eq!(
             hydrated.models[&ids[0]].speech, None,
             "a chat Model carries no speech role"
@@ -3382,6 +3419,32 @@ mod tests {
         assert_eq!(
             hydrated.models[&ids[2]].speech,
             Some(neha::model::SpeechRole::Synthesize)
+        );
+        assert_eq!(
+            hydrated.models[&ids[3]].speech,
+            Some(neha::model::SpeechRole::Synthesize),
+            "an override role wins for a non-name Model"
+        );
+        assert_eq!(
+            hydrated.models[&ids[4]].speech,
+            Some(neha::model::SpeechRole::Transcribe),
+            "a persisted field source restores a non-name role"
+        );
+        assert_eq!(
+            hydrated.models[&ids[5]].speech,
+            Some(neha::model::SpeechRole::Transcribe),
+            "an old record without speech metadata falls back to the name"
+        );
+        assert!(
+            hydrated.models[&ids[5]].tools,
+            "hydration preserves the old record until refresh/edit heals it"
+        );
+        assert_eq!(
+            hydrated.models[&ids[5]]
+                .overrides
+                .as_ref()
+                .and_then(|overrides| overrides.tools),
+            Some(true)
         );
         verify_hot_state_parity(&hydrated, &replayed)
             .expect("hydrated Hot state matches full replay");

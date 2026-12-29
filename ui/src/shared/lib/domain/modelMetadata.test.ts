@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Model, ModelOverrides } from "@/shared/api";
-import { deprecated, fieldSource, metadataUnavailable, modelFieldSource } from "./modelMetadata";
+import {
+  deprecated,
+  fieldSource,
+  metadataUnavailable,
+  modelFieldSource,
+  protocolAllowsUnsetMaxOutput,
+  protocolServesSpeech,
+} from "./modelMetadata";
 
 const base: Model = {
   id: "m1",
@@ -47,6 +54,15 @@ describe("Model metadata sources", () => {
     expect(modelFieldSource(model, "fake", "context_limit")).toBe("discovered");
     expect(modelFieldSource(model, "fake", "max_output")).toBe("catalog");
     expect(modelFieldSource(model, "fake", "reads_images")).toBe("fallback");
+  });
+
+  it("recognizes only OpenAI-compatible protocols as serving speech", () => {
+    expect(protocolServesSpeech("chat_completions")).toBe(true);
+    expect(protocolServesSpeech("openai_responses")).toBe(true);
+    expect(protocolServesSpeech("anthropic_messages")).toBe(false);
+    expect(protocolServesSpeech(null)).toBe(false);
+    expect(protocolAllowsUnsetMaxOutput("chat_completions")).toBe(true);
+    expect(protocolAllowsUnsetMaxOutput("anthropic_messages")).toBe(false);
   });
 
   it("infers an old catalog Model and marks only fallback metadata unavailable", () => {

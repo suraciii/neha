@@ -1079,6 +1079,8 @@ const core = {
   "settings.models.preview.search": "Search discovered Models",
   "settings.models.preview.selectAll": "Select all",
   "settings.models.preview.selected": "{count} selected",
+  "settings.models.preview.speechOnly":
+    "These are speech Models. They connect without a default chat Model.",
   "settings.models.preview.thinking": "Thinking {levels}",
   "settings.models.pricing.cacheRead": "Cache read",
   "settings.models.pricing.cacheWrite": "Cache write",
@@ -1129,6 +1131,11 @@ const core = {
   "settings.providers.metadataVendor.official":
     "This address belongs to {vendor}. Use Built-in catalog, or choose its metadata explicitly.",
   "settings.providers.metadataVendor.use": "Use {vendor} metadata",
+  "settings.providers.modelRole": "Model role",
+  "settings.providers.modelRole.chat": "Chat",
+  "settings.providers.modelRole.hint": "Speech Models are not used as the default chat Model.",
+  "settings.providers.modelRole.synthesize": "Text-to-speech",
+  "settings.providers.modelRole.transcribe": "Speech-to-text",
   "settings.providers.protocol": "Protocol",
   "settings.providers.protocol.default": "Catalog default",
   "settings.providers.retryHint": "Check the address, protocol, and API key and try again.",

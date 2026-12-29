@@ -379,6 +379,8 @@ fn speech_roles_follow_the_wire_type_or_the_model_name() {
                 "models": {
                     "typed-transcribe": {"id": "typed-transcribe", "type": "transcription", "name": "Typed Transcribe"},
                     "typed-speech": {"id": "typed-speech", "type": "speech", "name": "Typed Speech"},
+                    "typed-tts": {"id": "typed-tts", "type": "tts", "name": "Typed TTS"},
+                    "typed-stt": {"id": "typed-stt", "type": "stt", "name": "Typed STT"},
                     "realtime-whisper": {"id": "realtime-whisper", "type": "realtime", "name": "Realtime Whisper"},
                     "typed-chat-tts": {"id": "typed-chat-tts", "type": "chat", "name": "TTS"},
                     "named-asr": {"id": "qwen3-asr-flash", "name": "Qwen3-ASR"},
@@ -394,6 +396,8 @@ fn speech_roles_follow_the_wire_type_or_the_model_name() {
         Some(SpeechRole::Transcribe)
     );
     assert_eq!(models["typed-speech"].speech, Some(SpeechRole::Synthesize));
+    assert_eq!(models["typed-tts"].speech, Some(SpeechRole::Synthesize));
+    assert_eq!(models["typed-stt"].speech, Some(SpeechRole::Transcribe));
     assert_eq!(
         models["realtime-whisper"].speech, None,
         "an explicit realtime type is not a batch speech role"
@@ -619,8 +623,8 @@ fn supports_speech_follows_the_connect_and_voice_rules() {
         "a connectable vendor with a real speech Model"
     );
     assert!(
-        !speech("unclassified"),
-        "a catalog speech entry the voice routes cannot classify is not offered"
+        speech("unclassified"),
+        "an explicit catalog speech type is enough; the name classifier is only a fallback"
     );
     assert!(
         !speech("chat-only"),
@@ -633,6 +637,43 @@ fn supports_speech_follows_the_connect_and_voice_rules() {
     assert!(
         !speech("anthropic-voice"),
         "the Anthropic Messages protocol serves no speech endpoint"
+    );
+}
+
+#[test]
+fn catalog_lookup_carries_explicit_speech_only_when_the_protocol_serves_it() {
+    let catalog = catalog_from(
+        r#"{
+            "voice": {
+                "id": "voice",
+                "name": "Voice",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://voice.example/v1",
+                "env": [],
+                "models": {
+                    "custom-voice": {"id": "custom-voice", "type": "transcription"}
+                }
+            }
+        }"#,
+    );
+    let served = catalog
+        .lookup_model(
+            Some("voice"),
+            "custom-voice",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("the catalog entry matches");
+    assert_eq!(served.speech, Some(SpeechRole::Transcribe));
+    let gated = catalog
+        .lookup_model(
+            Some("voice"),
+            "custom-voice",
+            ProviderProtocol::AnthropicMessages,
+        )
+        .expect("the catalog entry matches");
+    assert_eq!(
+        gated.speech, None,
+        "a protocol without speech endpoints gates the role"
     );
 }
 

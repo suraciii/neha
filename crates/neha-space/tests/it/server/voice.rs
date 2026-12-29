@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::model::SpeechRole;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     AccountCreditSummary, BotCreate, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderEdit,
@@ -477,9 +478,14 @@ fn declaration(
             context_limit: Some(16_000),
             max_output: Some(2_000),
             reads_images: Some(false),
-            tools: Some(tools),
+            // Speech Models default tools off; only conversation Models carry
+            // the requested tools capability in these fixtures.
+            tools: neha::model::speech_role_for_name(name)
+                .is_none()
+                .then_some(tools),
             thinking: None,
             pricing,
+            speech: None,
             enabled,
         },
     }
@@ -553,7 +559,7 @@ async fn add_stt_space(
         provider_add(
             name,
             base_url,
-            vec![declaration(model, true, pricing, None)],
+            vec![declaration(model, false, pricing, None)],
             None,
             false,
         ),
@@ -574,7 +580,7 @@ async fn add_stt_personal(
         provider_add(
             name,
             base_url,
-            vec![declaration(model, true, pricing, None)],
+            vec![declaration(model, false, pricing, None)],
             None,
             true,
         ),
@@ -769,6 +775,7 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "transcribe",
         "scope": "deployment",
         "pricing": {"input": 0, "output": 0, "audio_input_per_minute": 6000},
         "is_default": false,
@@ -793,6 +800,7 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "transcribe",
         "scope": "deployment",
         "pricing": {"input": 0, "output": 0, "audio_input_per_minute": 6000},
         "is_default": false,
@@ -809,6 +817,7 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "synthesize",
         "scope": "deployment",
         "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15_000_000},
         "is_default": false,
@@ -1537,7 +1546,13 @@ async fn validation_rejects_empty_bad_types_and_missing_models() {
             name: Some("Anthropic".to_owned()),
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: vec![declaration("whisper-1", true, None, None)],
+            declarations: vec![ModelDeclaration {
+                name: "whisper-1".to_owned(),
+                overrides: ModelOverrides {
+                    tools: Some(true),
+                    ..ModelOverrides::default()
+                },
+            }],
             metadata_vendor: None,
             protocol: ProviderProtocol::AnthropicMessages,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
@@ -2079,6 +2094,7 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "transcribe",
         "scope": "deployment",
         "pricing": {"input": 1000000, "output": 2000000},
         "is_default": false,
@@ -2103,6 +2119,7 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "transcribe",
         "scope": "deployment",
         "pricing": {"input": 1000000, "output": 2000000},
         "is_default": false,
@@ -2119,6 +2136,7 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "synthesize",
         "scope": "deployment",
         "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15_000_000},
         "is_default": false,
@@ -2709,6 +2727,86 @@ async fn non_openai_tts_models_use_the_provider_default_voice() {
         "an explicit voice identifier passes through unchanged"
     );
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_candidates_use_explicit_speech_roles_and_override_name_fallback() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(SttReply::Json(json!({
+        "text": "explicit role",
+        "usage": {"input_tokens": 100_000, "output_tokens": 50_000}
+    })))
+    .await;
+    let declaration = |name: &str, speech: SpeechRole| ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides {
+            context_limit: Some(16_000),
+            max_output: Some(2_000),
+            reads_images: Some(false),
+            tools: Some(false),
+            thinking: None,
+            pricing: Some(priced(1_000_000, 2_000_000, None)),
+            speech: Some(speech),
+            enabled: None,
+        },
+    };
+    let (provider, models) = add_provider(
+        &mut socket,
+        provider_add(
+            "Explicit Voice",
+            &stt.base_url,
+            vec![
+                declaration("custom-voice", SpeechRole::Transcribe),
+                declaration("whisper-1", SpeechRole::Synthesize),
+            ],
+            None,
+            false,
+        ),
+    )
+    .await;
+    let (custom_voice, overridden_whisper) = (models[0], models[1]);
+
+    let config = voice_config(&running, &token).await;
+    let transcribe: Vec<Value> = config["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["model_id"].clone())
+        .collect();
+    assert_eq!(
+        transcribe,
+        vec![json!(custom_voice)],
+        "a non-name Model with an explicit transcription role is a candidate, and the name fallback is overridden"
+    );
+    let synthesize: Vec<Value> = config["tts"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["model_id"].clone())
+        .collect();
+    assert_eq!(
+        synthesize,
+        vec![json!(overridden_whisper)],
+        "an explicit synthesis role overrides a transcriber name"
+    );
+
+    // The dictation route accepts the non-name explicit transcription Model.
+    let response = post_voice(
+        &running,
+        Some(&token),
+        &format!("?provider={provider}&model={custom_voice}"),
+        Some("audio/webm"),
+        b"audio".to_vec(),
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["text"], json!("explicit role"));
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3517,6 +3615,7 @@ fn deployment_tts_model(provider: Id, id: Id) -> ModelView {
         "reads_images": false,
         "thinks": false,
         "tools": false,
+        "speech": "synthesize",
         "scope": "deployment",
         "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15000000},
         "is_default": false,

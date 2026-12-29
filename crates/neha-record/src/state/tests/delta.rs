@@ -2969,6 +2969,7 @@ fn changing_a_provider_protocol_reclassifies_its_models_speech() {
     let (mut state, owner, _bot, _chat) = vault_state();
     let provider = Id::new();
     let whisper = Id::new();
+    let custom = Id::new();
     state
         .apply(&event(
             EventKind::ProviderAdded,
@@ -2977,16 +2978,29 @@ fn changing_a_provider_protocol_reclassifies_its_models_speech() {
                 "provider": provider,
                 "protocol": "chat_completions",
                 "base_url": "http://127.0.0.1:9000/v1",
-                "models": [{
-                    "id": whisper,
-                    "name": "whisper-1",
-                    "context_limit": 16_000,
-                    "max_output": 2_000,
-                    "reads_images": false,
-                    "thinks": false,
-                    "tools": false,
-                    "thinking_levels": [],
-                }],
+                "models": [
+                    {
+                        "id": whisper,
+                        "name": "whisper-1",
+                        "context_limit": 16_000,
+                        "max_output": 2_000,
+                        "reads_images": false,
+                        "thinks": false,
+                        "tools": false,
+                        "thinking_levels": [],
+                    },
+                    {
+                        "id": custom,
+                        "name": "custom-voice",
+                        "context_limit": 16_000,
+                        "max_output": 2_000,
+                        "reads_images": false,
+                        "thinks": false,
+                        "tools": false,
+                        "thinking_levels": [],
+                        "overrides": {"speech": "synthesize"},
+                    }
+                ],
                 "default_model": null,
             }),
             4,
@@ -2996,6 +3010,11 @@ fn changing_a_provider_protocol_reclassifies_its_models_speech() {
         state.models[&whisper].speech,
         Some(neha::model::SpeechRole::Transcribe),
         "an OpenAI-compatible Provider offers its speech Model"
+    );
+    assert_eq!(
+        state.models[&custom].speech,
+        Some(neha::model::SpeechRole::Synthesize),
+        "an explicit role survives replay"
     );
 
     // Switching the protocol commits on its own: the command refuses to mix a
@@ -3016,6 +3035,10 @@ fn changing_a_provider_protocol_reclassifies_its_models_speech() {
         state.models[&whisper].speech, None,
         "a protocol with no speech endpoint offers no speech role"
     );
+    assert_eq!(
+        state.models[&custom].speech, None,
+        "an explicit role is gated by a protocol without speech endpoints"
+    );
 
     // Switching back restores it, proving the role follows the protocol rather
     // than being dropped once.
@@ -3030,5 +3053,10 @@ fn changing_a_provider_protocol_reclassifies_its_models_speech() {
     assert_eq!(
         state.models[&whisper].speech,
         Some(neha::model::SpeechRole::Transcribe)
+    );
+    assert_eq!(
+        state.models[&custom].speech,
+        Some(neha::model::SpeechRole::Synthesize),
+        "switching back restores the saved explicit role"
     );
 }
