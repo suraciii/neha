@@ -6,6 +6,30 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
+## 2026.12.3 - 2026-12-29
+
+### Added
+
+- Decoupled Desktop Quick Ask and Point-and-Chat workflows with Pin mode, drag probing, SVG cutout scrim, Markdown replies, in-bar dictation, Stop/Retry controls, auto-growing input, and bar position persistence.
+- Inline interactive views (`present_widget`) gated behind the user Labs flag, with hardened widget host bridges.
+- 24-hour temporary Bot sharing links, Bot invitation landing pages, inline model switching, and instant template preview.
+- 100 MB file upload limit with inline error reporting and upload progress across Web and Desktop clients.
+- Streamlined plugin discovery, one-click official plugin installation, token connection, remote MCP URL preview and approval from conversation, and on-demand tool disclosure with a KV-cache frozen tool window and deferred MCP routing.
+- Configurable Account Credit display scale in the Deployment Catalog (including a preset for ¥1 ≈ 100 credits).
+- Run trace step counts, live process summaries, graceful budget wrap-up with clearer timeout messaging, and live coding-conversation progress.
+
+### Changed
+
+- Eliminated redundant local approval loops and narrowed process-wake taint propagation across Runs and Automations.
+- Batched PostgreSQL migrations and DDL queries with an expanded convergence fast path, and replaced S3 conditional-write fallbacks with stat-then-put blob writes.
+
+### Fixed
+
+- Enforced MCP discovery, web search, ToolWindow, Task taint, Automation Computer reset, and UI policy boundaries, and isolated DeepSeek native search from conversation tools.
+- Hardened Companion Bar window isolation, `stopRun` routing by request ID, IME/dictation/bar-bounds recovery, overlapping send/download handling, and Android KeyStore unavailability fallbacks for Push Relay.
+- Fixed Read Watermark cap fallbacks, Memory tombstone deletion and backfill cascades, temporary Bot link permit lifetimes, Host billing lock ordering, Push Relay maintenance lock contention, and `NO_REPLY` leakage.
+- Resolved notification Bot identity and Mute bypass edge cases, large-file read bounds, streaming downloads, rolling-upgrade schema compatibility, and historical consent readability.
+
 ## 2026.12.2 - 2026-12-27
 
 ### Added
