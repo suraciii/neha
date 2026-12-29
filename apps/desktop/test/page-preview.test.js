@@ -68,7 +68,6 @@ function fakeClock() {
   let now = 0;
   let nextId = 1;
   const timeouts = new Map();
-  const intervals = new Map();
   return {
     now: () => now,
     setTimeout(callback, delay = 0) {
@@ -79,32 +78,19 @@ function fakeClock() {
     clearTimeout(id) {
       timeouts.delete(id);
     },
-    setInterval(callback, delay = 0) {
-      const id = nextId++;
-      intervals.set(id, { callback, at: now + delay, delay });
-      return id;
-    },
-    clearInterval(id) {
-      intervals.delete(id);
-    },
     timeoutCount: () => timeouts.size,
-    intervalCount: () => intervals.size,
     advance(milliseconds) {
       const end = now + milliseconds;
       for (;;) {
         const due = [];
         for (const [id, task] of timeouts) {
-          if (task.at <= end) due.push({ kind: "timeout", id, task });
-        }
-        for (const [id, task] of intervals) {
-          if (task.at <= end) due.push({ kind: "interval", id, task });
+          if (task.at <= end) due.push({ id, task });
         }
         if (due.length === 0) break;
         due.sort((left, right) => left.task.at - right.task.at);
         const next = due[0];
         now = next.task.at;
-        if (next.kind === "timeout") timeouts.delete(next.id);
-        else next.task.at += next.task.delay || 1;
+        timeouts.delete(next.id);
         next.task.callback();
       }
       now = end;
@@ -290,8 +276,6 @@ function makePoller({
     pollTimeoutMs: 100,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
-    setInterval: clock.setInterval,
-    clearInterval: clock.clearInterval,
     now: clock.now,
     ...options,
   });
@@ -301,7 +285,7 @@ function makePoller({
 test("an idle Space creates no window and no renderer session", async () => {
   const { poller, session, windows, logs, clock } = makePoller({
     handler: (url) => {
-      assert.equal(url, `${ORIGIN}/api/page-previews/pending`);
+      assert.equal(url, `${ORIGIN}/api/page-previews/pending?wait_ms=25000`);
       return jsonResponse({ pages: [] });
     },
   });
@@ -318,7 +302,7 @@ test("an idle Space creates no window and no renderer session", async () => {
 test("a pending Page renders in a locked-down hidden window and uploads its PNG", async () => {
   const { poller, session, windows, logs, clock } = makePoller({
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) {
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`) {
         return jsonResponse({ pages: [item(SLOW_PAGE, 3, "Report")] });
       }
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=3`) {
@@ -413,7 +397,7 @@ test("a pending Page renders in a locked-down hidden window and uploads its PNG"
 
   const requests = session.calls.map((call) => `${call.options.method ?? "GET"} ${call.url}`);
   assert.deepEqual(requests, [
-    `GET ${ORIGIN}/api/page-previews/pending`,
+    `GET ${ORIGIN}/api/page-previews/pending?wait_ms=25000`,
     `GET ${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=3`,
     `POST ${ORIGIN}/api/page-previews/${SLOW_PAGE}?version=3`,
   ]);
@@ -432,7 +416,7 @@ test("a 1.8 MiB Page renders over the in-memory protocol instead of a data URL",
   assert.ok(Buffer.byteLength(large, "utf8") < MAX_HTML_BYTES);
   const { poller, session, windows, logs, clock } = makePoller({
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) {
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`) {
         return jsonResponse({ pages: [item(SLOW_PAGE, 1, "Large")] });
       }
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) {
@@ -484,7 +468,8 @@ test("a late load rejection after the render deadline stays handled", async () =
           }
         : {},
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) return jsonResponse({ pages: pending });
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`)
+        return jsonResponse({ pages: pending });
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
       if (options.method === "POST") return emptyResponse(204);
       throw new Error(`unexpected request ${url}`);
@@ -512,7 +497,7 @@ test("a late load rejection after the render deadline stays handled", async () =
 test("a restarted poller reuses the protocol and fences on one shared session", async () => {
   let version = 1;
   const handler = (url, options) => {
-    if (url === `${ORIGIN}/api/page-previews/pending`) {
+    if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`) {
       return jsonResponse({ pages: [item(SLOW_PAGE, version)] });
     }
     if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=${version}`) {
@@ -557,7 +542,8 @@ test("a failed Page posts nothing, backs off, and polling still renders other Pa
   const { poller, session, windows, logs } = makePoller({
     clock,
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) return jsonResponse({ pages: pending });
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`)
+        return jsonResponse({ pages: pending });
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) {
         return textResponse("not right now", failingStatus);
       }
@@ -609,7 +595,8 @@ test("a timed-out capture destroys its window, uploads nothing, and polling cont
     clock,
     behavior: (index) => (index === 0 ? { capture: "hang" } : {}),
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) return jsonResponse({ pages: pending });
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`)
+        return jsonResponse({ pages: pending });
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
       if (url === `${ORIGIN}/api/pages/${NEXT_PAGE}/content?v=1`) return textResponse(HTML);
       if (options.method === "POST" && url.startsWith(`${ORIGIN}/api/page-previews/`)) {
@@ -641,7 +628,7 @@ test("an oversized screenshot is retried at half width and uploaded", async () =
   const { poller, session, windows, clock } = makePoller({
     behavior: { capture: "shrink" },
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) {
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`) {
         return jsonResponse({ pages: [item(SLOW_PAGE)] });
       }
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
@@ -663,7 +650,7 @@ test("a screenshot that stays over the limit is abandoned without upload", async
   const { poller, session, windows, logs, clock } = makePoller({
     behavior: { capture: "oversize" },
     handler: (url, options) => {
-      if (url === `${ORIGIN}/api/page-previews/pending`) {
+      if (url === `${ORIGIN}/api/page-previews/pending?wait_ms=25000`) {
         return jsonResponse({ pages: [item(SLOW_PAGE)] });
       }
       if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
@@ -680,28 +667,39 @@ test("a screenshot that stays over the limit is abandoned without upload", async
   assert.equal(clock.timeoutCount(), 0);
 });
 
-test("stop clears the poll interval and halts polling", async () => {
+test("a failed poll backs off and stop cancels the next in-flight poll", async () => {
   const clock = fakeClock();
+  let failed = false;
   const { poller, session, logs } = makePoller({
     clock,
-    handler: () => jsonResponse({ pages: [] }),
+    handler: (_, { signal }) => {
+      if (!failed) {
+        failed = true;
+        return emptyResponse(503);
+      }
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    },
   });
 
   poller.start();
   assert.equal(poller.running, true);
-  assert.equal(clock.intervalCount(), 1);
-  await until(() => session.calls.length === 1);
   await flush();
-  await flush();
+  clock.advance(POLL_INTERVAL_MS - 1);
+  assert.equal(session.calls.length, 1);
+  clock.advance(1);
+  assert.equal(session.calls.length, 2);
+  const { signal } = session.calls[1].options;
+  assert.equal(signal.aborted, false);
   poller.stop();
   assert.equal(poller.running, false);
-  assert.equal(clock.intervalCount(), 0);
+  assert.equal(signal.aborted, true);
+  await flush();
 
   clock.advance(POLL_INTERVAL_MS * 4);
-  await flush();
-  assert.equal(session.calls.length, 1, "no poll runs after stop");
+  assert.equal(session.calls.length, 2, "no poll runs after stop");
   assert.equal(await poller.pollOnce(), false);
-  assert.equal(session.calls.length, 1);
   assert.equal(clock.timeoutCount(), 0);
   assert.deepEqual(logs, []);
 });
@@ -723,8 +721,6 @@ test("startPagePreviews starts polling through the default session fetch", async
   const poller = startPagePreviews(ORIGIN, {
     session,
     createWindow: windowFactory().createWindow,
-    setInterval: clock.setInterval,
-    clearInterval: clock.clearInterval,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     log() {},
@@ -733,10 +729,10 @@ test("startPagePreviews starts polling through the default session fetch", async
     assert.equal(poller.available, true);
     assert.equal(poller.running, true);
     await until(() => session.calls.length === 1);
-    assert.equal(session.calls[0].url, `${ORIGIN}/api/page-previews/pending`);
+    assert.equal(session.calls[0].url, `${ORIGIN}/api/page-previews/pending?wait_ms=25000`);
   } finally {
     poller.stop();
     await flush();
   }
-  assert.equal(clock.intervalCount(), 0);
+  assert.equal(clock.timeoutCount(), 0);
 });

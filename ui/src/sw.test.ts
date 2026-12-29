@@ -367,6 +367,21 @@ describe("the installed shell worker", () => {
     expect(worker.fetchMock.mock.calls.at(-1)?.[1]).toEqual({ cache: "no-cache" });
   });
 
+  it.each(["/assets/app.js", "/manifest.webmanifest"])(
+    "keeps the downloaded %s when the cache is full",
+    async (path) => {
+      const worker = fakeWorker(async () => new Response("fresh"));
+      const cache = worker.cacheFor(SHELL);
+      vi.spyOn(worker.cacheApi, "open").mockResolvedValue(cache);
+      vi.spyOn(cache, "put").mockRejectedValue(new DOMException("full", "QuotaExceededError"));
+
+      const response = await resource(worker.handlers, path);
+      expect(cache.put).toHaveBeenCalledOnce();
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("fresh");
+    },
+  );
+
   it("serves a content-named asset from the cache first", async () => {
     const worker = fakeWorker(async () => new Response("new asset"));
     await worker.cacheFor(SHELL).put("/assets/app.js", new Response("old asset"));
