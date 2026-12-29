@@ -899,7 +899,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     </p>
                   )}
                 </Show>
-                <Show when={detailsOpen() || !hasDetails() ? targetLine() : null}>
+                <Show when={targetLine()}>
                   {(line) => (
                     <p class="approval__computer">
                       <Icon name="monitor" size="xs" />

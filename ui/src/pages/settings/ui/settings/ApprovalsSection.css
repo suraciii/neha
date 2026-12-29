@@ -161,6 +161,10 @@
     padding: var(--sp-3) var(--sp-1) var(--sp-1);
   }
 
+  .approvals-model-box {
+    padding-bottom: var(--sp-3);
+  }
+
   .approvals-model .approvals-row__label {
     font-size: var(--text-md);
     font-weight: 500;
@@ -191,7 +195,7 @@
   }
 
   .approvals-model__hint {
-    margin: var(--sp-2) var(--sp-1) var(--sp-3);
+    margin: var(--sp-2) var(--sp-1) 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 20px;

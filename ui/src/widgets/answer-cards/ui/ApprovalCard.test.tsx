@@ -1683,7 +1683,6 @@ describe("ApprovalCard", () => {
       [],
       { homeComputer: "c3", computer: ssh ?? ({} as Computer) },
     );
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__computer").textContent).toBe(
       "Runs on Build Server · SSH Computer",
     );
@@ -1705,7 +1704,6 @@ describe("ApprovalCard", () => {
       true,
       computers,
     );
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__computer").textContent).toBe(
       "Runs on My MacBook · Local Computer",
     );

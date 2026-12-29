@@ -893,9 +893,7 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                       </p>
                     )}
                   </Show>
-                  <p class="approvals-row__hint approvals-model__hint">
-                    {t("settings.approvals.auto.fallbackHint")}
-                  </p>
+                  <p class="approvals-model__hint">{t("settings.approvals.auto.fallbackHint")}</p>
                 </div>
               </Show>
               <Show when={isAuto() && modelWarning()}>

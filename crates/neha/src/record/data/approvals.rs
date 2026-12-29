@@ -818,8 +818,11 @@ pub enum ApprovalReason {
     FirstMcpCall,
     /// A Space management write asked for by a Bot acting for its owner.
     SpaceManagement,
-    /// Auto review asked about a call Standard would have run: the reviewer
-    /// paused it, did not finish, or no review Model was available.
+    /// A call that needs a one-time human answer instead of an automatic
+    /// decision: Auto review paused it, did not finish, or had no usable
+    /// review Model; Standard also uses this reason for calls outside its
+    /// automatic rules, such as unwatched external wakes, shared
+    /// conversations, and Vault blind fills.
     Review,
     /// The Run read something outside the granted Local Computer and now asks
     /// to run or write there, so the User must answer once for this Run.

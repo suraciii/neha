@@ -282,7 +282,8 @@ describe("ApprovalsSection mode and payment", () => {
       ),
     ).toBeTruthy();
     expect(view.getByText("当前：GPT-5 mini · 空间默认")).toBeTruthy();
-    expect(view.getByText("没有可用审核模型时，需要把关的操作会直接交给你确认。")).toBeTruthy();
+    const fallbackHint = view.getByText("没有可用审核模型时，需要把关的操作会直接交给你确认。");
+    expect(fallbackHint.className).toBe("approvals-model__hint");
     const note = view.getByText(
       "无论选择哪种方式，付款、填写密码、发送草稿、修改重要权限、多人共享以及你设为「先询问」的操作，仍会先经你确认。",
     );
