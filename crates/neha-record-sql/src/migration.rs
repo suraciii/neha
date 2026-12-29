@@ -259,7 +259,7 @@ impl SpaceSource {
     pub fn can_copy_v77(&self) -> bool {
         self.schema_version >= EVENT_FACTS_SCHEMA_VERSION
     }
-    /// Loads, validates, and replays one stopped source Space from SQLite.
+    /// Loads and validates one stopped source Space from SQLite.
     pub async fn load(database: &Path, expected: Option<Id>) -> Result<Self, MigrationSqlError> {
         let root = database
             .parent()

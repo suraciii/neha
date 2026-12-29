@@ -55,7 +55,7 @@ pub enum MigrationError {
     /// A filesystem operation failed.
     #[error("{0}")]
     Io(#[from] io::Error),
-    /// A source record could not be replayed.
+    /// A source record could not be read.
     #[error("{0}")]
     Store(#[from] StoreError),
     /// A master key could not be read or sealed.
