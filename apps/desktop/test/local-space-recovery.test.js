@@ -528,3 +528,103 @@ test("refuses recovery when the Host need changes while services stop", async (t
   assert.deepEqual(events, ["quiesce"]);
   assert.equal(readLive(main), "live-main");
 });
+
+test("quarantines and restores across devices when renameSync throws EXDEV", async (t) => {
+  let exdevCount = 0;
+  const crossDeviceFs = {
+    ...fs,
+    renameSync(from, to) {
+      if (path.dirname(from) !== path.dirname(to)) {
+        exdevCount += 1;
+        const error = new Error("cross-device link");
+        error.code = "EXDEV";
+        throw error;
+      }
+      return fs.renameSync(from, to);
+    },
+  };
+  const { main, events } = recoveryShell(t, { fs: crossDeviceFs });
+  writeLive(main);
+  writeHostDb(pathsOf(main).hostDb, [SPACE_ID]);
+  writeBackup(main);
+
+  const state = main.ctx.localRecoveryState();
+  const result = await main.ctx.restoreLocalSpaceBackup(confirmationFor(state));
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(events, ["quiesce", "open"]);
+  assert.equal(exdevCount, 3, "every cross-directory live move hit EXDEV");
+  assert.equal(readLive(main), "backup-main");
+  assert.equal(readLive(main, "-wal"), "backup-wal");
+  assert.equal(readLive(main, "-shm"), "backup-shm");
+  const movedDir = path.join(quarantineDirs(main)[0], "spaces", SPACE_ID, "db");
+  assert.equal(fs.readFileSync(path.join(movedDir, "neha.sqlite3"), "utf8"), "live-main");
+  assert.equal(fs.readFileSync(path.join(movedDir, "neha.sqlite3-wal"), "utf8"), "live-wal");
+  assert.equal(fs.readFileSync(path.join(movedDir, "neha.sqlite3-shm"), "utf8"), "live-shm");
+  assert.deepEqual(
+    fs.readdirSync(movedDir).filter((name) => name.includes(".move-")),
+    [],
+    "no temporary move files remain in quarantine",
+  );
+});
+
+test("rolls quarantined files back across devices when copy fails after EXDEV staging", async (t) => {
+  let exdevCount = 0;
+  let backupDir = "";
+  const crossDeviceFailingFs = {
+    ...fs,
+    renameSync(from, to) {
+      if (path.dirname(from) !== path.dirname(to)) {
+        exdevCount += 1;
+        const error = new Error("cross-device link");
+        error.code = "EXDEV";
+        throw error;
+      }
+      return fs.renameSync(from, to);
+    },
+    copyFileSync(from, to) {
+      if (String(from).startsWith(backupDir) && String(from).endsWith("-wal")) {
+        const error = new Error("disk full");
+        error.code = "ENOSPC";
+        throw error;
+      }
+      return fs.copyFileSync(from, to);
+    },
+  };
+  const { main, events } = recoveryShell(t, { fs: crossDeviceFailingFs });
+  backupDir = pathsOf(main).backupDir;
+  writeLive(main);
+  writeHostDb(pathsOf(main).hostDb, [SPACE_ID]);
+  writeBackup(main);
+
+  const state = main.ctx.localRecoveryState();
+  const result = await main.ctx.restoreLocalSpaceBackup(confirmationFor(state));
+  assert.deepEqual(result, { ok: false, code: "local_recovery.restore_failed" });
+  assert.deepEqual(events, ["quiesce"]);
+  assert.equal(exdevCount, 6, "both staging and rollback hit EXDEV for all three files");
+  assert.equal(readLive(main), "live-main");
+  assert.equal(readLive(main, "-wal"), "live-wal");
+  assert.equal(readLive(main, "-shm"), "live-shm");
+  const movedDir = path.join(quarantineDirs(main)[0], "spaces", SPACE_ID, "db");
+  assert.deepEqual(fs.readdirSync(movedDir), [], "quarantined files moved back cleanly");
+  assert.deepEqual(
+    fs.readdirSync(pathsOf(main).liveDir).filter((name) => name.includes(".move-")),
+    [],
+    "no temporary move files remain in live directory",
+  );
+});
+
+test("restores a missing Host database when node:sqlite is unavailable", async (t) => {
+  const { main, events } = recoveryShell(t, { lib: { sqlite: null } });
+  writeLive(main);
+  const backup = writeBackup(main, { host: { "": "placeholder" } });
+  const backupHost = path.join(backup, "host", "host.db");
+  fs.rmSync(backupHost);
+  writeHostDb(backupHost, [SPACE_ID]);
+
+  const state = main.ctx.localRecoveryState();
+  assert.equal(state.hostRestore, true);
+  assert.deepEqual(await main.ctx.restoreLocalSpaceBackup(confirmationFor(state)), { ok: true });
+  assert.deepEqual(events, ["quiesce", "open"]);
+  assert.equal(readLive(main), "backup-main");
+  assert.deepEqual(hostIds(pathsOf(main).hostDb), [SPACE_ID]);
+});
