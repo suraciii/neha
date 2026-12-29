@@ -102,6 +102,85 @@ pub struct VoiceTranscribeResult {
     pub text: String,
 }
 
+/// One frame a client sends on `/api/voice/dictate`.
+///
+/// After a valid `start`, audio arrives as binary frames of raw 16 kHz mono
+/// Int16LE PCM until `finish` or `cancel`. One socket carries one dictation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceDictateClientFrame {
+    /// Opens the dictation and chooses its speech Model and target Chat.
+    Start {
+        /// The speech-to-text Provider, when overriding Auto.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        stt_provider: Option<Id>,
+        /// The speech-to-text Model, when overriding Auto.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        stt_model: Option<Id>,
+        /// The spoken language, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        language: Option<String>,
+        /// The Chat whose recent turns supply context hotwords, when any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        chat: Option<Id>,
+        /// Whether to tidy the transcript before returning it.
+        polish: bool,
+    },
+    /// Ends the recording and transcribes the accumulated audio.
+    Finish,
+    /// Drops the recording without transcribing it.
+    Cancel,
+    /// Keeps the socket alive.
+    Ping,
+}
+
+/// One frame the Space sends on `/api/voice/dictate`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceDictateServerFrame {
+    /// The dictation is admitted; `streaming` says whether live partials may
+    /// arrive. PCM may be sent as soon as this frame arrives.
+    Ready {
+        /// The resolved speech-to-text Model's name.
+        stt: Option<String>,
+        /// Whether the selected Model listens through Realtime STT.
+        streaming: bool,
+    },
+    /// The words heard so far; replaces the previous partial.
+    Partial {
+        /// The unfinished transcript.
+        text: String,
+    },
+    /// The finished transcript.
+    Final {
+        /// The transcript the composer inserts (tidied when polish was asked).
+        text: String,
+        /// The transcript exactly as the Provider returned it.
+        raw_text: String,
+        /// Whether the tidy pass changed the raw transcript.
+        polished: bool,
+    },
+    /// The recording held no words; no transcript is inserted.
+    Empty,
+    /// The dictation was refused or failed.
+    Error {
+        /// The stable error code.
+        code: String,
+        /// The sentence the composer shows.
+        message: String,
+        /// Whether the client may retry or fall back to the HTTP endpoint.
+        recoverable: bool,
+    },
+    /// The answer to a `ping`.
+    Pong,
+}
+
 /// One frame a client sends on `/api/voice/session`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "voice.ts")]

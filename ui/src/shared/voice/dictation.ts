@@ -8,6 +8,12 @@ import {
   setDictationVoiceChoice,
 } from "@/shared/dictation";
 import { ApiError, api, type VoiceModelOption } from "@/shared/http";
+import {
+  createStreamingDictation,
+  type StreamingDictationOutcome,
+  type StreamingDictationSession,
+  type StreamingDictationSocket,
+} from "./streamingDictation";
 
 // One dictation visit: speak, transcribe, insert at the caret. The controller
 // owns the recording and transcription lifecycle so Chat and Board share the
@@ -40,10 +46,14 @@ export interface DictationOptions {
   chatId?: () => string | undefined;
   onInsert: (text: string, info: { rawText: string; polished: boolean }) => void;
   onStatus?: (kind: "notice" | "cleared") => void;
+  language?: () => string | undefined;
+  // Test seam for the streaming dictate socket; production uses WebSocket.
+  createDictateSocket?: (url: string) => StreamingDictationSocket;
 }
 
 export interface DictationController {
   phase: () => DictationPhase;
+  partial: () => string;
   elapsedMs: () => number;
   level: () => number;
   locked: () => boolean;
@@ -119,6 +129,7 @@ export function hasActiveDictation(): boolean {
 
 export function createDictation(options: DictationOptions): DictationController {
   const [phase, setPhaseSignal] = createSignal<DictationPhase>("idle");
+  const [partial, setPartialSignal] = createSignal("");
   const [elapsedMs, setElapsedMs] = createSignal(0);
   const [level, setLevel] = createSignal(0);
   const [locked, setLocked] = createSignal(false);
@@ -152,6 +163,7 @@ export function createDictation(options: DictationOptions): DictationController 
   };
   let generation = 0;
   let recorder: DictationRecorder | null = null;
+  let streaming: StreamingDictationSession | null = null;
   let abortController: AbortController | null = null;
   let elapsedTimer: ReturnType<typeof setInterval> | null = null;
   let startedAt = 0;
@@ -172,6 +184,40 @@ export function createDictation(options: DictationOptions): DictationController 
     const context = primedAudioContext;
     primedAudioContext = null;
     closeDictationAudioContext(context);
+  };
+
+  const stopStreaming = (dispose: boolean) => {
+    const active = streaming;
+    streaming = null;
+    if (!active) return;
+    try {
+      if (dispose) active.dispose();
+      else active.cancel();
+    } catch {
+      // A closing socket is best effort.
+    }
+  };
+
+  const completeWithText = (text: string, rawText: string, polished: boolean) => {
+    setPending(null);
+    selectedProvider = undefined;
+    selectedModel = undefined;
+    setFailure(null);
+    setLocked(false);
+    setElapsedMs(0);
+    setLevel(0);
+    setPartialSignal("");
+    setPhase("idle");
+    notify("cleared");
+    options.onInsert(text, { rawText, polished });
+  };
+
+  const failEmpty = () => {
+    setPhase("failed");
+    setFailure({ kind: "empty", retryable: true });
+    setLocked(false);
+    setPartialSignal("");
+    notify("notice");
   };
 
   const clearElapsedTimer = () => {
@@ -195,6 +241,7 @@ export function createDictation(options: DictationOptions): DictationController 
     if (!isCurrent(activeGeneration)) return;
     setFailure(null);
     setPhase("transcribing");
+    setPartialSignal("");
     setLevel(0);
     const controller = new AbortController();
     abortController = controller;
@@ -213,22 +260,10 @@ export function createDictation(options: DictationOptions): DictationController 
       const text = typeof result?.text === "string" ? result.text : "";
       const rawText = typeof result?.raw_text === "string" ? result.raw_text : text;
       if (text.trim() === "") {
-        setPhase("failed");
-        setFailure({ kind: "empty", retryable: true });
-        setLocked(false);
-        notify("notice");
+        failEmpty();
         return;
       }
-      setPending(null);
-      selectedProvider = undefined;
-      selectedModel = undefined;
-      setFailure(null);
-      setLocked(false);
-      setElapsedMs(0);
-      setLevel(0);
-      setPhase("idle");
-      notify("cleared");
-      options.onInsert(text, { rawText, polished: text !== rawText });
+      completeWithText(text, rawText, text !== rawText);
     } catch (error) {
       if (abortController === controller) abortController = null;
       if (!isCurrent(activeGeneration) || controller.signal.aborted || isAbortError(error)) {
@@ -244,20 +279,113 @@ export function createDictation(options: DictationOptions): DictationController 
       setFailure(next);
       setLocked(false);
       setLevel(0);
+      setPartialSignal("");
       notify("notice");
     }
+  }
+
+  function startStreaming(activeGeneration: number) {
+    stopStreaming(true);
+    const createSocket = options.createDictateSocket;
+    if (createSocket === undefined && typeof WebSocket !== "function") return;
+    try {
+      const chat = options.chatId?.();
+      const language = options.language?.();
+      const session = createStreamingDictation({
+        ...(selectedProvider === undefined ? {} : { sttProvider: selectedProvider }),
+        ...(selectedModel === undefined ? {} : { sttModel: selectedModel }),
+        ...(language === undefined || language === "" ? {} : { language }),
+        ...(chat === undefined || chat === "" ? {} : { chat }),
+        polish: options.polishEnabled(),
+        ...(createSocket === undefined ? {} : { createSocket }),
+        onPartial: (text) => {
+          if (!isCurrent(activeGeneration) || phase() !== "recording") return;
+          setPartialSignal(text);
+        },
+      });
+      streaming = session;
+      session.start();
+    } catch {
+      streaming = null;
+    }
+  }
+
+  function classifyStreamingError(code: string): DictationFailure {
+    const normalized = code.trim().toLowerCase();
+    if (normalized === "no_model" || normalized === "no-model") {
+      return { kind: "no-model", retryable: false };
+    }
+    if (normalized === "rate_limited" || normalized === "rate-limited" || normalized === "quota") {
+      return { kind: "rate-limited", retryable: true };
+    }
+    if (normalized === "unauthorized" || normalized === "forbidden" || normalized === "rejected") {
+      return { kind: "rejected", retryable: false };
+    }
+    if (normalized === "unsupported") return { kind: "unsupported", retryable: false };
+    if (normalized === "empty") return { kind: "empty", retryable: true };
+    return { kind: "upstream", retryable: true };
+  }
+
+  function failStreaming(error: Extract<StreamingDictationOutcome, { kind: "error" }>) {
+    // The channel will not retry itself, but the recorded Blob stays available
+    // for one manual Retry through the existing POST path.
+    const next = classifyStreamingError(error.code);
+    setPhase("failed");
+    setFailure({ ...next, retryable: true });
+    setLocked(false);
+    setLevel(0);
+    setPartialSignal("");
+    notify("notice");
+  }
+
+  async function finishTranscription(record: PendingTake, activeGeneration: number) {
+    const active = streaming;
+    let outcome: StreamingDictationOutcome | null = null;
+    if (active !== null) {
+      try {
+        outcome = await active.finish();
+      } catch {
+        outcome = { kind: "unavailable" };
+      } finally {
+        if (streaming === active) streaming = null;
+      }
+    }
+    if (!isCurrent(activeGeneration)) return;
+    setPartialSignal("");
+    if (outcome?.kind === "final") {
+      if (outcome.text.trim() === "") {
+        failEmpty();
+        return;
+      }
+      completeWithText(outcome.text, outcome.rawText || outcome.text, outcome.polished);
+      return;
+    }
+    if (outcome?.kind === "empty") {
+      failEmpty();
+      return;
+    }
+    if (outcome?.kind === "error" && !outcome.recoverable) {
+      failStreaming(outcome);
+      return;
+    }
+    if (outcome?.kind === "cancelled") return;
+    // A recoverable error, a closed/unavailable socket, or no streaming
+    // attempt at all keeps the recorded Blob and uses the existing POST path.
+    await runTranscription(record, activeGeneration);
   }
 
   async function start(): Promise<void> {
     if (disposed) return;
     const current = phase();
     if (current === "starting" || current === "recording" || current === "transcribing") return;
+    stopStreaming(true);
     clearElapsedTimer();
     pendingStop = false;
     setPending(null);
     setFailure(null);
     setElapsedMs(0);
     setLevel(0);
+    setPartialSignal("");
     setLocked(false);
     setPhase("idle");
     notify("cleared");
@@ -322,6 +450,10 @@ export function createDictation(options: DictationOptions): DictationController 
           if (!isCurrent(activeGeneration)) return;
           if (phase() === "recording") setLevel(value);
         },
+        onPcm: (pcm) => {
+          if (!isCurrent(activeGeneration) || phase() !== "recording") return;
+          streaming?.sendPcm(pcm);
+        },
       });
     } catch {
       closeDictationAudioContext(primed);
@@ -360,6 +492,7 @@ export function createDictation(options: DictationOptions): DictationController 
     }
     setPhase("recording");
     startElapsedTimer(activeGeneration);
+    if (activeRecorder.pcmAvailable !== false) startStreaming(activeGeneration);
     if (pendingStop) {
       pendingStop = false;
       await stop();
@@ -377,17 +510,21 @@ export function createDictation(options: DictationOptions): DictationController 
     const activeGeneration = generation;
     const activeRecorder = recorder;
     if (!activeRecorder) {
+      stopStreaming(false);
+      setPartialSignal("");
       setPhase("idle");
       return;
     }
     clearElapsedTimer();
     setLocked(false);
     setPhase("transcribing");
+    setPartialSignal("");
     let take: Awaited<ReturnType<DictationRecorder["stop"]>>;
     try {
       take = await activeRecorder.stop();
     } catch {
       if (recorder === activeRecorder) recorder = null;
+      stopStreaming(false);
       if (!isCurrent(activeGeneration)) return;
       setPhase("idle");
       setLevel(0);
@@ -398,14 +535,19 @@ export function createDictation(options: DictationOptions): DictationController 
       return;
     }
     if (recorder === activeRecorder) recorder = null;
-    if (!isCurrent(activeGeneration)) return;
+    if (!isCurrent(activeGeneration)) {
+      stopStreaming(true);
+      return;
+    }
     setLevel(0);
     setElapsedMs(take.durationMs);
     if (take.silent) {
       // A silent take never becomes a request and never keeps a Blob to retry.
+      stopStreaming(false);
       selectedProvider = undefined;
       selectedModel = undefined;
       setPending(null);
+      setPartialSignal("");
       setPhase("idle");
       setFailure({ kind: "silent", retryable: false });
       notify("notice");
@@ -419,13 +561,15 @@ export function createDictation(options: DictationOptions): DictationController 
       ...(selectedModel === undefined ? {} : { model: selectedModel }),
     };
     setPending(record);
-    await runTranscription(record, activeGeneration);
+    await finishTranscription(record, activeGeneration);
   }
 
   async function retry(): Promise<void> {
     if (disposed) return;
     const record = pending();
     if (record === null || phase() !== "failed") return;
+    stopStreaming(true);
+    setPartialSignal("");
     await runTranscription(record, generation);
   }
 
@@ -434,6 +578,8 @@ export function createDictation(options: DictationOptions): DictationController 
     generation += 1;
     clearElapsedTimer();
     pendingStop = false;
+    stopStreaming(false);
+    setPartialSignal("");
     const controller = abortController;
     abortController = null;
     controller?.abort();
@@ -460,6 +606,8 @@ export function createDictation(options: DictationOptions): DictationController 
 
   function dismiss(): void {
     if (disposed) return;
+    stopStreaming(true);
+    setPartialSignal("");
     setPending(null);
     selectedProvider = undefined;
     selectedModel = undefined;
@@ -502,6 +650,7 @@ export function createDictation(options: DictationOptions): DictationController 
     generation += 1;
     clearElapsedTimer();
     pendingStop = false;
+    stopStreaming(true);
     const controller = abortController;
     abortController = null;
     controller?.abort();
@@ -523,6 +672,7 @@ export function createDictation(options: DictationOptions): DictationController 
 
   return {
     phase,
+    partial,
     elapsedMs,
     level,
     locked,

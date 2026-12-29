@@ -48,6 +48,75 @@ models: Array<VoiceModelOption>,
 tts?: VoiceRoleConfig | null, };
 
 /**
+ * One frame a client sends on `/api/voice/dictate`.
+ *
+ * After a valid `start`, audio arrives as binary frames of raw 16 kHz mono
+ * Int16LE PCM until `finish` or `cancel`. One socket carries one dictation.
+ */
+export type VoiceDictateClientFrame = { "type": "start",
+/**
+ * The speech-to-text Provider, when overriding Auto.
+ */
+stt_provider?: string | null,
+/**
+ * The speech-to-text Model, when overriding Auto.
+ */
+stt_model?: string | null,
+/**
+ * The spoken language, when known.
+ */
+language?: string | null,
+/**
+ * The Chat whose recent turns supply context hotwords, when any.
+ */
+chat?: string | null,
+/**
+ * Whether to tidy the transcript before returning it.
+ */
+polish: boolean, } | { "type": "finish" } | { "type": "cancel" } | { "type": "ping" };
+
+/**
+ * One frame the Space sends on `/api/voice/dictate`.
+ */
+export type VoiceDictateServerFrame = { "type": "ready",
+/**
+ * The resolved speech-to-text Model's name.
+ */
+stt: string | null,
+/**
+ * Whether the selected Model listens through Realtime STT.
+ */
+streaming: boolean, } | { "type": "partial",
+/**
+ * The unfinished transcript.
+ */
+text: string, } | { "type": "final",
+/**
+ * The transcript the composer inserts (tidied when polish was asked).
+ */
+text: string,
+/**
+ * The transcript exactly as the Provider returned it.
+ */
+raw_text: string,
+/**
+ * Whether the tidy pass changed the raw transcript.
+ */
+polished: boolean, } | { "type": "empty" } | { "type": "error",
+/**
+ * The stable error code.
+ */
+code: string,
+/**
+ * The sentence the composer shows.
+ */
+message: string,
+/**
+ * Whether the client may retry or fall back to the HTTP endpoint.
+ */
+recoverable: boolean, } | { "type": "pong" };
+
+/**
  * One speech Model the Space can run for dictation, read-aloud, or a voice
  * conversation.
  */

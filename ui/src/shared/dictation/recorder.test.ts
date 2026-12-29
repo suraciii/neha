@@ -30,10 +30,32 @@ class FakeAnalyser {
   }
 }
 
+class FakeGain {
+  gain = { value: 1 };
+  connect = vi.fn();
+  disconnect = vi.fn();
+}
+
+class FakeScriptProcessor {
+  onaudioprocess:
+    | ((event: { inputBuffer: { getChannelData: (channel: number) => Float32Array } }) => void)
+    | null = null;
+  connect = vi.fn();
+  disconnect = vi.fn();
+
+  emit(samples: Float32Array) {
+    this.onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } });
+  }
+}
+
 class FakeAudioContext {
   static instances: FakeAudioContext[] = [];
   state = "suspended";
+  sampleRate = 48000;
+  destination = { kind: "destination" };
   analyser = new FakeAnalyser();
+  gains: FakeGain[] = [];
+  processors: FakeScriptProcessor[] = [];
   resume = vi.fn(async () => {
     this.state = "running";
   });
@@ -42,6 +64,16 @@ class FakeAudioContext {
   });
   createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
   createAnalyser = vi.fn(() => this.analyser);
+  createGain = vi.fn(() => {
+    const gain = new FakeGain();
+    this.gains.push(gain);
+    return gain;
+  });
+  createScriptProcessor = vi.fn((_size: number, _inputs: number, _outputs: number) => {
+    const processor = new FakeScriptProcessor();
+    this.processors.push(processor);
+    return processor;
+  });
 
   constructor() {
     FakeAudioContext.instances.push(this);
@@ -362,6 +394,82 @@ describe("dictation recorder", () => {
     await started;
     await recorder.cancel();
     expect(FakeAudioContext.instances[0]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("captures resampled 16 kHz Int16LE PCM after local speech is confirmed", async () => {
+    vi.useFakeTimers();
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    const pcm: ArrayBuffer[] = [];
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      onPcm: (frame) => pcm.push(frame),
+    });
+    await recorder.start();
+    expect(recorder.pcmAvailable).toBe(true);
+    const context = FakeAudioContext.instances[0];
+    const processor = context?.processors[0];
+    if (!context || !processor) throw new Error("no PCM processor");
+    expect(processor.connect).toHaveBeenCalledWith(context.gains[0]);
+    expect(context.gains[0]?.gain.value).toBe(0);
+
+    // Quiet frames stay buffered; no PCM reaches the streaming callback yet.
+    const quiet = new Float32Array(4800);
+    processor.emit(quiet);
+    expect(pcm).toEqual([]);
+
+    // Three 50 ms loud analyser samples confirm speech (>=120 ms active) and
+    // release the buffered PCM plus every following chunk.
+    context.analyser.level = 0.2;
+    await vi.advanceTimersByTimeAsync(160);
+    expect(pcm).toHaveLength(1);
+    const firstFrame = pcm[0];
+    if (!firstFrame) throw new Error("no buffered PCM frame");
+    const first = new Int16Array(firstFrame);
+    expect(first).toHaveLength(1600); // 4800 frames at 48 kHz -> 100 ms at 16 kHz
+    expect(first[0]).toBe(0);
+
+    const loud = new Float32Array(4800);
+    loud.fill(0.5);
+    processor.emit(loud);
+    expect(pcm).toHaveLength(2);
+    const secondFrame = pcm[1];
+    if (!secondFrame) throw new Error("no live PCM frame");
+    const second = new Int16Array(secondFrame);
+    expect(second).toHaveLength(1600);
+    expect(second[0]).toBeCloseTo(16384, -1);
+    expect(processor.onaudioprocess).not.toBeNull();
+
+    await recorder.cancel();
+    expect(processor.onaudioprocess).toBeNull();
+    expect(processor.disconnect).toHaveBeenCalled();
+    expect(context.gains[0]?.disconnect).toHaveBeenCalled();
+  });
+
+  it("does not emit PCM for a silent take and releases the PCM nodes", async () => {
+    vi.useFakeTimers();
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    const pcm: ArrayBuffer[] = [];
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+      onPcm: (frame) => pcm.push(frame),
+    });
+    await recorder.start();
+    const context = FakeAudioContext.instances[0];
+    const processor = context?.processors[0];
+    if (!context || !processor) throw new Error("no PCM processor");
+    context.analyser.level = 0;
+    processor.emit(new Float32Array(4800));
+    await vi.advanceTimersByTimeAsync(250);
+    FakeMediaRecorder.instances[0]?.emit("silence");
+    const take = await recorder.stop();
+    expect(take.silent).toBe(true);
+    expect(pcm).toEqual([]);
+    expect(processor.onaudioprocess).toBeNull();
+    expect(context.gains[0]?.disconnect).toHaveBeenCalled();
   });
 
   it("uses a primed AudioContext handed in by the caller and closes it on release", async () => {
