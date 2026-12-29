@@ -2003,6 +2003,8 @@ mod proptests {
             audio_input_per_million: 32_000_000,
             audio_output_per_million: 64_000_000,
             cached_text_input_per_million: Some(400_000),
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
         };
         // Provider reports only aggregate totals without text/audio breakdown.
         let totals_only = RealtimeUsage {
@@ -2022,6 +2024,7 @@ mod proptests {
             output_tokens: 500_000,
             input_text_tokens: 250_000,
             input_audio_tokens: 250_000,
+            image_input_tokens: 0,
             output_text_tokens: 250_000,
             output_audio_tokens: 0,
             cached_input_tokens: 0,

@@ -1580,21 +1580,6 @@ impl TalkerCoordinator {
         }
     }
 
-    /// Updates the visible state after a wait was resolved.
-    async fn after_wait_resolved(&mut self) {
-        if self.state != Some("waiting") {
-            return;
-        }
-        if let Some(entry) = self.waits.latest() {
-            let frame = entry.frame();
-            self.send_frame(frame).await;
-        } else if self.has_active_main_run() || self.in_response {
-            self.set_state("thinking", None).await;
-        } else {
-            self.set_state("listening", None).await;
-        }
-    }
-
     /// Applies one Screen-control transition and tells the client and model
     /// only when control changed hands.
     async fn apply_screen_control(
