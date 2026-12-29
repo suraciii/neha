@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Group, ThreadSummary, UnreadThreadSummary, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -416,5 +416,48 @@ describe("Group Thread directory", () => {
     expect(rows[1]?.textContent).toContain("Someone else's");
     expect(rows[1]?.textContent).not.toContain("Dropped idea");
     expect(rows[1]?.textContent).not.toContain("Canceled");
+  });
+
+  it("resets the filter when switching Groups while preserving it for updates to the same Group", () => {
+    const [activeGroup, setActiveGroup] = createSignal<Group>(group);
+    const view = render(() => (
+      <GroupThreads
+        group={activeGroup()}
+        users={users}
+        bots={bots}
+        threads={threads}
+        loaded
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        onOpen={() => {}}
+        accountId="u1"
+        drafts={{ t3: "Unsent reply" }}
+      />
+    ));
+    const chip = (name: string) => {
+      const found = view
+        .getAllByRole("button")
+        .find(
+          (button) => button.hasAttribute("aria-pressed") && button.textContent?.includes(name),
+        );
+      if (!found) throw new Error(`missing filter chip ${name}`);
+      return found;
+    };
+
+    flush(() => fireEvent.click(chip("Waiting")));
+    expect(chip("Waiting").getAttribute("aria-pressed")).toBe("true");
+    expect(rowButtons(view)).toHaveLength(1);
+
+    // Updating the same Group preserves the active filter.
+    flush(() => setActiveGroup({ ...group, name: "Launch v2" }));
+    expect(chip("Waiting").getAttribute("aria-pressed")).toBe("true");
+    expect(rowButtons(view)).toHaveLength(1);
+
+    // Switching to another Group resets the filter back to All.
+    flush(() => setActiveGroup({ ...group, id: "g2", name: "Operations" }));
+    expect(chip("All").getAttribute("aria-pressed")).toBe("true");
+    expect(chip("Waiting").getAttribute("aria-pressed")).toBe("false");
+    expect(rowButtons(view)).toHaveLength(3);
   });
 });

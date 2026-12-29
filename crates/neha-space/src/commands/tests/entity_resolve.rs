@@ -634,3 +634,48 @@ async fn identifiers_from_another_space_never_resolve() {
     .unwrap();
     assert!(result.resolved.is_empty(), "{:?}", result.resolved);
 }
+
+#[tokio::test]
+async fn widget_backing_files_do_not_resolve_as_files() {
+    let space = TestSpace::open().await;
+    let f = fixture(&space).await;
+    let widget_file = Id::new();
+    space
+        .record(
+            Id::new(),
+            "entity-resolve-widget-file",
+            vec![EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(f.owner),
+                json!({
+                    "file": widget_file,
+                    "chat": f.group,
+                    "name": "widget.html",
+                    "media_type": neha::record::WIDGET_MIME_TYPE,
+                    "size": 16,
+                    "sha256": "f".repeat(64),
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let result = query(
+        &space,
+        f.owner,
+        Role::Owner,
+        vec![
+            EntityResolveQuery {
+                id: widget_file,
+                kind: Some(EntityRefKind::File),
+            },
+            EntityResolveQuery {
+                id: widget_file,
+                kind: None,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(result.resolved.is_empty(), "{:?}", result.resolved);
+}

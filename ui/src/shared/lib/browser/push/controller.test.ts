@@ -194,6 +194,72 @@ describe("device push controller", () => {
     expect(controller.state()).toBe("loading");
   });
 
+  it("ignores initialise during an in-flight turnOff without re-subscribing or overwriting off", async () => {
+    const existing = fakeSubscription();
+    installNotification("granted");
+    registrationFor({ existing });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    let resolveUnsubscribe!: (value: { subscribed: boolean }) => void;
+    const unsubscribe = vi.spyOn(api, "unsubscribePush").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUnsubscribe = resolve;
+        }),
+    );
+    const controller = createDevicePushSetting();
+
+    await controller.initialise();
+    expect(controller.state()).toBe("on");
+    status.mockClear();
+    subscribe.mockClear();
+
+    const turningOff = controller.turnOff();
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
+
+    await controller.initialise();
+    expect(status).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+
+    resolveUnsubscribe({ subscribed: false });
+    await turningOff;
+
+    expect(controller.state()).toBe("off");
+    expect(controller.busy()).toBe(false);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it("ignores initialise during an in-flight enable so on is not overwritten", async () => {
+    let resolvePermission!: (value: NotificationPermission) => void;
+    const pending = new Promise<NotificationPermission>((resolve) => {
+      resolvePermission = resolve;
+    });
+    const { stub } = installNotification(
+      "default",
+      vi.fn(() => pending),
+    );
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    registrationFor({ existing: null, created: fakeSubscription() });
+    const controller = createDevicePushSetting();
+
+    await controller.initialise();
+    expect(controller.state()).toBe("off");
+    status.mockClear();
+
+    const enabling = controller.enable();
+    await controller.initialise();
+    expect(status).not.toHaveBeenCalled();
+
+    stub.permission = "granted";
+    resolvePermission("granted");
+    await enabling;
+
+    expect(controller.state()).toBe("on");
+    expect(controller.busy()).toBe(false);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
   it("reads null permission when Notification is unavailable", () => {
     vi.stubGlobal("Notification", undefined);
     const controller = createDevicePushSetting();

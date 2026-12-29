@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Author,
@@ -69,6 +69,12 @@ interface GroupThreadsProps {
 // keeping the backend order inside each priority band, and opens one Thread.
 export default function GroupThreads(props: GroupThreadsProps) {
   const [filter, setFilter] = createSignal<DirectoryFilter>("all");
+  createEffect(
+    () => props.group.id,
+    (id, previous) => {
+      if (previous !== undefined && id !== previous) setFilter("all");
+    },
+  );
   const statusLabel = (status: ThreadSummary["status"]) => {
     if (status === "working") return t("chat.working");
     if (status === "waiting") return t("chat.waiting.short");

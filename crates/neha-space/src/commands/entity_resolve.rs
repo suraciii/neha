@@ -456,7 +456,9 @@ fn resolve_file(
     file: Option<&neha::surface::FileSummary>,
 ) -> Option<ResolvedEntity> {
     let file = file?;
-    if !state.reads_container(file.chat, viewer) {
+    if neha::record::is_widget_media_type(&file.media_type)
+        || !state.reads_container(file.chat, viewer)
+    {
         return None;
     }
     let (container_id, container_kind, archived) = container_fields(state, file.chat);

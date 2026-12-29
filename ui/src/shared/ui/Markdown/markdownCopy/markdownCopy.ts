@@ -85,6 +85,13 @@ function linkHref(url: string): string | null {
   return externalLink(url);
 }
 
+function imageText(alt: string | null | undefined, url: string, context: ClipboardContext): string {
+  const entity = parseEntityLink(url);
+  if (entity !== null) return entityLinkTitle(alt ?? "", entity, context);
+  const href = linkHref(url);
+  return alt || href || "";
+}
+
 function plainNodeText(node: Nodes): string {
   if (node.type === "text" || node.type === "inlineCode") return node.value;
   if (node.type === "image") return node.alt ?? "";
@@ -172,7 +179,7 @@ function blockHtml(node: Nodes, context: ClipboardContext): string {
       return href === null ? children : `<a href="${escapeHtml(href)}">${children}</a>`;
     }
     case "image":
-      return textHtml(node.alt || node.url || "");
+      return textHtml(imageText(node.alt, node.url, context));
     case "imageReference":
       return textHtml(node.alt || "");
     case "linkReference": {
@@ -301,7 +308,7 @@ function blockPlain(node: Nodes, context: ClipboardContext): string {
       return linkPlain(inlinePlain(node.children, context), node.url);
     }
     case "image":
-      return node.alt || node.url || "";
+      return imageText(node.alt, node.url, context);
     case "imageReference":
       return node.alt || "";
     case "linkReference": {
