@@ -7,7 +7,8 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::commands::{
-    ApprovalsEnv, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
+    ApprovalsEnv, CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::{pause_release_before_resume, pause_withdraw_before_answer};
@@ -782,6 +783,7 @@ pub(crate) async fn resume_screen(
         drop(ordering);
         return ScreenResumeOutcome::NotControlling;
     }
+    let voice_session = context.screens().voice_control_session(computer, bot);
     let Some(change) = context
         .screens()
         .release_held_intent(computer, bot, account)
@@ -826,6 +828,9 @@ pub(crate) async fn resume_screen(
     context
         .screens()
         .report(change.session(), computer, ScreenEvent::ControlReleased);
+    if let Some(session) = voice_session {
+        let _ = context.screens().close(&session);
+    }
     context.screens().clear_voice_control(computer, bot);
     drop(ordering);
     if let Some(deps) = context.run_wake() {
@@ -862,7 +867,7 @@ pub(crate) fn screen_control_snapshot(
     bot: Id,
 ) -> Option<ScreenControlSnapshot> {
     let state = context.state().read().ok()?;
-    let view = state.owned_bot(bot, account)?;
+    let view = state.can_use_bot(bot, account)?;
     let computer = view.computer;
     let paused_runs = state
         .runs

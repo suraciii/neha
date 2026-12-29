@@ -268,8 +268,8 @@ credential request, Control request, or Question blocks Screen inspection.
 Taking control pauses the Bot's Screen actions without hanging up or muting the
 voice call: the Dock says you are controlling the Screen and offers **I'm done**
 (or say "I'm done"/"resume the screen"). Approval and credential cards still
-have to be answered on their cards. Saying "stop this" stops only the current
-main Run, not quiet background work or Subagents. It records ordinary small talk as
+have to be answered on their cards. Saying "stop this" stops the Bot's current
+main work in the Chat, not quiet background work or Subagents. It records ordinary small talk as
 your Message plus the Bot's completed reply, and delegates work to the Bot's
 normal Run through the `delegate_to_bot` tool; a reply that you interrupt is not
 written with words you did not hear, so a completely interrupted small-talk

@@ -2938,21 +2938,25 @@ describe("Screen control during a live conversation", () => {
     env.session.hangUp();
   });
 
-  it("clears Screen control on barge and close, and a new session starts clean", async () => {
+  it("keeps Screen control through barge, releases it explicitly, and clears on close", async () => {
     const env = setup();
     await open(env, { engine: "native" });
     env.transport.message({ type: "screen_control", controlled: true, open_screen: false });
     expect(env.session.screenControlled()).toBe(true);
     env.session.bargeIn();
-    expect(env.session.screenControlled()).toBe(false);
-    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+    expect(env.session.screenControlled()).toBe(true);
+    expect(env.callbacks.onScreenControl).not.toHaveBeenLastCalledWith({
       controlled: false,
       openScreen: false,
     });
+    env.session.releaseScreenControl();
+    expect(env.session.screenControlled()).toBe(true);
     expect(
       env.transport.jsonFrames().some((frame) => frame.type === "release_screen_control"),
-    ).toBe(false);
+    ).toBe(true);
 
+    env.transport.message({ type: "screen_control", controlled: false, open_screen: false });
+    expect(env.session.screenControlled()).toBe(false);
     env.transport.message({ type: "screen_control", controlled: true, open_screen: false });
     expect(env.session.screenControlled()).toBe(true);
     env.session.hangUp();

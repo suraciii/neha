@@ -696,13 +696,19 @@ impl Screens {
     /// Returns the Bots whose screens a client is watching.
     #[must_use]
     pub fn watched_bots(&self) -> Vec<(Id, Id)> {
+        let voice_sessions: Vec<String> = self
+            .voice_controls
+            .lock()
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_default();
         self.inner
             .lock()
             .map(|inner| {
                 inner
                     .sessions
-                    .values()
-                    .map(|entry| (entry.computer, entry.bot))
+                    .iter()
+                    .filter(|(session, _)| !voice_sessions.iter().any(|voice| voice == *session))
+                    .map(|(_, entry)| (entry.computer, entry.bot))
                     .collect()
             })
             .unwrap_or_default()

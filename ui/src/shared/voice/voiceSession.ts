@@ -680,7 +680,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       sendFrame({ type: "barge_in" });
     }
     armBargePending();
-    clearScreenControlled();
   }
 
   function clearPlaybackDrainTimer(): void {

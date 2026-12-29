@@ -1618,7 +1618,9 @@ impl TalkerCoordinator {
             }
         } else {
             self.screen_control.controlled = false;
-            self.screen_control.voice_session = None;
+            if let Some(session) = self.screen_control.voice_session.take() {
+                crate::commands::close_voice_control(&self.server, &session).await;
+            }
             self.screen_control.paused_runs.clear();
         }
         if was != controlled {
