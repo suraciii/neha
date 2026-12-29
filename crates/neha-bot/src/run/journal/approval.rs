@@ -449,7 +449,7 @@ fn plan_approval_bound_with_taint(
     // One tier decides every Local shortcut and the SSH runtime Allow: the
     // owner's own watched or scheduled work on their own solo machine. A
     // schedule that read outside the Space's own machines loses its tier.
-    let tier = if run.acting != computer_view.owner {
+    let tier = if (local || ssh) && run.acting != computer_view.owner {
         neha_record::state::LocalTrustTier::Shared
     } else {
         match state.local_trust_tier(&run) {
@@ -672,23 +672,11 @@ fn plan_approval_bound_with_taint(
         // space-owned wakes fall through to the standard Local/Hosted
         // execution gate below; a Run's own external read alone never raises
         // a hard card for the owner's work.
-        let hosted_watched = !local
-            && !ssh
-            && run.origin_attended
-            && neha_record::state::StateAccess::is_solo_owner_container(
-                state, run.chat, run.acting,
-            );
         if call.tool == neha_loop::tools::PROCESS_WRITE
             && run.origin == neha::record::RunOrigin::ProcessEvent
-            && !(watched || scheduled || hosted_watched)
+            && !(watched || scheduled)
         {
-            let solo = if local {
-                tier != neha_record::state::LocalTrustTier::Shared
-            } else {
-                neha_record::state::StateAccess::is_solo_owner_container(
-                    state, run.chat, run.acting,
-                )
-            };
+            let solo = tier != neha_record::state::LocalTrustTier::Shared;
             return Ok(process_card(ApprovalReason::Review, None, solo, false));
         }
         // A background write on a Local Computer keeps every gate its process
