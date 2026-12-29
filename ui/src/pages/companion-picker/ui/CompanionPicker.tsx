@@ -6,7 +6,8 @@ import { watchSystemTheme } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import "./CompanionPicker.css";
 
-const DRAG_THRESHOLD_PX = 8;
+const DRAG_START_PX = 6;
+const MIN_DRAG_EDGE_PX = 6;
 
 interface DisplayOrigin {
   x: number;
@@ -48,8 +49,19 @@ export default function CompanionPicker() {
   const origin = parseDisplayOrigin();
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [dragBox, setDragBox] = createSignal<CompanionRect | null>(null);
+  const [dragStarted, setDragStarted] = createSignal(false);
+  const [altHeld, setAltHeld] = createSignal(false);
   let pointerAnchor: { x: number; y: number } | null = null;
+  let pointerDragActive = false;
+  let altDown = false;
+  let lastPointerClient: { x: number; y: number } | null = null;
   let reportedDragging = false;
+
+  function setAltSuppressed(next: boolean) {
+    if (altDown === next) return;
+    altDown = next;
+    setAltHeld(next);
+  }
 
   function reportDragging(active: boolean) {
     if (reportedDragging === active) return;
@@ -57,7 +69,48 @@ export default function CompanionPicker() {
     void bridge?.act({ type: "setPickerDragging", active });
   }
 
-  onSettled(() => watchSystemTheme());
+  onSettled(() => {
+    const stopTheme = watchSystemTheme();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        resetDrag();
+        void bridge?.act({ type: "pickerCancel", closeIfEmpty: false });
+        return;
+      }
+      if (event.key === "Alt") {
+        event.preventDefault();
+        setAltSuppressed(true);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Alt") {
+        event.preventDefault();
+        const wasAlt = altDown;
+        setAltSuppressed(false);
+        if (wasAlt && !pointerAnchor && lastPointerClient) {
+          void bridge?.act({
+            type: "pickerHover",
+            x: origin.x + lastPointerClient.x,
+            y: origin.y + lastPointerClient.y,
+          });
+        }
+      }
+    };
+    const onBlur = () => {
+      setAltSuppressed(false);
+      resetDrag();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      stopTheme();
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  });
 
   createEffect(
     () => bridge,
@@ -92,6 +145,8 @@ export default function CompanionPicker() {
 
   function resetDrag() {
     pointerAnchor = null;
+    pointerDragActive = false;
+    setDragStarted(false);
     setDragBox(null);
     reportDragging(false);
   }
@@ -99,13 +154,17 @@ export default function CompanionPicker() {
   createEffect(
     () => picker()?.active,
     (isActive) => {
-      if (isActive === false) resetDrag();
+      if (isActive === false) {
+        setAltSuppressed(false);
+        resetDrag();
+      }
     },
   );
 
   const localTargetBox = createMemo(() => {
+    if (altHeld() || dragStarted()) return null;
     const hit = target();
-    if (!hit) return null;
+    if (!hit || hit.coarse === true) return null;
     const left = hit.bounds.x - origin.x;
     const top = hit.bounds.y - origin.y;
     const right = left + hit.bounds.width;
@@ -137,7 +196,11 @@ export default function CompanionPicker() {
     }
     if (event.button !== 0) return;
     event.preventDefault();
+    setAltSuppressed(event.altKey === true);
+    lastPointerClient = { x: event.clientX, y: event.clientY };
     pointerAnchor = { x: event.clientX, y: event.clientY };
+    pointerDragActive = false;
+    setDragStarted(false);
     setDragBox(null);
     const el = event.currentTarget as HTMLElement | null;
     if (el && typeof el.setPointerCapture === "function" && typeof event.pointerId === "number") {
@@ -150,13 +213,23 @@ export default function CompanionPicker() {
   }
 
   function handlePointerMove(event: PointerEvent) {
+    lastPointerClient = { x: event.clientX, y: event.clientY };
+    const nextAlt = event.altKey === true;
+    setAltSuppressed(nextAlt);
     if (pointerAnchor) {
-      const rect = rectFromPoints(pointerAnchor.x, pointerAnchor.y, event.clientX, event.clientY);
-      const dragging = rect.width >= DRAG_THRESHOLD_PX && rect.height >= DRAG_THRESHOLD_PX;
-      setDragBox(dragging ? rect : null);
-      reportDragging(dragging);
+      const dist = Math.hypot(event.clientX - pointerAnchor.x, event.clientY - pointerAnchor.y);
+      if (!pointerDragActive && dist >= DRAG_START_PX) {
+        pointerDragActive = true;
+        setDragStarted(true);
+        reportDragging(true);
+      }
+      if (pointerDragActive) {
+        const rect = rectFromPoints(pointerAnchor.x, pointerAnchor.y, event.clientX, event.clientY);
+        setDragBox(rect.width >= 1 && rect.height >= 1 ? rect : null);
+      }
       return;
     }
+    if (nextAlt) return;
     void bridge?.act({
       type: "pickerHover",
       x: origin.x + event.clientX,
@@ -166,6 +239,8 @@ export default function CompanionPicker() {
 
   function handlePointerUp(event: PointerEvent) {
     const start = pointerAnchor;
+    const wasDragging = pointerDragActive;
+    const hasVisibleTarget = !altDown && !wasDragging && localTargetBox() !== null;
     resetDrag();
     const el = event.currentTarget as HTMLElement | null;
     if (
@@ -182,19 +257,22 @@ export default function CompanionPicker() {
     if (!start || event.button !== 0) return;
     const rect = rectFromPoints(start.x, start.y, event.clientX, event.clientY);
     const keepOpen = event.shiftKey === true;
-    if (rect.width >= DRAG_THRESHOLD_PX && rect.height >= DRAG_THRESHOLD_PX) {
-      void bridge?.act({
-        type: "pickerSelectRect",
-        bounds: {
-          x: origin.x + rect.x,
-          y: origin.y + rect.y,
-          width: rect.width,
-          height: rect.height,
-        },
-        ...(keepOpen ? { keepOpen: true } : {}),
-      });
+    if (wasDragging) {
+      if (rect.width >= MIN_DRAG_EDGE_PX && rect.height >= MIN_DRAG_EDGE_PX) {
+        void bridge?.act({
+          type: "pickerSelectRect",
+          bounds: {
+            x: origin.x + rect.x,
+            y: origin.y + rect.y,
+            width: rect.width,
+            height: rect.height,
+          },
+          ...(keepOpen ? { keepOpen: true } : {}),
+        });
+      }
       return;
     }
+    if (!hasVisibleTarget) return;
     void bridge?.act({
       type: "pickerSelect",
       x: origin.x + event.clientX,

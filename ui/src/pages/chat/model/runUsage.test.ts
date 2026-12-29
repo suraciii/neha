@@ -80,4 +80,38 @@ describe("createRunUsage", () => {
     expect(commandMock).toHaveBeenCalledTimes(1);
     expect(adoptUsage).not.toHaveBeenCalled();
   });
+
+  it("retries run_usage after reset but keeps fallback across clear within one session", async () => {
+    let upgraded = false;
+    const { adoptUsage, commandMock, runUsage } = harness(async (name) => {
+      if (name === "run_usage") {
+        if (!upgraded) {
+          throw new ProtocolError("protocol", "the frame is not valid JSON");
+        }
+        return { run: "r2", usage: total, usage_seq: "9" };
+      }
+      expect(name).toBe("run_show");
+      return { usage: total, usage_seq: "8" };
+    });
+
+    runUsage.queueRunUsage("r1");
+    await settle();
+
+    runUsage.clear();
+    runUsage.queueRunUsage("r1");
+    await settle();
+
+    upgraded = true;
+    runUsage.reset();
+    runUsage.queueRunUsage("r2");
+    await settle();
+
+    expect(commandMock.mock.calls.map(([name]) => name)).toEqual([
+      "run_usage",
+      "run_show",
+      "run_show",
+      "run_usage",
+    ]);
+    expect(adoptUsage).toHaveBeenLastCalledWith("r2", total);
+  });
 });

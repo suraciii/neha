@@ -12,7 +12,7 @@
     inset: 0;
     width: 100vw;
     height: 100vh;
-    background: transparent;
+    background: var(--picker-hit-shield);
     cursor: crosshair;
     user-select: none;
     overflow: hidden;
@@ -178,6 +178,10 @@
   }
 
   @media (forced-colors: active) {
+    .companion-picker {
+      background: transparent;
+    }
+
     .companion-picker__scrim-path {
       fill: none;
     }

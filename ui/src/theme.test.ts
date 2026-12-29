@@ -934,6 +934,7 @@ describe("the theme's palette", () => {
       "--ink-hover-soft",
       "--scrim",
       "--picker-scrim",
+      "--picker-hit-shield",
       "--elev-card",
       "--elev-composer",
       "--elev-composer-focus",

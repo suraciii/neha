@@ -102,6 +102,7 @@ export interface CompanionPickerTarget {
   textPreview: string;
   bounds: CompanionRect;
   isPassword: boolean;
+  coarse?: boolean;
   level: number;
   maxLevel: number;
 }

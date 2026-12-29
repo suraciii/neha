@@ -78,6 +78,16 @@ export function createRefreshScheduler(deps: RefreshSchedulerDeps): RefreshSched
     }, 50);
   }
 
+  function clearRefresh(): void {
+    // A read already in flight settles and decides on its own; only the
+    // pending debounce window is discarded.
+    if (refreshTimer !== null) {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+    pendingScope = undefined;
+  }
+
   return {
     queueAttentionRefresh,
     clearAttentionRefresh,
@@ -88,17 +98,12 @@ export function createRefreshScheduler(deps: RefreshSchedulerDeps): RefreshSched
     },
     reset: () => {
       clearAttentionRefresh();
+      clearRefresh();
       unsupported = false;
     },
     dispose: () => {
       clearAttentionRefresh();
-      // A read already in flight settles and decides on its own; only the
-      // pending debounce window is discarded.
-      if (refreshTimer !== null) {
-        window.clearTimeout(refreshTimer);
-        refreshTimer = null;
-      }
-      pendingScope = undefined;
+      clearRefresh();
     },
   };
 }
