@@ -18,6 +18,7 @@ export interface RunUsage {
   adopt(run: string, seq: string | undefined, usage: Usage | null): UsageAdoption;
   restore(adopted: UsageAdoption, current: Usage | null): Usage | null;
   clear(): void;
+  reset(): void;
 }
 
 function isUnsupportedUsageCommand(reason: unknown): boolean {
@@ -94,15 +95,21 @@ export function createRunUsage(deps: RunUsageDeps): RunUsage {
     return ledger.adopt(run, undefined, null).usage;
   }
 
+  function clear(): void {
+    ledger.clear();
+    refreshes.clear();
+    scheduled.clear();
+  }
+
   return {
     queueRunUsage,
     acceptedUsage,
     adopt: (run, seq, usage) => ledger.adopt(run, seq, usage),
     restore: (adopted, current) => ledger.restore(adopted, current),
-    clear: () => {
-      ledger.clear();
-      refreshes.clear();
-      scheduled.clear();
+    clear,
+    reset: () => {
+      clear();
+      unsupported = false;
     },
   };
 }

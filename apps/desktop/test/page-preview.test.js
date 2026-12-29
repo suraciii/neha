@@ -704,6 +704,61 @@ test("a failed poll backs off and stop cancels the next in-flight poll", async (
   assert.deepEqual(logs, []);
 });
 
+test("a slow failed poll still backs off before retrying while a slow healthy poll re-polls immediately", async () => {
+  const clock = fakeClock();
+  let attempt = 0;
+  let resolveFirst;
+  let resolveSecond;
+  const { poller, session } = makePoller({
+    clock,
+    options: { pollTimeoutMs: POLL_INTERVAL_MS * 4 },
+    handler: (_, { signal }) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          resolveFirst = resolve;
+        });
+      }
+      if (attempt === 2) {
+        return new Promise((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          resolveSecond = resolve;
+        });
+      }
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    },
+  });
+
+  poller.start();
+  await flush();
+  assert.equal(session.calls.length, 1);
+
+  // First poll fails after more than one poll interval: must still back off.
+  clock.advance(POLL_INTERVAL_MS * 2);
+  assert.equal(session.calls[0].options.signal.aborted, false);
+  resolveFirst(emptyResponse(503));
+  await flush();
+  clock.advance(POLL_INTERVAL_MS - 1);
+  assert.equal(session.calls.length, 1);
+  clock.advance(1);
+  assert.equal(session.calls.length, 2);
+
+  // Second poll succeeds after a long wait: re-polls immediately without extra delay.
+  clock.advance(POLL_INTERVAL_MS * 2);
+  assert.equal(session.calls[1].options.signal.aborted, false);
+  resolveSecond(jsonResponse({ pages: [] }));
+  await flush();
+  clock.advance(0);
+  assert.equal(session.calls.length, 3);
+
+  poller.stop();
+  await flush();
+  assert.equal(clock.timeoutCount(), 0);
+});
+
 test("startPagePreviews stays inert without a renderer session", async () => {
   const poller = startPagePreviews(ORIGIN, {
     session: { defaultSession: { fetch: async () => jsonResponse({ pages: [] }) } },

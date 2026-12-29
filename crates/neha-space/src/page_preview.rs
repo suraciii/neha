@@ -107,24 +107,32 @@ impl PagePreviews {
         title: String,
         requester: Id,
     ) -> watch::Receiver<PreviewState> {
-        let mut inner = self.inner();
-        inner.prune_expired();
-        inner.pending.retain(|&(id, v, _), old| {
-            if id == page && v != version {
-                old.state.send_replace(PreviewState::Abandoned);
-                return false;
-            }
-            true
-        });
-        inner
-            .pending
-            .entry((page, version, requester))
-            .or_insert_with(|| {
-                self.queued.notify_waiters();
-                Pending::new(page, version, title, requester)
-            })
-            .state
-            .subscribe()
+        let (inserted, receiver) = {
+            let mut inner = self.inner();
+            inner.prune_expired();
+            inner.pending.retain(|&(id, v, _), old| {
+                if id == page && v != version {
+                    old.state.send_replace(PreviewState::Abandoned);
+                    return false;
+                }
+                true
+            });
+            let mut inserted = false;
+            let receiver = inner
+                .pending
+                .entry((page, version, requester))
+                .or_insert_with(|| {
+                    inserted = true;
+                    Pending::new(page, version, title, requester)
+                })
+                .state
+                .subscribe();
+            (inserted, receiver)
+        };
+        if inserted {
+            self.queued.notify_waiters();
+        }
+        receiver
     }
 
     async fn wait_pending(&self, requester: Id, wait: Duration) -> Vec<PendingPage> {
@@ -133,6 +141,8 @@ impl PagePreviews {
             // Subscribe before checking the queue. Other requesters may also
             // wake this poll, but cannot extend its deadline or expose a Page.
             let queued = self.queued.notified();
+            tokio::pin!(queued);
+            queued.as_mut().enable();
             let pages = self.pending_for(requester);
             if !pages.is_empty() || tokio::time::Instant::now() >= deadline {
                 return pages;
@@ -527,6 +537,33 @@ mod tests {
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\npreview";
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_wait_poll_returns_immediately_for_empty_and_ready_queues() {
+        let previews = PagePreviews::new();
+        let requester = Id::new();
+        let page = Id::new();
+
+        assert!(
+            tokio::time::timeout(
+                Duration::ZERO,
+                previews.wait_pending(requester, Duration::ZERO)
+            )
+            .await
+            .expect("empty zero-wait poll returns immediately")
+            .is_empty()
+        );
+
+        let _own = previews.request_pending(page, 1, "Report".to_owned(), requester);
+        let pages = tokio::time::timeout(
+            Duration::ZERO,
+            previews.wait_pending(requester, Duration::ZERO),
+        )
+        .await
+        .expect("ready zero-wait poll returns immediately");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].page, page);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_long_poll_only_answers_work_for_its_requester() {
