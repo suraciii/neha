@@ -8,20 +8,20 @@ use std::collections::BTreeMap;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Affinity, Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
-    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
-    PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret, SecretKeySelector,
-    SecretVolumeSource, SecurityContext, Toleration, Volume, VolumeMount,
+    ImageVolumeSource, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret,
+    SecretKeySelector, SecretVolumeSource, SecurityContext, Toleration, Volume, VolumeMount,
     VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
+use neha::worker_bin;
 
-use crate::config::{Config, WORKER_ORPHAN_DISCONNECT_ENV};
+use crate::config::{Config, WORKER_ORPHAN_DISCONNECT_ENV, WorkerInjectMode, WorkerInjection};
 use crate::transfer::{
     self, RESTORE_STATE_ANNOTATION, TRANSFER_LABEL, TRANSFER_ROLE, TransferKind, TransferState,
-    WORKER_BINARY, WORKER_ROLE, XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV,
-    XFER_URL_KEY,
+    WORKER_ROLE, XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV, XFER_URL_KEY,
 };
 
 use super::naming::{
@@ -40,6 +40,10 @@ const KARPENTER_DO_NOT_DISRUPT_ANNOTATION: &str = "karpenter.sh/do-not-disrupt";
 const KARPENTER_UNSCHEDULABLE_TAINT: &str = "node.kubernetes.io/unschedulable";
 /// Taint Karpenter places on nodes it is disrupting.
 const KARPENTER_DISRUPTED_TAINT: &str = "karpenter.sh/disrupted";
+/// Name of the memory-backed binary volume and its installer container.
+const WORKER_BIN_NAME: &str = "worker-bin";
+/// Name of the OCI image volume carrying the trusted image's `bin` directory.
+const WORKER_BIN_IMAGE_VOLUME: &str = "worker-bin-image";
 
 impl Supervisor {
     pub(super) fn config_map_object(&self, space_id: &str, epoch: u64) -> ConfigMap {
@@ -189,6 +193,11 @@ impl Supervisor {
         public_host: Option<&str>,
     ) -> Pod {
         let public_host = public_host.unwrap_or_default();
+        let injected = self
+            .config
+            .worker_injection
+            .as_ref()
+            .map(worker_bin_injection);
         Pod {
             metadata: ObjectMeta {
                 name: Some(pod_name(computer)),
@@ -203,6 +212,10 @@ impl Supervisor {
                     name: "worker".to_owned(),
                     image: Some(image.to_owned()),
                     image_pull_policy: Some("IfNotPresent".to_owned()),
+                    command: injected
+                        .as_ref()
+                        .map(|_| vec![worker_bin::INJECTED.to_owned()]),
+                    args: injected.as_ref().map(|_| vec!["worker".to_owned()]),
                     working_dir: Some("/workspace".to_owned()),
                     env: Some(worker_environment(
                         computer,
@@ -214,58 +227,73 @@ impl Supervisor {
                     )),
                     resources: Some(worker_resource_requirements(&self.config)),
                     security_context: Some(container_security_context()),
-                    volume_mounts: Some(vec![
-                        VolumeMount {
-                            name: "workspace".to_owned(),
-                            mount_path: "/workspace".to_owned(),
-                            read_only: Some(false),
-                            ..VolumeMount::default()
-                        },
-                        VolumeMount {
-                            name: "tmp".to_owned(),
-                            mount_path: "/tmp".to_owned(),
-                            read_only: Some(false),
-                            ..VolumeMount::default()
-                        },
-                        VolumeMount {
-                            name: "shm".to_owned(),
-                            mount_path: "/dev/shm".to_owned(),
-                            read_only: Some(false),
-                            ..VolumeMount::default()
-                        },
-                    ]),
+                    volume_mounts: Some({
+                        let mut mounts = vec![
+                            VolumeMount {
+                                name: "workspace".to_owned(),
+                                mount_path: "/workspace".to_owned(),
+                                read_only: Some(false),
+                                ..VolumeMount::default()
+                            },
+                            VolumeMount {
+                                name: "tmp".to_owned(),
+                                mount_path: "/tmp".to_owned(),
+                                read_only: Some(false),
+                                ..VolumeMount::default()
+                            },
+                            VolumeMount {
+                                name: "shm".to_owned(),
+                                mount_path: "/dev/shm".to_owned(),
+                                read_only: Some(false),
+                                ..VolumeMount::default()
+                            },
+                        ];
+                        if let Some((_, _, mount)) = &injected {
+                            mounts.push(mount.clone());
+                        }
+                        mounts
+                    }),
                     ..Container::default()
                 }],
-                volumes: Some(vec![
-                    Volume {
-                        name: "workspace".to_owned(),
-                        persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                            claim_name: pvc_name(computer),
-                            read_only: Some(false),
-                        }),
-                        ..Volume::default()
-                    },
-                    Volume {
-                        name: "tmp".to_owned(),
-                        empty_dir: Some(EmptyDirVolumeSource {
-                            medium: Some("Memory".to_owned()),
-                            size_limit: Some(Quantity("256Mi".to_owned())),
-                        }),
-                        ..Volume::default()
-                    },
-                    // Chromium prefers /dev/shm, and Kubernetes' default is
-                    // also 64 MiB. A Worker that keeps `--disable-dev-shm-usage`
-                    // still runs; this gives it the same room the Supervisor
-                    // gives a Docker Worker.
-                    Volume {
-                        name: "shm".to_owned(),
-                        empty_dir: Some(EmptyDirVolumeSource {
-                            medium: Some("Memory".to_owned()),
-                            size_limit: Some(Quantity("256Mi".to_owned())),
-                        }),
-                        ..Volume::default()
-                    },
-                ]),
+                init_containers: injected
+                    .as_ref()
+                    .map(|(installer, _, _)| vec![installer.clone()]),
+                volumes: Some({
+                    let mut volumes = vec![
+                        Volume {
+                            name: "workspace".to_owned(),
+                            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                                claim_name: pvc_name(computer),
+                                read_only: Some(false),
+                            }),
+                            ..Volume::default()
+                        },
+                        Volume {
+                            name: "tmp".to_owned(),
+                            empty_dir: Some(EmptyDirVolumeSource {
+                                medium: Some("Memory".to_owned()),
+                                size_limit: Some(Quantity("256Mi".to_owned())),
+                            }),
+                            ..Volume::default()
+                        },
+                        // Chromium prefers /dev/shm, and Kubernetes' default is
+                        // also 64 MiB. A Worker that keeps `--disable-dev-shm-usage`
+                        // still runs; this gives it the same room the Supervisor
+                        // gives a Docker Worker.
+                        Volume {
+                            name: "shm".to_owned(),
+                            empty_dir: Some(EmptyDirVolumeSource {
+                                medium: Some("Memory".to_owned()),
+                                size_limit: Some(Quantity("256Mi".to_owned())),
+                            }),
+                            ..Volume::default()
+                        },
+                    ];
+                    if let Some((_, injected_volumes, _)) = &injected {
+                        volumes.extend(injected_volumes.iter().cloned());
+                    }
+                    volumes
+                }),
                 restart_policy: Some("Never".to_owned()),
                 runtime_class_name: self.config.runtime_class().map(str::to_owned),
                 security_context: Some(pod_security_context()),
@@ -282,6 +310,24 @@ impl Supervisor {
         generation: u64,
     ) -> Job {
         let labels = reset_job_labels(computer, space_id, generation);
+        // With injection enabled the trusted Worker binary empties
+        // `/workspace` itself, so cleanup needs neither a shell nor a
+        // business image. The legacy single-image path keeps its shell.
+        let (image, command) = if let Some(injection) = &self.config.worker_injection {
+            (
+                injection.image.clone(),
+                vec![worker_bin::IMAGE.to_owned(), worker_bin::CLEANUP.to_owned()],
+            )
+        } else {
+            (
+                self.config.cleanup_image().to_owned(),
+                vec![
+                    "/bin/sh".to_owned(),
+                    "-c".to_owned(),
+                    "find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +".to_owned(),
+                ],
+            )
+        };
         Job {
             metadata: ObjectMeta {
                 name: Some(reset_job_name(computer, generation)),
@@ -301,13 +347,8 @@ impl Supervisor {
                         automount_service_account_token: Some(false),
                         containers: vec![Container {
                             name: "cleanup".to_owned(),
-                            image: Some(self.config.cleanup_image().to_owned()),
-                            command: Some(vec![
-                                "/bin/sh".to_owned(),
-                                "-c".to_owned(),
-                                "find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"
-                                    .to_owned(),
-                            ]),
+                            image: Some(image),
+                            command: Some(command),
                             resources: Some(cleanup_resource_requirements()),
                             security_context: Some(container_security_context()),
                             volume_mounts: Some(vec![VolumeMount {
@@ -352,7 +393,9 @@ impl Supervisor {
     /// `--internal-archive-pack`, while the current Worker image always carries
     /// the transfer subcommand. Restore Jobs use the requested image, which is
     /// also recorded on the fresh PVC for the later Worker start. Worker
-    /// create/start image semantics are unchanged.
+    /// create/start image semantics are unchanged. With binary injection both
+    /// Jobs run the trusted Worker binary image instead, so a requested
+    /// business image is never used as the binary carrier.
     ///
     /// `activeDeadlineSeconds` is 30 minutes for archive (matching the Space's
     /// archive timeout) and 5 minutes minus a small margin for restore
@@ -369,6 +412,17 @@ impl Supervisor {
         sha256: Option<&str>,
     ) -> Job {
         let labels = transfer_job_labels(kind, computer, space_id, generation);
+        let (job_image, command) = if let Some(injection) = &self.config.worker_injection {
+            (
+                injection.image.clone(),
+                vec![worker_bin::IMAGE.to_owned(), kind.worker_arg().to_owned()],
+            )
+        } else {
+            (
+                image.to_owned(),
+                vec![worker_bin::LEGACY.to_owned(), kind.worker_arg().to_owned()],
+            )
+        };
         let protected = self.config.karpenter_protect() && kind == TransferKind::Archive;
         let workspace_read_only = kind == TransferKind::Archive;
         let mut environment = vec![EnvVar {
@@ -405,12 +459,9 @@ impl Supervisor {
                         automount_service_account_token: Some(false),
                         containers: vec![Container {
                             name: "transfer".to_owned(),
-                            image: Some(image.to_owned()),
+                            image: Some(job_image),
                             image_pull_policy: Some("IfNotPresent".to_owned()),
-                            command: Some(vec![
-                                WORKER_BINARY.to_owned(),
-                                kind.worker_arg().to_owned(),
-                            ]),
+                            command: Some(command),
                             env: Some(environment),
                             resources: Some(transfer_resource_requirements()),
                             security_context: Some(container_security_context()),
@@ -601,6 +652,68 @@ pub(super) fn cleanup_resource_requirements() -> ResourceRequirements {
             ("ephemeral-storage".to_owned(), Quantity("128Mi".to_owned())),
         ])),
     }
+}
+
+/// Builds the installer init container, binary volume(s), and Worker mount.
+///
+/// The installer runs from the trusted Worker binary image with the same
+/// non-root security context as the Worker. Its target is a 64Mi
+/// memory-backed emptyDir that the Worker mounts read-only. Image-volume mode
+/// also mounts the trusted image's `bin` subpath read-only at
+/// `/opt/neha/source` for the installer to copy.
+fn worker_bin_injection(injection: &WorkerInjection) -> (Container, Vec<Volume>, VolumeMount) {
+    let mut installer_mounts = vec![VolumeMount {
+        name: WORKER_BIN_NAME.to_owned(),
+        mount_path: worker_bin::MOUNT.to_owned(),
+        read_only: Some(false),
+        ..VolumeMount::default()
+    }];
+    let mut installer_args = vec![worker_bin::INSTALL.to_owned(), worker_bin::MOUNT.to_owned()];
+    let mut volumes = Vec::new();
+    if injection.mode == WorkerInjectMode::ImageVolume {
+        installer_args.push(worker_bin::SOURCE.to_owned());
+        installer_mounts.push(VolumeMount {
+            name: WORKER_BIN_IMAGE_VOLUME.to_owned(),
+            mount_path: worker_bin::SOURCE.to_owned(),
+            sub_path: Some("bin".to_owned()),
+            read_only: Some(true),
+            ..VolumeMount::default()
+        });
+        volumes.push(Volume {
+            name: WORKER_BIN_IMAGE_VOLUME.to_owned(),
+            image: Some(ImageVolumeSource {
+                pull_policy: Some("IfNotPresent".to_owned()),
+                reference: Some(injection.image.clone()),
+            }),
+            ..Volume::default()
+        });
+    }
+    volumes.push(Volume {
+        name: WORKER_BIN_NAME.to_owned(),
+        empty_dir: Some(EmptyDirVolumeSource {
+            medium: Some("Memory".to_owned()),
+            size_limit: Some(Quantity("64Mi".to_owned())),
+        }),
+        ..Volume::default()
+    });
+    let installer = Container {
+        name: WORKER_BIN_NAME.to_owned(),
+        image: Some(injection.image.clone()),
+        image_pull_policy: Some("IfNotPresent".to_owned()),
+        command: Some(vec![worker_bin::IMAGE.to_owned()]),
+        args: Some(installer_args),
+        resources: Some(cleanup_resource_requirements()),
+        security_context: Some(container_security_context()),
+        volume_mounts: Some(installer_mounts),
+        ..Container::default()
+    };
+    let worker_mount = VolumeMount {
+        name: WORKER_BIN_NAME.to_owned(),
+        mount_path: worker_bin::MOUNT.to_owned(),
+        read_only: Some(true),
+        ..VolumeMount::default()
+    };
+    (installer, volumes, worker_mount)
 }
 
 /// The transfer Job resource boundary.

@@ -22,7 +22,7 @@ The release workflow validates the tag format, confirms the tagged commit is on 
 | Android | `Neha-<version>-release.apk`, `android-latest.json` |
 | Linux | `neha-v<version>-linux-x86_64.tar.gz`, `neha-v<version>-linux-x86_64.tar.gz.sha256`, `neha-v<version>-linux-aarch64.tar.gz`, `neha-v<version>-linux-aarch64.tar.gz.sha256`, `neha-relay-v<version>-linux-x86_64.tar.gz`, `neha-relay-v<version>-linux-x86_64.tar.gz.sha256`, `neha-relay-v<version>-linux-aarch64.tar.gz`, `neha-relay-v<version>-linux-aarch64.tar.gz.sha256` |
 | Manifest | `manifest.json`, `manifest.json.sig` |
-| Containers | `neha-worker`, `neha-space`, `neha-supervisor`, `neha-supervisor-k8s`, `neha-relay` (`linux/amd64` + `linux/arm64`) in GHCR |
+| Containers | `neha-worker`, `neha-worker-bin`, `neha-space`, `neha-supervisor`, `neha-supervisor-k8s`, `neha-relay` (`linux/amd64` + `linux/arm64`) in GHCR |
 
 - Publishing must change the draft to published in one transition with non-empty release notes, and Beta release notes must carry the `neha deployment backup` preview warning. A Beta must publish as a prerelease with `latest` false; a Stable must publish as not a prerelease, with `latest` set only when it is the newest Stable release.
 - Missing Android signing secrets must fail the release job; a debug APK must not substitute for the signed release APK.

@@ -25,6 +25,7 @@ pub mod platform;
 pub mod startup;
 pub mod supervisor;
 pub mod worker;
+pub mod worker_bin;
 pub mod workspace;
 
 pub use config::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, StorageBackend};

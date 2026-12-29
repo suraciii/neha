@@ -323,6 +323,19 @@ fn capabilities_for_version(version: u32) -> Vec<String> {
         .collect()
 }
 
+/// Returns the capability names one greeting declares.
+///
+/// Channel features follow the negotiated version. A Hosted Worker also
+/// reports the user-space tools its image provides; a Local Computer declares
+/// none of them, so its greeting keeps its existing wire shape.
+fn hello_capabilities(version: u32, worker: bool, worker_tools: &[&'static str]) -> Vec<String> {
+    let mut capabilities = capabilities_for_version(version);
+    if worker {
+        capabilities.extend(worker_tools.iter().map(|tool| (*tool).to_owned()));
+    }
+    capabilities
+}
+
 /// How long the reader may wait for a frame before treating the link as
 /// half-open.
 ///
@@ -1034,6 +1047,13 @@ pub(super) async fn connect_and_serve(
             trust_space_builds,
         ))
     };
+    // A Hosted Worker's image tools are fixed facts of its container; report
+    // them in the greeting. A Local Computer keeps its previous wire shape.
+    let worker_tools = if worker {
+        crate::local::worker_tool_capabilities()
+    } else {
+        Vec::new()
+    };
     let build_hello = |version: u32| DeviceFrame::Hello {
         version,
         min_version: (!worker).then_some(MIN_SPACE_CHANNEL_VERSION),
@@ -1080,7 +1100,7 @@ pub(super) async fn connect_and_serve(
         // A Hosted Worker is replaced by its Supervisor, never by an update
         // instruction from the Space.
         update_capability: update_capability.clone(),
-        capabilities: capabilities_for_version(version),
+        capabilities: hello_capabilities(version, worker, &worker_tools),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
     let hello = send(&mut socket, &hello_frame);
@@ -4957,6 +4977,20 @@ mod tests {
         assert!(error.to_string().contains("writer"), "{error}");
 
         space.abort();
+    }
+
+    #[test]
+    fn a_worker_greeting_reports_image_tools_without_changing_a_local_shape() {
+        let tools = [
+            neha::computer::WORKER_HAS_SCREEN_CAPABILITY,
+            neha::computer::WORKER_HAS_LIBREOFFICE_CAPABILITY,
+        ];
+        let worker = super::hello_capabilities(crate::CHANNEL_VERSION, true, &tools);
+        assert!(worker.contains(&"has_screen".to_owned()));
+        assert!(worker.contains(&"has_libreoffice".to_owned()));
+
+        let local = super::hello_capabilities(crate::CHANNEL_VERSION, false, &tools);
+        assert_eq!(local, crate::ChannelCapabilities::advertised());
     }
 }
 

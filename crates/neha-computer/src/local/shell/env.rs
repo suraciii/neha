@@ -20,6 +20,12 @@ use super::{TERM_DEFAULT, WindowsSpawnSpec};
 #[cfg(windows)]
 use crate::action::ActionResult;
 
+#[cfg(all(feature = "daemon", not(windows)))]
+use neha::computer::{
+    WORKER_HAS_BROWSER_CAPABILITY, WORKER_HAS_LIBREOFFICE_CAPABILITY,
+    WORKER_HAS_OFFICE_PYTHON_CAPABILITY, WORKER_HAS_SCREEN_CAPABILITY,
+};
+
 impl LocalRuntime {
     /// Applies the common configuration and the request's environment.
     ///
@@ -129,12 +135,11 @@ impl LocalRuntime {
                 // mounted Workspace, and a restart keeps them. Copy only the
                 // exact list below; no daemon variable and no `NEHA_*`
                 // secret follows the Worker process into a Bot's shell.
-                let lang = std::env::var_os("LANG")
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| OsString::from(CONTAINER_LANG));
-                process.env("LANG", lang);
-                for key in CONTAINER_SHELL_ENV {
-                    if let Some(value) = std::env::var_os(key).filter(|value| !value.is_empty()) {
+                for (key, default) in CONTAINER_SHELL_ENV {
+                    if let Some(value) = std::env::var_os(key)
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| default.map(OsString::from))
+                    {
                         process.env(key, value);
                     }
                 }
@@ -142,7 +147,7 @@ impl LocalRuntime {
             process.envs(environment.iter().cloned()).kill_on_drop(true);
             // `NEHA_OFFICE_PYTHON` never comes from a caller or Vault entry in
             // a non-Local shell. Only a Worker container gets the image's
-            // fixed interpreter; every other Managed or Hosted shell removes
+            // office interpreter; every other Managed or Hosted shell removes
             // the name.
             let fixed_python = if self.container && matches!(self.mode, Mode::Managed) {
                 container_office_python()
@@ -523,39 +528,38 @@ const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
 /// cache under the two environment conventions the image records.
 ///
 /// The one `NEHA_*` variable a Worker container shell receives is
-/// `NEHA_OFFICE_PYTHON`, and only as [`CONTAINER_OFFICE_PYTHON`]: the fixed
-/// interpreter path inside the image, never a value copied from the Worker
-/// process, a caller, or a Vault entry.
+/// `NEHA_OFFICE_PYTHON`: the image's own absolute executable interpreter when
+/// it names one, otherwise [`CONTAINER_OFFICE_PYTHON`]. A caller or Vault
+/// entry never supplies it.
 #[cfg(not(windows))]
-const CONTAINER_SHELL_ENV: [&str; 18] = [
-    "LC_ALL",
-    "UV_CACHE_DIR",
-    "UV_TOOL_DIR",
-    "UV_PYTHON_INSTALL_DIR",
-    "UV_TOOL_BIN_DIR",
-    "npm_config_cache",
-    "NPM_CONFIG_PREFIX",
-    "PNPM_HOME",
-    "npm_config_store_dir",
-    "pnpm_config_store_dir",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "NO_PROXY",
-    "no_proxy",
-    "MPLBACKEND",
-    "MPLCONFIGDIR",
+const CONTAINER_SHELL_ENV: [(&str, Option<&str>); 19] = [
+    ("LANG", Some("C.UTF-8")),
+    ("LC_ALL", None),
+    ("UV_CACHE_DIR", Some("/workspace/.cache/uv")),
+    ("UV_TOOL_DIR", Some("/workspace/.local/share/uv/tools")),
+    ("UV_PYTHON_INSTALL_DIR", None),
+    ("UV_TOOL_BIN_DIR", None),
+    ("npm_config_cache", None),
+    ("NPM_CONFIG_PREFIX", Some("/workspace/.local")),
+    ("PNPM_HOME", Some("/workspace/.local")),
+    ("npm_config_store_dir", None),
+    ("pnpm_config_store_dir", None),
+    ("HTTP_PROXY", None),
+    ("HTTPS_PROXY", None),
+    ("http_proxy", None),
+    ("https_proxy", None),
+    ("NO_PROXY", None),
+    ("no_proxy", None),
+    ("MPLBACKEND", None),
+    ("MPLCONFIGDIR", Some("/workspace/.cache/matplotlib")),
 ];
-/// The locale a Worker's shell gets when the image sets none.
-#[cfg(not(windows))]
-const CONTAINER_LANG: &str = "C.UTF-8";
 /// The fixed interpreter path a Worker image preinstalls for Office work.
 ///
-/// A Worker container shell exports `NEHA_OFFICE_PYTHON` at this path only
-/// when it is a regular file (or a symlink to one), so Local and Hosted Bots
-/// use the same environment variable. No Hosted bwrap or Local managed shell
-/// receives it, and no other value can stand in for it.
+/// A Worker container shell exports `NEHA_OFFICE_PYTHON` at this path when the
+/// image does not name another executable interpreter and this file exists, so
+/// Local and Hosted Bots use the same environment variable. No Hosted bwrap or
+/// Local managed shell receives it, and no caller or Vault entry can stand in
+/// for it.
 #[cfg(not(windows))]
 const CONTAINER_OFFICE_PYTHON: &str = "/usr/bin/python3";
 
@@ -574,16 +578,77 @@ pub(super) fn is_neha_env_key(key: &OsStr) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"NEHA_"))
 }
 
-/// Returns the fixed Worker container interpreter when the image has it.
-///
-/// `/usr/bin/python3` is a regular file in the Worker image, or a symlink to
-/// one; `is_file` follows the link so the stock Debian/Ubuntu interpreter
-/// qualifies. Nothing else on the machine user's host is consulted.
+/// Resolve the interpreter from the image, never a caller or Vault entry.
 #[cfg(not(windows))]
-fn container_office_python() -> Option<&'static str> {
-    std::path::Path::new(CONTAINER_OFFICE_PYTHON)
-        .is_file()
-        .then_some(CONTAINER_OFFICE_PYTHON)
+fn container_office_python() -> Option<OsString> {
+    std::env::var_os("NEHA_OFFICE_PYTHON")
+        .into_iter()
+        .chain(std::iter::once(OsString::from(CONTAINER_OFFICE_PYTHON)))
+        .find(|value| is_executable_file(Path::new(value)))
+}
+
+#[cfg(not(windows))]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.is_absolute()
+        && path.canonicalize().is_ok_and(|file| {
+            !file.starts_with("/workspace")
+                && file
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// Report tools, not protocol features. An old image can omit every name.
+#[cfg(all(feature = "daemon", not(windows)))]
+pub(crate) fn worker_tool_capabilities() -> Vec<&'static str> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let directories = worker_tool_search_path_for(&path);
+    worker_tool_capabilities_in(&directories, container_office_python().is_some())
+}
+
+/// Filters a Worker's search path to absolute image directories.
+///
+/// The writable `/workspace` mount and relative entries are excluded so a Bot
+/// cannot make an image tool look present by planting a file there.
+#[cfg(all(feature = "daemon", not(windows)))]
+pub(super) fn worker_tool_search_path_for(inherited: &OsStr) -> Vec<PathBuf> {
+    LocalRuntime::unrestricted_shell_path(inherited, &[])
+        .into_iter()
+        .filter(|directory| directory.is_absolute() && !directory.starts_with("/workspace"))
+        .collect()
+}
+
+/// Reports the tools found in `directories`, with the office Python result
+/// supplied separately by the image's interpreter resolution.
+#[cfg(all(feature = "daemon", not(windows)))]
+pub(super) fn worker_tool_capabilities_in(
+    directories: &[PathBuf],
+    office_python: bool,
+) -> Vec<&'static str> {
+    let mut capabilities = Vec::new();
+    for (command, fact) in [
+        ("Xvnc", WORKER_HAS_SCREEN_CAPABILITY),
+        ("chromium", WORKER_HAS_BROWSER_CAPABILITY),
+        ("soffice", WORKER_HAS_LIBREOFFICE_CAPABILITY),
+    ] {
+        if directories
+            .iter()
+            .any(|dir| is_executable_file(&dir.join(command)))
+        {
+            capabilities.push(fact);
+        }
+    }
+    if office_python {
+        capabilities.push(WORKER_HAS_OFFICE_PYTHON_CAPABILITY);
+    }
+    capabilities
+}
+
+/// Hosted Workers run Linux images; a Windows daemon has no image tools.
+#[cfg(all(feature = "daemon", windows))]
+pub(crate) fn worker_tool_capabilities() -> Vec<&'static str> {
+    Vec::new()
 }
 
 #[cfg(windows)]

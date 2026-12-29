@@ -16,6 +16,7 @@ IMAGES = (
     "neha-space",
     "neha-supervisor",
     "neha-worker",
+    "neha-worker-bin",
     "neha-supervisor-k8s",
     "neha-relay",
 )
@@ -173,18 +174,22 @@ def verify_and_smoke(
                     raise RuntimeError(
                         f"{tagged_ref}: got {got!r}, expected 'neha-supervisor-docker {workspace_version}'"
                     )
-            elif image == "neha-worker":
-                egress_label = runner(
-                    [
-                        "docker",
-                        "inspect",
-                        "--format",
-                        '{{index .Config.Labels "org.neha.egress-guard"}}',
-                        tagged_ref,
-                    ]
-                ).stdout.strip()
-                if egress_label != "1":
-                    raise RuntimeError(f"{tagged_ref}: missing org.neha.egress-guard=1 label")
+            elif image in ("neha-worker", "neha-worker-bin"):
+                if image == "neha-worker":
+                    egress_label = runner(
+                        [
+                            "docker",
+                            "inspect",
+                            "--format",
+                            '{{index .Config.Labels "org.neha.egress-guard"}}',
+                            tagged_ref,
+                        ]
+                    ).stdout.strip()
+                    if egress_label != "1":
+                        raise RuntimeError(f"{tagged_ref}: missing org.neha.egress-guard=1 label")
+                else:
+                    for tool in ("/bin/nft", "/bin/tini"):
+                        runner(["docker", "run", "--rm", "--entrypoint", tool, tagged_ref, "--version"])
                 for entrypoint in ("neha-worker", "neha"):
                     got = runner(
                         [

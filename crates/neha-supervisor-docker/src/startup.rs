@@ -13,6 +13,7 @@ use crate::docker::{ConnectedDocker, Docker, DockerError, DockerRequest, encode_
 use crate::http::{AppState, router as supervisor_router};
 use crate::platform::{self, Platform, gateway_from_network};
 use crate::supervisor::{ACTIVE_RECONCILE_INTERVAL, Settings, Supervisor};
+use crate::worker_bin::{self, WorkerBin};
 
 /// A Supervisor that is listening.
 pub struct Running {
@@ -149,10 +150,26 @@ pub async fn start(config: Config) -> Result<Running, StartupError> {
         "the Docker daemon answered"
     );
     let client = Arc::new(client);
+    let worker_bin = match config.worker_bin_image.as_deref() {
+        Some(image) => {
+            let worker_bin = worker_bin::prepare(client.as_ref(), image, config.pull_missing)
+                .await
+                .map_err(|error| StartupError(error.to_string()))?;
+            tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.worker_bin.installed",
+                image = %worker_bin.image,
+                volume = %worker_bin.volume,
+                "the Worker binary image was installed into its read-only volume"
+            );
+            Some(worker_bin)
+        }
+        None => None,
+    };
 
     match config.mode {
-        RuntimeMode::Local => start_local(config, client, admission).await,
-        RuntimeMode::Standalone => start_standalone(config, client, admission).await,
+        RuntimeMode::Local => start_local(config, client, admission, worker_bin).await,
+        RuntimeMode::Standalone => start_standalone(config, client, admission, worker_bin).await,
     }
 }
 
@@ -160,6 +177,7 @@ async fn start_local(
     config: Config,
     client: Arc<crate::docker::HttpDocker>,
     admission: AdmissionSettings,
+    worker_bin: Option<WorkerBin>,
 ) -> Result<Running, StartupError> {
     let platform = platform::current();
     let (gateway, created_network) = match platform {
@@ -195,6 +213,8 @@ async fn start_local(
     let settings = Settings {
         mode: RuntimeMode::Local,
         image: config.image,
+        worker_bin,
+        image_allowlist: config.image_allowlist.clone(),
         pull_missing: config.pull_missing,
         storage: config.storage,
         network: plan.network,
@@ -292,6 +312,7 @@ async fn start_standalone(
     config: Config,
     client: Arc<crate::docker::HttpDocker>,
     admission: AdmissionSettings,
+    worker_bin: Option<WorkerBin>,
 ) -> Result<Running, StartupError> {
     let supervisor_listener = tokio::net::TcpListener::bind(config.bind)
         .await
@@ -313,6 +334,8 @@ async fn start_standalone(
     let settings = Settings {
         mode: RuntimeMode::Standalone,
         image: config.image,
+        worker_bin,
+        image_allowlist: config.image_allowlist.clone(),
         pull_missing: config.pull_missing,
         storage: config.storage,
         network,
@@ -755,5 +778,71 @@ mod tests {
             }
             server.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn startup_refuses_a_missing_worker_binary_image_before_serving() {
+        let recorded = Arc::new(Mutex::new(Vec::<String>::new()));
+        let calls = Arc::clone(&recorded);
+        let app = Router::new().fallback(any(move |request: Request| {
+            let calls = Arc::clone(&calls);
+            async move {
+                let path = request.uri().path().to_owned();
+                calls.lock().unwrap().push(path.clone());
+                if path == "/version" {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({"ApiVersion": "1.43", "Version": "24.0.9"})),
+                    );
+                }
+                if path.ends_with("/_ping") {
+                    return (StatusCode::OK, Json(json!("OK")));
+                }
+                if path.contains("/images/") {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"message": "no such image"})),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(json!({"message": "not found"})))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let docker_addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let host_data = tempfile::TempDir::new().unwrap();
+        let workspaces = tempfile::TempDir::new().unwrap();
+        let spaces = tempfile::TempDir::new().unwrap();
+        let config = Config {
+            mode: RuntimeMode::Standalone,
+            token: "secret".to_owned(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            image: DEFAULT_STANDALONE_IMAGE.to_owned(),
+            worker_bin_image: Some("worker-bin:test".to_owned()),
+            pull_missing: false,
+            storage: StorageBackend::HostBind {
+                host_data_dir: host_data.path().to_path_buf(),
+                workspaces_dir: workspaces.path().to_path_buf(),
+                spaces_dir: spaces.path().to_path_buf(),
+            },
+            docker_host: Some(format!("http://{docker_addr}")),
+            ..Config::default()
+        };
+
+        let error = match start(config).await {
+            Ok(_) => panic!("a missing Worker binary image must refuse startup"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("not available"), "{error}");
+        assert!(
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|path| !path.contains("/containers/json")),
+            "startup must fail before serving or scanning Workers"
+        );
+        server.abort();
     }
 }

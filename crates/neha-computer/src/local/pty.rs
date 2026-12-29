@@ -31,6 +31,10 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
+// Keep libc's ioctl request type: musl takes an int, glibc an unsigned long.
+#[cfg(not(target_os = "macos"))]
+use libc::{TIOCSCTTY, TIOCSWINSZ};
+
 /// The terminal size a session starts with.
 ///
 /// An interactive CLI draws against a size it can read; zero columns makes
@@ -48,8 +52,6 @@ const ROWS: u16 = super::process_sessions::TERMINAL_ROWS;
 /// kernel ABI fixes it.
 #[cfg(target_os = "macos")]
 const TIOCSCTTY: libc::c_ulong = 0x2000_7461;
-#[cfg(not(target_os = "macos"))]
-const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
 
 /// Sizes the terminal in character cells.
 ///
@@ -57,8 +59,6 @@ const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
 /// constant is written here for the same reason as [`TIOCSCTTY`].
 #[cfg(target_os = "macos")]
 const TIOCSWINSZ: libc::c_ulong = 0x8008_7467;
-#[cfg(not(target_os = "macos"))]
-const TIOCSWINSZ: libc::c_ulong = libc::TIOCSWINSZ as libc::c_ulong;
 
 /// The lowest descriptor number a PTY slave may keep.
 ///

@@ -45,22 +45,22 @@ variable "NEHA_RELEASE_CHANNEL" {
 }
 
 group "default" {
-  targets = ["space", "supervisor", "worker"]
+  targets = ["space", "supervisor", "worker", "worker-bin"]
 }
 
 group "k8s" {
-  targets = ["space", "worker", "supervisor-k8s"]
+  targets = ["space", "worker", "worker-bin", "supervisor-k8s"]
 }
 
 group "release" {
-  targets = ["space", "supervisor", "worker", "supervisor-k8s", "relay"]
+  targets = ["space", "supervisor", "worker", "worker-bin", "supervisor-k8s", "relay"]
 }
 
 # Auxiliary images built separately from `space` in CI so the heavy Space
 # compile never contends for the shared BuildKit Cargo cache lock with the
 # smaller Rust targets.
 group "release-auxiliary" {
-  targets = ["supervisor", "worker", "supervisor-k8s", "relay"]
+  targets = ["supervisor", "worker", "worker-bin", "supervisor-k8s", "relay"]
 }
 
 target "space" {
@@ -117,6 +117,18 @@ target "worker" {
     ],
   )
   platforms = split(",", PLATFORMS)
+}
+
+target "worker-bin" {
+  inherits = ["worker"]
+  target   = "worker-bin"
+  tags = concat(
+    [REGISTRY == "" ? "neha-worker-bin:${TAG}" : "${REGISTRY}/neha-worker-bin:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-worker-bin:${tag}" : "${REGISTRY}/neha-worker-bin:${tag}")
+    ],
+  )
 }
 
 target "supervisor-k8s" {

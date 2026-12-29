@@ -25,6 +25,7 @@ use neha::cluster::transfer::{
 };
 use neha::cluster::{ResetState, expected_workspace, validate_worker_image};
 use neha::id::Id;
+use neha::worker_bin::LEGACY;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -36,6 +37,7 @@ use crate::worker::{
     CreateContainer, HostConfig, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, LogConfig, Mount,
     RestartPolicy, WORKER_TMPFS_OPTIONS, WORKER_USER, WorkspaceMount, workspace_mounts,
 };
+use crate::worker_bin::{WORKER_BIN_BINARY, WORKER_BIN_MOUNT};
 use crate::workspace;
 
 /// The positive marker every transfer container, staging container, and
@@ -61,8 +63,6 @@ const XFER_RESULT_ENV: &str = "NEHA_XFER_RESULT";
 const XFER_RESULT_STDOUT: &str = "stdout";
 /// The expected archive digest for a restore.
 const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
-/// The Worker executable inside the current Worker image.
-const WORKER_BINARY: &str = "/usr/local/bin/neha-worker";
 /// The archive-pack subcommand.
 const ARCHIVE_PACK_ARG: &str = "--internal-archive-pack";
 /// The archive-unpack subcommand.
@@ -311,6 +311,18 @@ fn container_config(
         volume_options: None,
         read_only: Some(true),
     });
+    if let Some(worker_bin) = &settings.worker_bin {
+        mounts.push(Mount {
+            kind: "volume".to_owned(),
+            source: worker_bin.volume.clone(),
+            target: WORKER_BIN_MOUNT.to_owned(),
+            volume_options: Some(crate::worker::VolumeOptions {
+                subpath: None,
+                no_copy: Some(true),
+            }),
+            read_only: Some(true),
+        });
+    }
     let mut env = vec![format!("{XFER_DIR_ENV}={XFER_DIR}")];
     match spec.kind {
         TransferKind::Archive => env.push(format!("{XFER_RESULT_ENV}={XFER_RESULT_STDOUT}")),
@@ -325,9 +337,14 @@ fn container_config(
         image: spec.image.to_owned(),
         user: WORKER_USER.to_owned(),
         env,
-        entrypoint: Some(vec![WORKER_BINARY.to_owned()]),
+        entrypoint: Some(vec![if settings.worker_bin.is_some() {
+            WORKER_BIN_BINARY.to_owned()
+        } else {
+            LEGACY.to_owned()
+        }]),
         cmd: Some(vec![spec.kind.worker_arg().to_owned()]),
         working_dir: "/workspace".to_owned(),
+        healthcheck: None,
         labels,
         host_config: HostConfig {
             binds: spec.workspace.binds.clone().map(|binds| {
@@ -852,6 +869,10 @@ impl Supervisor {
         self.enforce_epoch(space_id, epoch)?;
         let generation = request.generation;
         self.check_generation_and_workspace(computer, space_id, &request.workspace, generation)?;
+        self.settings
+            .image_allowlist
+            .check(&self.settings.image, None)
+            .map_err(|error| Error::BadRequest(error.to_string()))?;
         request.validate_upload_url().map_err(Error::BadRequest)?;
         let headers = encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
         let manifest = request
@@ -901,7 +922,10 @@ impl Supervisor {
                 ));
             }
         }
-        let image = self.resolve_transfer_image(&self.settings.image).await?;
+        let image = match &self.settings.worker_bin {
+            Some(worker_bin) => worker_bin.image.clone(),
+            None => self.resolve_transfer_image(&self.settings.image).await?,
+        };
         self.sweep_transfers(Some(computer), space_id).await?;
         let token = self.next_transfer_token();
         let spec = TransferSpec {
@@ -1016,6 +1040,15 @@ impl Supervisor {
         self.enforce_epoch(space_id, epoch)?;
         let generation = request.generation;
         self.check_generation_and_workspace(computer, space_id, &request.workspace, generation)?;
+        let requested_image = request
+            .image
+            .as_deref()
+            .map(str::trim)
+            .filter(|image| !image.is_empty());
+        self.settings
+            .image_allowlist
+            .check(&self.settings.image, requested_image)
+            .map_err(|error| Error::BadRequest(error.to_string()))?;
         if request.token.is_empty() {
             return Err(Error::BadRequest("token is required".to_owned()));
         }
@@ -1023,12 +1056,7 @@ impl Supervisor {
         let headers =
             encode_transfer_headers(&request.download_headers).map_err(Error::BadRequest)?;
         let sha256 = normalize_sha256(&request.sha256).map_err(Error::BadRequest)?;
-        let image = match request
-            .image
-            .as_deref()
-            .map(str::trim)
-            .filter(|image| !image.is_empty())
-        {
+        let image = match requested_image {
             Some(image) => {
                 validate_worker_image(Some(image))
                     .map_err(|error| Error::BadRequest(error.to_string()))?;
@@ -1066,7 +1094,10 @@ impl Supervisor {
                 "a Worker Workspace already exists for this Computer".to_owned(),
             ));
         }
-        let image = self.resolve_transfer_image(&image).await?;
+        let image = match &self.settings.worker_bin {
+            Some(worker_bin) => worker_bin.image.clone(),
+            None => self.resolve_transfer_image(&image).await?,
+        };
         match &self.settings.storage {
             StorageBackend::PerComputerVolume { .. } => {
                 let Some(volume) = mounts.volume.as_deref() else {

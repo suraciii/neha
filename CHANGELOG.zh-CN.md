@@ -8,6 +8,7 @@ Neha 采用日历版本号（正式版 `YYYY.M.N`，预览版 `YYYY.M.N-beta.K`�
 
 ### 变更
 
+- Docker 和 Kubernetes 上的托管电脑可使用运维方提供的工具镜像，Worker 程序独立挂载为只读。若 Space 会请求 `NEHA_WORKER_IMAGE` 之外的镜像，请在升级前为 Supervisor 设置 `NEHA_WORKER_IMAGE_ALLOWLIST`，否则默认拒绝这些请求。
 - Kubernetes 和 Docker 上的托管电脑可通过 S3 分片上传归档更大的工作目录。升级前请为 Space 授予 `s3:ListMultipartUploadParts` 和 `s3:AbortMultipartUpload` 权限。若对象存储支持按字节范围下载，恢复时可在连接中断后续传。
 
 ## 2026.12.3 - 2026-12-29

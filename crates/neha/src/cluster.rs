@@ -391,6 +391,63 @@ pub enum WorkerImageError {
     /// The image contains whitespace or a control character.
     #[error("worker image is not an image reference")]
     NotAReference,
+    /// A configured prefix is empty or malformed.
+    #[error("NEHA_WORKER_IMAGE_ALLOWLIST requires comma-separated image prefixes")]
+    InvalidPrefix,
+    /// The operator has not authorized this override.
+    #[error("worker image is not allowed by this Supervisor")]
+    NotAllowed,
+}
+
+/// Operator-approved prefixes for Worker image overrides. The configured
+/// default is always trusted; an empty policy authorizes no other image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerImageAllowlist(Vec<String>);
+
+impl std::str::FromStr for WorkerImageAllowlist {
+    type Err = WorkerImageError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let mut prefixes = Vec::new();
+        for prefix in value.split(',').map(str::trim) {
+            if validate_worker_image(Some(prefix)).is_err()
+                || prefix.starts_with('/')
+                || prefix.contains("//")
+                || prefix.contains('*')
+            {
+                return Err(WorkerImageError::InvalidPrefix);
+            }
+            prefixes.push(prefix.to_owned());
+        }
+        Ok(Self(prefixes))
+    }
+}
+
+impl WorkerImageAllowlist {
+    /// Reject an unauthorized override before the Supervisor touches resources.
+    pub fn check(
+        &self,
+        default_image: &str,
+        requested: Option<&str>,
+    ) -> Result<(), WorkerImageError> {
+        validate_worker_image(requested)?;
+        let Some(image) = requested.map(str::trim) else {
+            return Ok(());
+        };
+        // A short local image prefix must never authorize a registry hostname.
+        if image == default_image
+            || self.0.iter().any(|prefix| {
+                image.starts_with(prefix) && (prefix.contains('/') || !image.contains('/'))
+            })
+        {
+            Ok(())
+        } else {
+            Err(WorkerImageError::NotAllowed)
+        }
+    }
 }
 
 /// Validates the optional Worker image override both Supervisors accept.
@@ -732,6 +789,34 @@ mod tests {
                 expected,
                 "{value:?} space={space:?} base={base:?}"
             );
+        }
+    }
+
+    #[test]
+    fn worker_image_overrides_require_an_explicit_matching_prefix() {
+        use super::{WorkerImageAllowlist, WorkerImageError};
+
+        let default = "worker:stable";
+        let empty = WorkerImageAllowlist::default();
+        assert!(empty.check(default, None).is_ok());
+        assert!(empty.check(default, Some(default)).is_ok());
+        assert_eq!(
+            empty.check(default, Some("worker:other")),
+            Err(WorkerImageError::NotAllowed)
+        );
+        let policy: WorkerImageAllowlist = "registry.example/team/, local-".parse().unwrap();
+        for image in [default, "registry.example/team/python:v1", "local-rust:1"] {
+            policy.check(default, Some(image)).unwrap();
+        }
+        for image in [
+            "registry.example/team-evil/a",
+            "local-evil.example/image",
+            "registry.example/team/a b",
+        ] {
+            assert!(policy.check(default, Some(image)).is_err());
+        }
+        for invalid in [",", "repo/,,other/", "*", "https://registry.example/"] {
+            assert!(invalid.parse::<WorkerImageAllowlist>().is_err());
         }
     }
 

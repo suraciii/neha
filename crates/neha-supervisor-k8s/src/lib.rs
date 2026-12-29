@@ -12,7 +12,7 @@ pub mod leader;
 pub mod supervisor;
 mod transfer;
 
-pub use config::Config;
+pub use config::{Config, WorkerInjectMode};
 pub use error::Error;
 pub use http::{
     AppState, ShutdownBudget, ShutdownReport, SupervisorServer, TaskRegistry, router,

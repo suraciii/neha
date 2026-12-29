@@ -24,6 +24,7 @@
 
 use std::io::{self, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs as _};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -233,29 +234,69 @@ fn ipv4_gateway(routes: &str) -> Option<Ipv4Addr> {
     })
 }
 
-/// The `nft` command for one ruleset.
+/// Only the original single-image Worker may use the system installation.
+/// Never search a business image's PATH, even if the injected bundle is broken.
+#[cfg(target_os = "linux")]
+fn nft_program(worker: &Path) -> Result<std::path::PathBuf> {
+    let nft = worker.with_file_name("nft");
+    if worker == Path::new(neha::worker_bin::LEGACY) && !nft.try_exists()? {
+        return Ok("nft".into());
+    }
+    Ok(nft)
+}
+
+/// Check the actual mount of an injected helper before executing it.
 ///
-/// The child starts from an empty environment: it needs `PATH` to be found
-/// and nothing else, and in particular it must not inherit the Worker's
-/// token, Space URL, or credential variables. `nft` is a system tool; a
-/// compromised ruleset can do no more than the guard already may.
-fn cleaned_command(program: &str) -> Command {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| {
-        std::ffi::OsString::from("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-    });
+/// # Errors
+/// Rejects missing, redirected or writable helpers, including Workspace files.
+#[cfg(target_os = "linux")]
+pub fn bundled_tool(path: &Path) -> Result<()> {
+    use rustix::fs::{StatVfsMountFlags, statvfs};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let metadata = path
+        .symlink_metadata()
+        .with_context(|| format!("cannot inspect {}", path.display()))?;
+    if !path.is_absolute()
+        || path.starts_with("/workspace")
+        || !metadata.is_file()
+        || metadata.permissions().mode() & 0o111 == 0
+        || !statvfs(path)?.f_flag.contains(StatVfsMountFlags::RDONLY)
+    {
+        bail!(
+            "{} must be a regular executable on a read-only mount outside /workspace",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn cleaned_command(program: &Path) -> Command {
     let mut command = Command::new(program);
-    command.env_clear().env("PATH", path);
+    command.env_clear();
+    if !program.is_absolute() {
+        command.env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+    }
     command
 }
 
-fn nft_command() -> Command {
-    let mut command = cleaned_command("nft");
+fn nft_command() -> Result<Command> {
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let nft = nft_program(&std::env::current_exe()?)?;
+        if nft.is_absolute() {
+            bundled_tool(&nft)?;
+        }
+        cleaned_command(&nft)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut command = cleaned_command(Path::new("nft"));
     command
         .args(["-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    command
+    Ok(command)
 }
 
 /// Applies one ruleset to the current network namespace.
@@ -264,7 +305,7 @@ fn nft_command() -> Command {
 /// fails the guard, so a hung ruleset cannot leave an unguarded or a
 /// daemon-less Worker running.
 fn apply_nft(rules: &str) -> Result<()> {
-    let mut child = nft_command()
+    let mut child = nft_command()?
         .spawn()
         .context("nft is not installed in the Worker image")?;
     let mut stdin = child
@@ -518,7 +559,7 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
     fn the_nft_child_gets_a_clean_environment() {
         // Spawn a child that prints its real environment: `get_envs` on the
         // builder cannot show what the process actually receives.
-        let output = cleaned_command("env")
+        let output = cleaned_command(std::path::Path::new("env"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -535,6 +576,33 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
             ["PATH"],
             "the guard passes only PATH to its child: {text}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bundled_nft_never_uses_the_business_image_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let worker = dir.path().join("neha-worker");
+        let nft = dir.path().join("nft");
+        let hostile = dir.path().join("hostile");
+        std::fs::create_dir(&hostile).unwrap();
+        for (program, code) in [(&nft, 0), (&hostile.join("nft"), 1)] {
+            std::fs::write(program, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // A writable mount is never a valid bundle, even with executable bits.
+        assert!(super::bundled_tool(&nft).is_err());
+        let program = super::nft_program(&worker).unwrap();
+        assert_eq!(program, nft);
+        let mut command = cleaned_command(&program);
+        assert!(command.get_envs().next().is_none());
+        assert!(command.env("PATH", hostile).status().unwrap().success());
+        std::fs::remove_file(&nft).unwrap();
+        let missing = super::nft_program(&worker).unwrap();
+        assert_eq!(missing, nft);
+        assert!(super::bundled_tool(&missing).is_err());
     }
 
     /// A hung `nft` is killed at the deadline and reported as a failed guard;
