@@ -528,10 +528,14 @@ function createPagePreviewPoller(options = {}) {
   /** Asks the Space for pending previews and renders each one in turn. */
   async function pollOnce() {
     if (activePoll || stopped) return false;
-    if (nextPoll !== null) timers.clearTimeout(nextPoll);
+    if (nextPoll !== null) {
+      timers.clearTimeout(nextPoll);
+      nextPoll = null;
+    }
     const started = now();
     const deadline = new AbortControllerImpl();
     activePoll = deadline;
+    let succeeded = false;
     try {
       pruneFailures();
       const timer = timers.setTimeout(() => deadline.abort(), pollTimeoutMs);
@@ -557,8 +561,9 @@ function createPagePreviewPoller(options = {}) {
       } finally {
         timers.clearTimeout(timer);
       }
+      if (deadline.signal.aborted) return false;
       for (const item of pendingPages(body)) {
-        if (deadline.signal.aborted) break;
+        if (deadline.signal.aborted) return false;
         const key = `${item.page}:${item.version}`;
         if (failures.has(key)) continue;
         try {
@@ -571,11 +576,15 @@ function createPagePreviewPoller(options = {}) {
           );
         }
       }
+      if (deadline.signal.aborted) return false;
+      succeeded = true;
       return true;
     } finally {
       activePoll = null;
       if (running) {
-        const delay = Math.max(0, pollIntervalMs - (now() - started));
+        // Failed polls always back off for `pollIntervalMs`, even when the
+        // failure took longer than one interval (e.g. a slow 503 or timeout).
+        const delay = succeeded ? Math.max(0, pollIntervalMs - (now() - started)) : pollIntervalMs;
         nextPoll = timers.setTimeout(pollQuietly, delay);
       }
     }

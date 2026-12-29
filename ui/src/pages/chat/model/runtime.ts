@@ -2117,6 +2117,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pendingUnknownUnread.clear();
     scheduler.clearAttentionRefresh();
     scheduler.reset();
+    runUsage.reset();
     groups.reset();
     bots.reset();
     computers.reset();

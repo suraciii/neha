@@ -46,4 +46,19 @@ describe("the Chat refresh scheduler", () => {
     expect(refreshActive).toHaveBeenCalledTimes(1);
     expect(refreshActive).toHaveBeenCalledWith(chat, 0, undefined);
   });
+
+  it("discards a pending refresh timer and scope on session reset", async () => {
+    const { value, refreshActive } = scheduler();
+    value.queueRefresh({ messages: true });
+    value.reset();
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(refreshActive).not.toHaveBeenCalled();
+
+    value.queueRefresh({ files: true });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(refreshActive).toHaveBeenCalledTimes(1);
+    expect(refreshActive).toHaveBeenCalledWith(chat, 0, { files: true });
+  });
 });
