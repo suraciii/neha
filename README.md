@@ -167,7 +167,7 @@ Neha 的安全边界明确如下：托管电脑运行在容器或沙箱中而非
 - **问题与想法**：提交[功能建议](https://github.com/suraciii/neha/issues/new?template=feature_request.yml)或浏览 [GitHub Issues](https://github.com/suraciii/neha/issues)。
 - **缺陷反馈**：提交[问题报告](https://github.com/suraciii/neha/issues/new?template=bug_report.yml)（反馈服务端问题时可附上 `neha diagnostics` 输出，它会自动剔除隐私内容）。
 - **安全漏洞**：通过 [GitHub Security Advisories](https://github.com/suraciii/neha/security/advisories/new) 私密报告。
-- **更新记录**：查看 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/suraciii/neha/releases)。
+- **更新记录**：查看 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)（[English](CHANGELOG.md)）与 [GitHub Releases](https://github.com/suraciii/neha/releases)。
 - **行为准则**：阅读 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 参与开发

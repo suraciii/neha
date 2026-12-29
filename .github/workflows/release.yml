@@ -155,7 +155,7 @@ jobs:
             --cargo Cargo.toml \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Create or reuse the draft release
+      - name: Create or update the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -164,6 +164,19 @@ jobs:
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           set -euo pipefail
+          prev_args=(--version "$VERSION")
+          if [ "$PRERELEASE" = "true" ]; then
+            prev_args+=(--include-prerelease)
+          fi
+          previous="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' \
+            | python3 scripts/release_prep.py previous-tag "${prev_args[@]}")"
+          render_args=("$VERSION" --repo "$GH_REPO" --out "$RUNNER_TEMP/release-notes.md")
+          if [ -n "$previous" ]; then
+            render_args+=(--previous-tag "$previous")
+          fi
+          python3 scripts/release_prep.py render-notes "${render_args[@]}"
+
           if gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease > "$RUNNER_TEMP/neha-release.json" 2>"$RUNNER_TEMP/neha-release.err"; then
             python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$PRERELEASE" <<'PY'
@@ -181,42 +194,23 @@ jobs:
                   f"but the tag says {expected}; rebuild the matching tag"
               )
           PY
+            gh release edit "$TAG" \
+              --repo "$GH_REPO" \
+              --title "Neha $VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
           else
             cat "$RUNNER_TEMP/neha-release.err" >&2
             if ! grep -q "release not found" "$RUNNER_TEMP/neha-release.err"; then
               echo "::error::could not inspect release $TAG; retry instead of creating a duplicate draft"
               exit 1
             fi
-            notes=""
-            if [ "$PRERELEASE" = "true" ]; then
-              notes="$(cat <<'EOF'
-          > [!WARNING]
-          > This is a public preview (Beta) build. Back up the deployment before you upgrade: Space data may need a reset during the preview period. Run `neha deployment backup --data <NEHA_HOME> --to <snapshot-dir>` before installing, and keep the snapshot outside the data directory.
-
-          EOF
-          )"
-            fi
-            previous=""
-            if [ "$PRERELEASE" != "true" ]; then
-              previous="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
-                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
-                | python3 -c '
-          import re
-          import sys
-          tags = [line.strip() for line in sys.stdin if line.strip()]
-          found = []
-          for tag in tags:
-              match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", tag)
-              if match is not None:
-                  found.append((tuple(int(part) for part in match.groups()), tag))
-          print(max(found)[1] if found else "")
-          ')"
-            fi
-            arguments=(--repo "$GH_REPO" --verify-tag --draft --prerelease="$PRERELEASE"
-              --generate-notes --title "Neha $VERSION")
-            if [ -n "$previous" ]; then arguments+=(--notes-start-tag "$previous"); fi
-            if [ -n "$notes" ]; then arguments+=(--notes "$notes"); fi
-            gh release create "$TAG" "${arguments[@]}"
+            gh release create "$TAG" \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --draft \
+              --prerelease="$PRERELEASE" \
+              --title "Neha $VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
 
   windows:

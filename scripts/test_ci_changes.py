@@ -29,6 +29,7 @@ def test_pure_docs_skips_code_builds() -> None:
         "README.md",
         "README.en.md",
         "CHANGELOG.md",
+        "CHANGELOG.zh-CN.md",
         "CODE_OF_CONDUCT.md",
         "SECURITY.md",
         "CONTEXT.md",

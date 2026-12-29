@@ -74,10 +74,15 @@ smoke-browser profile='release-fast': (build profile)
 release-check *args:
     @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py check {{args}}
 
-# Bump Cargo.toml + apps/android/package.json and cut CHANGELOG.md for a release.
+# Bump Cargo.toml + apps/android/package.json and cut changelogs for a release.
 [group('release')]
 release-cut version *args:
     @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py cut {{quote(version)}} {{args}}
+
+# Render the bilingual GitHub Release notes for a version from CHANGELOG files.
+[group('release')]
+release-notes version *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py render-notes {{quote(version)}} {{args}}
 
 # --- Static and domain checks ---
 

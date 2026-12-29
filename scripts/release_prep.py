@@ -8,6 +8,8 @@ one contract.
 Run with:
   python3 scripts/release_prep.py check [--online]
   python3 scripts/release_prep.py cut <version> [--date YYYY-MM-DD]
+  python3 scripts/release_prep.py render-notes <version> [--previous-tag TAG] [--out PATH]
+  python3 scripts/release_prep.py previous-tag --version <version> [--include-prerelease]
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -55,6 +57,14 @@ PUBKEY_DECL_RE = re.compile(
 BYTE_LITERAL_RE = re.compile(r"0x[0-9a-fA-F]+(?:_u8)?|[0-9]+(?:_u8)?")
 LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 REQUIRED_CI_EVENTS = {"push", "workflow_dispatch"}
+ZH_CHANGELOG_NAME = "CHANGELOG.zh-CN.md"
+BETA_WARNING_BLOCK = (
+    "> [!WARNING]\n"
+    "> This is a public preview (Beta) build. Back up the deployment before you upgrade: "
+    "Space data may need a reset during the preview period. Run "
+    "`neha deployment backup --data <NEHA_HOME> --to <snapshot-dir>` before installing, "
+    "and keep the snapshot outside the data directory."
+)
 
 
 class PrepError(ValueError):
@@ -335,6 +345,87 @@ def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
     return True
 
 
+def _anchor_section(body: str, anchor_id: str) -> str:
+    """Attach a GitHub-compatible anchor ID without wrapping Markdown headings in raw HTML."""
+    stripped = body.strip()
+    if not stripped:
+        return ""
+    return f'<a id="{anchor_id}"></a>\n\n{stripped}'
+
+
+def _read_version_section(changelog: Path, version: str) -> str:
+    try:
+        text = changelog.read_text(encoding="utf-8")
+    except OSError as error:
+        raise PrepError(f"cannot read {changelog}: {error}") from error
+    body = _section_body(text, _version_heading_pattern(version))
+    if not _has_changelog_bullets(body):
+        raise PrepError(f"{changelog}: missing release note entries under `## {version}`")
+    assert body is not None
+    return body
+
+
+def render_release_notes(
+    root: Path,
+    version: str,
+    *,
+    previous_tag: str | None = None,
+    repo: str = DEFAULT_REPO,
+    prerelease: bool | None = None,
+) -> str:
+    """Render the GitHub Release Markdown body from CHANGELOG.zh-CN.md and CHANGELOG.md."""
+    android_release.parse_version(version)
+    is_beta = android_release.is_prerelease(version) if prerelease is None else prerelease
+    en_body = _read_version_section(root / "CHANGELOG.md", version)
+    zh_path = root / ZH_CHANGELOG_NAME
+    zh_body = _read_version_section(zh_path, version) if zh_path.exists() else None
+
+    tag = f"v{version}"
+    parts: list[str] = []
+    if is_beta:
+        parts.append(BETA_WARNING_BLOCK)
+    if zh_body is not None:
+        cn_id = f"cn-{tag}"
+        en_id = f"en-{tag}"
+        parts.append(f"[中文](#{cn_id}) | [English](#{en_id})")
+        parts.append(_anchor_section(zh_body, cn_id))
+        parts.append("---")
+        parts.append(_anchor_section(en_body, en_id))
+    else:
+        parts.append(en_body.strip())
+
+    prev = (previous_tag or "").strip()
+    if prev:
+        parts.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev}...{tag}")
+    return "\n\n".join(parts).rstrip() + "\n"
+
+
+def select_previous_tag(
+    tags: Iterable[str],
+    version: str,
+    *,
+    include_prerelease: bool = False,
+) -> str:
+    """Return the greatest published CalVer tag strictly older than `version`."""
+    target_code = android_release.version_code(version)
+    candidates: list[tuple[int, str]] = []
+    for raw in tags:
+        tag = raw.strip()
+        if not tag.startswith("v"):
+            continue
+        candidate_version = tag[1:]
+        try:
+            android_release.parse_version(candidate_version)
+        except android_release.ReleaseError:
+            continue
+        if not include_prerelease and android_release.is_prerelease(candidate_version):
+            continue
+        code = android_release.version_code(candidate_version)
+        if code < target_code:
+            candidates.append((code, tag))
+    return max(candidates)[1] if candidates else ""
+
+
 def run_cut(root: Path, version: str, release_date: str) -> bool:
     """Validate and compute all release-cut edits before writing any file."""
     android_release.parse_version(version)
@@ -342,16 +433,24 @@ def run_cut(root: Path, version: str, release_date: str) -> bool:
     cargo_path = root / "Cargo.toml"
     android_path = root / "apps/android/package.json"
     changelog_path = root / "CHANGELOG.md"
+    zh_changelog_path = root / ZH_CHANGELOG_NAME
 
     cargo_updated = _render_cargo_workspace_version(cargo_path, version)
     android_updated = _render_android_package_version(android_path, version)
     changelog_updated = _render_cut_changelog(changelog_path, version, release_date)
+    zh_changelog_updated = (
+        _render_cut_changelog(zh_changelog_path, version, release_date)
+        if zh_changelog_path.exists()
+        else None
+    )
 
     cargo_path.write_text(cargo_updated, encoding="utf-8")
     android_path.write_text(android_updated, encoding="utf-8")
     if changelog_updated is not None:
         changelog_path.write_text(changelog_updated, encoding="utf-8")
-    return changelog_updated is not None
+    if zh_changelog_updated is not None:
+        zh_changelog_path.write_text(zh_changelog_updated, encoding="utf-8")
+    return changelog_updated is not None or zh_changelog_updated is not None
 
 
 def release_branch_for(version: str) -> str:
@@ -425,6 +524,17 @@ def run_check(
 
     changelog_source = check_changelog_notes(root / "CHANGELOG.md", version)
     ok.append(f"CHANGELOG.md: notes present under {changelog_source}")
+    zh_changelog = root / ZH_CHANGELOG_NAME
+    zh_changelog_source = None
+    if zh_changelog.exists():
+        zh_changelog_source = check_changelog_notes(zh_changelog, version)
+        ok.append(f"{ZH_CHANGELOG_NAME}: notes present under {zh_changelog_source}")
+
+    if online or changelog_source.startswith("version") or (
+        zh_changelog_source is not None and zh_changelog_source.startswith("version")
+    ):
+        render_release_notes(root, version, repo=repo)
+        ok.append(f"release notes: render-notes ready for v{version}")
 
     head_sha = None
     tag = f"v{version}"
@@ -680,10 +790,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     check_cmd.add_argument("--repo", default=DEFAULT_REPO)
 
-    cut_cmd = commands.add_parser("cut", help="bump Cargo.toml/Android version and cut CHANGELOG.md")
+    cut_cmd = commands.add_parser(
+        "cut", help="bump Cargo.toml/Android version and cut CHANGELOG.md / CHANGELOG.zh-CN.md"
+    )
     cut_cmd.add_argument("version", help="target CalVer version, e.g. 2026.12.2 or 2026.12.2-beta.1")
     cut_cmd.add_argument("--date", default=date.today().isoformat(), help="release date YYYY-MM-DD")
     cut_cmd.add_argument("--root", type=Path, default=ROOT)
+
+    render_cmd = commands.add_parser(
+        "render-notes", help="render bilingual GitHub Release notes from CHANGELOG files"
+    )
+    render_cmd.add_argument("version", help="target CalVer version, e.g. 2026.12.3")
+    render_cmd.add_argument("--previous-tag", help="previous published tag for the Full Changelog link")
+    render_cmd.add_argument("--repo", default=DEFAULT_REPO)
+    render_cmd.add_argument("--root", type=Path, default=ROOT)
+    render_cmd.add_argument("--out", type=Path, help="write rendered notes to PATH instead of stdout")
+
+    prev_cmd = commands.add_parser(
+        "previous-tag", help="select the newest published tag strictly older than --version from stdin"
+    )
+    prev_cmd.add_argument("--version", required=True, help="target CalVer version")
+    prev_cmd.add_argument(
+        "--include-prerelease",
+        action="store_true",
+        help="allow Beta prerelease tags as the previous tag",
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -701,20 +832,44 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"warning: {line}")
             return 0
 
+        if args.command == "render-notes":
+            rendered = render_release_notes(
+                args.root,
+                args.version,
+                previous_tag=args.previous_tag,
+                repo=args.repo,
+            )
+            if args.out is not None:
+                args.out.write_text(rendered, encoding="utf-8")
+            else:
+                sys.stdout.write(rendered)
+            return 0
+
+        if args.command == "previous-tag":
+            previous = select_previous_tag(
+                sys.stdin.read().splitlines(),
+                args.version,
+                include_prerelease=args.include_prerelease,
+            )
+            if previous:
+                print(previous)
+            return 0
+
         root: Path = args.root
         changed_changelog = run_cut(root, args.version, args.date)
         print(f"updated Cargo.toml and apps/android/package.json to {args.version}")
         if changed_changelog:
-            print(f"cut CHANGELOG.md Unreleased -> {args.version} - {args.date}")
+            print(f"cut changelog Unreleased -> {args.version} - {args.date}")
         else:
-            print(f"CHANGELOG.md already has a section for {args.version}")
+            print(f"changelogs already have a section for {args.version}")
         release_branch = release_branch_for(args.version)
         print(
             "\nNext steps:\n"
             "  1. Refresh Cargo.lock: cargo metadata --format-version 1 > /dev/null\n"
-            f"  2. Merge to main (or push {release_branch}) and wait for CI + Cross-platform green\n"
-            "  3. Run: just release-check --online\n"
-            f"  4. Tag and push: git tag -a v{args.version} -m 'Release v{args.version}' && git push origin v{args.version}"
+            f"  2. Preview release notes: just release-notes {args.version}\n"
+            f"  3. Merge to main (or push {release_branch}) and wait for CI + Cross-platform green\n"
+            "  4. Run: just release-check --online\n"
+            f"  5. Tag and push: git tag -a v{args.version} -m 'Release v{args.version}' && git push origin v{args.version}"
         )
         return 0
     except (PrepError, android_release.ReleaseError) as error:

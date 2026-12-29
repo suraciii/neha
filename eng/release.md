@@ -13,7 +13,7 @@
 
 ## Release workflow and assets
 
-The release workflow validates the tag format, confirms the tagged commit is on `main` (or the matching `release/<YYYY.M.N>` branch derived from the tag) with green `ci.yml` and `cross-platform.yml` runs on that branch, and validates `[workspace.package].version` before creating or reusing a draft release. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
+The release workflow validates the tag format, confirms the tagged commit is on `main` (or the matching `release/<YYYY.M.N>` branch derived from the tag) with green `ci.yml` and `cross-platform.yml` runs on that branch, and validates `[workspace.package].version` before creating or updating the draft release from `CHANGELOG.zh-CN.md` and `CHANGELOG.md` via `scripts/release_prep.py render-notes`. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
 
 | Platform | Required release assets |
 | --- | --- |
@@ -32,11 +32,14 @@ The release workflow validates the tag format, confirms the tagged commit is on 
 
 ## Cutting a release
 
-1. Prepare a version bump and changelog cut when advancing to a new version:
+For drafting user-facing bilingual release notes and walking through human confirmation before cutting, follow [release-neha](../.agents/skills/release-neha/SKILL.md).
+
+1. Prepare a version bump and cut both `CHANGELOG.md` and `CHANGELOG.zh-CN.md` when advancing to a new version:
 
    ```bash
    just release-cut <version>
    cargo metadata --format-version 1 > /dev/null
+   just release-notes <version> --previous-tag <prev-tag>
    ```
 
 2. Merge the release-cut PR to `main` (or push the matching `release/<YYYY.M.N>` branch, which is shared by Stable `vYYYY.M.N` and Beta `vYYYY.M.N-beta.K` tags) and wait for `CI` and `Cross-platform` to pass on the target commit.
