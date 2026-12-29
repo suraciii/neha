@@ -123,7 +123,8 @@ pub struct RealtimeDialogRequest<'a> {
     /// The system instructions the model follows, including the Talker's
     /// safety rules, persona, and hydrated history.
     pub instructions: &'a str,
-    /// The system voice to speak in; `None` or blank uses `DEFAULT_VOICE`.
+    /// The system voice to speak in; `None` or blank uses the dialect default
+    /// (`alloy` for OpenAI, `Tina` for Qwen).
     pub voice: Option<&'a str>,
     /// The function tools the session offers; `None` keeps the default
     /// `delegate_to_bot` definition. When present, the slice is the complete
@@ -1389,6 +1390,28 @@ async fn handle_event(
                 );
                 return Ok(Step::Continue);
             }
+            // Qwen-Omni enables server-side interruption by default. A
+            // cancel our Talker sends while the Provider is already ending
+            // its response comes back as `invalid_value` with this message;
+            // treating it as fatal would turn every barge-in into a cascade
+            // fallback.
+            if state.dialect == DialogDialect::QwenOmni
+                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_value")
+                && value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| {
+                        message.to_ascii_lowercase().contains("no active response")
+                    })
+            {
+                tracing::debug!(
+                    target: "neha::model",
+                    event = "model.realtime_dialog_benign_race",
+                    code = "invalid_value",
+                    "ignoring late Qwen response.cancel race error"
+                );
+                return Ok(Step::Continue);
+            }
             return Err(stream_error(value, secrets));
         }
         "conversation.item.input_audio_transcription.delta" => {
@@ -1579,7 +1602,8 @@ async fn handle_event(
         }
         "response.output_audio_transcript.delta"
         | "response.audio_transcript.delta"
-        | "response.output_text.delta" => {
+        | "response.output_text.delta"
+        | "response.text.delta" => {
             let item_id = text("item_id")
                 .map(ToOwned::to_owned)
                 .or_else(|| state.active_item.clone())
@@ -1591,7 +1615,8 @@ async fn handle_event(
         }
         "response.output_audio_transcript.done"
         | "response.audio_transcript.done"
-        | "response.output_text.done" => {
+        | "response.output_text.done"
+        | "response.text.done" => {
             let item_id = text("item_id")
                 .map(ToOwned::to_owned)
                 .or_else(|| state.active_item.clone())

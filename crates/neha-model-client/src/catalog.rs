@@ -965,6 +965,12 @@ fn realtime_pricing(model_id: &str) -> ModelPricing {
 
 /// Fixed Qwen-Omni-Realtime rates in micro-USD per million tokens, from
 /// Alibaba Model Studio's published USD/1M-token pricing checked 2026-12-30.
+/// Published Alibaba Model Studio USD rates for the international
+/// deployment of `qwen3.5-omni-flash-realtime`, checked 2026-12-30. Text and
+/// audio outputs are priced separately even though one console row says a
+/// spoken reply's text is not billed, so this is conservative (may overstate).
+/// Cached and image inputs keep no rate; Qwen screen inspection is not
+/// advertised in this slice.
 fn qwen_omni_realtime_pricing() -> ModelPricing {
     ModelPricing {
         input: 0,

@@ -2983,6 +2983,63 @@ async fn qwen_omni_errors_are_scrubbed_and_end_with_one_closed() {
 }
 
 #[tokio::test]
+async fn qwen_late_cancel_race_errors_keep_the_session_open() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        qwen_complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_value",
+                    "message": "Cancellation failed: no active response found",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_after_cancel_race"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_after_cancel_race", "status": "completed"},
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client()
+        .connect_qwen_omni_realtime_dialog(qwen_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_after_cancel_race");
+        }
+        other => panic!("expected the response after the late cancel error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::ResponseFinished { .. }
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
 async fn qwen_omni_context_injections_use_a_plain_response_create() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
         qwen_complete_handshake(&mut socket, &seen).await;
