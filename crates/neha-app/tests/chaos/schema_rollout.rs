@@ -789,8 +789,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the old binary carries the schema 76 Memory tombstone projection"
     );
     assert!(
-        !rollout.v77_objects_present().await?,
-        "the old binary predates the schema 77 event-fact columns and run_steers table"
+        rollout.v77_objects_present().await?,
+        "the N-1 binary carries the schema 77 event-fact columns and run_steers table"
     );
     assert!(
         !rollout.v78_objects_present().await?,
@@ -1024,9 +1024,9 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .bind([1_u8; 32].as_slice())
     .execute(&rollout.admin)
     .await?;
-    // The oldest online fixture carries schema 75 background process columns
-    // but predates the schema 76 Memory tombstone projection and the schema 77
-    // event-fact columns and run_steers table.
+    // The oldest online fixture carries the schema 76 Memory tombstone
+    // projection but predates the schema 77 event-fact columns/run_steers table
+    // and the schema 78 command actor column.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
@@ -1084,8 +1084,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 75 background_processes.origin_run_id column before expand"
     );
     assert!(
-        !rollout.v76_objects_present().await?,
-        "the oldest supported fixture predates the schema 76 Memory tombstone projection"
+        rollout.v76_objects_present().await?,
+        "the oldest supported fixture carries the schema 76 Memory tombstone projection"
     );
     assert!(
         !rollout.v77_objects_present().await?,
@@ -1444,8 +1444,8 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded previous release lacks the schema 77 event-fact columns,
-    // run_steers table, and schema 78 command actor column.
+    // The unexpanded previous release carries schema 77 but lacks the schema 78
+    // command actor column.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

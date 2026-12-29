@@ -3742,6 +3742,12 @@ mod tests {
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         {
             let mut source = open_sqlite_rw(&database).await;
+            // Schema 78 retires projection_seq for current readers; keep the
+            // rolling schema-77 gate active while tampering with its marker.
+            sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
+                .execute(&mut source)
+                .await
+                .unwrap();
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
