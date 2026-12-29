@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use neha::cluster::admission::AdmissionConfig;
+use neha::cluster::{WorkerImageAllowlist, validate_worker_image};
 use url::Url;
 
 /// Deployment upper bound for an apiserver request to finish after acceptance.
@@ -32,6 +33,12 @@ pub(crate) const POD_NAMESPACE_ENV: &str = "POD_NAMESPACE";
 pub(crate) const WORKER_EGRESS_PROXY_ENV: &str = "NEHA_WORKER_EGRESS_PROXY";
 /// The environment variable that lists hosts exempted from the Worker proxy.
 pub(crate) const WORKER_NO_PROXY_ENV: &str = "NEHA_WORKER_NO_PROXY";
+/// The environment variable that names the trusted Worker binary image.
+pub(crate) const WORKER_BIN_IMAGE_ENV: &str = "NEHA_WORKER_BIN_IMAGE";
+/// The environment variable that selects how Workers receive their binary.
+pub(crate) const WORKER_INJECT_MODE_ENV: &str = "NEHA_K8S_WORKER_INJECT_MODE";
+/// The environment variable that lists operator-approved Worker image prefixes.
+pub(crate) const WORKER_IMAGE_ALLOWLIST_ENV: &str = "NEHA_WORKER_IMAGE_ALLOWLIST";
 /// The environment variable that keeps Karpenter from disrupting Workers.
 pub(crate) const KARPENTER_PROTECT_ENV: &str = "NEHA_WORKER_KARPENTER_PROTECT";
 /// The environment variable that holds a stopped Worker's node-local volume.
@@ -70,6 +77,31 @@ const DEFAULT_WORKER_MEMORY_LIMIT: &str = "2Gi";
 /// Default Worker ephemeral-storage limit.
 const DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT: &str = "1Gi";
 
+/// How Worker Pods receive the trusted Worker binary.
+///
+/// Injection is off by default so a deployment that sets nothing keeps the
+/// single-image Worker contract. Every enabled mode runs the Worker binary
+/// from a read-only `/opt/neha/bin`, never from the business image's own
+/// executable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkerInjectMode {
+    /// Run the business image's own Worker executable (the legacy contract).
+    #[default]
+    Off,
+    /// Install the binary with an init container before the Worker starts.
+    InitContainer,
+    /// Mount the trusted image's `bin` as an OCI image volume, then install.
+    ImageVolume,
+}
+
+/// A configured injection mode with the trusted image that carries the
+/// Worker binary. An enabled mode cannot exist without an image.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkerInjection {
+    pub(crate) mode: WorkerInjectMode,
+    pub(crate) image: String,
+}
+
 /// Settings required to serve the Supervisor protocol.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -77,6 +109,8 @@ pub struct Config {
     token: String,
     worker_image: String,
     cleanup_image: String,
+    pub(crate) worker_injection: Option<WorkerInjection>,
+    pub(crate) worker_image_allowlist: WorkerImageAllowlist,
     space_url: String,
     /// Validated explicit HTTP(S) proxy injected into Worker Pods.
     pub(crate) worker_egress_proxy: Option<String>,
@@ -127,9 +161,24 @@ impl Config {
     /// optional booleans that default off. `NEHA_WORKER_HOLD_IMAGE` is an
     /// optional image used by Hold Pods and defaults to
     /// `registry.k8s.io/pause:3.10`.
+    /// `NEHA_K8S_WORKER_INJECT_MODE` selects Worker binary injection and
+    /// defaults to `off`; the other two modes require
+    /// `NEHA_WORKER_BIN_IMAGE`, the trusted image holding the Worker binary.
+    /// `NEHA_WORKER_IMAGE_ALLOWLIST` is a comma-separated list of image
+    /// prefixes that may override `NEHA_WORKER_IMAGE`; empty allows only the
+    /// configured default.
     pub fn from_env() -> Result<Self, String> {
         let token = required("NEHA_SUPERVISOR_TOKEN")?;
         let worker_image = required("NEHA_WORKER_IMAGE")?;
+        let worker_inject_mode = optional(WORKER_INJECT_MODE_ENV)?;
+        let worker_bin_image = optional(WORKER_BIN_IMAGE_ENV)?;
+        let worker_injection =
+            parse_worker_injection(worker_inject_mode.as_deref(), worker_bin_image.as_deref())?;
+        let worker_image_allowlist = optional(WORKER_IMAGE_ALLOWLIST_ENV)?
+            .map(|raw| raw.parse::<WorkerImageAllowlist>())
+            .transpose()
+            .map_err(|error| format!("{WORKER_IMAGE_ALLOWLIST_ENV}: {error}"))?
+            .unwrap_or_default();
         let space_url = required("NEHA_SPACE_URL")?;
         let parsed =
             Url::parse(&space_url).map_err(|_| "NEHA_SPACE_URL is not a URL".to_owned())?;
@@ -228,6 +277,8 @@ impl Config {
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| worker_image.clone()),
             worker_image,
+            worker_injection,
+            worker_image_allowlist,
             space_url,
             worker_egress_proxy,
             worker_no_proxy,
@@ -271,6 +322,8 @@ impl Config {
             token,
             worker_image: "neha-worker:test".to_owned(),
             cleanup_image: "neha-worker:test".to_owned(),
+            worker_injection: None,
+            worker_image_allowlist: WorkerImageAllowlist::default(),
             space_url: "http://neha-gateway.neha-system.svc.cluster.local".to_owned(),
             worker_egress_proxy: None,
             worker_no_proxy: Vec::new(),
@@ -575,6 +628,30 @@ impl Config {
         self
     }
 
+    /// Enables Worker binary injection with its trusted image for embedded tests.
+    #[must_use]
+    pub fn with_worker_injection(
+        mut self,
+        mode: WorkerInjectMode,
+        worker_bin_image: impl Into<String>,
+    ) -> Self {
+        self.worker_injection = match mode {
+            WorkerInjectMode::Off => None,
+            mode => Some(WorkerInjection {
+                mode,
+                image: worker_bin_image.into(),
+            }),
+        };
+        self
+    }
+
+    /// Sets the Worker image allowlist for embedded tests.
+    #[must_use]
+    pub fn with_worker_image_allowlist(mut self, allowlist: WorkerImageAllowlist) -> Self {
+        self.worker_image_allowlist = allowlist;
+        self
+    }
+
     /// Sets the RuntimeClass used by Worker and cleanup Pods.
     #[must_use]
     pub fn with_runtime_class(mut self, runtime_class: impl Into<String>) -> Self {
@@ -705,6 +782,40 @@ fn optional(name: &str) -> Result<Option<String>, String> {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
         Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
+    }
+}
+
+/// Parses Worker binary injection from the optional environment values.
+///
+/// A missing or `off` mode means no injection. Any other mode requires a
+/// valid trusted image, so an enabled mode without an image is unrepresentable.
+fn parse_worker_injection(
+    mode: Option<&str>,
+    worker_bin_image: Option<&str>,
+) -> Result<Option<WorkerInjection>, String> {
+    let mode = match mode {
+        None | Some("" | "off") => WorkerInjectMode::Off,
+        Some("init-container") => WorkerInjectMode::InitContainer,
+        Some("image-volume") => WorkerInjectMode::ImageVolume,
+        Some(other) => {
+            return Err(format!(
+                "{WORKER_INJECT_MODE_ENV} must be off, init-container, or image-volume, not {other:?}"
+            ));
+        }
+    };
+    if let Some(image) = worker_bin_image {
+        validate_worker_image(Some(image))
+            .map_err(|error| format!("{WORKER_BIN_IMAGE_ENV}: {error}"))?;
+    }
+    match (mode, worker_bin_image) {
+        (WorkerInjectMode::Off, _) => Ok(None),
+        (_, Some(image)) => Ok(Some(WorkerInjection {
+            mode,
+            image: image.to_owned(),
+        })),
+        (_, None) => Err(format!(
+            "{WORKER_BIN_IMAGE_ENV} is required when {WORKER_INJECT_MODE_ENV} is enabled"
+        )),
     }
 }
 
@@ -1556,5 +1667,28 @@ mod tests {
             .admission_config();
         assert_eq!(admission.max_active, Some(2));
         assert_eq!(admission.max_queue, 1);
+    }
+
+    #[test]
+    fn worker_injection_parses_optional_values_and_requires_a_trusted_image() {
+        assert!(parse_worker_injection(None, None).unwrap().is_none());
+        assert!(parse_worker_injection(Some("off"), None).unwrap().is_none());
+        for (mode, expected) in [
+            ("init-container", WorkerInjectMode::InitContainer),
+            ("image-volume", WorkerInjectMode::ImageVolume),
+        ] {
+            let injection =
+                parse_worker_injection(Some(mode), Some("neha-worker-bin:test")).unwrap();
+            let injection = injection.expect("an enabled mode carries an image");
+            assert_eq!(injection.mode, expected);
+            assert_eq!(injection.image, "neha-worker-bin:test");
+            let error = parse_worker_injection(Some(mode), None).unwrap_err();
+            assert!(error.contains(WORKER_BIN_IMAGE_ENV), "{error}");
+        }
+        let error = parse_worker_injection(Some("on"), None).unwrap_err();
+        assert!(error.contains(WORKER_INJECT_MODE_ENV), "{error}");
+        let error =
+            parse_worker_injection(Some("init-container"), Some("not an image")).unwrap_err();
+        assert!(error.contains(WORKER_BIN_IMAGE_ENV), "{error}");
     }
 }

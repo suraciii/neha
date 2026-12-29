@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# One Dockerfile builds the four Rust images. Each image has its own target
+# Each Rust image has its own target
 # build stage so a Supervisor, Worker, Space, or Relay image never compiles the
-# others' crates, the database, or the browser client. All four build stages
+# others' crates, the database, or the browser client. The GNU build stages
 # mount the same BuildKit Cargo caches, so a `docker buildx bake`
 # (deploy/docker-bake.hcl) reuses compatible Cargo artifacts across targets (a
 # target whose feature set differs recompiles only the units that differ),
@@ -45,6 +45,66 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
     mkdir -p /out; \
     cp "/src/target/${profile_dir}/neha-worker" /out/neha-worker
+
+# Build natively on each release runner. Alpine's rustc uses the matching
+# x86_64-unknown-linux-musl or aarch64-unknown-linux-musl target by default.
+FROM rust:1.100.1-alpine3.23 AS rust-build-worker-musl
+ARG TARGETARCH
+ARG CARGO_PROFILE=release
+ARG CARGO_INCREMENTAL=""
+RUN apk add --no-cache build-base cmake linux-headers perl
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN --mount=type=cache,id=neha-musl-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=neha-musl-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -eu; \
+    if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-computer --bin neha-worker --features daemon; \
+    profile_dir="${CARGO_PROFILE}"; \
+    if [ "${profile_dir}" = dev ]; then profile_dir=debug; fi; \
+    mkdir -p /out; \
+    cp "target/${profile_dir}/neha-worker" /out/neha-worker; \
+    ln -s neha-worker /out/neha
+
+# The guard runs before dropping privileges. Neither its loader nor any
+# library it uses may come from the selected business image.
+FROM alpine:3.23 AS worker-tools
+ARG TARGETARCH
+RUN apk add --no-cache build-base curl libmnl-dev libmnl-static libnftnl-dev linux-headers
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sum=c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee ;; \
+      arm64) sum=eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9 ;; \
+      *) exit 1 ;; \
+    esac; \
+    mkdir /out; \
+    curl -fsSL --retry 3 "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-${TARGETARCH}" -o /out/tini; \
+    echo "$sum  /out/tini" | sha256sum -c -; \
+    chmod 755 /out/tini
+RUN set -eu; \
+    curl -fsSL --retry 3 https://netfilter.org/projects/nftables/files/nftables-1.1.5.tar.xz -o nft.tar.xz; \
+    echo '1daf10f322e14fd90a017538aaf2c034d7cc1eb1cc418ded47445d714ea168d4  nft.tar.xz' | sha256sum -c -; \
+    tar -xf nft.tar.xz; \
+    cd nftables-1.1.5; \
+    ./configure --disable-shared --enable-static --without-cli --disable-man-doc --disable-debug --with-mini-gmp; \
+    make -j"$(nproc)" LDFLAGS=-all-static src/nft; \
+    install -s -m 755 src/nft /out/nft
+COPY --from=rust-build-worker-musl /out/ /out/
+RUN set -eu; \
+    for binary in /out/neha-worker /out/tini /out/nft; do \
+      readelf -l -d "$binary" > /tmp/elf; \
+      if grep -Eq 'INTERP|NEEDED' /tmp/elf; then echo "not static: $binary"; exit 1; fi; \
+    done; \
+    /out/neha-worker --version; /out/tini --version; /out/nft --version
+
+FROM scratch AS worker-bin
+COPY --from=worker-tools /out/ /bin/
+COPY --from=rust-build-worker-musl /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 10001:10001
+# Docker copies this ownership to a fresh named volume on restore.
+WORKDIR /workspace
+ENTRYPOINT ["/bin/neha-worker"]
 
 FROM rust:1.100.1-bookworm AS rust-build-space
 ARG TARGETARCH

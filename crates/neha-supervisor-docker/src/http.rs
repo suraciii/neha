@@ -721,6 +721,8 @@ mod tests {
         let settings = Settings {
             mode: RuntimeMode::Local,
             image: "neha-worker:test".to_owned(),
+            worker_bin: None,
+            image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
             pull_missing: true,
             storage: crate::config::StorageBackend::PerComputerVolume {
                 volume_prefix: "neha-local-ws".to_owned(),
@@ -1124,6 +1126,8 @@ mod tests {
             Settings {
                 mode: RuntimeMode::Local,
                 image: "neha-worker:test".to_owned(),
+                worker_bin: None,
+                image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
                 pull_missing: false,
                 storage: crate::config::StorageBackend::PerComputerVolume {
                     volume_prefix: "neha-local-ws".to_owned(),
@@ -2065,6 +2069,8 @@ mod tests {
         let settings = Settings {
             mode: RuntimeMode::Standalone,
             image: "neha-worker:dev".to_owned(),
+            worker_bin: None,
+            image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
             pull_missing: false,
             storage: crate::config::StorageBackend::HostBind {
                 host_data_dir: host_data.path().to_path_buf(),

@@ -8,11 +8,13 @@
 //! metadata (`sha256` and compressed byte count) returns through the Worker's
 //! Kubernetes termination log instead.
 //!
-//! Archive Jobs run the Supervisor's current Worker image (`NEHA_WORKER_IMAGE`)
-//! so an upgraded Supervisor can archive a silent Worker that stopped on an
-//! older image predating the transfer subcommand. Restore Jobs run the image
-//! the Space requests, which is also recorded on the fresh PVC for the later
-//! Worker start.
+//! Without binary injection, archive Jobs run the Supervisor's current Worker
+//! image (`NEHA_WORKER_IMAGE`) so an upgraded Supervisor can archive a silent
+//! Worker that stopped on an older image predating the transfer subcommand,
+//! and restore Jobs run the image the Space requests, which is also recorded
+//! on the fresh PVC for the later Worker start. With injection enabled, both
+//! Jobs run the trusted Worker binary image directly and never use a
+//! requested business image as the binary carrier.
 //!
 //! The names, labels, Secret keys, Worker arguments, and JSON wire shapes in
 //! this module are the contract between `neha-space`, `neha-computer`, the
@@ -65,8 +67,6 @@ pub const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
 pub const XFER_URL_KEY: &str = "url";
 /// Secret data key holding the signed headers as a JSON object string.
 pub const XFER_HEADERS_KEY: &str = "headers";
-/// The Worker executable invoked for both transfers.
-pub const WORKER_BINARY: &str = "/usr/local/bin/neha-worker";
 /// The archive-pack subcommand.
 pub const ARCHIVE_PACK_ARG: &str = "--internal-archive-pack";
 /// The archive-unpack subcommand.

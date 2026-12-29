@@ -55,8 +55,8 @@ mirror. A `:beta` image is never older than `:latest`: a Stable release moves
 its immutable `:<version>` image without moving `:beta` back. Pin an exact
 version when a deployment must not change until an Operator upgrades it.
 
-The release publishes five images: `neha-space`, `neha-supervisor`,
-`neha-worker`, `neha-supervisor-k8s` for the Kubernetes Supervisor, and
+The release publishes `neha-space`, `neha-supervisor`, `neha-worker`,
+`neha-worker-bin` for optional binary injection, `neha-supervisor-k8s` for the Kubernetes Supervisor, and
 `neha-relay` for the self-hosted relay ([Run a Neha Relay](relay.md)). This
 Compose stack runs the Space and the Supervisor as services. The Supervisor
 pulls `neha-worker` in the background on demand when a Hosted Computer first
@@ -72,11 +72,12 @@ REGISTRY= TAG=dev PLATFORMS="linux/$(uname -m)" \
   docker buildx bake -f deploy/docker-bake.hcl --load
 ```
 
-The bake file builds each image's own Rust binary in `release-fast` mode over shared BuildKit Cargo caches and tags `neha-space:dev`, `neha-supervisor:dev`, and `neha-worker:dev` in parallel. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. `PLATFORMS="linux/$(uname -m)"` with `--load` builds one image for this machine and loads it into the local Docker daemon; a multi-platform bake without `--load` only reports a manifest list that the local Compose stack cannot run. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
+The default bake builds `neha-space:dev`, `neha-supervisor:dev`, `neha-worker:dev`, and `neha-worker-bin:dev` in parallel with `release-fast`. `REGISTRY` defaults to `ghcr.io/suraciii`; set it empty for those local names, which `deploy/compose.dev.yml` uses. `TAG` selects the immutable version tag, `EXTRA_TAGS` adds comma-separated channel tags such as `beta` or `latest`, and `PLATFORMS` defaults to `linux/amd64,linux/arm64`. `PLATFORMS="linux/$(uname -m)"` with `--load` builds for this machine and loads the images into the local Docker daemon. Pass `CARGO_PROFILE=release` for full ThinLTO optimization, or build each target separately with `docker build`:
 
 ```bash
 docker build -f deploy/space.Dockerfile -t neha-space:dev .
 docker build -f deploy/space.Dockerfile --target worker -t neha-worker:dev .
+docker build -f deploy/space.Dockerfile --target worker-bin -t neha-worker-bin:dev .
 docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:dev .
 ```
 
@@ -545,6 +546,32 @@ Three practical notes:
 - If the router does not loop a public name back to this machine, add the name to the host's `/etc/hosts` pointing at `127.0.0.1` before pairing. The browser on another device still needs the public DNS record.
 - The Local Computer's shell runs natively as the machine's user under its execution policy. It is not a container, and the Space can see the host only through that outbound channel.
 
+## Use your own tools image
+
+Keep `NEHA_WORKER_BIN_IMAGE` unset for the all-in-one Worker. To supply the
+tools independently, set `NEHA_WORKER_IMAGE` to your tools image and set
+`NEHA_WORKER_BIN_IMAGE` to a trusted `ghcr.io/suraciii/neha-worker-bin` from
+the same release as the Space. Pin its digest: this image supplies the program
+that installs network rules before dropping privileges. Recreate the Supervisor
+and Space, then replace existing Workers as they drain.
+
+The Supervisor installs the static Worker, its `neha` link, `tini`, and `nft`
+into a Docker volume named `neha-worker-bin-<digest>`. Workers mount it read-only
+at `/opt/neha/bin`. The tools image must support UID/GID 10001, include a shell
+and trusted CA roots, and provide the programs your Bots need. It does not
+need a Neha entrypoint. A Worker reports which display, browser and office
+tools it found. Archive, restore and reset use the trusted binary image, not
+the tools image.
+
+**Before upgrading**, check for Spaces requesting a different Worker image.
+Both Supervisors now accept only `NEHA_WORKER_IMAGE` by default. To authorize
+additional images, set `NEHA_WORKER_IMAGE_ALLOWLIST` on the Supervisor to
+comma-separated literal prefixes, for example `registry.example.com/team/`.
+Use a trailing slash for a namespace. Do not grant a prefix that other tenants
+can publish under: these images supply the programs Bots run. A prefix without
+a slash only matches local names without a slash. The allowlist never selects
+the binary image.
+
 ## Worker egress
 
 `NEHA_WORKER_EGRESS` chooses how a worker reaches the network:
@@ -557,7 +584,7 @@ Three practical notes:
 
 In `auto`, the Supervisor starts the worker as root with only the capabilities its guard needs (`NET_ADMIN`, `SETUID`, `SETGID`, and `SETPCAP`), and the worker's first step is an nftables `OUTPUT` policy inside its own network namespace: loopback, established flows, Docker's embedded DNS at `127.0.0.11:53`, and the Space's resolved address stay reachable, while `169.254.0.0/16`, `fd00:ec2::254/128`, `fe80::/10`, the container's default gateway, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, and `fc00::/7` are dropped. The set mirrors the Cluster NetworkPolicies. The nft step is bounded, so a hung `nft` is killed and the container exits. The worker then drops to UID 10001 with an empty capability set before the daemon starts. The guard fails closed: if it cannot resolve the Space, install the rules, or drop privileges, the container exits, the Supervisor removes it and reports the failed start, and no unguarded worker serves. The `auto` set covers ordinary Bots; it is not a substitute for a VM or gVisor boundary between mutually hostile users.
 
-The Worker image carries the `org.neha.egress-guard=1` label, and the Supervisor refuses an `auto` Worker image without it: the Supervisor and Worker images must ship as the same version, and an older image would ignore the guard request. The container runs with Docker's `init`, so PID 1 is `docker-init` as root; the Worker daemon is its child at UID 10001 and is the process the guard and the capability check describe.
+In single-image mode the Supervisor requires `org.neha.egress-guard=1` for `auto`: an older Worker would ignore the guard request. With injection the Supervisor does not trust a label on the tools image. The Worker runs the bundled `nft` by absolute path from the read-only mount, never from the image's `PATH`. A missing or writable bundle stops startup.
 
 Changing the mode does not move an existing worker. Remove the `neha-worker-*` container for that Computer and let the lifecycle manager create it again, or recreate the stack.
 

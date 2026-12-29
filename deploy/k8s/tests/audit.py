@@ -33,6 +33,9 @@ EGRESS_PROXY_PORT = 3128
 EGRESS_COMPONENT = ROOT / "overlays" / "cluster" / "saas-egress-proxy"
 WORKER_EGRESS_PROXY_ENV = "NEHA_WORKER_EGRESS_PROXY"
 WORKER_NO_PROXY_ENV = "NEHA_WORKER_NO_PROXY"
+WORKER_BIN_IMAGE_ENV = "NEHA_WORKER_BIN_IMAGE"
+WORKER_INJECT_MODE_ENV = "NEHA_K8S_WORKER_INJECT_MODE"
+WORKER_IMAGE_ALLOWLIST_ENV = "NEHA_WORKER_IMAGE_ALLOWLIST"
 WORKER_PROXY_ENV_NAMES = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -210,6 +213,9 @@ SUPERVISOR_POD_ENV_NAMES = (
     "NEHA_POD_ADDR",
     "NEHA_K8S_WORKER_NAMESPACE",
     "NEHA_WORKER_IMAGE",
+    "NEHA_WORKER_BIN_IMAGE",
+    "NEHA_K8S_WORKER_INJECT_MODE",
+    "NEHA_WORKER_IMAGE_ALLOWLIST",
     "NEHA_WORKER_STORAGE_CLASS",
     "NEHA_WORKER_RUNTIME_CLASS",
     "NEHA_WORKER_KARPENTER_PROTECT",
@@ -2389,6 +2395,43 @@ def validate_supervisor_worker_proxy_env(container: dict[str, Any]) -> None:
         )
 
 
+def validate_supervisor_worker_injection_env(container: dict[str, Any]) -> None:
+    """Checks the shape of the Worker binary injection settings.
+
+    The shipped manifests leave injection off. This validator also rejects a
+    malformed mode or an enabled mode without the trusted binary image, so an
+    overlay cannot turn injection on with an empty or missing carrier image.
+    """
+    entries = container.get("env", [])
+    names = [entry.get("name") for entry in entries]
+    settings = env(container)
+    for name in (
+        WORKER_INJECT_MODE_ENV,
+        WORKER_BIN_IMAGE_ENV,
+        WORKER_IMAGE_ALLOWLIST_ENV,
+    ):
+        assert names.count(name) == 1, (
+            f"the Supervisor Deployment must set {name} exactly once"
+        )
+        entry = settings[name]
+        assert "valueFrom" not in entry, f"{name} must be a literal Supervisor setting"
+        assert "value" in entry, f"{name} must carry a literal value"
+    mode = value(settings[WORKER_INJECT_MODE_ENV]).strip()
+    assert mode in ("off", "init-container", "image-volume"), (
+        f"{WORKER_INJECT_MODE_ENV} must be off, init-container, or image-volume, "
+        f"not {mode!r}"
+    )
+    bin_image = value(settings[WORKER_BIN_IMAGE_ENV]).strip()
+    if mode != "off":
+        assert bin_image, (
+            f"{WORKER_BIN_IMAGE_ENV} is required when {WORKER_INJECT_MODE_ENV} "
+            f"is {mode}"
+        )
+        assert not any(character.isspace() or ord(character) < 32 for character in bin_image), (
+            f"{WORKER_BIN_IMAGE_ENV} must be one image reference"
+        )
+
+
 def validate_worker_egress_proxy_env_absent(
     documents: list[dict[str, Any]], label: str
 ) -> None:
@@ -2479,6 +2522,12 @@ def validate_supervisor_availability(
     assert settings["NEHA_WORKER_HOLD_IMAGE"].get("value", "").strip(), "empty hold image"
     validate_supervisor_pod_address_env(container)
     validate_supervisor_worker_proxy_env(container)
+    validate_supervisor_worker_injection_env(container)
+    assert (
+        value(settings[WORKER_INJECT_MODE_ENV]) == "off"
+        and value(settings[WORKER_BIN_IMAGE_ENV]) == ""
+        and value(settings[WORKER_IMAGE_ALLOWLIST_ENV]) == ""
+    ), "the shipped Supervisor must keep Worker binary injection and image overrides off"
     validate_worker_egress_proxy_placement(documents, "Supervisor")
     ports = {port["name"]: port["containerPort"] for port in container.get("ports", [])}
     assert ports.get("http") == 8787
@@ -2646,6 +2695,30 @@ def audit_supervisor_negative_controls(
         single_active_election,
         multi_replica=False,
         source=single_active,
+    )
+
+    def injection_without_bin_image(documents: list[dict[str, Any]]) -> None:
+        for entry in container(documents)["env"]:
+            if entry["name"] == WORKER_INJECT_MODE_ENV:
+                entry["value"] = "init-container"
+
+    rejects(
+        "Worker binary injection without NEHA_WORKER_BIN_IMAGE",
+        injection_without_bin_image,
+    )
+
+    def injection_enabled_in_shipped_manifest(
+        documents: list[dict[str, Any]],
+    ) -> None:
+        for entry in container(documents)["env"]:
+            if entry["name"] == WORKER_INJECT_MODE_ENV:
+                entry["value"] = "image-volume"
+            elif entry["name"] == WORKER_BIN_IMAGE_ENV:
+                entry["value"] = "neha-worker-bin:dev"
+
+    rejects(
+        "Worker binary injection enabled in the shipped Supervisor",
+        injection_enabled_in_shipped_manifest,
     )
 
 

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser};
+use neha::cluster::WorkerImageAllowlist;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::{EnvFilter, FilterExt as _, Targets, filter_fn};
@@ -56,6 +57,14 @@ pub struct Supervisor {
     /// The Worker image; also NEHA_WORKER_IMAGE.
     #[arg(long, env = "NEHA_WORKER_IMAGE")]
     pub image: Option<String>,
+    /// The minimal Worker binary image installed into a named volume and
+    /// mounted read-only at `/opt/neha/bin`; also NEHA_WORKER_BIN_IMAGE.
+    #[arg(long, env = "NEHA_WORKER_BIN_IMAGE")]
+    pub worker_bin_image: Option<String>,
+    /// Comma-separated Worker image prefixes the Space may request; also
+    /// NEHA_WORKER_IMAGE_ALLOWLIST. The configured default is always allowed.
+    #[arg(long, env = "NEHA_WORKER_IMAGE_ALLOWLIST")]
+    pub image_allowlist: Option<String>,
     /// Whether to pull missing Worker images automatically (defaults to true in
     /// Local mode, false in Standalone mode).
     #[arg(
@@ -268,6 +277,12 @@ pub fn config(command: Supervisor) -> Result<Config, String> {
         RuntimeMode::Local => default_image(),
         RuntimeMode::Standalone => DEFAULT_STANDALONE_IMAGE.to_owned(),
     });
+    let image_allowlist = command
+        .image_allowlist
+        .as_deref()
+        .unwrap_or_default()
+        .parse::<WorkerImageAllowlist>()
+        .map_err(|error| error.to_string())?;
     let pull_missing = command
         .pull_missing
         .unwrap_or(matches!(mode, RuntimeMode::Local));
@@ -318,6 +333,8 @@ pub fn config(command: Supervisor) -> Result<Config, String> {
         bridge_bind,
         bridge_port: command.bridge_port,
         image,
+        worker_bin_image: non_empty(command.worker_bin_image.as_deref()).map(str::to_owned),
+        image_allowlist,
         pull_missing,
         storage,
         network: command.network,

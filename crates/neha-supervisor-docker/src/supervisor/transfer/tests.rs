@@ -37,6 +37,8 @@ fn local_settings() -> Settings {
     Settings {
         mode: RuntimeMode::Local,
         image: "neha-worker:test".to_owned(),
+        worker_bin: None,
+        image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
         pull_missing: false,
         storage: StorageBackend::PerComputerVolume {
             volume_prefix: "neha-local-ws".to_owned(),
@@ -401,6 +403,19 @@ fn supervisor(fake: &Arc<Fake>) -> Arc<Supervisor> {
 fn supervisor_with(fake: &Arc<Fake>, pull_missing: bool) -> Arc<Supervisor> {
     let mut settings = local_settings();
     settings.pull_missing = pull_missing;
+    Arc::new(Supervisor::new(
+        Arc::clone(fake) as Arc<dyn Docker>,
+        settings,
+        Arc::new(std::sync::RwLock::new(None)),
+    ))
+}
+
+fn injected_supervisor(
+    fake: &Arc<Fake>,
+    worker_bin: crate::worker_bin::WorkerBin,
+) -> Arc<Supervisor> {
+    let mut settings = local_settings();
+    settings.worker_bin = Some(worker_bin);
     Arc::new(Supervisor::new(
         Arc::clone(fake) as Arc<dyn Docker>,
         settings,
@@ -839,4 +854,74 @@ async fn a_missing_image_is_pulled_or_refused_before_staging() {
     ));
     assert!(fake.created_transfers("archive").is_empty());
     assert_eq!(fake.volumes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_injected_archive_runs_the_trusted_image_and_mounts_the_binary_volume() {
+    let fake = Fake::new();
+    fake.seed_workspace();
+    fake.image_missing.store(true, Ordering::SeqCst);
+    let worker_bin = crate::worker_bin::WorkerBin {
+        image: format!("sha256:{}", "f".repeat(64)),
+        volume: format!("neha-worker-bin-{}", "f".repeat(64)),
+    };
+    let supervisor = injected_supervisor(&fake, worker_bin.clone());
+    assert_eq!(
+        supervisor
+            .archive_worker(TEST_COMPUTER, 1, archive_request(1))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wait_archive(&supervisor, 1).await.state,
+        TransferState::Complete
+    );
+    let created = fake.created_transfers("archive");
+    assert_eq!(created.len(), 1);
+    let body = &created[0];
+    assert_eq!(body["Image"], worker_bin.image);
+    assert_eq!(body["Entrypoint"], json!(["/opt/neha/bin/neha-worker"]));
+    assert_eq!(body["Cmd"], json!(["--internal-archive-pack"]));
+    assert_eq!(body["HostConfig"]["ReadonlyRootfs"], true);
+    let mounts = body["HostConfig"]["Mounts"].as_array().unwrap();
+    assert!(mounts.iter().any(|mount| {
+        mount["Source"] == worker_bin.volume
+            && mount["Target"] == "/opt/neha/bin"
+            && mount["ReadOnly"] == true
+            && mount["VolumeOptions"]["NoCopy"] == true
+    }));
+    assert!(
+        fake.created
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|body| body["Image"] == worker_bin.image),
+        "the staging container also uses the trusted Worker binary image"
+    );
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| !call.path.starts_with("/images/")),
+        "no business image is resolved or run for an injected archive"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_with_a_disallowed_image_is_refused_before_touching_docker() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake);
+    let mut request = restore_request(1);
+    request.image = Some("evil.example/image:latest".to_owned());
+    let error = supervisor
+        .restore_worker(TEST_COMPUTER, 1, request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::BadRequest(ref message) if message.contains("not allowed")),
+        "{error:?}"
+    );
+    assert!(fake.calls.lock().unwrap().is_empty());
 }

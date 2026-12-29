@@ -58,13 +58,12 @@ impl Supervisor {
         epoch: u64,
     ) -> Result<CreateWorkerResponse, Error> {
         self.assert_live()?;
+        let image = request.image.as_deref().map(str::trim);
+        self.check_worker_image(image)?;
+        let image = image.unwrap_or(self.config.worker_image());
         let _guard = self.lock_space(request.space_id.as_deref()).await;
         let computer = request.computer.as_str();
         let space_id = request.space_id.as_deref();
-        let image = request
-            .image
-            .as_deref()
-            .unwrap_or(self.config.worker_image());
         if let Some(space_id) = space_id {
             self.ensure_space_not_purged(space_id).await?;
         }
@@ -129,6 +128,14 @@ impl Supervisor {
         let _guard = self.lock_space(space_id).await;
         self.reject_purged_worker(computer, space_id).await?;
         let pvc = self.prepare_worker(computer, space_id, epoch).await?;
+        let image_annotation = pvc
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get(IMAGE_ANNOTATION))
+            .cloned();
+        self.check_worker_image(image_annotation.as_deref())?;
+        let image = image_annotation.unwrap_or_else(|| self.config.worker_image().to_owned());
         let actual_space = pvc_space(&pvc);
         let pod = self
             .pods
@@ -255,13 +262,6 @@ impl Supervisor {
                 "cannot remove the transfer index label during start"
             );
         }
-        let image = pvc
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|annotations| annotations.get(IMAGE_ANNOTATION))
-            .cloned()
-            .unwrap_or_else(|| self.config.worker_image().to_owned());
         let public_host = pvc
             .metadata
             .annotations

@@ -673,15 +673,8 @@ fn validated_worker(
 }
 
 fn validated_image(image: Option<&str>) -> Result<(), Error> {
-    if let Err(error) = neha::cluster::validate_worker_image(image) {
-        return Err(Error::BadRequest(match error {
-            neha::cluster::WorkerImageError::Empty => "image must not be empty".to_owned(),
-            neha::cluster::WorkerImageError::NotAReference => {
-                "image is not an image reference".to_owned()
-            }
-        }));
-    }
-    Ok(())
+    neha::cluster::validate_worker_image(image)
+        .map_err(|error| Error::BadRequest(error.to_string()))
 }
 
 async fn start_worker(

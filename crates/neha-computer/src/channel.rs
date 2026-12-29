@@ -27,7 +27,9 @@ pub use neha::computer::{
     FILE_EDIT_WINDOW_CAPABILITY, MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION,
     MIN_SPACE_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
     McpToolResult, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport,
-    SyncedProcessSession, UpdateStage, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
+    SyncedProcessSession, UpdateStage, WORKER_HAS_BROWSER_CAPABILITY,
+    WORKER_HAS_LIBREOFFICE_CAPABILITY, WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
+    WORKER_HAS_SCREEN_CAPABILITY, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
 const _: () = assert!(

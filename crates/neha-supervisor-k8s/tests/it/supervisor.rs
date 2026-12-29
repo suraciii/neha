@@ -11,7 +11,7 @@ use http_body_util::BodyExt as _;
 use k8s_openapi::ByteString;
 use neha_supervisor_k8s::http::TaskRegistry;
 use neha_supervisor_k8s::supervisor::REQUEST_BUDGET;
-use neha_supervisor_k8s::{AppState, Config, Supervisor, router};
+use neha_supervisor_k8s::{AppState, Config, Supervisor, WorkerInjectMode, router};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tower::ServiceExt as _;
@@ -39,6 +39,18 @@ struct TestApp {
 }
 
 impl TestApp {
+    fn base_config() -> Config {
+        Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            // Most fixtures override the Worker image with `worker:*` tags to
+            // prove adoption and restore behavior; the allowlist-focused tests
+            // build their own Config with the production defaults.
+            .with_worker_image_allowlist("worker:".parse().expect("a valid test allowlist"))
+    }
+
     fn new() -> Self {
         Self::with_public_host("neha.test")
     }
@@ -52,21 +64,12 @@ impl TestApp {
     }
 
     fn with_limits(public_host: &str, budget: Duration, capacity: usize) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host(public_host);
+        let config = Self::base_config().with_public_host(public_host);
         Self::from_config(config, budget, capacity)
     }
 
     fn with_capacity_limits(max_active: usize, max_queue: Option<usize>) -> Self {
-        let mut config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_max_active(max_active);
+        let mut config = Self::base_config().with_max_active(max_active);
         if let Some(max_queue) = max_queue {
             config = config.with_max_queue(max_queue);
         }
@@ -74,52 +77,29 @@ impl TestApp {
     }
 
     fn with_intent_window_seconds(seconds: u64) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_intent_window_seconds(seconds);
+        let config = Self::base_config().with_intent_window_seconds(seconds);
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn with_storage_size(storage_size: &str) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_worker_storage_size(storage_size);
+        let config = Self::base_config().with_worker_storage_size(storage_size);
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn with_storage(size: &str, storage_class: &str) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
+        let config = Self::base_config()
             .with_worker_storage_size(size)
             .with_worker_storage_class(storage_class);
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn with_orphan_disconnect_seconds(seconds: u64) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_worker_orphan_disconnect_seconds(seconds);
+        let config = Self::base_config().with_worker_orphan_disconnect_seconds(seconds);
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn with_egress_proxy(proxy: &str, no_proxy: &[&str]) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
+        let config = Self::base_config()
             .with_worker_egress_proxy(proxy)
             .with_worker_no_proxy(no_proxy.iter().copied());
         Self::from_config(config, REQUEST_BUDGET, 64)
@@ -130,22 +110,18 @@ impl TestApp {
     }
 
     fn with_clock(now: Arc<AtomicI64>) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test");
+        let config = Self::base_config();
         Self::from_config_and_clock(config, REQUEST_BUDGET, 64, Some(now))
     }
 
     fn with_clock_and_preparation(now: Arc<AtomicI64>, preparation: Duration) -> Self {
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_intent_preparation_budget(preparation);
+        let config = Self::base_config().with_intent_preparation_budget(preparation);
         Self::from_config_and_clock(config, REQUEST_BUDGET, 64, Some(now))
+    }
+
+    fn with_worker_injection(mode: WorkerInjectMode, worker_bin_image: &str) -> Self {
+        let config = Self::base_config().with_worker_injection(mode, worker_bin_image);
+        Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
     fn from_config_and_clock(
@@ -187,16 +163,20 @@ impl TestApp {
     }
 
     fn restarted(&self) -> Self {
+        self.restarted_with_config(self.config.clone())
+    }
+
+    fn restarted_with_config(&self, config: Config) -> Self {
         let supervisor = Arc::new(match &self.clock {
             Some(clock) => {
                 let clock = Arc::clone(clock);
                 Supervisor::with_unix_clock(
                     self.mock.client(),
-                    self.config.clone(),
+                    config.clone(),
                     Arc::new(move || clock.load(Ordering::SeqCst)),
                 )
             }
-            None => Supervisor::new(self.mock.client(), self.config.clone()),
+            None => Supervisor::new(self.mock.client(), config.clone()),
         });
         let registry = Arc::new(TaskRegistry::default());
         let app = router(Arc::new(AppState::with_limits_and_registry(
@@ -209,7 +189,7 @@ impl TestApp {
         Self {
             app,
             mock: self.mock.clone(),
-            config: self.config.clone(),
+            config,
             budget: self.budget,
             capacity: self.capacity,
             registry,
@@ -238,6 +218,36 @@ impl TestApp {
             .call_with_headers(method, uri, body, epoch, authorized)
             .await;
         (status, value)
+    }
+
+    async fn create_worker(&self, computer: &str, image: Option<&str>, epoch: u64) -> StatusCode {
+        self.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(computer, image)),
+            Some(epoch),
+            true,
+        )
+        .await
+        .0
+    }
+
+    async fn worker_action(
+        &self,
+        computer: &str,
+        action: &str,
+        body: Option<Value>,
+        epoch: u64,
+    ) -> StatusCode {
+        self.call(
+            "POST",
+            &worker_uri(computer, action),
+            body,
+            Some(epoch),
+            true,
+        )
+        .await
+        .0
     }
 
     async fn call_with_headers(
@@ -1100,6 +1110,9 @@ async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_terminal_pod
     assert_eq!(pod["spec"]["securityContext"]["runAsUser"], json!(10001));
     let container = &pod["spec"]["containers"][0];
     assert_eq!(container["image"], json!("worker:test"));
+    assert!(pod["spec"].get("initContainers").is_none());
+    assert!(container.get("command").is_none());
+    assert!(container.get("args").is_none());
     assert_eq!(container["workingDir"], json!("/workspace"));
     assert_eq!(
         container["securityContext"]["readOnlyRootFilesystem"],
@@ -1213,6 +1226,272 @@ async fn start_builds_a_fenced_pod_adopts_its_image_and_recreates_a_terminal_pod
         app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["spec"]["containers"][0]["image"],
         json!("worker:v12")
     );
+}
+
+#[tokio::test]
+async fn worker_injection_installs_the_binary_for_both_modes() {
+    for (mode, expects_image_volume) in [
+        (WorkerInjectMode::InitContainer, false),
+        (WorkerInjectMode::ImageVolume, true),
+    ] {
+        let app = TestApp::with_worker_injection(mode, "neha-worker-bin:test");
+        assert_eq!(
+            app.create_worker(COMPUTER, None, 1).await,
+            StatusCode::CREATED,
+            "{mode:?}"
+        );
+        assert_eq!(
+            app.worker_action(COMPUTER, "start", None, 2).await,
+            StatusCode::NO_CONTENT,
+            "{mode:?}"
+        );
+        let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+        let installer = &pod["spec"]["initContainers"][0];
+        assert_eq!(
+            installer["image"],
+            json!("neha-worker-bin:test"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            installer["command"],
+            json!(["/bin/neha-worker"]),
+            "{mode:?}"
+        );
+        assert_eq!(
+            installer["args"],
+            if expects_image_volume {
+                json!(["--internal-install", "/opt/neha/bin", "/opt/neha/source"])
+            } else {
+                json!(["--internal-install", "/opt/neha/bin"])
+            },
+            "{mode:?}"
+        );
+        assert_eq!(installer["securityContext"]["runAsUser"], json!(10001));
+        assert_eq!(installer["securityContext"]["runAsGroup"], json!(10001));
+        let installer_mounts = installer["volumeMounts"].as_array().unwrap();
+        assert!(
+            installer_mounts
+                .iter()
+                .any(|mount| mount["mountPath"] == "/opt/neha/bin" && mount["readOnly"] == false),
+            "{mode:?}"
+        );
+        let volumes = pod["spec"]["volumes"].as_array().unwrap();
+        let binary_volume = volumes
+            .iter()
+            .find(|volume| volume["name"] == "worker-bin")
+            .expect("the injected binary volume");
+        assert_eq!(
+            binary_volume["emptyDir"],
+            json!({ "medium": "Memory", "sizeLimit": "64Mi" })
+        );
+        let worker = &pod["spec"]["containers"][0];
+        assert_eq!(worker["image"], json!("worker:test"), "{mode:?}");
+        assert_eq!(
+            worker["command"],
+            json!(["/opt/neha/bin/neha-worker"]),
+            "{mode:?}"
+        );
+        assert_eq!(worker["args"], json!(["worker"]), "{mode:?}");
+        let binary_mount = worker["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mount| mount["mountPath"] == "/opt/neha/bin")
+            .expect("the read-only injected binary mount");
+        assert_eq!(binary_mount["readOnly"], json!(true), "{mode:?}");
+
+        if expects_image_volume {
+            let image_volume = volumes
+                .iter()
+                .find(|volume| volume["name"] == "worker-bin-image")
+                .expect("the trusted binary image volume");
+            assert_eq!(
+                image_volume["image"],
+                json!({ "pullPolicy": "IfNotPresent", "reference": "neha-worker-bin:test" })
+            );
+            assert!(
+                installer_mounts.iter().any(|mount| {
+                    mount["mountPath"] == "/opt/neha/source"
+                        && mount["subPath"] == "bin"
+                        && mount["readOnly"] == true
+                }),
+                "{mode:?}"
+            );
+        } else {
+            assert!(
+                volumes.iter().all(|volume| volume.get("image").is_none()),
+                "{mode:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn injected_transfer_cleanup_and_restore_use_the_worker_binary_image() {
+    let app =
+        TestApp::with_worker_injection(WorkerInjectMode::InitContainer, "neha-worker-bin:test");
+    for computer in [COMPUTER, COMPUTER_2] {
+        assert_eq!(
+            app.create_worker(computer, None, 1).await,
+            StatusCode::CREATED,
+            "{computer}"
+        );
+    }
+    assert_eq!(
+        app.worker_action(COMPUTER, "archive", Some(archive_body(COMPUTER, 1)), 2)
+            .await,
+        StatusCode::ACCEPTED
+    );
+    let archive = app
+        .mock
+        .get("jobs", &transfer_job_name("archive", COMPUTER, 1))
+        .unwrap();
+    let archive = &archive["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!(archive["image"], json!("neha-worker-bin:test"));
+    assert_eq!(
+        archive["command"],
+        json!(["/bin/neha-worker", "--internal-archive-pack"])
+    );
+    assert!(archive.get("args").is_none());
+
+    assert_eq!(
+        app.worker_action(COMPUTER_2, "reset", None, 2).await,
+        StatusCode::ACCEPTED
+    );
+    let cleanup = app
+        .mock
+        .get("jobs", &format!("neha-clean-{COMPUTER_2}-g1"))
+        .unwrap();
+    let cleanup = &cleanup["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!(cleanup["image"], json!("neha-worker-bin:test"));
+    assert_eq!(
+        cleanup["command"],
+        json!(["/bin/neha-worker", "--internal-cleanup"])
+    );
+    assert!(cleanup.get("args").is_none());
+
+    assert_eq!(
+        app.worker_action(COMPUTER_3, "restore", Some(restore_body(COMPUTER_3, 1)), 2)
+            .await,
+        StatusCode::ACCEPTED
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER_3))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.image"],
+        json!("worker:restore")
+    );
+    let restore = app
+        .mock
+        .get("jobs", &transfer_job_name("restore", COMPUTER_3, 1))
+        .unwrap();
+    let restore = &restore["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!(restore["image"], json!("neha-worker-bin:test"));
+    assert_eq!(
+        restore["command"],
+        json!(["/bin/neha-worker", "--internal-archive-unpack"])
+    );
+    assert!(restore.get("args").is_none());
+}
+
+#[tokio::test]
+async fn empty_worker_image_allowlist_rejects_overrides_before_creating_resources() {
+    let app = TestApp::from_config(
+        Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_public_host("neha.test"),
+        REQUEST_BUDGET,
+        64,
+    );
+    assert_eq!(
+        app.create_worker(COMPUTER, None, 1).await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.create_worker(COMPUTER_2, Some("worker:other"), 1).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER_2))
+            .is_none(),
+        "a denied override must not create a PVC"
+    );
+    assert_eq!(
+        app.worker_action(COMPUTER_3, "restore", Some(restore_body(COMPUTER_3, 1)), 1)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER_3))
+            .is_none(),
+        "a denied restore image must not create a PVC"
+    );
+}
+
+#[tokio::test]
+async fn worker_image_allowlist_admits_the_default_and_configured_prefixes() {
+    let app = TestApp::from_config(
+        Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_public_host("neha.test")
+            .with_worker_image_allowlist(
+                "registry.example/team/"
+                    .parse()
+                    .expect("a valid test allowlist"),
+            ),
+        REQUEST_BUDGET,
+        64,
+    );
+    assert_eq!(
+        app.create_worker(COMPUTER_4, None, 1).await,
+        StatusCode::CREATED,
+        "the configured default image is always allowed"
+    );
+    assert_eq!(
+        app.create_worker(COMPUTER_2, Some("registry.example/team/python:v1"), 1)
+            .await,
+        StatusCode::CREATED
+    );
+    let mut restore = restore_body(COMPUTER, 1);
+    restore["image"] = json!("registry.example/team/python:v1");
+    assert_eq!(
+        app.worker_action(COMPUTER, "restore", Some(restore), 1)
+            .await,
+        StatusCode::ACCEPTED
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.image"],
+        json!("registry.example/team/python:v1")
+    );
+}
+
+#[tokio::test]
+async fn start_refuses_a_stored_worker_image_that_is_not_allowlisted() {
+    let permissive = TestApp::new();
+    assert_eq!(
+        permissive
+            .create_worker(COMPUTER, Some("worker:other"), 1)
+            .await,
+        StatusCode::CREATED
+    );
+    let strict = permissive.restarted_with_config(
+        Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_public_host("neha.test"),
+    );
+    assert_eq!(
+        strict.worker_action(COMPUTER, "start", None, 2).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(strict.mock.list("pods").is_empty());
 }
 
 #[tokio::test]
@@ -10364,11 +10643,7 @@ fn hold_labels(computer: &str) -> Value {
 }
 
 fn hold_app(local_storage_hold: bool, karpenter_protect: bool) -> TestApp {
-    let config = Config::new("neha-workers", TOKEN)
-        .with_worker_image("worker:test")
-        .with_runtime_class("kata")
-        .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-        .with_public_host("neha.test")
+    let config = TestApp::base_config()
         .with_local_storage_hold(local_storage_hold)
         .with_karpenter_protect(karpenter_protect);
     TestApp::from_config(config, REQUEST_BUDGET, 64)

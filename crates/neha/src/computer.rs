@@ -1716,6 +1716,18 @@ pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
 /// Capability name for `read_file` line windowing (`offset`/`limit`) and
 /// `WireAction::EditFile`.
 pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
+/// Capability name reporting that a Hosted Worker's image provides the
+/// screen server (`Xvnc`) a Bot surfaces through.
+pub const WORKER_HAS_SCREEN_CAPABILITY: &str = "has_screen";
+/// Capability name reporting that a Hosted Worker's image provides
+/// `chromium`.
+pub const WORKER_HAS_BROWSER_CAPABILITY: &str = "has_browser";
+/// Capability name reporting that a Hosted Worker's image provides
+/// `soffice` for document rendering and conversion.
+pub const WORKER_HAS_LIBREOFFICE_CAPABILITY: &str = "has_libreoffice";
+/// Capability name reporting that a Hosted Worker's image provides an
+/// office Python interpreter (`NEHA_OFFICE_PYTHON`).
+pub const WORKER_HAS_OFFICE_PYTHON_CAPABILITY: &str = "has_office_python";
 
 /// Every optional channel capability this build recognizes and its legacy
 /// channel-version floor, when one existed before capability advertisement.
@@ -1742,6 +1754,19 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
         Some(CODING_CONVERSATION_CHANNEL_VERSION),
     ),
     (FILE_EDIT_WINDOW_CAPABILITY, None),
+];
+
+/// The user-space tools a Hosted Worker's image reports in its Hello.
+///
+/// These are image facts, not channel-version features: a missing name means
+/// either an older daemon or an image without the tool, and neither is a
+/// protocol defect. They stay out of [`KNOWN_CHANNEL_CAPABILITIES`] so they
+/// never count as a missing known capability or an advertised Space feature.
+const WORKER_TOOL_CAPABILITIES: [&str; 4] = [
+    WORKER_HAS_SCREEN_CAPABILITY,
+    WORKER_HAS_BROWSER_CAPABILITY,
+    WORKER_HAS_LIBREOFFICE_CAPABILITY,
+    WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
 ];
 
 /// Human-facing refusal when a Space asks a Local Computer to install an older
@@ -1915,7 +1940,9 @@ impl ComputerFeature {
 /// side ignores capability names introduced by a newer build without failing
 /// to decode. Storing only recognized static names here keeps memory bounded
 /// while uniting legacy version-implied features and capability-only features
-/// behind one check.
+/// behind one check. A Hosted Worker's user-space tool facts share the same
+/// list as `has_*` names; they are readable through [`Self::supports`] but are
+/// not advertised features or missing-feature requirements.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChannelCapabilities {
     supported: std::collections::BTreeSet<&'static str>,
@@ -1938,6 +1965,12 @@ impl ChannelCapabilities {
                 .find(|(known, _)| *known == name.as_str())
             {
                 supported.insert(*known);
+            }
+            if let Some(tool) = WORKER_TOOL_CAPABILITIES
+                .iter()
+                .find(|tool| **tool == name.as_str())
+            {
+                supported.insert(*tool);
             }
         }
         Self { supported }
@@ -3781,6 +3814,31 @@ mod tests {
         assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));
+    }
+
+    #[test]
+    fn worker_tool_capabilities_are_reported_facts_not_negotiated_features() {
+        let declared: Vec<String> = [
+            super::WORKER_HAS_SCREEN_CAPABILITY,
+            super::WORKER_HAS_BROWSER_CAPABILITY,
+            super::WORKER_HAS_LIBREOFFICE_CAPABILITY,
+            super::WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let with_tools =
+            super::ChannelCapabilities::from_negotiated(super::CHANNEL_VERSION, &declared);
+        assert!(declared.iter().all(|name| with_tools.supports(name)));
+        let plain = super::ChannelCapabilities::from_negotiated(super::CHANNEL_VERSION, &[]);
+        assert!(declared.iter().all(|name| !plain.supports(name)));
+        assert_eq!(with_tools.missing_features(), plain.missing_features());
+        assert!(
+            !super::ChannelCapabilities::advertised()
+                .iter()
+                .any(|advertised| declared.contains(advertised)),
+            "a tool fact is not a Space/Computer feature advertisement"
+        );
     }
 
     #[test]

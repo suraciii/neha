@@ -349,6 +349,70 @@ pub trait Docker: Send + Sync {
     }
 }
 
+/// Inspects one image reference and returns its immutable local id.
+///
+/// `Ok(None)` is the engine's own "no such image"; every other failure is the
+/// engine being unreadable, not proof of absence.
+pub async fn inspect_image(
+    docker: &dyn Docker,
+    reference: &ImageReference,
+) -> Result<Option<String>, DockerError> {
+    let inspected = match docker.call(reference.inspect_request()).await {
+        Ok(inspected) => inspected,
+        Err(error) if error.is_not_found() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    inspected
+        .get("Id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .map(Some)
+        .ok_or_else(|| {
+            DockerError::transport(format!(
+                "Docker returned no image id for {:?}",
+                reference.inspect_name()
+            ))
+        })
+}
+
+/// Pulls one image reference and consumes its progress stream.
+pub async fn pull_image(
+    docker: &dyn Docker,
+    reference: &ImageReference,
+) -> Result<(), DockerError> {
+    docker.stream(reference.pull_request()).await
+}
+
+/// Waits for one container to finish and returns its exit status.
+pub async fn wait_container(docker: &dyn Docker, id: &str) -> Result<i64, DockerError> {
+    let value = docker
+        .call(DockerRequest::post(format!(
+            "/containers/{}/wait",
+            encode_component(id)
+        )))
+        .await?;
+    value
+        .get("StatusCode")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| DockerError::transport("Docker returned no container exit status"))
+}
+
+/// Removes one container, treating a container that is already gone as done.
+pub async fn remove_container(docker: &dyn Docker, id: &str) -> Result<(), DockerError> {
+    match docker
+        .call(DockerRequest::delete(format!(
+            "/containers/{}?force=1",
+            encode_component(id)
+        )))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_not_found() => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Where the Docker daemon listens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DockerHost {

@@ -162,6 +162,8 @@ services:
     environment:
       NEHA_SUPERVISOR_TOKEN: ${NEHA_SUPERVISOR_TOKEN:?set NEHA_SUPERVISOR_TOKEN in .env}
       NEHA_WORKER_IMAGE: ${NEHA_WORKER_IMAGE:-${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-latest}}
+      NEHA_WORKER_BIN_IMAGE: ${NEHA_WORKER_BIN_IMAGE:-}
+      NEHA_WORKER_IMAGE_ALLOWLIST: ${NEHA_WORKER_IMAGE_ALLOWLIST:-}
       # A Standalone Supervisor does not pull Worker images by default, so the
       # first Hosted Computer wake would answer 502 without ever starting the
       # pull. This deployment publishes its own Worker image and turns the

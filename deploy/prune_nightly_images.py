@@ -33,6 +33,7 @@ DEFAULT_PACKAGES = (
     "neha-space",
     "neha-supervisor",
     "neha-worker",
+    "neha-worker-bin",
     "neha-supervisor-k8s",
     "neha-relay",
 )

@@ -53,6 +53,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::cache::ReflectorCache;
 use crate::config::{APISERVER_REQUEST_TIMEOUT_SECS, Config};
+use crate::error::Error;
 use crate::leader::LeaderRuntime;
 use crate::transfer::{ARCHIVE_INTENT_ANNOTATION, RESTORE_INTENT_ANNOTATION};
 
@@ -195,6 +196,18 @@ impl SpaceLocks {
 impl Supervisor {
     async fn lock_space(&self, space_id: Option<&str>) -> OwnedMutexGuard<()> {
         self.locks.lock(space_id.unwrap_or_default()).await
+    }
+
+    /// Refuses a Worker image override the operator has not allowlisted.
+    ///
+    /// Called by every entry point that selects a Worker image, before it
+    /// creates or mutates Kubernetes resources. The configured default image
+    /// is always trusted.
+    pub(super) fn check_worker_image(&self, requested: Option<&str>) -> Result<(), Error> {
+        self.config
+            .worker_image_allowlist
+            .check(self.config.worker_image(), requested)
+            .map_err(|error| Error::BadRequest(error.to_string()))
     }
 }
 

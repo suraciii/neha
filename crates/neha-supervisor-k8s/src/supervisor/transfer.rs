@@ -256,7 +256,8 @@ impl Supervisor {
         // `neha.image`, but the archive subcommand exists only in the current
         // Worker image. The archive Job therefore uses the configured image;
         // the PVC annotation and later Worker starts keep their existing
-        // semantics.
+        // semantics. With binary injection the Job uses the trusted Worker
+        // binary image instead.
         let image = self.config.worker_image().to_owned();
         let pvc = if repair {
             pvc
@@ -505,6 +506,7 @@ impl Supervisor {
         request: RestoreRequest,
     ) -> Result<u64, Error> {
         self.assert_live()?;
+        self.check_worker_image(request.image.as_deref())?;
         self.wait_cache_before_mutation().await?;
         let space_id = request.space_id.as_deref();
         let _guard = self.lock_space(space_id).await;

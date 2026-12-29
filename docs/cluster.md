@@ -386,6 +386,31 @@ larger default refuses startup. The optional file limit can also be set as
 Worker image-prepull and overprovision add-ons when cold-start latency matters;
 see [Cold-start add-ons](#cold-start-add-ons-optional).
 
+## Separate Worker binaries from tools (optional)
+
+The Kubernetes Supervisor defaults to `NEHA_K8S_WORKER_INJECT_MODE=off` and
+uses the existing all-in-one `NEHA_WORKER_IMAGE`. To supply your own tools
+image, configure it as `NEHA_WORKER_IMAGE` on both the Space and Supervisor.
+On the Supervisor, pin `NEHA_WORKER_BIN_IMAGE` to a trusted digest of
+`ghcr.io/suraciii/neha-worker-bin` from the same release and select a mode:
+
+- `init-container` copies the binaries from that image into a 64 MiB
+  memory-backed `emptyDir` at Pod startup.
+- `image-volume` requires a runtime and cluster supporting image volumes with
+  `subPath`. The installer reads the image's `bin` directory through the image
+  volume and copies it into the same `emptyDir`. This also works when the
+  runtime mounts the image volume `noexec`.
+
+The Worker mounts the result read-only at `/opt/neha/bin` and starts
+`/opt/neha/bin/neha-worker` instead of the tools image's entrypoint. Transfer
+and reset Jobs use the binary image directly and need no shell. To roll back,
+restore the all-in-one image and set the mode to `off` before replacing Pods.
+
+**Before upgrading**, authorize any overrides other than the Supervisor's
+default image via `NEHA_WORKER_IMAGE_ALLOWLIST`. An empty list now allows
+only the default, even with injection off. See [image requirements and prefix
+matching](container.md#use-your-own-tools-image).
+
 ## SaaS egress hardening (optional)
 
 The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
@@ -543,8 +568,9 @@ uploads, `parts.json` mounted at `/run/neha-xfer`. Regular Worker Pods and reset
 `neha.role=worker`; a pre-upgrade Pod without the label is treated as a regular
 Worker.
 
-Each Job runs one container named `transfer` from the same Worker image. Its
-command is `/usr/local/bin/neha-worker --internal-archive-pack` for archive or
+Each Job runs one container named `transfer`. It invokes `/bin/neha-worker` in
+the binary image when injection is enabled, or `/usr/local/bin/neha-worker`
+in the all-in-one image otherwise, with `--internal-archive-pack` for archive or
 `--internal-archive-unpack` for restore. The PVC mounts at `/workspace`
 (read-only for archive) and the Secret at `/run/neha-xfer` (read-only). The
 container has `automountServiceAccountToken: false`, runs as UID/GID 10001 with
@@ -554,7 +580,7 @@ ephemeral-storage `128Mi`, and limits cpu `1`, memory `1Gi`, and
 ephemeral-storage `1Gi`. Jobs use `backoffLimit: 0`. Archive Jobs use
 `activeDeadlineSeconds: 1800`; restore Jobs use `activeDeadlineSeconds: 300`,
 matching the Space's five-minute `RESTORE_TIMEOUT`, so the Job is terminal when
-the Space gives up and cleans it up. Archive Jobs run the Supervisor's current
+the Space gives up and cleans it up. Without injection, archive Jobs run the Supervisor's current
 `NEHA_WORKER_IMAGE` (never the stale image recorded on an old PVC, so a
 pre-upgrade silent Worker can still be archived); restore Jobs use the image
 the Space sends in the `/restore` request. PVCs that take part in a transfer carry `neha.transfer=1`, so the Supervisor's

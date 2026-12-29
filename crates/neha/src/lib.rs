@@ -51,6 +51,7 @@ pub mod tool;
 pub mod usage;
 pub mod vault;
 pub mod workday_calendar;
+pub mod worker_bin;
 
 #[cfg(feature = "cluster")]
 pub mod cluster;
