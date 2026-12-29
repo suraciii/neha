@@ -456,14 +456,14 @@ impl SourceSpace {
             .await
             .map_err(|error| {
                 invalid(format!(
-                    "cannot read source projection trust metadata ({error}); open it with this build before migrating"
+                    "cannot read source projection trust metadata ({error}); restore the Space from a backup or open it with the previous release before migrating"
                 ))
             })?;
         match metadata.trust() {
             ProjectionTrust::Fresh | ProjectionTrust::Trusted => {}
             ProjectionTrust::Refuse(reason) => {
                 return Err(invalid(format!(
-                    "source Space projection state at last_seq={} is not trusted ({reason}); open it with this build before migrating",
+                    "source Space projection state at last_seq={} is not trusted ({reason}); restore the Space from a backup or open it with the previous release before migrating",
                     metadata.last_seq.as_i64()
                 )));
             }
@@ -3408,8 +3408,9 @@ mod tests {
             .expect("pruned source lacking canonical tables must be refused");
         let message = error.to_string();
         assert!(
-            message.contains("open it with this build before migrating"),
-            "pruned source must fail with an actionable upgrade message: {message}"
+            message.contains("restore the Space from a backup")
+                && message.contains("previous release"),
+            "pruned source must fail with an actionable recovery message: {message}"
         );
     }
 
@@ -3579,7 +3580,7 @@ mod tests {
             .expect("a schema 75 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
-            message.contains("page_public_links") && message.contains("open it with this build"),
+            message.contains("page_public_links") && message.contains("previous release"),
             "unexpected refusal: {message}"
         );
     }

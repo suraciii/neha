@@ -3757,8 +3757,7 @@ mod tests {
             .expect("an untrusted source must be refused before copying");
         let message = error.to_string();
         assert!(
-            message.contains("not trusted")
-                && message.contains("open it with this build before migrating"),
+            message.contains("not trusted") && message.contains("previous release"),
             "{case}: unexpected refusal: {message}"
         );
         assert!(

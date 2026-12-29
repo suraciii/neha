@@ -7,6 +7,7 @@
 //! The fake upstream answers HTTP and WebSocket on one address, so a Model
 //! may be told to stream, to fail, and to fall back without a second Provider.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -52,6 +53,7 @@ struct RecordedTts {
     input: String,
     model: String,
     voice: Option<String>,
+    format: String,
 }
 
 /// A reply the chat Model streams, one `data:` frame per chunk; the chunk at
@@ -145,8 +147,16 @@ struct Upstream {
     tts_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Sends one speech request's first chunk, then holds the rest.
     tts_hold_after_first_chunk: Arc<Mutex<Option<TtsHold>>>,
+    /// Holds one speech stream open after its last chunk; its drop signal
+    /// observes the server aborting the response.
+    tts_hold_after_last_chunk: Arc<Mutex<Option<TtsStreamHold>>>,
     /// Sends a speech request's first chunk, then fails the stream.
     tts_fail_after_first_chunk: Arc<Mutex<bool>>,
+    /// Formats the speech endpoint refuses; defaults to HTTP 400.
+    tts_refuse_formats: Arc<Mutex<Vec<String>>>,
+    tts_refuse_status: Arc<Mutex<u16>>,
+    /// Per-input chunk byte sizes for long-audio backpressure tests.
+    tts_chunk_sizes: Arc<Mutex<BTreeMap<String, usize>>>,
     chat_requests: Arc<Mutex<Vec<Value>>>,
     chat: Arc<Mutex<ChatScript>>,
     realtime: Arc<Mutex<RealtimeScript>>,
@@ -174,6 +184,22 @@ struct TtsHold {
     release: Arc<Notify>,
 }
 
+/// One speech stream held open after its last chunk.
+struct TtsStreamHold {
+    arrived: Arc<Notify>,
+    release: Arc<Notify>,
+    dropped: Arc<Notify>,
+}
+
+/// Wakes the test when the held speech stream is dropped.
+struct StreamDropGuard(Arc<Notify>);
+
+impl Drop for StreamDropGuard {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
 struct FakeUpstream {
     base_url: String,
     state: Arc<Upstream>,
@@ -188,6 +214,9 @@ impl Drop for FakeUpstream {
 
 /// The two chunks one synthesized sentence arrives as.
 const SPEECH_CHUNKS: [[u8; 2]; 2] = [[0x11, 0x00], [0x22, 0x00]];
+
+/// The two MP3 chunks one fell-back sentence arrives as.
+const MP3_CHUNKS: [[u8; 2]; 2] = [[0x49, 0x44], [0x33, 0x00]];
 
 impl FakeUpstream {
     /// Starts one fake upstream that answers every speech and chat route.
@@ -279,12 +308,51 @@ impl FakeUpstream {
         (arrived, release)
     }
 
+    /// Holds the next speech stream open after its last chunk. Returns the
+    /// signal that all chunks were sent, the release, and the signal that the
+    /// stream was dropped after the server cancelled it.
+    fn hold_speech_after_last_chunk(&self) -> (Arc<Notify>, Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let dropped = Arc::new(Notify::new());
+        *self.state.tts_hold_after_last_chunk.lock().unwrap() = Some(TtsStreamHold {
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+            dropped: Arc::clone(&dropped),
+        });
+        (arrived, release, dropped)
+    }
+
     fn fail_speech_after_first_chunk(&self) {
         *self.state.tts_fail_after_first_chunk.lock().unwrap() = true;
     }
 
+    fn refuse_speech_formats(&self, formats: &[&str]) {
+        *self.state.tts_refuse_formats.lock().unwrap() =
+            formats.iter().map(|format| (*format).to_owned()).collect();
+        *self.state.tts_refuse_status.lock().unwrap() = 400;
+    }
+
+    fn refuse_speech_formats_with_status(&self, formats: &[&str], status: u16) {
+        *self.state.tts_refuse_formats.lock().unwrap() =
+            formats.iter().map(|format| (*format).to_owned()).collect();
+        *self.state.tts_refuse_status.lock().unwrap() = status;
+    }
+
+    fn set_speech_chunk_size_for(&self, input: &str, bytes: usize) {
+        self.state
+            .tts_chunk_sizes
+            .lock()
+            .unwrap()
+            .insert(input.to_owned(), bytes);
+    }
+
     fn fail_cosyvoice(&self) {
         self.state.cosyvoice.lock().unwrap().fail = true;
+    }
+
+    fn allow_cosyvoice(&self) {
+        self.state.cosyvoice.lock().unwrap().fail = false;
     }
 
     fn delay_cosyvoice_task_started(&self, milliseconds: usize) {
@@ -341,6 +409,13 @@ impl FakeUpstream {
 
     fn speech_requests(&self) -> Vec<RecordedTts> {
         self.state.tts_requests.lock().unwrap().clone()
+    }
+
+    fn speech_formats(&self) -> Vec<String> {
+        self.speech_requests()
+            .into_iter()
+            .map(|request| request.format)
+            .collect()
     }
 
     fn realtime_updates(&self) -> Vec<Value> {
@@ -488,7 +563,14 @@ async fn tts_handler(
         headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
         Some("Bearer sk-voice-test")
     );
-    assert_eq!(body["response_format"], json!("pcm"));
+    let format = body["response_format"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        matches!(format.as_str(), "pcm" | "mp3"),
+        "the speech endpoint received an unexpected format: {format}"
+    );
     let input = body["input"].as_str().unwrap_or_default().to_owned();
     let model = body["model"].as_str().unwrap_or_default().to_owned();
     let voice = body["voice"].as_str().map(str::to_owned);
@@ -496,7 +578,22 @@ async fn tts_handler(
         input: input.clone(),
         model,
         voice,
+        format: format.clone(),
     });
+    let refused = state
+        .tts_refuse_formats
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|refused| refused == &format);
+    if refused {
+        let status = *state.tts_refuse_status.lock().unwrap();
+        return (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+            axum::Json(json!({"error": {"message": format!("{format} is not supported")}})),
+        )
+            .into_response();
+    }
     let hold = {
         let mut held = state.tts_hold.lock().unwrap();
         if held.as_ref().is_some_and(|hold| hold.input == input) {
@@ -515,16 +612,36 @@ async fn tts_handler(
         .unwrap()
         .take()
         .map(|hold| (hold.arrived, hold.release));
+    let hold_after_last = state.tts_hold_after_last_chunk.lock().unwrap().take();
     let fail_after_first = std::mem::take(&mut *state.tts_fail_after_first_chunk.lock().unwrap());
+    let chunk_size = state.tts_chunk_sizes.lock().unwrap().get(&input).copied();
+    let chunks: Vec<Vec<u8>> = if let Some(size) = chunk_size {
+        vec![vec![0xAB; size]; 2]
+    } else if format == "mp3" {
+        MP3_CHUNKS.iter().map(|chunk| chunk.to_vec()).collect()
+    } else {
+        SPEECH_CHUNKS.iter().map(|chunk| chunk.to_vec()).collect()
+    };
+    let drop_guard = hold_after_last
+        .as_ref()
+        .map(|hold| StreamDropGuard(Arc::clone(&hold.dropped)));
     let stream = futures_util::stream::unfold(
         (
-            SPEECH_CHUNKS.iter(),
+            chunks.into_iter(),
             0usize,
             hold_after_first,
             fail_after_first,
+            hold_after_last,
+            drop_guard,
         ),
-        |(mut chunks, index, hold_after_first, fail_after_first)| async move {
-            let chunk = chunks.next()?.to_vec();
+        |(mut chunks, index, hold_after_first, fail_after_first, hold_after_last, drop_guard)| async move {
+            let Some(chunk) = chunks.next() else {
+                if let Some(hold) = hold_after_last {
+                    hold.arrived.notify_one();
+                    hold.release.notified().await;
+                }
+                return None;
+            };
             if index == 1
                 && let Some((arrived, release)) = &hold_after_first
             {
@@ -538,12 +655,24 @@ async fn tts_handler(
             };
             Some((
                 item,
-                (chunks, index + 1, hold_after_first, fail_after_first),
+                (
+                    chunks,
+                    index + 1,
+                    hold_after_first,
+                    fail_after_first,
+                    hold_after_last,
+                    drop_guard,
+                ),
             ))
         },
     );
+    let content_type = if format == "mp3" {
+        "audio/mpeg"
+    } else {
+        "application/octet-stream"
+    };
     Response::builder()
-        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_TYPE, content_type)
         .body(Body::from_stream(stream))
         .unwrap()
 }
@@ -1269,6 +1398,30 @@ fn audio_log(frames: &[Frame]) -> Vec<(u32, usize)> {
         .iter()
         .filter_map(|frame| match frame {
             Frame::Audio(seq, bytes) => Some((*seq, bytes.len())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The audio format frames the listener received, in order.
+fn audio_formats(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Text(value) if value["type"] == "audio_format" => {
+                value["format"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sequence number and bytes of every audio frame, in order.
+fn audio_bytes(frames: &[Frame]) -> Vec<(u32, Vec<u8>)> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Audio(seq, bytes) => Some((*seq, bytes.clone())),
             _ => None,
         })
         .collect()
@@ -3848,6 +4001,519 @@ async fn a_cosyvoice_turn_uses_one_connection_and_task_for_a_multi_sentence_repl
         .collect();
     assert_eq!(speech.len(), 3, "{rows:?}");
     assert!(speech.iter().all(|row| row.model_name == "cosyvoice-v2"));
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_pcm_http_sentence_retries_mp3_once_and_announces_the_format() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let reply = "A sentence that is long enough to speak.";
+    fixture.upstream.set_reply(&[reply]);
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": false,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, before_speaking) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(reply));
+    assert!(
+        before_speaking
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _)))
+    );
+    let (format, before_audio) = voice.until("audio_format").await;
+    assert_eq!(format["format"], json!("mp3"));
+    assert!(
+        before_audio
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "audio_format is sent before the first mp3 binary frame: {before_audio:?}"
+    );
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&audio), vec![(1, 2), (1, 2)]);
+    assert_eq!(
+        audio_bytes(&audio),
+        vec![(1, MP3_CHUNKS[0].to_vec()), (1, MP3_CHUNKS[1].to_vec()),],
+        "the retried request's mp3 bytes reach the listener"
+    );
+    voice.until("done").await;
+
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned(), "mp3".to_owned()],
+        "one refused pcm attempt, then one mp3 retry"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 1, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_http_sentence_in_the_same_reply_uses_negotiated_mp3_without_retrying_pcm() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let first = "The first sentence is long enough to speak first.";
+    let second = "The second sentence is long enough to speak second.";
+    let first_chunk = format!("{first} ");
+    fixture.upstream.set_reply(&[first_chunk.as_str(), second]);
+    let (_held, release_reply) = fixture.upstream.hold_reply_after(1);
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": false,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(first));
+    let (format, _) = voice.until("audio_format").await;
+    assert_eq!(format["format"], json!("mp3"));
+    let (_, first_audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&first_audio), vec![(1, 2), (1, 2)]);
+
+    release_reply.notify_one();
+    let (second_speaking, between) = voice.until("speaking").await;
+    assert_eq!(second_speaking["text"], json!(second));
+    assert!(
+        audio_formats(&between).is_empty(),
+        "the second sentence reuses the announced mp3 format: {between:?}"
+    );
+    let (_, second_audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&second_audio), vec![(2, 2), (2, 2)]);
+    voice.until("done").await;
+
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned(), "mp3".to_owned(), "mp3".to_owned()],
+        "the first sentence negotiated mp3; the second requested it directly"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_mp3_support_never_retries_pcm_as_mp3() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A sentence that is refused as PCM."]);
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (error, before) = voice.until("error").await;
+    assert_eq!(error["code"], json!("tts_failed"), "{error}");
+    assert!(audio_formats(&before).is_empty());
+    assert!(
+        before
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "no audio succeeds for the refused sentence: {before:?}"
+    );
+    let (_, after) = voice.until("done").await;
+    assert!(audio_log(&after).is_empty());
+
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned()],
+        "an old client without audio_formats never gets an mp3 request"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        rows.iter()
+            .all(|row| row.call_kind != UsageCallKind::Speech),
+        "a refused sentence writes no speech row: {rows:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_rate_limit_and_server_errors_never_retry_pcm_as_mp3() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A sentence refused before any audio."]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": false,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+
+    for (status, expected_code) in [
+        (401, "tts_failed"),
+        (403, "tts_failed"),
+        (429, "rate_limited"),
+        (500, "tts_failed"),
+    ] {
+        fixture
+            .upstream
+            .refuse_speech_formats_with_status(&["pcm"], status);
+        voice.say(600).await;
+        voice.until("final_transcript").await;
+        let (error, before) = voice.until("error").await;
+        assert_eq!(
+            error["code"],
+            json!(expected_code),
+            "status {status}: {error}"
+        );
+        assert!(
+            before
+                .iter()
+                .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+            "status {status} produced no audio: {before:?}"
+        );
+        let (_, after) = voice.until("done").await;
+        assert!(audio_log(&after).is_empty(), "status {status}");
+    }
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec![
+            "pcm".to_owned(),
+            "pcm".to_owned(),
+            "pcm".to_owned(),
+            "pcm".to_owned(),
+        ],
+        "401/403/429/5xx never retry as mp3 even when the client supports it"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        rows.iter()
+            .all(|row| row.call_kind != UsageCallKind::Speech),
+        "{rows:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cosyvoice_http_fallback_uses_negotiated_mp3_for_the_rest_of_the_turn() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    let first = "The first sentence is long enough to speak first.";
+    let second = "The second sentence is long enough to speak second.";
+    let reply = format!("{first} {second}");
+    fixture.upstream.set_reply(&[reply.as_str()]);
+    fixture.upstream.fail_cosyvoice();
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": false,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (format, before_format) = voice.until("audio_format").await;
+    assert_eq!(format["format"], json!("mp3"));
+    assert!(
+        before_format
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _))),
+        "audio_format precedes the fallback mp3 binary frame: {before_format:?}"
+    );
+    let (_, after_format) = voice.until("done").await;
+    let mut frames = before_format;
+    frames.extend(after_format);
+    assert_eq!(
+        spoken_texts(&frames),
+        vec![first.to_owned(), second.to_owned()]
+    );
+    assert_eq!(audio_log(&frames), vec![(1, 2), (1, 2), (2, 2), (2, 2)]);
+    assert!(audio_formats(&frames).is_empty());
+    assert_eq!(audio_bytes(&frames)[0], (1, MP3_CHUNKS[0].to_vec()));
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned(), "mp3".to_owned(), "mp3".to_owned()],
+        "the turn's first fallback sentence negotiated mp3; its second requested it directly"
+    );
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
+    assert_eq!(fixture.upstream.cosyvoice_run_tasks(), 1);
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_cosyvoice_turn_switches_back_to_pcm_after_an_mp3_fallback_turn() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    let first = "The first reply falls back to mp3.";
+    let second = "The second reply returns to pcm audio.";
+    fixture.upstream.set_reply(&[first]);
+    fixture.upstream.fail_cosyvoice();
+    fixture.upstream.refuse_speech_formats(&["pcm"]);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    voice
+        .send(json!({
+            "type": "client_info",
+            "aec_active": false,
+            "audio_formats": ["pcm", "mp3"],
+        }))
+        .await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (format, _) = voice.until("audio_format").await;
+    assert_eq!(format["format"], json!("mp3"));
+    voice.until("done").await;
+
+    fixture.upstream.allow_cosyvoice();
+    fixture.upstream.set_reply(&[second]);
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!(second));
+    let (format, before_audio) = voice.until("audio_format").await;
+    assert_eq!(
+        format["format"],
+        json!("pcm"),
+        "a new CosyVoice turn announces the switch back to pcm"
+    );
+    assert!(
+        before_audio
+            .iter()
+            .all(|frame| !matches!(frame, Frame::Audio(_, _)))
+    );
+    let (_, audio) = voice.until("audio_end").await;
+    assert_eq!(audio_log(&audio), vec![(2, 2), (2, 2)]);
+    assert_eq!(
+        audio_bytes(&audio),
+        vec![
+            (2, SPEECH_CHUNKS[0].to_vec()),
+            (2, SPEECH_CHUNKS[1].to_vec()),
+        ]
+    );
+    voice.until("done").await;
+
+    assert_eq!(
+        fixture.upstream.speech_formats(),
+        vec!["pcm".to_owned(), "mp3".to_owned()],
+        "only the fallback turn used the HTTP endpoint"
+    );
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 2);
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 2, "{rows:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_over_the_audio_buffer_keeps_its_prefix_speaks_the_notice_and_drops_the_tail() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let first = "The first sentence is spoken in full.";
+    let second = "The second sentence is long and will be truncated.";
+    let third = "The third sentence is suppressed after truncation.";
+    let opening = format!("{first} {second} ");
+    fixture.upstream.set_reply(&[opening.as_str(), third]);
+    fixture
+        .upstream
+        .set_speech_chunk_size_for(second, 600 * 1024);
+    let (_first_arrived, release_first) = fixture.upstream.hold_speech_for(first);
+    let (reply_held, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    tokio::time::timeout_at(wait_deadline(), reply_held.notified())
+        .await
+        .expect("the reply holds before its third sentence");
+    wait_until(|| {
+        fixture
+            .upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == "The details are in the chat.")
+    })
+    .await;
+
+    release_reply.notify_one();
+    release_first.notify_one();
+    let (_, frames) = voice.until("done").await;
+    assert_eq!(
+        spoken_texts(&frames),
+        vec![first.to_owned(), "The details are in the chat.".to_owned(),],
+        "the preserved prefix plays, then the notice; the dropped tail is silent"
+    );
+    assert_eq!(
+        audio_log(&frames),
+        vec![(1, 2), (1, 2), (3, 2), (3, 2)],
+        "the notice is the last sentence after the preserved prefix"
+    );
+    assert!(audio_formats(&frames).is_empty());
+
+    let inputs = fixture.upstream.speech_inputs();
+    assert_eq!(inputs.len(), 3, "{inputs:?}");
+    assert!(inputs.iter().any(|input| input == first));
+    assert!(inputs.iter().any(|input| input == second));
+    assert!(
+        inputs
+            .iter()
+            .any(|input| input == "The details are in the chat.")
+    );
+    assert!(
+        !inputs.iter().any(|input| input == third),
+        "sentences after truncation are suppressed: {inputs:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(speech.len(), 3, "no duplicated ledger rows: {rows:?}");
+    let full_reply = format!("{opening}{third}");
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(
+        texts_of(&messages),
+        vec!["hello from the recording", full_reply.as_str()],
+        "the Chat Message keeps the full reply even when its speech is truncated"
+    );
+
+    fixture
+        .upstream
+        .set_reply(&["A fresh reply after truncation is spoken."]);
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (fresh, _) = voice.until("speaking").await;
+    assert_eq!(
+        fresh["text"],
+        json!("A fresh reply after truncation is spoken."),
+        "the next reply clears the truncation state"
+    );
+    voice.until("done").await;
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_truncation_keeps_the_notice_once_and_aborts_a_preserved_task() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let first = "The first sentence is spoken in full.";
+    let second = "The second sentence is held after its first chunk.";
+    let third = "The third sentence triggers the first truncation.";
+    let opening = format!("{first} {second} ");
+    fixture.upstream.set_reply(&[opening.as_str(), third]);
+    fixture
+        .upstream
+        .set_speech_chunk_size_for(second, 600 * 1024);
+    fixture
+        .upstream
+        .set_speech_chunk_size_for(third, 700 * 1024);
+    let (_first_arrived, release_first) = fixture.upstream.hold_speech_for(first);
+    let (second_first_arrived, release_second_second) =
+        fixture.upstream.hold_speech_after_first_chunk();
+    let (_second_last_arrived, _second_release, second_dropped) =
+        fixture.upstream.hold_speech_after_last_chunk();
+    let (_reply_held, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    tokio::time::timeout_at(wait_deadline(), second_first_arrived.notified())
+        .await
+        .expect("the second sentence's first chunk arrives and its stream holds");
+    release_reply.notify_one();
+    wait_until(|| {
+        fixture
+            .upstream
+            .speech_inputs()
+            .iter()
+            .any(|input| input == "The details are in the chat.")
+    })
+    .await;
+
+    // The first truncation dropped the third sentence and queued one notice.
+    // The preserved second sentence now sends its second chunk, overflows
+    // again, and its still-streaming task is aborted while the notice stays
+    // protected and queued.
+    release_second_second.notify_one();
+    tokio::time::timeout_at(wait_deadline(), second_dropped.notified())
+        .await
+        .expect("the second truncation aborts the preserved sentence's stream");
+    release_first.notify_one();
+
+    let (_, frames) = voice.until("done").await;
+    assert_eq!(
+        spoken_texts(&frames),
+        vec![first.to_owned(), "The details are in the chat.".to_owned()],
+        "the prefix plays and exactly one notice follows"
+    );
+    assert_eq!(
+        audio_log(&frames),
+        vec![(1, 2), (1, 2), (4, 2), (4, 2)],
+        "the protected notice keeps its original sequence number"
+    );
+    assert!(audio_formats(&frames).is_empty());
+
+    let inputs = fixture.upstream.speech_inputs();
+    assert_eq!(inputs.len(), 4, "{inputs:?}");
+    assert_eq!(
+        inputs
+            .iter()
+            .filter(|input| input.as_str() == "The details are in the chat.")
+            .count(),
+        1,
+        "the repeated truncation does not queue or synthesize a second notice: {inputs:?}"
+    );
+    assert!(inputs.iter().any(|input| input == first));
+    assert!(inputs.iter().any(|input| input == second));
+    assert!(inputs.iter().any(|input| input == third));
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let speech: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect();
+    assert_eq!(
+        speech.len(),
+        4,
+        "every accepted sentence is billed once: {rows:?}"
+    );
 
     voice.close().await;
     shutdown(fixture).await;

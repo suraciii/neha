@@ -35,8 +35,8 @@ use neha::usage::Usage;
 use neha_model_client::speech::default_cosyvoice_voice;
 use neha_model_client::{
     CosyVoiceRequest, CosyVoiceSession, ModelError, RealtimeSttRequest, RealtimeSttSession,
-    SpeechAudioFormat, SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest,
-    TranscribeReply, TranscribeRequest, TtsEvent,
+    SpeechAudioFormat, SttDialect, SttEagerness, SttEvent, SttTurnDetection, TranscribeReply,
+    TranscribeRequest, TtsEvent,
 };
 use neha_record::billing::RunUsageMeter;
 use neha_space_api::voice::{VoiceClientFrame, VoiceServerFrame};
@@ -52,7 +52,7 @@ use super::socket::stopping_close;
 use super::voice::{
     TRANSCRIPTION, Target, acceptable_voice, choose_candidate, conversation_candidates,
     default_voice_for, http_transcription_target, parse_language_hint, resolve_target,
-    strip_inline, usage_meter, voice_error,
+    strip_inline, synthesize_with_format_fallback, usage_meter, voice_error,
 };
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 
@@ -70,11 +70,14 @@ use self::conversation::Conversation;
 pub(crate) use self::sentence::SentenceSplitter;
 use self::spoken_filter::SpokenStream;
 use self::state::{
-    AudioEvent, EchoGuard, Head, LoopEvent, ReplyEvent, RunTrack, Speech, Utterance, WaitEntry,
-    WaitSet, Waiting, read_chat_state, speak_eligible, voice_decision, waiting_run, wav,
+    AudioEvent, DroppedSentence, EchoGuard, Head, LoopEvent, ReplyEvent, RunTrack, Speech,
+    Utterance, WaitEntry, WaitSet, Waiting, read_chat_state, speak_eligible, voice_decision,
+    waiting_run, wav,
 };
 use self::stt::SttPlan;
-use self::tts::{Synthesis, TtsFailure, TtsPlan, TtsWire, retire_synthesis, spawn_synthesis};
+use self::tts::{
+    NegotiatedFormat, Synthesis, TtsFailure, TtsPlan, TtsWire, retire_synthesis, spawn_synthesis,
+};
 use self::tts_turn::{TtsTurn, TtsTurnConfig, spawn_tts_turn};
 use crate::commands::Outcome;
 use crate::commands::plane::{VoiceRegistration, VoiceSink};
@@ -119,6 +122,10 @@ const MAX_SYNTHESIZING: usize = 3;
 
 /// The most synthesized audio of sentences still waiting their turn.
 const MAX_QUEUED_AUDIO_BYTES: usize = 1024 * 1024;
+
+/// The part of the queued-audio bound kept free for the short truncation
+/// notice once a reply's tail is dropped.
+const TRUNCATION_NOTICE_RESERVE_BYTES: usize = 128 * 1024;
 
 /// The most audio events the synthesizing tasks may queue ahead of the loop.
 const AUDIO_CHANNEL_CAPACITY: usize = 64;
@@ -429,6 +436,7 @@ async fn conversation_targets(
                 },
                 target,
                 voice: preferences.voice.clone(),
+                format: NegotiatedFormat::new(),
             })
         }
         Err(error) if preferences.tts.is_none() && error.code() == ErrorCode::InvalidArgument => {
@@ -605,6 +613,10 @@ async fn serve(setup: SessionSetup) {
         tts_turn_seqs: BTreeSet::new(),
         tts_pause_pending: false,
         tts_end_pending: false,
+        allow_mp3: false,
+        tts_format: SpeechAudioFormat::Pcm,
+        truncated_speech: false,
+        truncated_owner: None,
         stt_fallback: false,
         stt_continuous: false,
         stt_prebuffer: Vec::new(),
