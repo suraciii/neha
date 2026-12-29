@@ -612,16 +612,17 @@ class ReleasePrepTests(unittest.TestCase):
             )
             self.assertNotIn("neha deployment backup", rendered)
 
-            # Heading-first sections put the anchor directly on `<h3 id="...">`,
-            # and Beta versions automatically prepend the backup warning.
+            # Heading-first sections keep native Markdown headings (preserving `&`
+            # and inline code without raw HTML wrapping), and Beta versions
+            # automatically prepend the backup warning.
             (root / "CHANGELOG.md").write_text(
                 "# Changelog\n\n## Unreleased\n\n## 2026.12.4-beta.1 - 2026-12-30\n\n"
-                "### Highlights\n\n- **Preview**: beta change.\n",
+                "### Fixes & Improvements (`neha-relay`)\n\n- **Preview**: beta change.\n",
                 encoding="utf-8",
             )
             (root / "CHANGELOG.zh-CN.md").write_text(
                 "# 更新日志\n\n## Unreleased\n\n## 2026.12.4-beta.1 - 2026-12-30\n\n"
-                "### 重点更新\n\n- **预览**：Beta 更新。\n",
+                "### 主要优化与修复（`neha-relay`）\n\n- **预览**：Beta 更新。\n",
                 encoding="utf-8",
             )
             beta_rendered = release_prep.render_release_notes(
@@ -629,8 +630,15 @@ class ReleasePrepTests(unittest.TestCase):
             )
             self.assertTrue(beta_rendered.startswith("> [!WARNING]"))
             self.assertIn("neha deployment backup --data <NEHA_HOME>", beta_rendered)
-            self.assertIn('<h3 id="cn-v2026.12.4-beta.1">重点更新</h3>', beta_rendered)
-            self.assertIn('<h3 id="en-v2026.12.4-beta.1">Highlights</h3>', beta_rendered)
+            self.assertIn(
+                '<a id="cn-v2026.12.4-beta.1"></a>\n\n### 主要优化与修复（`neha-relay`）',
+                beta_rendered,
+            )
+            self.assertIn(
+                '<a id="en-v2026.12.4-beta.1"></a>\n\n### Fixes & Improvements (`neha-relay`)',
+                beta_rendered,
+            )
+            self.assertIn("\n\n---\n\n<a id=\"en-v2026.12.4-beta.1\"></a>", beta_rendered)
 
             # Missing Chinese version section fails closed when CHANGELOG.zh-CN.md exists.
             (root / "CHANGELOG.zh-CN.md").write_text(
@@ -667,6 +675,10 @@ class ReleasePrepTests(unittest.TestCase):
         )
         self.assertEqual(
             release_prep.select_previous_tag(tags, "2026.12.1", include_prerelease=False),
+            "",
+        )
+        self.assertEqual(
+            release_prep.select_previous_tag([], "2026.12.1", include_prerelease=True),
             "",
         )
 

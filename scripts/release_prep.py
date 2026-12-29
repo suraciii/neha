@@ -346,15 +346,11 @@ def cut_changelog(changelog: Path, version: str, release_date: str) -> bool:
 
 
 def _anchor_section(body: str, anchor_id: str) -> str:
-    """Attach a GitHub-compatible anchor ID to a rendered language section."""
-    lines = body.strip().splitlines()
-    if not lines:
+    """Attach a GitHub-compatible anchor ID without wrapping Markdown headings in raw HTML."""
+    stripped = body.strip()
+    if not stripped:
         return ""
-    heading_match = re.fullmatch(r"###\s+(.+?)\s*", lines[0].strip())
-    if heading_match is not None:
-        lines[0] = f'<h3 id="{anchor_id}">{heading_match.group(1)}</h3>'
-        return "\n".join(lines)
-    return f'<a id="{anchor_id}"></a>\n\n' + "\n".join(lines)
+    return f'<a id="{anchor_id}"></a>\n\n{stripped}'
 
 
 def _read_version_section(changelog: Path, version: str) -> str:
@@ -393,6 +389,7 @@ def render_release_notes(
         en_id = f"en-{tag}"
         parts.append(f"[中文](#{cn_id}) | [English](#{en_id})")
         parts.append(_anchor_section(zh_body, cn_id))
+        parts.append("---")
         parts.append(_anchor_section(en_body, en_id))
     else:
         parts.append(en_body.strip())
