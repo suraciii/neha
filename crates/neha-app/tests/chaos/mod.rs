@@ -1739,6 +1739,15 @@ async fn seed_automation(
         .bind(seq)
         .execute(&mut *transaction)
         .await?;
+    // Raw event injection bypasses the planned writer, so rebuild the
+    // canonical tables and marker before any Space process opens this record.
+    {
+        let mut exec = neha_record_sql::db::DbExec::Postgres {
+            conn: &mut *transaction,
+            space_id: Some(*space_id.as_uuid()),
+        };
+        neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut exec).await?;
+    }
     sqlx::query(
         "INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2) \
          ON CONFLICT(space_id) DO UPDATE SET next_due_at = \
