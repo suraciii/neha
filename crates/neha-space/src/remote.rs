@@ -50,12 +50,74 @@ const QUEUE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long an unattended Watcher check waits in the queue before giving up.
 const WATCHER_QUEUE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
+/// One bound live Computer channel together with its optional Worker demand.
+type BindOutcome = Result<(Arc<ComputerLink>, Option<RunDemandGuard>), BindFailure>;
+
+/// A lazy Computer bind refusal and whether a subsequent online link can
+/// recover from it within the same Run.
+#[derive(Clone, Debug)]
+struct BindFailure {
+    reason: String,
+    recoverable_if_online: bool,
+}
+
+impl BindFailure {
+    fn permanent(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            recoverable_if_online: false,
+        }
+    }
+
+    fn recoverable(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            recoverable_if_online: true,
+        }
+    }
+}
+
+/// Returns whether losing the Computer channel mid-action leaves no unknown
+/// side effect on the machine.
+///
+/// Read-only inspection calls cannot partially mutate files, processes, or UI
+/// state, so a disconnect is reported as a regular failure rather than
+/// `ActionStatus::Unknown` (which aborts the whole Run).
+fn is_read_only_action(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::ReadFile { .. }
+            | Action::ListFiles { .. }
+            | Action::Screen {
+                command: ScreenCommand::Screenshot
+                    | ScreenCommand::BrowserSnapshot { .. }
+                    | ScreenCommand::AppWindows { .. }
+                    | ScreenCommand::AppObserve { .. }
+            }
+    )
+}
+
 /// The metric/log outcome and user-facing message for a wake that timed out.
 fn timeout_result(queued: bool) -> (&'static str, &'static str) {
     if queued {
         ("queue_timeout", QUEUE_EXHAUSTED_MESSAGE)
     } else {
         ("timeout", "the Computer did not come online in time")
+    }
+}
+
+/// Turns a deadline expiration into a `BindFailure`, keeping Run-budget
+/// exhaustion permanent while allowing wake/queue timeouts to recover if the
+/// Worker later connects.
+fn deadline_bind_failure(
+    budget_deadline: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+    message: &'static str,
+) -> BindFailure {
+    if budget_deadline.is_some_and(|budget| now >= budget) {
+        BindFailure::permanent(message)
+    } else {
+        BindFailure::recoverable(message)
     }
 }
 
@@ -208,11 +270,58 @@ impl RemoteConnector {
         }
     }
 
+    /// Returns an already-online, non-draining link for this Computer without
+    /// triggering a wake or waiting in the Worker queue.
+    fn hot_link(&self) -> Option<Arc<ComputerLink>> {
+        let link = self
+            .links
+            .link(self.computer)
+            .filter(|link| !link.is_closed())?;
+        if self.hosted
+            && self
+                .workers
+                .as_ref()
+                .is_some_and(|worker| worker.draining_reason(self.computer).is_some())
+        {
+            return None;
+        }
+        Some(link)
+    }
+
+    /// Binds an already-online channel immediately without waiting for a cold
+    /// wake or queue turn. Used under locks (such as `screen_geometry`) that
+    /// handshake registration itself needs.
+    fn bind_hot(&self) -> Option<BindOutcome> {
+        if !self.hosted {
+            let link = self
+                .links
+                .link(self.computer)
+                .filter(|link| !link.is_closed())?;
+            return Some(Ok((link, None)));
+        }
+        let worker = self.workers.as_ref()?;
+        let link = self.hot_link()?;
+        let restore = worker.needs_workspace_restore(self.computer);
+        let kind = if restore { "restore" } else { "hot" };
+        if let Some((outcome, message)) = self.stopped_or_inactive() {
+            self.record(kind, outcome, 0);
+            return Some(Err(BindFailure::permanent(message)));
+        }
+        if self.budget.is_some_and(|budget| {
+            budget.as_microseconds() <= neha::time::Timestamp::now().as_microseconds()
+        }) {
+            self.record(kind, "timeout", 0);
+            return Some(Err(BindFailure::permanent(
+                "the run exceeded its time budget",
+            )));
+        }
+        self.record(kind, "ready", 0);
+        let guard = self.acquire_demand(worker);
+        Some(Ok((link, Some(guard))))
+    }
+
     /// Binds the first live channel or explains why this turn cannot.
-    async fn bind(
-        &self,
-        allow_yield: bool,
-    ) -> Result<(Arc<ComputerLink>, Option<RunDemandGuard>), String> {
+    async fn bind(&self, allow_yield: bool) -> BindOutcome {
         if !self.hosted {
             let link = self
                 .links
@@ -235,34 +344,18 @@ impl RemoteConnector {
                             .update_info(self.computer)
                             .map(|info| info.status)
                     });
-                    neha::computer::local_unavailable_refusal(&name, status)
+                    BindFailure::permanent(neha::computer::local_unavailable_refusal(&name, status))
                 })?;
             return Ok((link, None));
         }
         let worker = self
             .workers
             .as_ref()
-            .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
+            .ok_or_else(|| BindFailure::permanent("this Space does not run managed Desktops"))?;
         let restore = worker.needs_workspace_restore(self.computer);
         // A Worker already online is hot: hold demand for this turn and go.
-        if let Some(link) = self.links.link(self.computer)
-            && !link.is_closed()
-            && worker.draining_reason(self.computer).is_none()
-        {
-            let kind = if restore { "restore" } else { "hot" };
-            if let Some((outcome, message)) = self.stopped_or_inactive() {
-                self.record(kind, outcome, 0);
-                return Err(message);
-            }
-            if self.budget.is_some_and(|budget| {
-                budget.as_microseconds() <= neha::time::Timestamp::now().as_microseconds()
-            }) {
-                self.record(kind, "timeout", 0);
-                return Err("the run exceeded its time budget".to_owned());
-            }
-            self.record(kind, "ready", 0);
-            let guard = self.acquire_demand(worker);
-            return Ok((link, Some(guard)));
+        if let Some(hot) = self.bind_hot() {
+            return hot;
         }
         let kind = if restore { "restore" } else { "cold" };
         // A restoring Workspace gets the relaxed five-minute restore budget,
@@ -302,7 +395,7 @@ impl RemoteConnector {
         // from being missed by a receiver that treats them as already read.
         if let Some((outcome, message)) = self.stopped_or_inactive() {
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
-            return Err(message);
+            return Err(BindFailure::permanent(message));
         }
 
         // Hosted Compute is the only authority that may start a Worker, and
@@ -319,19 +412,19 @@ impl RemoteConnector {
                             Ok(()) => true,
                             Err(refusal) => {
                                 self.record(kind, "billing_refused", started.elapsed().as_millis() as u64);
-                                return Err(refusal.privacy_safe().message());
+                                return Err(BindFailure::permanent(refusal.privacy_safe().message()));
                             }
                         },
                         _ = stop.changed() => {
                             if *stop.borrow() {
                                 self.record(kind, "cancelled", started.elapsed().as_millis() as u64);
-                                return Err("the run was stopped".to_owned());
+                                return Err(BindFailure::permanent("the run was stopped"));
                             }
                         }
                         _ = runs_drain.changed() => {
                             if *runs_drain.borrow() {
                                 self.record(kind, "pod_draining", started.elapsed().as_millis() as u64);
-                                return Err("this Space is moving to another host".to_owned());
+                                return Err(BindFailure::permanent("this Space is moving to another host"));
                             }
                         }
                         _ = admission_drain.changed() => {
@@ -342,7 +435,7 @@ impl RemoteConnector {
                                 && let Some(view) = worker.drain(self.computer)
                             {
                                 self.record(kind, "draining", started.elapsed().as_millis() as u64);
-                                return Err(view.reason);
+                                return Err(BindFailure::permanent(view.reason));
                             }
                         }
                         _ = admission_pull.changed() => {
@@ -360,7 +453,7 @@ impl RemoteConnector {
                             );
                             if let Some((outcome, message)) = self.stopped_or_inactive() {
                                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
-                                return Err(message);
+                                return Err(BindFailure::permanent(message));
                             }
                         }
                         _ = tokio::time::sleep_until(admission_deadline) => {
@@ -376,12 +469,13 @@ impl RemoteConnector {
                             let extended = budget_deadline.map_or(window.deadline(), |budget| {
                                 budget.min(window.deadline())
                             });
-                            if tokio::time::Instant::now() < extended {
+                            let now = tokio::time::Instant::now();
+                            if now < extended {
                                 continue;
                             }
                             let (outcome, message) = timeout_result(window.is_queued());
                             self.record(kind, outcome, started.elapsed().as_millis() as u64);
-                            return Err(message.to_owned());
+                            return Err(deadline_bind_failure(budget_deadline, now, message));
                         }
                     }
                 }
@@ -399,11 +493,11 @@ impl RemoteConnector {
         if now >= wait_deadline {
             let (outcome, message) = timeout_result(window.is_queued());
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
-            return Err(message.to_owned());
+            return Err(deadline_bind_failure(budget_deadline, now, message));
         }
         if let Some((outcome, message)) = self.stopped_or_inactive() {
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
-            return Err(message);
+            return Err(BindFailure::permanent(message));
         }
         // A drain that appeared or changed while Billing was asked belongs to
         // that newer decision; only the exact old billing mark is cleared, in
@@ -415,26 +509,28 @@ impl RemoteConnector {
                 // the container that is already going away.
                 if self.links.online(self.computer) {
                     self.record(kind, "draining", started.elapsed().as_millis() as u64);
-                    return Err(view.reason);
+                    return Err(BindFailure::permanent(view.reason));
                 }
                 let Some(generation) = drain_generation else {
                     self.record(kind, "draining", started.elapsed().as_millis() as u64);
-                    return Err(view.reason);
+                    return Err(BindFailure::permanent(view.reason));
                 };
                 if !worker.clear_draining_if_generation(self.computer, generation) {
                     self.record(kind, "draining", started.elapsed().as_millis() as u64);
-                    return Err(worker
-                        .drain(self.computer)
-                        .map_or(view.reason, |now| now.reason));
+                    return Err(BindFailure::permanent(
+                        worker
+                            .drain(self.computer)
+                            .map_or(view.reason, |now| now.reason),
+                    ));
                 }
             }
         } else if let Some(view) = worker.drain(self.computer) {
             self.record(kind, "draining", started.elapsed().as_millis() as u64);
-            return Err(view.reason);
+            return Err(BindFailure::permanent(view.reason));
         }
         if let Some((outcome, message)) = self.stopped_or_inactive() {
             self.record(kind, outcome, started.elapsed().as_millis() as u64);
-            return Err(message);
+            return Err(BindFailure::permanent(message));
         }
         // Subscribe before reading failure generations and acquiring demand
         // so a failure observed on this demand is never missed, while any
@@ -460,7 +556,7 @@ impl RemoteConnector {
             if let Some((outcome, message)) = self.stopped_or_inactive() {
                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err(message);
+                return Err(BindFailure::permanent(message));
             }
             let queued = worker.phase(self.computer) == WorkerPhase::Queued;
             window.observe(
@@ -482,17 +578,18 @@ impl RemoteConnector {
                 );
                 self.record(kind, "queue_rejected", started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err(QUEUE_EXHAUSTED_MESSAGE.to_owned());
+                return Err(BindFailure::recoverable(QUEUE_EXHAUSTED_MESSAGE));
             }
             let deadline =
                 budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
             // A ready link and the deadline can become ready in the same
             // select turn; the deadline wins so a bind never exceeds its wait.
-            if tokio::time::Instant::now() >= deadline {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
                 let (outcome, message) = timeout_result(window.is_queued());
                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err(message.to_owned());
+                return Err(deadline_bind_failure(budget_deadline, now, message));
             }
             if let Some(link) = self.links.link(self.computer)
                 && !link.is_closed()
@@ -512,14 +609,14 @@ impl RemoteConnector {
             if let Some(reason) = worker.draining_reason(self.computer) {
                 self.record(kind, "draining", started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err(reason);
+                return Err(BindFailure::permanent(reason));
             }
             if let Some((message, at)) = worker.pull_failure(self.computer)
                 && at >= started
             {
                 self.record(kind, "pull_failed", started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err(message);
+                return Err(BindFailure::recoverable(message));
             }
             if let Some((detail, generation)) = worker.start_failure(self.computer)
                 && Some(generation) != start_failure_generation
@@ -535,21 +632,23 @@ impl RemoteConnector {
                 );
                 self.record(kind, "start_failed", started.elapsed().as_millis() as u64);
                 drop(guard);
-                return Err("the Computer could not be started".to_owned());
+                return Err(BindFailure::recoverable(
+                    "the Computer could not be started",
+                ));
             }
             tokio::select! {
                 _ = stop.changed() => {
                     if *stop.borrow() {
                         self.record(kind, "cancelled", started.elapsed().as_millis() as u64);
                         drop(guard);
-                        return Err("the run was stopped".to_owned());
+                        return Err(BindFailure::permanent("the run was stopped"));
                     }
                 }
                 _ = runs_drain.changed() => {
                     if *runs_drain.borrow() {
                         self.record(kind, "pod_draining", started.elapsed().as_millis() as u64);
                         drop(guard);
-                        return Err("this Space is moving to another host".to_owned());
+                        return Err(BindFailure::permanent("this Space is moving to another host"));
                     }
                 }
                 _ = links.recv() => {}
@@ -569,13 +668,14 @@ impl RemoteConnector {
                     );
                     let extended = budget_deadline
                         .map_or(window.deadline(), |budget| budget.min(window.deadline()));
-                    if tokio::time::Instant::now() < extended {
+                    let now = tokio::time::Instant::now();
+                    if now < extended {
                         continue;
                     }
                     let (outcome, message) = timeout_result(window.is_queued());
                     self.record(kind, outcome, started.elapsed().as_millis() as u64);
                     drop(guard);
-                    return Err(message.to_owned());
+                    return Err(deadline_bind_failure(budget_deadline, now, message));
                 }
             }
         }
@@ -696,10 +796,11 @@ pub struct RemoteRuntime {
     /// The authority that binds the first channel, when this runtime is lazy.
     connector: Option<Arc<RemoteConnector>>,
     /// Memoized bind failure for a Hosted Computer within this Run, preventing
-    /// repeated wake timeouts on subsequent actions of the same turn. Local
-    /// Computers leave this unset so an offline machine that reconnects mid-Run
-    /// stays reachable.
-    hosted_bind_failure: std::sync::Mutex<Option<String>>,
+    /// repeated wake timeouts on subsequent actions of the same turn while the
+    /// Worker stays offline. A recoverable wake failure clears automatically if
+    /// the Worker later comes online during the same Run. Local Computers leave
+    /// this unset so an offline machine that reconnects mid-Run stays reachable.
+    hosted_bind_failure: std::sync::Mutex<Option<BindFailure>>,
     /// The Bot whose folder the work uses.
     bot: Id,
     /// The Space-wide request counter.
@@ -840,7 +941,7 @@ impl RemoteRuntime {
     /// UI / Automation / Push matching, while attaching the non-Computer
     /// fallback hint to `result.output` on the very first User Chat Run that
     /// hits a full Hosted Worker queue.
-    fn bind_failure_result(&self, reason: String) -> ActionResult {
+    pub(crate) fn bind_failure_result(&self, reason: String) -> ActionResult {
         if reason == QUEUE_EXHAUSTED_MESSAGE && self.is_yieldable_home_hosted() {
             return ActionResult {
                 status: neha::computer::ActionStatus::Failed,
@@ -897,8 +998,93 @@ impl RemoteRuntime {
     }
 
     /// Returns the Hosted bind failure this Run already recorded.
-    fn memoized_bind_failure(&self) -> Option<String> {
+    fn memoized_bind_failure(&self) -> Option<BindFailure> {
         self.hosted_bind_failure.lock().ok()?.clone()
+    }
+
+    /// Clears a recoverable Hosted bind failure once a live, non-draining
+    /// Worker channel is present, returning the still-active error otherwise.
+    fn active_hosted_bind_failure(&self, connector: &RemoteConnector) -> Option<String> {
+        if !connector.hosted {
+            return None;
+        }
+        let failure = self.memoized_bind_failure()?;
+        if failure.recoverable_if_online && connector.hot_link().is_some() {
+            if let Ok(mut slot) = self.hosted_bind_failure.lock() {
+                // Re-check under the lock so a permanent refusal written
+                // concurrently (e.g. billing or drain) is never cleared.
+                if slot
+                    .as_ref()
+                    .is_some_and(|current| current.recoverable_if_online)
+                {
+                    *slot = None;
+                    return None;
+                }
+                return slot.as_ref().map(|current| current.reason.clone());
+            }
+            return None;
+        }
+        Some(failure.reason)
+    }
+
+    /// Formats a channel-loss message for a read-only action, naming the
+    /// Computer when known.
+    fn offline_action_message(&self, fallback: &str) -> String {
+        match self.computer_name() {
+            Some(name) if !name.trim().is_empty() => format!("{name} went offline"),
+            _ => fallback.to_owned(),
+        }
+    }
+
+    /// Returns the live channel without ever awaiting a cold Worker wake.
+    ///
+    /// Used when the caller already holds `screen_geometry` after a preflight
+    /// `bind()`: if the link closed in the brief gap before send, an already
+    /// reconnected hot link is adopted immediately, while a genuinely offline
+    /// Computer fails fast instead of deadlocking the Worker handshake.
+    fn ensure_link_without_wake(&self) -> Result<Arc<ComputerLink>, String> {
+        if let Some(connector) = self.connector.as_ref()
+            && let Some(reason) = self.active_hosted_bind_failure(connector)
+        {
+            return Err(reason);
+        }
+        if let Some(link) = self.live_link() {
+            return Ok(link);
+        }
+        let Some(connector) = self.connector.as_ref() else {
+            return self
+                .bound_link()
+                .ok_or_else(|| "this runtime has no Computer".to_owned());
+        };
+        match connector.bind_hot() {
+            Some(Ok((link, demand))) => {
+                self.has_bound_once.store(true, Ordering::Release);
+                if let Some(previous) = self.replace_link(BoundLink {
+                    link: Arc::clone(&link),
+                    demand,
+                }) {
+                    previous.release();
+                }
+                Ok(link)
+            }
+            Some(Err(failure)) => {
+                if let Some(dead) = self.take_dead_link() {
+                    dead.release();
+                }
+                if connector.hosted
+                    && let Ok(mut failed) = self.hosted_bind_failure.lock()
+                {
+                    *failed = Some(failure.clone());
+                }
+                Err(failure.reason)
+            }
+            None => {
+                if let Some(dead) = self.take_dead_link() {
+                    dead.release();
+                }
+                Err(self.offline_action_message(OFFLINE))
+            }
+        }
     }
 
     /// Returns the live channel, binding it once when this runtime is lazy.
@@ -909,11 +1095,8 @@ impl RemoteRuntime {
     /// exist before the old ones drop, and a failed rebind releases the dead
     /// channel's demand instead of keeping its Computer awake.
     async fn ensure_link(&self) -> Result<Arc<ComputerLink>, String> {
-        if self
-            .connector
-            .as_ref()
-            .is_some_and(|connector| connector.hosted)
-            && let Some(reason) = self.memoized_bind_failure()
+        if let Some(connector) = self.connector.as_ref()
+            && let Some(reason) = self.active_hosted_bind_failure(connector)
         {
             return Err(reason);
         }
@@ -933,13 +1116,13 @@ impl RemoteRuntime {
         if let Some(link) = self.live_link() {
             return Ok(link);
         }
-        if let Some(reason) = self.memoized_bind_failure() {
-            return Err(reason);
-        }
         let connector = self
             .connector
             .as_ref()
             .ok_or_else(|| "this runtime has no Computer".to_owned())?;
+        if let Some(reason) = self.active_hosted_bind_failure(connector) {
+            return Err(reason);
+        }
         let allow_yield = !self.has_bound_once.load(Ordering::Acquire);
         match connector.bind(allow_yield).await {
             Ok((link, demand)) => {
@@ -955,7 +1138,7 @@ impl RemoteRuntime {
                 }
                 Ok(link)
             }
-            Err(reason) => {
+            Err(failure) => {
                 // The dead channel's demand only kept a Worker that is already
                 // gone up: releasing it now lets its Computer stop instead of
                 // staying awake for a Run that can no longer reach it.
@@ -965,9 +1148,9 @@ impl RemoteRuntime {
                 if connector.hosted
                     && let Ok(mut failed) = self.hosted_bind_failure.lock()
                 {
-                    *failed = Some(reason.clone());
+                    *failed = Some(failure.clone());
                 }
-                Err(reason)
+                Err(failure.reason)
             }
         }
     }
@@ -1190,8 +1373,29 @@ impl RemoteRuntime {
     #[allow(clippy::manual_async_fn)]
     pub fn execute_at(
         &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_at_with_wake(action, screen_generation, true)
+    }
+
+    /// Runs one screen action on an already-bound channel without awaiting a
+    /// cold Worker wake while the caller holds `screen_geometry`.
+    #[allow(clippy::manual_async_fn)]
+    pub(crate) fn execute_at_bound(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_at_with_wake(action, screen_generation, false)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute_at_with_wake(
+        &self,
         mut action: Action,
         screen_generation: Option<u64>,
+        allow_wake: bool,
     ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             // The picture a result may carry belongs to this action alone, and
@@ -1211,6 +1415,7 @@ impl RemoteRuntime {
                         operation: neha::computer::DocumentOperation::Render { .. }
                     }
             );
+            let read_only = is_read_only_action(&action);
             // The daemon answers a document action with a document result and
             // every other action with a plain result; the kind is fixed here
             // for the same reason, so an answer of the other shape is refused.
@@ -1236,8 +1441,13 @@ impl RemoteRuntime {
             // the replacement channel. A frame that may have run is never
             // replayed, so the action gets at most one such retry.
             let mut rebinds = 0u8;
-            let answer = loop {
-                let link = match self.ensure_link().await {
+            let (answer, used_link) = loop {
+                let link = if allow_wake {
+                    self.ensure_link().await
+                } else {
+                    self.ensure_link_without_wake()
+                };
+                let link = match link {
                     Ok(link) => link,
                     Err(reason) => {
                         zeroize_action_secret(&mut action);
@@ -1332,11 +1542,12 @@ impl RemoteRuntime {
                     Ok(RequestAttempt::NotSentClosed)
                         if self.connector.is_some() && rebinds == 0 =>
                     {
-                        // Nothing ran on the old channel: bind the
-                        // replacement and send the same action on it once.
+                        // Nothing ran on the old channel: adopt a replacement
+                        // channel (hot-only when `allow_wake` is false) and
+                        // send the same action on it once.
                         rebinds += 1;
                     }
-                    other => break other,
+                    other => break (other, link),
                 }
             };
             // The picture belongs to the answer it arrived with, so no later
@@ -1387,35 +1598,57 @@ impl RemoteRuntime {
                 Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
                     (ActionResult::failed(message), Vec::new())
                 }
-                Ok(RequestAttempt::Answered(Answer::Gone(message))) => (
-                    ActionResult {
-                        status: ActionStatus::Unknown,
-                        output: ToolOutput::full(message.clone()),
-                        error: Some(message),
-                        usage: Box::new(neha::usage::Usage::default()),
-                    },
-                    Vec::new(),
-                ),
-                // No channel could take a frame that never left, so the
-                // action's outcome is unknown and it is not sent again.
-                Ok(RequestAttempt::NotSentClosed) => (
-                    ActionResult {
-                        status: ActionStatus::Unknown,
-                        output: ToolOutput::full(OFFLINE.to_owned()),
-                        error: Some(OFFLINE.to_owned()),
-                        usage: Box::new(neha::usage::Usage::default()),
-                    },
-                    Vec::new(),
-                ),
-                Err(_) => (
-                    ActionResult {
-                        status: ActionStatus::TimedOut,
-                        output: ToolOutput::full("timed out"),
-                        error: Some("timed out".to_owned()),
-                        usage: Box::new(neha::usage::Usage::default()),
-                    },
-                    Vec::new(),
-                ),
+                Ok(RequestAttempt::Answered(Answer::Gone(message))) => {
+                    if read_only {
+                        (
+                            ActionResult::failed(self.offline_action_message(&message)),
+                            Vec::new(),
+                        )
+                    } else {
+                        (
+                            ActionResult {
+                                status: ActionStatus::Unknown,
+                                output: ToolOutput::full(message.clone()),
+                                error: Some(message),
+                                usage: Box::new(neha::usage::Usage::default()),
+                            },
+                            Vec::new(),
+                        )
+                    }
+                }
+                // No channel could take a frame that never left, so a mutating
+                // action's outcome is unknown and it is not sent again; a
+                // read-only action fails cleanly so the Run can recover.
+                Ok(RequestAttempt::NotSentClosed) => {
+                    if read_only {
+                        (
+                            ActionResult::failed(self.offline_action_message(OFFLINE)),
+                            Vec::new(),
+                        )
+                    } else {
+                        (
+                            ActionResult {
+                                status: ActionStatus::Unknown,
+                                output: ToolOutput::full(OFFLINE.to_owned()),
+                                error: Some(OFFLINE.to_owned()),
+                                usage: Box::new(neha::usage::Usage::default()),
+                            },
+                            Vec::new(),
+                        )
+                    }
+                }
+                Err(_) => {
+                    used_link.request_liveness_probe();
+                    (
+                        ActionResult {
+                            status: ActionStatus::TimedOut,
+                            output: ToolOutput::full("timed out"),
+                            error: Some("timed out".to_owned()),
+                            usage: Box::new(neha::usage::Usage::default()),
+                        },
+                        Vec::new(),
+                    )
+                }
             };
             zeroize_action_secret(&mut action);
             self.keep_pictures(may_carry_picture, result.status, pictures)
@@ -1486,7 +1719,7 @@ impl RemoteRuntime {
         // that may have run is never replayed, so the call gets at most one
         // such retry.
         let mut rebinds = 0u8;
-        let answer = loop {
+        let (answer, used_link) = loop {
             let link = match self.ensure_link().await {
                 Ok(link) => link,
                 Err(message) => return self.bind_failure_result(message),
@@ -1645,7 +1878,7 @@ impl RemoteRuntime {
                     // send the same call on it once.
                     rebinds += 1;
                 }
-                other => break other,
+                other => break (other, link),
             }
         };
         match answer {
@@ -1684,12 +1917,15 @@ impl RemoteRuntime {
                 error: Some(OFFLINE.to_owned()),
                 usage: Box::new(neha::usage::Usage::default()),
             },
-            Err(_) => ActionResult {
-                status: ActionStatus::TimedOut,
-                output: ToolOutput::full("timed out"),
-                error: Some("timed out".to_owned()),
-                usage: Box::new(neha::usage::Usage::default()),
-            },
+            Err(_) => {
+                used_link.request_liveness_probe();
+                ActionResult {
+                    status: ActionStatus::TimedOut,
+                    output: ToolOutput::full("timed out"),
+                    error: Some("timed out".to_owned()),
+                    usage: Box::new(neha::usage::Usage::default()),
+                }
+            }
         }
     }
 }
@@ -1733,7 +1969,7 @@ impl ComputerRuntime for RemoteRuntime {
             // replacement channel; a frame that may have run is never replayed,
             // so the read gets at most one such retry.
             let mut rebinds = 0u8;
-            let answer = loop {
+            let (answer, used_link) = loop {
                 let link = match self.ensure_link().await {
                     Ok(link) => link,
                     Err(reason) => return Err(ByteError::Failed(reason)),
@@ -1758,7 +1994,7 @@ impl ComputerRuntime for RemoteRuntime {
                     {
                         rebinds += 1;
                     }
-                    other => break other,
+                    other => break (other, link),
                 }
             };
             match answer {
@@ -1800,9 +2036,12 @@ impl ComputerRuntime for RemoteRuntime {
                 // No channel could take a frame that never left: nothing ran,
                 // and there is no channel left to ask.
                 Ok(RequestAttempt::NotSentClosed) => Err(ByteError::Lost(OFFLINE.to_owned())),
-                Err(_) => Err(ByteError::TimedOut(
-                    "the Computer did not answer in time".to_owned(),
-                )),
+                Err(_) => {
+                    used_link.request_liveness_probe();
+                    Err(ByteError::TimedOut(
+                        "the Computer did not answer in time".to_owned(),
+                    ))
+                }
             }
         }
     }
@@ -1820,7 +2059,7 @@ impl ComputerRuntime for RemoteRuntime {
             // the replacement channel; a frame that may have run is never
             // replayed, so the delivery gets at most one such retry.
             let mut rebinds = 0u8;
-            let answer = loop {
+            let (answer, used_link) = loop {
                 let link = match self.ensure_link().await {
                     Ok(link) => link,
                     Err(reason) => return Err(ByteError::Failed(reason)),
@@ -1855,7 +2094,7 @@ impl ComputerRuntime for RemoteRuntime {
                     {
                         rebinds += 1;
                     }
-                    other => break other,
+                    other => break (other, link),
                 }
             };
             match answer {
@@ -1903,9 +2142,12 @@ impl ComputerRuntime for RemoteRuntime {
                     Err(ByteError::Lost(message))
                 }
                 Ok(RequestAttempt::NotSentClosed) => Err(ByteError::Lost(OFFLINE.to_owned())),
-                Err(_) => Err(ByteError::TimedOut(
-                    "the Computer did not answer in time".to_owned(),
-                )),
+                Err(_) => {
+                    used_link.request_liveness_probe();
+                    Err(ByteError::TimedOut(
+                        "the Computer did not answer in time".to_owned(),
+                    ))
+                }
             }
         }
     }

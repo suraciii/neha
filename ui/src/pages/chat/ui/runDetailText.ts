@@ -5,7 +5,11 @@
 import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { rawApprovalDetail } from "@/shared/lib/chat";
-import { failureLooksLikeQueueExhausted } from "@/shared/lib/errors";
+import {
+  failureLooksLikeLostComputer,
+  failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
+} from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
@@ -111,32 +115,73 @@ export function argumentText(action: TraceAction, detail?: ActionDetail): string
 }
 
 // A failure row's second line: the exit code and the first error sentence,
-// with the queue-exhausted sentence localized the same way the Run error is.
-export function actionErrorLine(action: TraceAction, detail?: ActionDetail): string {
-  return formatActionError(action, detail, true);
+// with known Space refusal sentences localized the same way the Run error is.
+export function actionErrorLine(
+  action: TraceAction,
+  detail?: ActionDetail,
+  computerName?: string | null,
+): string {
+  return formatActionError(action, detail, true, computerName);
 }
 
 // Full failure text for the detail sheet: preserves multi-line errors while
 // escaping control/bidi characters, with the same exit code and fallback.
-export function actionErrorDetail(action: TraceAction, detail?: ActionDetail): string {
-  return formatActionError(action, detail, false);
+export function actionErrorDetail(
+  action: TraceAction,
+  detail?: ActionDetail,
+  computerName?: string | null,
+): string {
+  return formatActionError(action, detail, false, computerName);
+}
+
+function localizedKnownActionError(error: string, computerName?: string | null): string | null {
+  if (failureLooksLikeQueueExhausted(error)) {
+    return t("chat.activity.queueExhausted");
+  }
+  if (failureLooksLikeWakeTimeout(error)) {
+    const trimmed = computerName?.trim() ?? "";
+    return trimmed !== ""
+      ? t("chat.activity.wakeTimeoutNamed", { computer: trimmed })
+      : t("chat.activity.wakeTimeout");
+  }
+  if (failureLooksLikeLostComputer(error)) {
+    return t("chat.activity.lostComputer");
+  }
+  return null;
+}
+
+function stripDuplicateExitPrefix(error: string, exit: number | undefined): string {
+  if (exit === undefined || exit === 0) return error;
+  const trimmed = error.trim();
+  const lines = trimmed.split(/\r?\n/);
+  const head = (lines[0] ?? "").trim().toLowerCase();
+  if (head === `exit code: ${exit}` || head === `exit ${exit}`) {
+    return lines.slice(1).join("\n").trim();
+  }
+  return error;
 }
 
 function formatActionError(
   action: TraceAction,
   detail: ActionDetail | undefined,
   singleLine: boolean,
+  computerName?: string | null,
 ): string {
   const error = detail?.error ?? action.error;
   const exit = detail?.exit_code ?? action.exit_code;
   const parts: string[] = [];
   if (exit !== undefined && exit !== 0) parts.push(t("runDetails.exit", { code: exit }));
   if (error !== undefined && error.trim() !== "") {
-    const message = failureLooksLikeQueueExhausted(error)
-      ? t("chat.activity.queueExhausted")
-      : singleLine
-        ? firstLine(escapeControls(error))
-        : escapeControls(error.trim());
+    const known = localizedKnownActionError(error, computerName);
+    const cleaned = known === null ? stripDuplicateExitPrefix(error, exit) : error;
+    const message =
+      known !== null
+        ? known
+        : cleaned.trim() === ""
+          ? ""
+          : singleLine
+            ? firstLine(escapeControls(cleaned))
+            : escapeControls(cleaned.trim());
     if (message !== "" && !parts.some((part) => part.includes(message))) parts.push(message);
   }
   if (parts.length === 0 && action.result_hint !== undefined && action.result_hint.trim() !== "") {

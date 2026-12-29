@@ -859,6 +859,9 @@ pub struct ComputerLink {
     metadata: HelloMetadata,
     /// Recognized optional capabilities negotiated for this channel.
     capabilities: ChannelCapabilities,
+    /// Signals the socket read loop to send an immediate heartbeat probe after
+    /// an in-flight request timed out, so half-open connections close promptly.
+    liveness_probe: tokio::sync::Notify,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -987,7 +990,24 @@ impl ComputerLink {
             frame_timeout_ms,
             metadata,
             capabilities,
+            liveness_probe: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Requests an immediate heartbeat probe on this channel's socket loop.
+    ///
+    /// Called when an in-flight request times out so a half-open connection is
+    /// detected and closed within a few seconds instead of stalling later
+    /// actions until the full idle window expires.
+    pub fn request_liveness_probe(&self) {
+        if !self.is_closed() {
+            self.liveness_probe.notify_one();
+        }
+    }
+
+    /// Waits for a caller to request an immediate liveness probe.
+    pub async fn liveness_probe_notified(&self) {
+        self.liveness_probe.notified().await;
     }
 
     /// Returns this Space's current frame-send timeout.

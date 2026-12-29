@@ -58,9 +58,12 @@ pub const WORKER_GUARD_USER: &str = "0:0";
 ///
 /// `NET_ADMIN` writes the nftables rules; `SETUID` and `SETGID` switch to
 /// UID/GID 10001; `SETPCAP` clears the bounding and ambient sets so nothing
-/// inside the container can take a capability back. The Worker image's entry
-/// point sheds all four before the daemon starts.
-pub const WORKER_GUARD_CAPABILITIES: [&str; 4] = ["NET_ADMIN", "SETUID", "SETGID", "SETPCAP"];
+/// inside the container can take a capability back; `KILL` lets PID 1 (`tini`,
+/// which remains UID 0) forward `SIGTERM` cleanly to the dropped UID 10001
+/// Worker on stop. The Worker daemon itself sheds every capability before it
+/// serves any Bot work.
+pub const WORKER_GUARD_CAPABILITIES: [&str; 5] =
+    ["NET_ADMIN", "SETUID", "SETGID", "SETPCAP", "KILL"];
 
 /// The environment variable that asks the Worker to install its egress policy.
 pub const WORKER_EGRESS_GUARD_ENV: &str = "NEHA_WORKER_EGRESS_GUARD";

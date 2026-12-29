@@ -43,6 +43,9 @@ use super::{AcceptedSocket, ApiError, SpaceServer, bearer, computer_is_recorded,
 const COMPUTER_PING: Duration = Duration::from_secs(15);
 /// How long a Computer may stay silent before the channel is dropped.
 const COMPUTER_IDLE: Duration = Duration::from_secs(60);
+/// How long an on-demand liveness probe waits for a Pong or any frame after an
+/// in-flight request timed out before treating the channel as half-open dead.
+const COMPUTER_LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Upgrades a paired Computer's control connection.
 pub(super) async fn computer_socket(
@@ -1498,6 +1501,7 @@ async fn handle_computer_socket(
     let mut ping =
         tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
     let mut last_pong = Instant::now();
+    let mut probe_deadline: Option<tokio::time::Instant> = None;
     loop {
         // An Account freeze or departure closes the link itself, so the close
         // signal ends this idle loop without a per-tick Membership read.
@@ -1513,6 +1517,30 @@ async fn handle_computer_socket(
                 let _ = changed;
                 break;
             }
+            _ = async {
+                match probe_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                // An on-demand probe sent after a request timeout received no
+                // Pong or other traffic in time: reap the half-open channel.
+                break;
+            }
+            _ = link.liveness_probe_notified() => {
+                if probe_deadline.is_none() {
+                    let probe_timeout = link
+                        .frame_timeout()
+                        .min(COMPUTER_LIVENESS_PROBE_TIMEOUT);
+                    if frames.try_send(HostFrame::Ping).is_ok() {
+                        probe_deadline = Some(tokio::time::Instant::now() + probe_timeout);
+                    } else {
+                        // A full outbound queue after a request timeout means
+                        // the writer is already wedged on a dead peer.
+                        break;
+                    }
+                }
+            }
             _ = ping.tick() => {
                 if last_pong.elapsed() >= COMPUTER_IDLE {
                     break;
@@ -1527,6 +1555,7 @@ async fn handle_computer_socket(
             }
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
+                probe_deadline = None;
                 if !channel_owner.is_active(&server, computer).await {
                     break;
                 }

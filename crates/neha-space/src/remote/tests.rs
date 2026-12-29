@@ -4567,3 +4567,154 @@ async fn mid_run_rebind_after_first_action_never_registers_as_yieldable() {
     second.abort();
     let _ = second.await;
 }
+
+#[tokio::test]
+async fn a_hosted_wake_timeout_self_heals_once_the_worker_connects() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let run = Id::new();
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "secret",
+        false,
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
+    let state =
+        neha_record::state::SharedState::from_state(neha_record::state::HotControlState::default());
+    let connector = hosted_connector(computer, run, Arc::clone(&worker), &runs, state, &links)
+        .with_wait_timeouts(Duration::from_millis(40), Duration::from_millis(100))
+        .with_queue_timeout(Duration::from_millis(100));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        Arc::new(connector),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(1),
+    ));
+
+    // First action times out waiting for the sleeping Worker to attach.
+    let first = runtime
+        .execute(Action::ReadFile {
+            path: "screen.png".to_owned(),
+            offset: None,
+            limit: None,
+        })
+        .await;
+    assert_eq!(first.status, ActionStatus::Failed);
+    assert!(first.output.text.contains("did not come online"));
+
+    // While the Worker is still offline, subsequent calls fast-fail without
+    // repeating the wake timeout.
+    let second = runtime
+        .execute(Action::ReadFile {
+            path: "screen.png".to_owned(),
+            offset: None,
+            limit: None,
+        })
+        .await;
+    assert_eq!(second.status, ActionStatus::Failed);
+    assert!(second.output.text.contains("did not come online"));
+
+    // Once the Worker connects, the memoized wake timeout clears and the next
+    // action in the same Run succeeds immediately.
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let third = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::ReadFile {
+                    path: "screen.png".to_owned(),
+                    offset: None,
+                    limit: None,
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(1), outgoing.recv())
+            .await
+            .expect("the recovered action reaches the newly online Worker")
+            .unwrap()
+    else {
+        panic!("expected action frame");
+    };
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("image ok")),
+            picture: None,
+        },
+    );
+    let result = third.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded);
+    assert_eq!(result.output.text, "image ok");
+}
+
+#[tokio::test]
+async fn a_read_only_action_disconnect_fails_without_unknown_status() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::ReadFile {
+                    path: "notes.txt".to_owned(),
+                    offset: None,
+                    limit: None,
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { .. } = outgoing.recv().await.expect("the read left") else {
+        panic!("expected an action frame");
+    };
+    link.close();
+    let result = call.await.unwrap();
+    assert_eq!(
+        result.status,
+        ActionStatus::Failed,
+        "a disconnected read_file leaves no unknown side effect and must not abort the Run: {result:?}"
+    );
+    assert!(result.output.text.contains("went offline"), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_timed_out_action_requests_a_liveness_probe() {
+    let (runtime, link, _bot, _outgoing) = remote();
+    let probe = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move { link.liveness_probe_notified().await }
+    });
+    tokio::task::yield_now().await;
+    let result = runtime
+        .execute(Action::ReadFile {
+            path: "slow.png".to_owned(),
+            offset: None,
+            limit: None,
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::TimedOut);
+    tokio::time::timeout(Duration::from_secs(1), probe)
+        .await
+        .expect("a timed-out action signals the socket loop to probe liveness")
+        .unwrap();
+}

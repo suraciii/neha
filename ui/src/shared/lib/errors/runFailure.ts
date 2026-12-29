@@ -637,6 +637,24 @@ export function failureLooksLikeQueueExhausted(failure: string | null | undefine
   return failureSentence(failure.trim()) === QUEUE_EXHAUSTED_FAILURE;
 }
 
+/** The fixed English sentence the Space records when a waking Computer timed out. */
+export const WAKE_TIMEOUT_FAILURE = "the Computer did not come online in time";
+
+/** Whether a Run or Action failure is the fixed wake-timeout sentence. */
+export function failureLooksLikeWakeTimeout(failure: string | null | undefined): boolean {
+  if (typeof failure !== "string") return false;
+  return failureSentence(failure.trim()) === WAKE_TIMEOUT_FAILURE;
+}
+
+/** The fixed English sentence the loop records when a Computer dropped mid-action. */
+export const LOST_COMPUTER_FAILURE = "I lost my Computer before the action returned.";
+
+/** Whether a Run or Message failure is the fixed lost-Computer sentence. */
+export function failureLooksLikeLostComputer(failure: string | null | undefined): boolean {
+  if (typeof failure !== "string") return false;
+  return failureSentence(failure.trim()) === LOST_COMPUTER_FAILURE;
+}
+
 /**
  * The Computer a failed Action names, or `null` when the record has no
  * Computer (an old action, which reads as Home). A Run with no failed Action

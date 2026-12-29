@@ -588,7 +588,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             name: READ_FILE.to_owned(),
             description: "Read a text or image file in the Bot's Computer workspace. Text files \
                           return line-numbered content; use offset and limit to read a line range \
-                          or continue a large file."
+                          or continue a large text file (ignored for images)."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -597,13 +597,13 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                     "offset": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "1-based first line to return for text files. Defaults to 1."
+                        "description": "1-based first line to return for text files only (omit for images). Defaults to 1."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_READ_LIMIT,
-                        "description": format!("Maximum number of lines to return for text files (1 to {MAX_READ_LIMIT}). Defaults to {MAX_READ_LIMIT}.")
+                        "description": format!("Maximum number of lines to return for text files only (1 to {MAX_READ_LIMIT}; omit for images). Defaults to {MAX_READ_LIMIT}.")
                     }
                 },
                 "required": ["path"],

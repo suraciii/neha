@@ -145,7 +145,7 @@ function setup(
   onOpenSettingsModels?: () => void,
   known: Computer[] = [],
   focusAction: string | null = null,
-  bots: { id: string; name: string }[] = [],
+  bots: { id: string; name: string; computer?: string | null }[] = [],
   initialScrollTop: number | null = null,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
@@ -514,6 +514,45 @@ describe("RunDetailsView", () => {
     expect(
       [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group")].length,
     ).toBe(3);
+  });
+
+  it("attributes Home Computer calls after switching back from a granted Computer and localizes wake timeout", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              action: "a1",
+              tool: "shell",
+              computer: "c2",
+              summary: "check local",
+            }),
+            action({
+              action: "a2",
+              tool: "read_file",
+              status: "failed",
+              summary: "screen.png",
+              error: "the Computer did not come online in time",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial, undefined, undefined, undefined, computers, null, [
+      { id: "b1", name: "Neha", computer: "c1" },
+    ]);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
+    const headings = [
+      ...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__computer-group"),
+    ].map((group) => group.querySelector(".run-details__computer-heading")?.textContent);
+    expect(headings).toEqual(["On My MacBook", "On Default Computer"]);
+    const failedRow = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
+    expect(failedRow.querySelector(".run-details__error-line")?.textContent).toBe(
+      "Default Computer did not come online in time.",
+    );
   });
 
   it("shows a running action only while in_progress is true", async () => {

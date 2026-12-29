@@ -444,11 +444,17 @@ fn responses_body<'a>(
         .tools
         .iter()
         .map(|tool| {
+            // Responses API defaults `strict` to `true` on function tools,
+            // which forces Models/gateways to synthesize values for optional
+            // parameters (like `read_file` `offset`/`limit` on images or
+            // unused union fields on `screen_act`). Neha tool schemas carry
+            // genuine optional fields, so disable strict mode explicitly.
             serde_json::json!({
                 "type": "function",
                 "name": tool.name,
                 "description": tool.description,
                 "parameters": tool.parameters,
+                "strict": false,
             })
         })
         .collect();

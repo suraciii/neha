@@ -48,7 +48,12 @@ import {
   queueHintKind,
 } from "@/shared/lib/computers";
 import { type TaskSourceKind, taskExecutor } from "@/shared/lib/domain";
-import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors";
+import {
+  failureLooksLikeLostComputer,
+  failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
+  messageFor,
+} from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
@@ -300,9 +305,10 @@ export default function TaskThread(props: TaskThreadProps) {
   // thread explains a queue-exhausted failure in the reader's language.
   const shownMessageText = (message: Message): string => {
     if (message.author.kind !== "bot") return message.text;
-    return failureLooksLikeQueueExhausted(message.text)
-      ? t("chat.activity.queueExhausted")
-      : message.text;
+    if (failureLooksLikeQueueExhausted(message.text)) return t("chat.activity.queueExhausted");
+    if (failureLooksLikeWakeTimeout(message.text)) return t("chat.activity.wakeTimeout");
+    if (failureLooksLikeLostComputer(message.text)) return t("chat.activity.lostComputer");
+    return message.text;
   };
 
   function commandError(reason: unknown): string {

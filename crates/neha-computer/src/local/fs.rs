@@ -536,11 +536,6 @@ impl LocalRuntime {
                     }
                 }
                 if picture_format(&sniff).is_some() {
-                    if offset.is_some() || limit.is_some() {
-                        return Err(format!(
-                            "cannot use offset or limit when reading image {shown}"
-                        ));
-                    }
                     if length > MAX_READ_BYTES as u64 {
                         return Err(format!(
                             "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"

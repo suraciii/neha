@@ -36,33 +36,41 @@ fn timed_out_result(message: String) -> neha_computer::ActionResult {
     }
 }
 
-/// Whether this action must eagerly bind a lazy remote channel before Vault
-/// use is audited.
+/// Whether this action must eagerly bind a lazy remote channel before either
+/// acquiring `screen_geometry` or auditing Vault use.
 ///
-/// Preserves both bind triggers:
-/// 1. `secret_screen.is_some()` (a blind screen Vault fill records use
-///    outside `deliver_vault`)
-/// 2. `accepts_vault && has_vault_entries` (even when `secret_files` is empty,
+/// Preserves all three bind triggers:
+/// 1. `screen_action` (the Worker's Hello handshake acquires `screen_geometry`,
+///    so waking the Worker while holding that lock would deadlock)
+/// 2. `has_secret_screen` (a blind screen Vault fill records use outside
+///    `deliver_vault`)
+/// 3. `accepts_vault && has_vault_entries` (even when `secret_files` is empty,
 ///    so an offline lazy Computer fails visibly before `deliver_vault` records
 ///    `neha.vault.used`)
-fn action_needs_vault_bind(
+fn action_needs_preflight_bind(
+    screen_action: bool,
     has_secret_screen: bool,
     accepts_vault: bool,
     has_vault_entries: bool,
 ) -> bool {
-    has_secret_screen || (accepts_vault && has_vault_entries)
+    screen_action || has_secret_screen || (accepts_vault && has_vault_entries)
 }
 
-/// Binds the action's runtime channel when a Vault use is about to be
-/// audited, refusing an offline lazy Computer before `neha.vault.used` is
-/// recorded.
-async fn preflight_vault_bind(
+/// Binds the action's runtime channel before `screen_geometry` is acquired or
+/// Vault use is audited.
+async fn preflight_bind(
     runtime: &RunRuntime,
+    screen_action: bool,
     has_secret_screen: bool,
     accepts_vault: bool,
     has_vault_entries: bool,
 ) -> Result<(), String> {
-    if !action_needs_vault_bind(has_secret_screen, accepts_vault, has_vault_entries) {
+    if !action_needs_preflight_bind(
+        screen_action,
+        has_secret_screen,
+        accepts_vault,
+        has_vault_entries,
+    ) {
         return Ok(());
     }
     runtime.bind().await
@@ -437,18 +445,19 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = runtime.stale_reason() {
             return neha_computer::ActionResult::failed(reason);
         }
-        // Bind a lazy channel whenever a Vault use is about to be audited
-        // (`deliver_vault` / `audit_vault_use`), so an offline Computer fails
-        // visibly instead of recording a use that never reached it.
-        if let Err(reason) = preflight_vault_bind(
+        // Bind a lazy channel before acquiring `screen_geometry` (whose lock
+        // the Worker handshake itself takes) or auditing Vault use
+        // (`deliver_vault` / `audit_vault_use`).
+        if let Err(reason) = preflight_bind(
             &runtime,
+            screen_action,
             secret_screen.is_some(),
             accepts_vault,
             !selection.entries.is_empty(),
         )
         .await
         {
-            return neha_computer::ActionResult::failed(reason);
+            return runtime.bind_failure_result(reason);
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
@@ -528,7 +537,13 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
-        let result = runtime.execute_screen(action, screen_generation).await;
+        let result = if screen_action {
+            runtime
+                .execute_screen_bound(action, screen_generation)
+                .await
+        } else {
+            runtime.execute_screen(action, screen_generation).await
+        };
         drop(_screen_geometry);
         let extra: Vec<&str> = secret_screen
             .as_ref()
@@ -1248,21 +1263,23 @@ impl RedactingRuntime<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        action_needs_vault_bind, builtin_office_skill_text, missing_skill_reference_error,
+        action_needs_preflight_bind, builtin_office_skill_text, missing_skill_reference_error,
         resolve_skill_reference,
     };
 
     #[test]
-    fn vault_bind_triggers_cover_both_vault_audit_paths_and_nothing_else() {
+    fn preflight_bind_triggers_cover_screen_and_vault_audit_paths_and_nothing_else() {
+        // Screen actions always bind before taking `screen_geometry`.
+        assert!(action_needs_preflight_bind(true, false, false, false));
         // A non-vault shell without a Vault screen fill does not bind ahead.
-        assert!(!action_needs_vault_bind(false, true, false));
+        assert!(!action_needs_preflight_bind(false, false, true, false));
         // A shell delivery with Vault entries binds even when secret_files is empty.
-        assert!(action_needs_vault_bind(false, true, true));
+        assert!(action_needs_preflight_bind(false, false, true, true));
         // A blind screen secret fill binds before its audit even without Vault
         // entries on the shell delivery path.
-        assert!(action_needs_vault_bind(true, false, false));
-        // Neither trigger applies to an action with no Vault use to audit.
-        assert!(!action_needs_vault_bind(false, false, false));
+        assert!(action_needs_preflight_bind(false, true, false, false));
+        // Neither trigger applies to an action with no screen or Vault use.
+        assert!(!action_needs_preflight_bind(false, false, false, false));
     }
 
     #[test]
