@@ -2995,7 +2995,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             return t("chat.working");
                           }
                           if (!summary() && state() === "waiting") return t("chat.waiting.short");
-                          if (!summary() && state() === "failed") return t("chat.failed");
+                          if (replyCount() === 0 && !draft() && state() === "failed") {
+                            return t("chat.failed");
+                          }
                           return replyLabel(replyCount());
                         };
                         const rowAvatar = (): GroupAvatar | null => {
@@ -3046,9 +3048,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           parts.push(openRow);
                           return parts.join(" · ");
                         };
-                        // A zero-reply working topic and a summary-less failed
-                        // topic already carry their state word; do not print it
-                        // a second time beside the state mark.
+                        // A zero-reply working or failed topic already carries
+                        // its state word; do not print it a second time beside
+                        // the state mark.
                         const rowCountLabelVisible = () => {
                           const label = rowCountLabel();
                           if (state() === "failed" && label === t("chat.failed")) return false;
@@ -3158,7 +3160,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <Show when={showRow()}>
                                 <div class="msg-links msg-links--root">
                                   <button
-                                    class={`group-thread-root${unread() ? " is-unread" : ""}${state() === "waiting" ? " is-waiting" : ""}`}
+                                    class={`group-thread-root${unread() ? " is-unread" : ""}`}
                                     type="button"
                                     data-thread-state={state()}
                                     data-thread-unread={unread() ? "true" : undefined}

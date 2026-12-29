@@ -2436,6 +2436,10 @@
       min-inline-size: 0;
     }
 
+    .chat__stream--group .msg-links--root .group-thread-root__reply:empty {
+      display: none;
+    }
+
     .chat__stream--group .msg-links--root .group-thread-root__count,
     .chat__stream--group .msg-links--root .group-thread-root__prompt {
       min-inline-size: 0;
@@ -2506,6 +2510,10 @@
         background-color: var(--ink-hover-soft);
         color: var(--ink);
       }
+
+      .chat__stream--group .msg-links--root > .group-thread-root:hover .group-thread-root__chev {
+        color: inherit;
+      }
     }
 
     .chat__stream--group .msg-links--root > .group-thread-root:active {
@@ -2519,14 +2527,20 @@
 
     .chat__stream--group
       .msg-links--root
-      > .group-thread-root:is(:hover, :focus-visible)
+      > .group-thread-root:focus-visible
       .group-thread-root__chev {
       color: inherit;
     }
 
     @container group-foot (width < 430px) {
-      .chat__stream--group .msg-links--root .group-thread-root__time,
-      .chat__stream--group .msg-links--root .group-thread-root__work {
+      .chat__stream--group .msg-links--root .group-thread-root__time {
+        display: none;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root:has(.group-thread-root__count, .group-thread-root__qty)
+        .group-thread-root__work {
         display: none;
       }
     }
@@ -2568,6 +2582,14 @@
       .chat__stream--group .msg-links--root .group-thread-root__dot--waiting,
       .chat__stream--group .msg-links--root .group-thread-root__dot--failed {
         background: Highlight;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root.is-unread
+        .group-thread-root__reply:has(.group-thread-root__avatar)
+        .group-thread-root__dot--unread {
+        box-shadow: none;
       }
     }
   }

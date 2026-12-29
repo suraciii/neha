@@ -1730,6 +1730,7 @@ describe("phone Group thread rows", () => {
     ).toBe(true);
     expect(row.querySelector('use[href="/sprite.svg#i-arrow-right"]')).toBeTruthy();
     expect(row.querySelector('use[href="/sprite.svg#i-chevron-right"]')).toBeNull();
+    expect(row.classList.contains("is-waiting")).toBe(false);
     expect(row.getAttribute("aria-label")).toContain("Ship the desktop row?");
     expect(row.getAttribute("aria-label")).toContain("Open Thread: Waiting root");
     flush(() => fireEvent.click(row));
@@ -1777,7 +1778,9 @@ describe("phone Group thread rows", () => {
         'article[data-message="t-work0-d"] button[data-thread-state="running"]',
       ),
     );
-    expect(within(workRow).getByText("Working")).toBeTruthy();
+    const work = within(workRow).getByText("Working");
+    expect(work.getAttribute("class")).toContain("group-thread-root__work");
+    expect(within(workRow).queryByText(/×/)).toBeNull();
     expect(workRow.textContent).not.toContain("Draft");
     expect(workRow.textContent).not.toContain("replies");
     expect(workRow.textContent.match(/Working/g)).toHaveLength(1);
@@ -1791,6 +1794,56 @@ describe("phone Group thread rows", () => {
     expect(failedRow.textContent).not.toContain("·");
     expect(failedRow.textContent.match(/Failed/g)).toHaveLength(1);
     expect(failedRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+  });
+
+  it("labels a zero-reply failed desktop topic once without Draft", async () => {
+    stubMatchMedia({ width: 1200 });
+    const root = userMessage("t-fail0-d", "No reply yet", {
+      chat: "g1",
+      seq: "t-fail0-d",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [
+        threadSummary("t-fail0-d", { replies: 0, status: "failed", latest: false }),
+      ],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-fail0-d"] button[data-thread-state="failed"]',
+      ),
+    );
+    expect(row.textContent).toContain("Failed");
+    expect(row.textContent).not.toContain("Draft");
+    expect(row.textContent.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")).not.toContain("Draft");
+  });
+
+  it("labels a zero-reply failed phone topic once in its accessible name", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-fail0-p", "No reply yet", {
+      chat: "g1",
+      seq: "t-fail0-p",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [
+        threadSummary("t-fail0-p", { replies: 0, status: "failed", latest: false }),
+      ],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-fail0-p"] button[data-thread-state="failed"]',
+      ),
+    );
+    expect(row.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    expect(row.getAttribute("aria-label")).not.toContain("Draft");
+    expect(row.textContent).not.toContain("Draft");
   });
 
   it("folds Point-and-Chat screen context in user bubbles, copies clean user text, and guards bubble menus", async () => {
