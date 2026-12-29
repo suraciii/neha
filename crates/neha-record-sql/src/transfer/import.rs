@@ -21,9 +21,8 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 #[cfg(feature = "postgres")]
 use neha_sql::db::PgPool;
-use neha_sql::db::SqlConnection as _;
-use neha_sql::db::SqliteConnection;
 use sqlx::Row as _;
+use sqlx::{Connection as _, SqliteConnection};
 
 use super::{
     Cell, ColumnDef, ColumnKind, EXPORT_TABLES, Row, TableSchema, TransferSqlError, quote_ident,
@@ -297,7 +296,7 @@ impl ImportBackend {
     /// begins the target transaction, and introspects the canonical target
     /// schema.
     pub async fn sqlite(db_path: &Path, space_id: Id) -> Result<Self, TransferSqlError> {
-        let options = neha_sql::db::SqliteConnectOptions::new()
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(db_path)
             .create_if_missing(true)
             .busy_timeout(Duration::from_secs(5));

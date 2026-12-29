@@ -247,6 +247,16 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
     ),
 }
 
+# Direct-only workspace edges whose transitive dependency is legitimate:
+# `neha-space` reaches `neha-sql` through `neha-record-sql`, but owns no direct
+# SQL dependency of its own.
+FORBIDDEN_DIRECT_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
+    "neha-space": (
+        {"neha-sql"},
+        "keep every Space table's SQL in `neha-record-sql`; `neha-space` may not depend directly on `neha-sql`",
+    ),
+}
+
 CONTROL_PLANE_FORBIDDEN_SYMBOLS = (
     (re.compile(r"\bSpaceServer\b"), "SpaceServer"),
     (re.compile(r"\bHostedSpace\b"), "HostedSpace"),
@@ -1873,6 +1883,14 @@ def check_crate_deps(
         sibling_crates = set(manifests) - {crate_name}
         deps = _manifest_deps(data, workspace_renames)
         for bad in sorted(deps & sibling_crates):
+            problems.append(f"{rel}: forbidden dependency `{bad}` ({guidance})")
+    for crate_name, (forbidden, guidance) in FORBIDDEN_DIRECT_CRATE_DEPS.items():
+        entry = manifests.get(crate_name)
+        if entry is None:
+            continue
+        rel, data = entry
+        deps = _manifest_deps(data, workspace_renames)
+        for bad in sorted(deps & forbidden):
             problems.append(f"{rel}: forbidden dependency `{bad}` ({guidance})")
     return problems
 

@@ -19,7 +19,7 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use sqlx::Row as _;
 use sqlx::pool::PoolConnection;
-use sqlx::sqlite::SqliteRow;
+use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 
 #[cfg(feature = "postgres")]
 use sqlx::postgres::PgRow;
@@ -28,13 +28,8 @@ use tokio::sync::OwnedSemaphorePermit;
 #[cfg(feature = "postgres")]
 use uuid::Uuid;
 
-pub use sqlx::Connection as SqlConnection;
 #[cfg(feature = "postgres")]
 pub use sqlx::postgres::{PgConnection, PgPool};
-pub use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
-    SqliteSynchronous,
-};
 
 /// Maps a SQL backend failure into the pure schema error, preserving
 /// PostgreSQL deadlock (`40P01`) classification for retryable callers.

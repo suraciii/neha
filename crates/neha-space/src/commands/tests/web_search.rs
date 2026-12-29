@@ -2108,9 +2108,7 @@ async fn local_search_survives_a_closed_identity_while_default_inheritance_fails
         .unwrap();
     assert!(!plan.offer_web_search && !plan.offer_web_fetch);
 
-    crate::identity::test_support::pool(&space.plane.identity)
-        .close()
-        .await;
+    space.plane.identity.close_for_test().await;
     space.plane.state.write().unwrap().space_web_search = Some(Default::default());
     let plan = space
         .deps()

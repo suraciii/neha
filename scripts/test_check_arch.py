@@ -282,6 +282,26 @@ def test_space_cannot_depend_on_push_relay() -> None:
         ), joined
 
 
+def test_space_cannot_depend_on_sql_directly() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-sql = { path = "../neha-sql" }\n',
+        )
+        problems = run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-sql`" in joined
+        ), joined
+
+
 def test_forbidden_crate_deps_are_transitive_in_metadata() -> None:
     arch = {
         "neha-record-sql": ("infra", False, False),

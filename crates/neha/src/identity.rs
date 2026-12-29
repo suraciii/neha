@@ -1,14 +1,48 @@
-//! Shared identity limits, pairing-code helpers, and storage error vocabulary.
+//! Shared identity limits, Account projections, pairing-code helpers, and
+//! storage error vocabulary.
 //!
-//! Space-local Membership, pairing, and ticket storage stay in the Space; the
-//! bounds and encodings every caller must agree on live here.
+//! Space-local Membership, pairing, and ticket storage stay in the Space SQL
+//! layer; the bounds, Account shape, and encodings every caller must agree on
+//! live here.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::Rng as _;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use ts_rs::TS;
 
+use crate::id::Id;
+use crate::role::Role;
 use crate::schema::SchemaError;
+
+/// One Account's projected Membership in this Space.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "identity.ts")]
+pub struct Account {
+    /// The Space-local Account identifier.
+    pub id: Id,
+    /// The Membership's display name.
+    pub display_name: String,
+    /// Whether the Membership administers the Space.
+    pub is_admin: bool,
+    /// The role the Membership holds in this Space.
+    pub role: Role,
+}
+
+impl Account {
+    /// Returns whether this Account administers the Space.
+    #[must_use]
+    pub const fn administers(&self) -> bool {
+        self.role.administers()
+    }
+
+    /// Returns whether this Account owns the Space.
+    #[must_use]
+    pub const fn owns(&self) -> bool {
+        self.role.owns()
+    }
+}
 
 /// The longest display name a Membership accepts.
 pub const MAX_DISPLAY_NAME_CHARS: usize = 64;

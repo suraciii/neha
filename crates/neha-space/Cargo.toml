@@ -22,14 +22,13 @@ test-support = [
     "neha-net/test-support",
     "neha-record/test-support",
     "neha-record-sql/test-support",
-    "neha-sql/test-support",
     "neha-space-api/test-support",
     "neha-ssh/test-support",
     "neha-supervisor-client/test-support",
     "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["dep:uuid", "neha-record-sql/postgres", "neha-sql/postgres"]
+postgres = ["dep:uuid", "neha-record-sql/postgres"]
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -53,7 +52,6 @@ neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-record = { path = "../neha-record" }
 neha-record-sql = { path = "../neha-record-sql" }
 neha-space-api = { path = "../neha-space-api" }
-neha-sql = { path = "../neha-sql" }
 neha-ssh = { path = "../neha-ssh" }
 neha-supervisor-client = { path = "../neha-supervisor-client" }
 neha-telemetry = { path = "../neha-telemetry" }

@@ -280,7 +280,7 @@ async fn pairing_publishes_only_a_final_token<F: ContractFixture>() {
 
     let expired = fixture
         .identity
-        .begin_pairing_at(
+        .test_begin_pairing_from_at(
             0,
             "test-source",
             "Expired",
@@ -293,7 +293,7 @@ async fn pairing_publishes_only_a_final_token<F: ContractFixture>() {
     assert!(
         fixture
             .identity
-            .pairing_at(
+            .test_pairing_at(
                 PAIRING_TTL_SECS * 1_000_000,
                 &expired.device,
                 "expired-poll"

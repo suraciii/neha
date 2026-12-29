@@ -8,7 +8,7 @@ use neha::id::Id;
 use neha::record::Author;
 use neha::role::Role;
 use neha::seq::Seq;
-use neha_sql::db::PgPool;
+use neha_record_sql::db::PgPool;
 
 use super::{
     DepartureAutomationRow, DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact,
