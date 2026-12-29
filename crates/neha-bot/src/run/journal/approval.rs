@@ -1098,14 +1098,6 @@ fn plan_approval_bound_with_taint(
         let script_first_ask = read_only_script && script_first && !script_allow_rule;
         let script_policy_asks =
             read_only_script && policy == LocalExecutionPolicy::AskEvery && !script_allow_rule;
-        if app_tool && !state.attended_for_management(&run) {
-            // App control is offered only to the machine owner while a person
-            // watches the Run: an unattended Run cannot leave a card waiting
-            // for a driver nobody will watch.
-            return Ok(ApprovalPlan::Refuse(
-                "app control requires the machine owner watching this conversation".to_owned(),
-            ));
-        }
         // Another User's Local action waits for the machine's owner every
         // time: the consent sets belong to the owner's own conversations, and
         // another User's answer never lets it run or makes it reviewable.

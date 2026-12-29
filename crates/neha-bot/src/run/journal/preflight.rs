@@ -172,12 +172,17 @@ pub(super) fn check_app_and_secret_screen(
     run_vault_requests: Option<&[VaultRequestView]>,
 ) -> Result<AppSecretPreflight, String> {
     let app_tool = neha::tool::is_app_tool(&call.tool);
-    let subagent = state
-        .runs
-        .get(&run)
-        .is_some_and(|view| view.subagent.is_some());
-    if app_tool && (subagent || !links.offers_apps(state, computer_view, acting)) {
-        return Err(neha::computer::LOCAL_APP_CONTROL_REFUSAL.to_owned());
+    let run_view = state.runs.get(&run);
+    let subagent = run_view.is_some_and(|view| view.subagent.is_some());
+    if app_tool {
+        if subagent || !links.offers_apps(state, computer_view, acting) {
+            return Err(neha::computer::LOCAL_APP_CONTROL_REFUSAL.to_owned());
+        }
+        if run_view.is_some_and(|view| !state.attended_for_management(view)) {
+            return Err(
+                "app control requires the machine owner watching this conversation".to_owned(),
+            );
+        }
     }
     // Blind typing a secret into a screen or desktop app resolves every named
     // entry before Approval. Current-Run submissions and grants were just
@@ -798,6 +803,110 @@ mod tests {
                 run,
                 &computer,
                 &card_fill_call,
+                None,
+            )
+            .unwrap(),
+            AppSecretPreflight {
+                forced_secret_fill: true
+            }
+        );
+
+        // 5. An unattended RunView is refused in preflight for app_* tools
+        //    before secret-fill or approval checks, while non-app secret fills
+        //    still pass through.
+        let unattended_run = Id::new();
+        state.runs.insert(
+            unattended_run,
+            neha_record::state::RunView {
+                queued_at: None,
+                cwd_configured: false,
+                result: None,
+                delivered: false,
+                tainted: None,
+                external_taint: None,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
+                id: unattended_run,
+                chat: Id::new(),
+                bot,
+                acting: owner,
+                command: Id::new(),
+                settles_command: false,
+                origin: neha::record::RunOrigin::Automation,
+                origin_attended: false,
+                origin_automation: None,
+                automation: None,
+                quiet: false,
+                automation_command: None,
+                automation_interval: None,
+                automation_generation: None,
+                automation_scheduled_at: None,
+                automation_manual: false,
+                automation_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
+                message: Id::new(),
+                thread_id: None,
+                seq: Seq::from_i64(4).unwrap(),
+                started: Some(Seq::from_i64(4).unwrap()),
+                started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+                finished_at: None,
+                status: neha_record::state::RunStatus::Running,
+                reply: None,
+                usage: None,
+                usage_seq: Seq::ZERO,
+                error: None,
+                error_code: None,
+                approval: None,
+                vault_request: None,
+                question: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                once_read_grant: None,
+                computer: Some(computer.id),
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+                waiting: None,
+                allow_silent: false,
+                locale: None,
+            },
+        );
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &apps,
+                owner,
+                bot,
+                unattended_run,
+                &computer,
+                &app_act_secret,
+                None,
+            )
+            .unwrap_err(),
+            "app control requires the machine owner watching this conversation"
+        );
+        let unattended_browser_secret = call(
+            neha_loop::tools::BROWSER_ACT,
+            json!({
+                "actions": [
+                    { "kind": "fill_secret", "target": "@e1", "entry": "github_login", "field": "password" }
+                ]
+            }),
+        );
+        assert_eq!(
+            check_app_and_secret_screen(
+                &state,
+                &apps,
+                owner,
+                bot,
+                unattended_run,
+                &computer,
+                &unattended_browser_secret,
                 None,
             )
             .unwrap(),

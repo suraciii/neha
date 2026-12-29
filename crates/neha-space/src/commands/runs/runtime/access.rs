@@ -128,14 +128,12 @@ impl RedactingRuntime<'_> {
         }
         let offered = self.log.as_ref().is_some_and(|log| {
             self.state.read().is_ok_and(|state| {
-                state
-                    .runs
-                    .get(&self.run)
-                    .is_some_and(|run| run.subagent.is_none())
-                    && state
-                        .computers
-                        .get(&target)
-                        .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
+                state.runs.get(&self.run).is_some_and(|run| {
+                    neha_bot::computer_access::run_allows_app_control(&state, run)
+                }) && state
+                    .computers
+                    .get(&target)
+                    .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
             })
         });
         (!offered).then_some(neha::computer::LOCAL_APP_CONTROL_REFUSAL)

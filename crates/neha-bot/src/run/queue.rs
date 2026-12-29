@@ -245,6 +245,33 @@ impl Drop for BackgroundCompactionGuard {
     }
 }
 
+/// Returns whether both the acting Account and the Bot's owner are still
+/// active delegated Members who may run or commit background compaction.
+///
+/// Returns `Ok(false)` when the Bot is missing or either Account is no longer
+/// active; returns `Err` only on a transient lock or authority error.
+pub(crate) async fn compaction_accounts_active(
+    state: neha_record::state::StateRef<'_>,
+    host: &dyn BotHost,
+    bot: Id,
+    acting: Id,
+) -> Result<bool, BotError> {
+    let owner = {
+        let guard = state.read().map_err(|_| BotError::internal("state lock"))?;
+        let Some(bot_view) = guard.bots.get(&bot) else {
+            return Ok(false);
+        };
+        bot_view.owner
+    };
+    if !host.delegated_member_active(acting).await? {
+        return Ok(false);
+    }
+    if owner != acting && !host.delegated_member_active(owner).await? {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// The pumps that work the runs of each Bot.
 ///
 /// Main-lane pumps are keyed by `(bot, chat, thread)` so a Bot can work
@@ -1035,11 +1062,22 @@ impl RunQueue {
     pub(crate) async fn flush_pending_background_compaction(
         &self,
         store: &neha_record::store::ProjectedStore,
+        state: neha_record::state::StateRef<'_>,
+        host: &dyn BotHost,
         bot: Id,
         chat: Id,
         thread: Option<Id>,
     ) {
         if self.draining() {
+            return;
+        }
+        // Fail closed when the state lock is poisoned or any Main-lane Run is
+        // still executing or waiting on this lane.
+        let busy = match state.read() {
+            Ok(guard) => self.main_lane_busy(&guard, bot, chat, thread),
+            Err(_) => true,
+        };
+        if busy {
             return;
         }
         let lane = (bot, chat, thread);
@@ -1060,6 +1098,19 @@ impl RunQueue {
         let Some(prepared) = prepared else {
             return;
         };
+        match compaction_accounts_active(state, host, prepared.bot, prepared.acting).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                self.restore_pending_background_compaction(
+                    prepared.bot,
+                    prepared.chat,
+                    prepared.thread,
+                    prepared,
+                );
+                return;
+            }
+        }
         match store
             .reader()
             .compaction(prepared.chat, prepared.thread, prepared.bot)
@@ -1114,12 +1165,35 @@ impl RunQueue {
     pub async fn flush_background_compaction_for_test(
         &self,
         store: &neha_record::store::ProjectedStore,
+        state: neha_record::state::StateRef<'_>,
+        host: &dyn BotHost,
         bot: Id,
         chat: Id,
         thread: Option<Id>,
     ) {
-        self.flush_pending_background_compaction(store, bot, chat, thread)
+        self.flush_pending_background_compaction(store, state, host, bot, chat, thread)
             .await;
+    }
+
+    /// Test seam: waits for every in-flight background compaction task to
+    /// settle and exit naturally without aborting it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn join_background_compactions_for_test(&self) {
+        let _all = self
+            .bg_compactions
+            .permit
+            .acquire_many(MAX_CONCURRENT_BG_COMPACTIONS as u32)
+            .await;
+        let tasks: Vec<JoinHandle<()>> = self
+            .bg_compactions
+            .tasks
+            .lock()
+            .expect("background compactions lock")
+            .drain(..)
+            .collect();
+        for task in tasks {
+            let _ = task.await;
+        }
     }
 
     /// Ends one Run execution and wakes a drain waiter when it was the last.
@@ -1498,6 +1572,28 @@ impl RunQueue {
             return Some(run);
         }
         None
+    }
+
+    /// Returns whether one Main lane still has an open Run, either actively
+    /// executing on a pump or projected as `Running` / `Waiting` in `state`.
+    ///
+    /// Lock order: caller holds `state`, this acquires `bots`.
+    pub(crate) fn main_lane_busy(
+        &self,
+        state: &neha_record::state::State,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> bool {
+        self.active_run_for_thread(state, bot, chat, thread)
+            .is_some()
+            || state.runs.values().any(|run| {
+                run.bot == bot
+                    && run.chat == chat
+                    && run.thread_id == thread
+                    && run.subagent.is_none()
+                    && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+            })
     }
 
     /// Returns any executing Main-lane Run for `bot` across its Conversation
@@ -4077,6 +4173,7 @@ impl PumpTurn<'_> {
             &deps.plane.events,
             &pending,
             &deps.plane.runs,
+            deps.plane.host.as_ref(),
             &deps.plane.expiry,
             &deps.plane.automation,
         )

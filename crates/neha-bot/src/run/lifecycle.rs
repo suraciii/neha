@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::automation::AutomationControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
-use crate::ports::{BotModelPort, BotQuotaPort, RunWebSearchPlan};
+use crate::ports::{BotHost, BotModelPort, BotQuotaPort, RunWebSearchPlan};
 use crate::run::{ActiveRunGuard, RunQueue};
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
@@ -170,6 +170,7 @@ pub async fn start_run<'a>(
     _events: &tokio::sync::broadcast::Sender<Arc<Event>>,
     pending: &PendingRun,
     runs: &'a RunQueue,
+    host: &dyn BotHost,
     expiry: &Expiry,
     automation: &AutomationControl,
 ) -> Result<StartRunOutcome<'a>, BotError> {
@@ -199,15 +200,20 @@ pub async fn start_run<'a>(
         return Ok(StartRunOutcome::AtLimit);
     }
     // Commit a background summary staged while the lane was busy before this
-    // Run writes RunStarted, so this Run's history snapshot already sees the
-    // compaction boundary (`compaction.seq < run.started`).
-    runs.flush_pending_background_compaction(
-        store,
-        pending.bot.id,
-        pending.chat.id(),
-        pending.thread_id,
-    )
-    .await;
+    // Main-lane Run writes RunStarted, so its history snapshot already sees
+    // the compaction boundary (`compaction.seq < run.started`). A starting
+    // Subagent Run never flushes its parent Main lane.
+    if pending.subagent.is_none() {
+        runs.flush_pending_background_compaction(
+            store,
+            state,
+            host,
+            pending.bot.id,
+            pending.chat.id(),
+            pending.thread_id,
+        )
+        .await;
+    }
     // The Run becomes this Conversation lane's executing Run under the same
     // gate that sees it start, so a send either queues behind the still-queued
     // Run or steers this one, never both.

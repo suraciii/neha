@@ -715,13 +715,14 @@ fn hosted_home_app_tools_resolve_sole_granted_local_and_refuse_ambiguous_or_shar
     let mac = computer(&mut state, owner, "mac-studio");
     let bot = bot(&mut state, owner, hosted);
     let run = run(&mut state, &bot, RunOrigin::User);
+    state.attended_runs.insert(run.id);
     state.computer_grants.insert((win, bot.id));
 
     let one_ready = AppLinks {
         app_ready: [win].into_iter().collect(),
         revocations: std::sync::Arc::new(tokio::sync::Mutex::new(())),
     };
-    assert!(run_offers_app_tools(&state, &run, &bot, owner, &one_ready));
+    assert!(run_offers_app_tools(&state, &run, &bot, &one_ready));
     // Omitting `computer` on an app tool defaults to the sole ready granted Local Computer.
     assert_eq!(
         resolve_call_target(&state, &run, &bot, "app_windows", &json!({}), &one_ready),
@@ -740,6 +741,34 @@ fn hosted_home_app_tools_resolve_sole_granted_local_and_refuse_ambiguous_or_shar
         Ok(hosted)
     );
 
+    // Unattended Runs (BoardTask, ProcessEvent, Automation, SubagentDelivery,
+    // and unattended User Runs) never receive app tools or granted app
+    // computers.
+    for origin in [
+        RunOrigin::BoardTask,
+        RunOrigin::ProcessEvent,
+        RunOrigin::Automation,
+        RunOrigin::SubagentDelivery,
+        RunOrigin::User,
+    ] {
+        let mut unattended = run.clone();
+        unattended.id = Id::new();
+        unattended.origin = origin;
+        unattended.origin_attended = false;
+        assert!(
+            !run_allows_app_control(&state, &unattended),
+            "unattended {origin:?} must not allow app control"
+        );
+        assert!(
+            !run_offers_app_tools(&state, &unattended, &bot, &one_ready),
+            "unattended {origin:?} must not be offered app tools"
+        );
+        assert!(
+            eligible_granted_app_computers(&state, &unattended, &bot, &one_ready).is_empty(),
+            "unattended {origin:?} must not list granted app computers"
+        );
+    }
+
     // Subagent never receives app tools even if the Local grant is ready.
     let mut subagent_run = run.clone();
     subagent_run.origin = RunOrigin::Subagent;
@@ -750,20 +779,17 @@ fn hosted_home_app_tools_resolve_sole_granted_local_and_refuse_ambiguous_or_shar
         &state,
         &subagent_run,
         &bot,
-        owner,
         &one_ready
     ));
 
     // Shared Group hides granted Local app tools.
     let mut group_run = run.clone();
+    group_run.id = Id::new();
     group_run.chat = self::group(&mut state, owner);
-    assert!(run_offers_app_tools(
-        &state, &group_run, &bot, owner, &one_ready
-    ));
+    state.attended_runs.insert(group_run.id);
+    assert!(run_offers_app_tools(&state, &group_run, &bot, &one_ready));
     share_group(&mut state, group_run.chat, Id::new());
-    assert!(!run_offers_app_tools(
-        &state, &group_run, &bot, owner, &one_ready
-    ));
+    assert!(!run_offers_app_tools(&state, &group_run, &bot, &one_ready));
 
     // Two ready granted Local Computers require explicit `computer` name/ID.
     state.computer_grants.insert((mac, bot.id));
@@ -792,7 +818,7 @@ fn hosted_home_app_tools_resolve_sole_granted_local_and_refuse_ambiguous_or_shar
     // Revoking the grant removes app tools immediately.
     state.computer_grants.remove(&(win, bot.id));
     state.computer_grants.remove(&(mac, bot.id));
-    assert!(!run_offers_app_tools(&state, &run, &bot, owner, &two_ready));
+    assert!(!run_offers_app_tools(&state, &run, &bot, &two_ready));
 }
 
 #[test]

@@ -7513,6 +7513,7 @@ mod lifecycle {
                 &space.plane.events,
                 &pending,
                 &space.plane.runs,
+                space.plane.as_ref(),
                 &space.plane.expiry,
                 &space.plane.automation,
             )

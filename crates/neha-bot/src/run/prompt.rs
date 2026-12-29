@@ -3136,7 +3136,13 @@ pub fn compaction_span(
         .iter()
         .find(|view| view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < cutoff)
         .is_none_or(|prior| {
-            snapshot_bot_replied_since(&snapshot, snapshot.chat, thread, prior.seq, cutoff)
+            snapshot_bot_replied_since(
+                &snapshot,
+                snapshot.chat,
+                thread,
+                crate::run::journal::compaction_reply_anchor(prior, cutoff),
+                cutoff,
+            )
         });
     compaction_span_from_snapshot(
         &snapshot,
@@ -4253,20 +4259,14 @@ pub fn guide_scene(
 /// Computer that only speaks the legacy tool family, or a Hosted Computer
 /// that offers screen/browser tools instead, does not advertise Local app
 /// guidance it cannot follow.
-pub fn screen_tools_visible(
-    state: &State,
-    bot: Id,
-    acting: Id,
-    run: Id,
-    links: &dyn BotLinksPort,
-) -> bool {
+pub fn screen_tools_visible(state: &State, bot: Id, run: Id, links: &dyn BotLinksPort) -> bool {
     let Some(run) = state.runs.get(&run) else {
         return false;
     };
     let Some(bot) = state.bots.get(&bot) else {
         return false;
     };
-    crate::computer_access::run_offers_app_tools(state, run, bot, acting, links)
+    crate::computer_access::run_offers_app_tools(state, run, bot, links)
 }
 
 /// Whether this scene may read one named reference of one built-in guide.

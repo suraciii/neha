@@ -65,6 +65,24 @@ pub struct PreparedCompaction {
     pub summary: String,
 }
 
+/// Returns the record cursor after which a Bot reply must appear before
+/// another compaction may summarize this lane.
+///
+/// A staged background compaction flushed after a Run's snapshot cutoff
+/// carries `view.seq >= cutoff` even though its summarized span ended at
+/// `view.up_to_seq` on an earlier turn; anchoring at `view.up_to_seq` in that
+/// case prevents inverting `after > upto`.
+pub(crate) fn compaction_reply_anchor(
+    view: &neha_record::state::CompactionView,
+    cutoff: Seq,
+) -> Seq {
+    if view.seq >= cutoff {
+        view.up_to_seq
+    } else {
+        view.seq
+    }
+}
+
 /// The instruction the summary request appends after the replayed prefix.
 ///
 /// It is the request's final User message rather than a separate system prompt,
@@ -4363,6 +4381,30 @@ mod tests {
         assert_eq!(
             compactor.summarize_outcome(None, &span, &[]).await,
             SummaryOutcome::SkippedLowBudget
+        );
+    }
+
+    #[test]
+    fn compaction_reply_anchor_falls_back_to_up_to_seq_when_committed_at_or_after_cutoff() {
+        let view = neha_record::state::CompactionView {
+            chat: Id::new(),
+            thread: None,
+            bot: Id::new(),
+            up_to_seq: Seq::from_i64(10).unwrap(),
+            summary: String::new(),
+            seq: Seq::from_i64(25).unwrap(),
+        };
+        assert_eq!(
+            compaction_reply_anchor(&view, Seq::from_i64(30).unwrap()),
+            Seq::from_i64(25).unwrap()
+        );
+        assert_eq!(
+            compaction_reply_anchor(&view, Seq::from_i64(25).unwrap()),
+            Seq::from_i64(10).unwrap()
+        );
+        assert_eq!(
+            compaction_reply_anchor(&view, Seq::from_i64(20).unwrap()),
+            Seq::from_i64(10).unwrap()
         );
     }
 }
