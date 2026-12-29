@@ -215,6 +215,7 @@ async fn start_local(
     // The active Worker set starts from what Docker already runs, so a
     // restarting Supervisor counts pre-existing Workers before serving.
     supervisor.sync_active_workers().await;
+    supervisor.recover_transfers().await;
     let bridge = BridgeState::new(registration)
         .map_err(|error| StartupError(format!("the bridge client cannot be built: {error}")))?;
     let bridge = Arc::new(bridge);
@@ -330,6 +331,7 @@ async fn start_standalone(
         Arc::new(RwLock::new(None)),
     ));
     supervisor.sync_active_workers().await;
+    supervisor.recover_transfers().await;
     let http = supervisor_router(Arc::new(AppState::new(
         Arc::clone(&supervisor),
         config.token,
@@ -521,11 +523,13 @@ mod tests {
         server.abort();
 
         let calls = recorded.lock().unwrap();
-        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls.len(), 4, "{calls:?}");
         assert_eq!(calls[0], ("GET".to_owned(), "/version".to_owned()));
         assert_eq!(calls[1], ("GET".to_owned(), "/v1.43/_ping".to_owned()));
         assert_eq!(calls[2].0, "GET");
         assert!(calls[2].1.contains("/containers/json"), "{calls:?}");
+        assert_eq!(calls[3].0, "GET");
+        assert!(calls[3].1.contains("/containers/json"), "{calls:?}");
         assert!(
             calls.iter().all(|(method, path)| {
                 path == "/version"

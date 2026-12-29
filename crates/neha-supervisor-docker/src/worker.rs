@@ -275,56 +275,9 @@ pub fn plan_worker(
         }
         None => target.image.clone(),
     };
-    let (volume, binds, mounts) = match &target.storage {
-        StorageBackend::PerComputerVolume { volume_prefix } => {
-            let volume = volume_name(volume_prefix, request.space_id, request.computer);
-            if !is_docker_name(&volume) {
-                return Err(WorkerError::bad(
-                    "the Workspace volume name is not a Docker volume name",
-                ));
-            }
-            let mount = Mount {
-                kind: "volume".to_owned(),
-                source: volume.clone(),
-                target: "/workspace".to_owned(),
-                volume_options: None,
-            };
-            (Some(volume), None, Some(vec![mount]))
-        }
-        StorageBackend::HostBind { host_data_dir, .. } => {
-            let host_path = host_bind_path(host_data_dir, request.computer, request.space_id)
-                .map_err(|error| WorkerError::bad(error.to_string()))?;
-            (None, Some(vec![format!("{host_path}:/workspace:rw")]), None)
-        }
-        StorageBackend::SharedVolumeSubpath {
-            workspaces_volume,
-            spaces_volume,
-            ..
-        } => {
-            let source = match request.space_id {
-                Some(_) => spaces_volume.as_deref().ok_or_else(|| {
-                    WorkerError::bad("NEHA_SPACES_VOLUME is not configured for this Workspace")
-                })?,
-                None => workspaces_volume.as_deref().ok_or_else(|| {
-                    WorkerError::bad("NEHA_WORKSPACES_VOLUME is not configured for this Workspace")
-                })?,
-            };
-            if !is_docker_name(source) {
-                return Err(WorkerError::bad(
-                    "a Workspace volume name is not a Docker volume name",
-                ));
-            }
-            let subpath = volume_subpath_for(request.computer, request.space_id)
-                .map_err(|error| WorkerError::bad(error.to_string()))?;
-            let mount = Mount {
-                kind: "volume".to_owned(),
-                source: source.to_owned(),
-                target: "/workspace".to_owned(),
-                volume_options: Some(VolumeOptions { subpath }),
-            };
-            (None, None, Some(vec![mount]))
-        }
-    };
+    let workspace = workspace_mounts(&target.storage, request.computer, request.space_id)
+        .map_err(|error| WorkerError::bad(error.to_string()))?;
+    let (volume, binds, mounts) = (workspace.volume, workspace.binds, workspace.mounts);
     let labels = owner_labels(target.mode, request.computer, request.space_id);
     let mut environment = vec![
         format!("NEHA_WORKER_SPACE_URL={}", target.space_url),
@@ -347,6 +300,8 @@ pub fn plan_worker(
             WORKER_USER.to_owned()
         },
         env: environment,
+        entrypoint: None,
+        cmd: None,
         working_dir: "/workspace".to_owned(),
         labels,
         host_config: HostConfig {
@@ -374,6 +329,7 @@ pub fn plan_worker(
             restart_policy: RestartPolicy {
                 name: "no".to_owned(),
             },
+            log_config: None,
         },
     };
     Ok(WorkerPlan {
@@ -381,6 +337,88 @@ pub fn plan_worker(
         volume,
         config,
     })
+}
+
+/// The Workspace mount of a Computer, shared by Workers and transfer containers.
+pub struct WorkspaceMount {
+    /// The per-Computer Workspace volume name, in volume storage modes.
+    pub volume: Option<String>,
+    /// Host bind mounts (Standalone bind-mount mode only).
+    pub binds: Option<Vec<String>>,
+    /// Volume mounts (Local and Standalone shared-volume `Subpath` modes).
+    pub mounts: Option<Vec<Mount>>,
+}
+
+/// Builds the one Workspace mount for a Computer from the storage backend.
+pub fn workspace_mounts(
+    storage: &StorageBackend,
+    computer: &str,
+    space_id: Option<&str>,
+) -> Result<WorkspaceMount, WorkerError> {
+    match storage {
+        StorageBackend::PerComputerVolume { volume_prefix } => {
+            let volume = volume_name(volume_prefix, space_id, computer);
+            if !is_docker_name(&volume) {
+                return Err(WorkerError::bad(
+                    "the Workspace volume name is not a Docker volume name",
+                ));
+            }
+            let mount = Mount {
+                kind: "volume".to_owned(),
+                source: volume.clone(),
+                target: "/workspace".to_owned(),
+                volume_options: None,
+                read_only: None,
+            };
+            Ok(WorkspaceMount {
+                volume: Some(volume),
+                binds: None,
+                mounts: Some(vec![mount]),
+            })
+        }
+        StorageBackend::HostBind { host_data_dir, .. } => {
+            let host_path = host_bind_path(host_data_dir, computer, space_id)
+                .map_err(|error| WorkerError::bad(error.to_string()))?;
+            Ok(WorkspaceMount {
+                volume: None,
+                binds: Some(vec![format!("{host_path}:/workspace:rw")]),
+                mounts: None,
+            })
+        }
+        StorageBackend::SharedVolumeSubpath {
+            workspaces_volume,
+            spaces_volume,
+            ..
+        } => {
+            let source = match space_id {
+                Some(_) => spaces_volume.as_deref().ok_or_else(|| {
+                    WorkerError::bad("NEHA_SPACES_VOLUME is not configured for this Workspace")
+                })?,
+                None => workspaces_volume.as_deref().ok_or_else(|| {
+                    WorkerError::bad("NEHA_WORKSPACES_VOLUME is not configured for this Workspace")
+                })?,
+            };
+            if !is_docker_name(source) {
+                return Err(WorkerError::bad(
+                    "a Workspace volume name is not a Docker volume name",
+                ));
+            }
+            let subpath = volume_subpath_for(computer, space_id)
+                .map_err(|error| WorkerError::bad(error.to_string()))?;
+            let mount = Mount {
+                kind: "volume".to_owned(),
+                source: source.to_owned(),
+                target: "/workspace".to_owned(),
+                volume_options: Some(VolumeOptions { subpath }),
+                read_only: None,
+            };
+            Ok(WorkspaceMount {
+                volume: None,
+                binds: None,
+                mounts: Some(vec![mount]),
+            })
+        }
+    }
 }
 
 /// The body of `POST /containers/create`.
@@ -396,6 +434,12 @@ pub struct CreateContainer {
     pub user: String,
     /// The Worker environment entries (`auto` adds the guard request).
     pub env: Vec<String>,
+    /// An explicit container entry point, for Supervisor transfer containers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<Vec<String>>,
+    /// Explicit command arguments, for Supervisor transfer containers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<Vec<String>>,
     /// The directory the Worker starts in.
     pub working_dir: String,
     /// The labels that identify the Worker.
@@ -445,6 +489,20 @@ pub struct HostConfig {
     pub init: bool,
     /// A Worker never restarts by itself.
     pub restart_policy: RestartPolicy,
+    /// The container log driver, when it differs from the daemon default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_config: Option<LogConfig>,
+}
+
+/// A Docker log driver and its options.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct LogConfig {
+    /// The log driver name.
+    #[serde(rename = "Type")]
+    pub kind: String,
+    /// Driver options such as the size bound.
+    pub config: BTreeMap<String, String>,
 }
 
 /// One volume mounted into a Worker.
@@ -461,6 +519,9 @@ pub struct Mount {
     /// Optional volume options (`Subpath` in shared-volume mode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_options: Option<VolumeOptions>,
+    /// Whether the mount is read-only (transfer credential volumes are).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
 }
 
 /// Options for mounting a verified subpath of a shared Docker named volume.

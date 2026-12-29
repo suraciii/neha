@@ -1195,12 +1195,13 @@ async fn finish_hosted_delete(
         worker.forget_workspace_archive(computer);
     }
     if ledger_cleared
-        && let Some(key) = archived.and_then(|row| row.object_key)
+        && let Some(row) = archived
+        && let Some(key) = row.object_key
         && let Some(worker) = context.worker()
     {
         // Delete later in the manager's background retry/sweep; the delete
         // command never waits on S3 after its ledger row is gone.
-        worker.queue_orphan_object(&key);
+        worker.queue_archive_cleanup(&key, row.multipart_upload_id.as_deref());
     }
 }
 

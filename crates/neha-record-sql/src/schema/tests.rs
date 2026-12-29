@@ -134,6 +134,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert_p2p_peer_shape(&mut connection).await;
     assert_bot_template_link_shape(&mut connection).await;
     assert_command_actor_shape(&mut connection).await;
+    assert_workspace_archive_upload_shape(&mut connection).await;
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
@@ -420,6 +421,15 @@ async fn assert_event_fact_shapes(connection: &mut SqliteConnection) {
 /// schema 77 source before a migration test.
 async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
     sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+}
+
+/// Removes the additive schema 79 object so a fresh database simulates a
+/// schema 78 source before a migration test.
+async fn drop_schema_79_objects(connection: &mut SqliteConnection) {
+    sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id")
         .execute(&mut *connection)
         .await
         .unwrap();
@@ -844,6 +854,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
         .await
         .unwrap();
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut connection)
@@ -932,6 +943,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
     }
     // A legacy record with no completeness watermark or per-Computer maps.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE bot_workspace_dir_reservations")
         .execute(&mut connection)
@@ -1080,6 +1092,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         (
             "commands.actor_id",
             "ALTER TABLE commands DROP COLUMN actor_id",
+        ),
+        (
+            "computer_workspace_archives.multipart_upload_id",
+            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
         ),
         (
             "tasks.external_taint",
@@ -1332,6 +1348,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
+    drop_schema_79_objects(&mut opened).await;
     drop_schema_78_objects(&mut opened).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut opened)
@@ -1587,6 +1604,7 @@ async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-73 database prior to `read_watermarks` and `origin_run_id`.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE read_watermarks")
         .execute(&mut connection)
@@ -1622,6 +1640,7 @@ async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() 
     // Simulate a schema-74 database prior to `background_processes.origin_run_id`
     // and `background_processes.externally_tainted`.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
         .execute(&mut connection)
@@ -1653,6 +1672,7 @@ async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-75 database prior to the schema 76 tombstone table.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE memory_tombstones")
         .execute(&mut connection)
@@ -1710,6 +1730,7 @@ async fn upgrades_a_v76_database_to_v77_with_event_fact_columns_and_run_steers()
         .await
         .unwrap();
     }
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 76")
         .execute(&mut connection)
@@ -1753,10 +1774,102 @@ async fn assert_command_actor_shape(connection: &mut SqliteConnection) {
     assert_eq!(nullable, 0, "commands.actor_id is nullable");
 }
 
+async fn assert_workspace_archive_upload_shape(connection: &mut SqliteConnection) {
+    let columns = table_columns(connection, "computer_workspace_archives").await;
+    let upload = columns
+        .iter()
+        .find(|(name, ..)| name == "multipart_upload_id")
+        .map(|(_, kind, notnull, default, _)| (kind.clone(), *notnull, default.clone()));
+    assert_eq!(
+        upload,
+        Some(("TEXT".to_owned(), 0, None)),
+        "computer_workspace_archives.multipart_upload_id is a nullable TEXT column without a default"
+    );
+}
+
+#[tokio::test]
+async fn upgrades_a_v78_database_to_v79_with_the_archive_multipart_upload_column() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Simulate a schema-78 database prior to the archive multipart column.
+    drop_schema_79_objects(&mut connection).await;
+    let computer = Id::new();
+    let pending_key = "spaces/s/workspaces/c/gen-2-pending.tar.gz";
+    sqlx::query(
+        "INSERT INTO computer_workspace_archives \
+         (computer_id, state, last_awake_at, archive_generation, object_key, updated_at) \
+         VALUES (?, 'archiving', 1_000, 2, ?, 2_000)",
+    )
+    .bind(computer.to_string())
+    .bind(pending_key)
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 78")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '78' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        !table_columns(&mut connection, "computer_workspace_archives")
+            .await
+            .iter()
+            .any(|(name, ..)| name == "multipart_upload_id")
+    );
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert_workspace_archive_upload_shape(&mut connection).await;
+    let row: (String, Option<String>, i64, Option<String>) = sqlx::query_as(
+        "SELECT state, multipart_upload_id, archive_generation, object_key \
+         FROM computer_workspace_archives WHERE computer_id = ?",
+    )
+    .bind(computer.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "archiving".to_owned(),
+            None,
+            2,
+            Some(pending_key.to_owned())
+        ),
+        "the upgrade preserves the pending archive row and leaves its upload unset"
+    );
+
+    // A recorded upload survives a repeated current open untouched.
+    sqlx::query(
+        "UPDATE computer_workspace_archives SET multipart_upload_id = 'upload-1' \
+         WHERE computer_id = ?",
+    )
+    .bind(computer.to_string())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(verify_current_reader(&mut connection).await.unwrap());
+    let upload: Option<String> = sqlx::query_scalar(
+        "SELECT multipart_upload_id FROM computer_workspace_archives WHERE computer_id = ?",
+    )
+    .bind(computer.to_string())
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(upload.as_deref(), Some("upload-1"));
+}
+
 #[tokio::test]
 async fn upgrades_a_v77_database_to_v78_backfilling_command_actors_from_legacy_markers() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     let owner = Id::new();
     let legacy_owned = Id::new();
@@ -1856,6 +1969,7 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_79_objects(&mut connection).await;
     drop_schema_78_objects(&mut connection).await;
     let base = 1_700_000_000_000_000_i64;
     let at = |seq: i64| base + seq;
@@ -3067,7 +3181,7 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
     );
 }
 
-/// Per-release SQLite upgrade fixture: an authentic schema 76 or 77 database
+/// Per-release SQLite upgrade fixture: an authentic schema 77 or 78 database
 /// written by the previous release upgrades on open, then opens and hydrates
 /// Hot `State` from the canonical tables at `last_seq` without replaying events.
 #[tokio::test]
@@ -3082,7 +3196,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             json!({"display_name": "Owner", "is_admin": true}),
         )
     };
-    for release in [76_i64, 77_i64] {
+    for release in [77_i64, 78_i64] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
@@ -3159,10 +3273,17 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         .fetch_one(&mut gate)
         .await
         .unwrap();
-        assert_eq!(
-            marker_count, 3,
-            "the previous release's append must keep every legacy marker"
-        );
+        if release < neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION {
+            assert_eq!(
+                marker_count, 3,
+                "the previous release's append must keep every legacy marker"
+            );
+        } else {
+            assert_eq!(
+                marker_count, 0,
+                "a schema 78 release retires the legacy projection markers"
+            );
+        }
         gate.close().await.unwrap();
         let expected: State = projected.shared_state().read().unwrap().clone();
         drop(projected);
@@ -3177,17 +3298,11 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
                 .await
                 .unwrap();
-        let mut statements = vec!["ALTER TABLE commands DROP COLUMN actor_id".to_owned()];
-        if release < 77 {
-            statements.extend([
-                "DROP TABLE run_steers".to_owned(),
-                "ALTER TABLE tasks DROP COLUMN external_taint".to_owned(),
-                "ALTER TABLE tasks DROP COLUMN origin_message_id".to_owned(),
-                "DROP INDEX runs_queued_at".to_owned(),
-                "ALTER TABLE runs DROP COLUMN origin_automation_id".to_owned(),
-                "ALTER TABLE runs DROP COLUMN queued_at".to_owned(),
-                "ALTER TABLE runs DROP COLUMN locale".to_owned(),
-            ]);
+        let mut statements = vec![
+            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id".to_owned(),
+        ];
+        if release < 78 {
+            statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());
         }
         statements.push(format!("PRAGMA user_version = {release}"));
         for statement in statements {

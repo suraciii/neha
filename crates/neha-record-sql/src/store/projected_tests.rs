@@ -5215,6 +5215,64 @@ mod postgres_tests {
     }
 
     #[tokio::test]
+    async fn pg_workspace_archive_multipart_writable_follows_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        assert!(
+            projected
+                .workspace_archive_multipart_writable()
+                .await
+                .unwrap(),
+            "a fresh schema 79 space allows multipart Workspace archives"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 78")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            !projected
+                .workspace_archive_multipart_writable()
+                .await
+                .unwrap(),
+            "min_reader_version < 79 must refuse multipart Workspace archives"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 79")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            projected
+                .workspace_archive_multipart_writable()
+                .await
+                .unwrap(),
+            "min_reader_version == 79 re-enables multipart Workspace archives"
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn pg_unified_group_task_writable_follows_min_reader_version() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;

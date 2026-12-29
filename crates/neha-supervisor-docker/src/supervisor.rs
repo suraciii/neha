@@ -6,6 +6,8 @@
 //! a `409`, never a wait: the Space retries its own requests and a queued
 //! operation would outlive the caller's deadline.
 
+mod transfer;
+
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -38,6 +40,7 @@ use crate::worker::{
     reset_helper_filters, space_volume_filters, space_worker_filters, volume_name, worker_filters,
 };
 use crate::workspace;
+use transfer::TransferTable;
 
 /// How long a failed Worker image pull is reported instead of retried.
 ///
@@ -416,6 +419,11 @@ pub struct Supervisor {
     settings: Settings,
     locks: Locks,
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
+    /// Archive and restore generations observed by this process.
+    transfers: Mutex<TransferTable>,
+    /// Distinguishes the background task of one accepted transfer from its
+    /// replacement, cancellation, or deletion.
+    transfer_tokens: AtomicU64,
     /// One background pull per Worker image, shared by every Computer.
     image_pulls: Arc<AsyncMutex<HashMap<String, ImagePull>>>,
     /// One serialization gate per image reference: an inspect and the registry
@@ -484,6 +492,8 @@ impl Supervisor {
             settings,
             locks: Locks::default(),
             resets: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(TransferTable::default()),
+            transfer_tokens: AtomicU64::new(0),
             image_pulls: Arc::new(AsyncMutex::new(HashMap::new())),
             image_locks: Mutex::new(HashMap::new()),
             image_pull_tasks: Mutex::new(Vec::new()),
@@ -1069,6 +1079,8 @@ impl Supervisor {
                 "a reset is running or failed; retry the reset before start".to_owned(),
             ));
         }
+        self.ensure_transfer_allows_lifecycle(computer, space_id)
+            .await?;
         let Some(info) = self.find_worker_info(computer, space_id).await? else {
             return Err(Error::Docker("no such worker".to_owned()));
         };
@@ -1324,6 +1336,8 @@ impl Supervisor {
         {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
+        self.ensure_transfer_allows_lifecycle(computer, space_id)
+            .await?;
         let generation = self.begin_reset(computer, space_id)?;
         // The guard owns the per-Computer lock before the task is spawned and
         // moves into the task future, so even a task aborted before its first
@@ -1480,6 +1494,8 @@ impl Supervisor {
     ) -> Result<bool, Error> {
         let _operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
+        self.remove_transfers_for_computer(computer, space_id)
+            .await?;
         let key = WorkerKey::new(space_id, computer);
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing {
@@ -1539,6 +1555,7 @@ impl Supervisor {
         }
         let _space = self.locks.space_exclusive(space_id)?;
         self.enforce_epoch(Some(space_id), epoch)?;
+        self.remove_transfers_for_space(space_id).await?;
         let filters = space_worker_filters(self.settings.mode, space_id);
         let query = serde_json::to_string(&filters)
             .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
@@ -5965,6 +5982,7 @@ mod tests {
             source: format!("neha-local-ws-{COMPUTER}"),
             target: "/workspace".to_owned(),
             volume_options: None,
+            read_only: None,
         }];
         let inspect = json!({
             "Mounts": [{
@@ -7313,6 +7331,17 @@ mod tests {
                     &'a self,
                     request: DockerRequest,
                 ) -> BoxFuture<'a, Result<Value, DockerError>> {
+                    // This script models disappearing Workers, not transfer resources.
+                    if request.method == DockerMethod::Get && request.path.contains("neha.transfer")
+                    {
+                        return Box::pin(async move {
+                            Ok(if request.path.starts_with("/volumes?") {
+                                json!({"Volumes": []})
+                            } else {
+                                json!([])
+                            })
+                        });
+                    }
                     let mut calls = self.calls.lock().unwrap();
                     calls.push((request.method, request.path.clone()));
                     let index = calls.len();

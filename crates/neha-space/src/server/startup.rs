@@ -3998,6 +3998,7 @@ mod workspace_archive_start_tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: None,
             sha256: None,
             bytes: None,

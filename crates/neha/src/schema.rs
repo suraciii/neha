@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 78;
+pub const SCHEMA_VERSION: i64 = 79;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -167,6 +167,18 @@ pub const EVENT_FACTS_SCHEMA_VERSION: i64 = 77;
 /// (never during `--expand`, while an N-1 writer still inserts rows without it).
 pub const COMMAND_ACTOR_SCHEMA_VERSION: i64 = 78;
 
+/// Space schema version that added the nullable
+/// `computer_workspace_archives.multipart_upload_id` column.
+///
+/// The column persists the S3 multipart upload a Workspace archive is writing
+/// so a Space restart, cancellation, failure, or crash sweep can complete or
+/// abort that exact upload. It is additive and nullable, so a schema 78 reader
+/// keeps its explicit column lists during a mixed-version rollout; writers start
+/// a multipart upload and persist this column only once `min_reader_version`
+/// reaches this version, because an older writer that never names the column
+/// would overwrite the archived row without knowing the pending upload.
+pub const WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION: i64 = 79;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -184,6 +196,7 @@ const _: () = assert!(BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION <= SCHEMA_VER
 const _: () = assert!(MEMORY_TOMBSTONES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_FACTS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMMAND_ACTOR_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

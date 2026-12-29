@@ -10,6 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
+    V79_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -75,6 +76,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v76_probe_refuses_gaps(&admin).await;
     assert_v77_probe_refuses_gaps(&admin).await;
     assert_v78_probe_refuses_gaps(&admin).await;
+    assert_v79_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -197,6 +199,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V76_SCHEMA)
             .chain(V77_SCHEMA)
             .chain(V78_SCHEMA)
+            .chain(V79_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -383,6 +386,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V76_SCHEMA)
         .chain(V77_SCHEMA)
         .chain(V78_SCHEMA)
+        .chain(V79_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -755,6 +759,7 @@ async fn assert_missing_expanded_objects_require_expand(
         "ALTER TABLE runs DROP COLUMN queued_at",
         "ALTER TABLE runs DROP COLUMN locale",
         "ALTER TABLE commands DROP COLUMN actor_id",
+        "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -854,6 +859,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v78_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 78 command actor column"
     );
+    assert!(
+        !super::v79_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 79 Workspace archive multipart upload column"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -878,6 +887,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v76_schema_present(&mut connection).await.unwrap());
     assert!(super::v77_schema_present(&mut connection).await.unwrap());
     assert!(super::v78_schema_present(&mut connection).await.unwrap());
+    assert!(super::v79_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1279,6 +1289,28 @@ async fn assert_v78_probe_refuses_gaps(admin: &sqlx::PgPool) {
     assert!(
         super::v78_schema_present(&mut connection).await.unwrap(),
         "restored schema 78 command actor column must pass the probe"
+    );
+}
+
+/// The schema 79 probe fails closed on an archive table without the multipart
+/// upload column and passes once the column is restored.
+async fn assert_v79_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        !super::v79_schema_present(&mut connection).await.unwrap(),
+        "schema 79 probe accepted a missing archive multipart upload column"
+    );
+    sqlx::query("ALTER TABLE computer_workspace_archives ADD COLUMN multipart_upload_id TEXT")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        super::v79_schema_present(&mut connection).await.unwrap(),
+        "restored schema 79 archive multipart upload column must pass the probe"
     );
 }
 
@@ -2769,7 +2801,7 @@ async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 76 or 77 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 77 or 78 Space
 /// upgrades through the rollout object chain, then opens and hydrates Hot
 /// `State` from its canonical tables at `last_seq` without replaying events.
 #[tokio::test]
@@ -2782,7 +2814,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [76_i64, 77_i64] {
+    for release in [77_i64, 78_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2866,7 +2898,14 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         .fetch_one(&admin)
         .await
         .unwrap();
-        assert_eq!(marker_count, 3, "the previous release keeps every marker");
+        if release < neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION {
+            assert_eq!(marker_count, 3, "the previous release keeps every marker");
+        } else {
+            assert_eq!(
+                marker_count, 0,
+                "a schema 78 release retires the legacy projection markers"
+            );
+        }
         let expected = projected.shared_state().read().unwrap().clone();
         drop(projected);
         Arc::try_unwrap(record)
@@ -2877,21 +2916,11 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             .unwrap();
 
         let mut connection = admin.acquire().await.unwrap();
-        let mut statements = Vec::new();
-        if release < 77 {
-            statements.extend([
-                "DROP TABLE IF EXISTS run_steers".to_owned(),
-                "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
-                "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
-                "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
-                "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
-                "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
-                "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
-            ]);
-        }
-        if release < 76 {
-            statements.push("DROP TABLE IF EXISTS memory_tombstones".to_owned());
-        }
+        let mut statements = vec![
+            "ALTER TABLE computer_workspace_archives \
+             DROP COLUMN IF EXISTS multipart_upload_id"
+                .to_owned(),
+        ];
         if release < 78 {
             statements.push("ALTER TABLE commands DROP COLUMN IF EXISTS actor_id".to_owned());
         }

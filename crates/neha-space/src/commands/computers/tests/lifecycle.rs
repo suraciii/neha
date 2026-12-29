@@ -375,6 +375,7 @@ fn archived_row(
         last_awake_at: now - 10 * 86_400_000_000,
         unassigned_since: None,
         archive_generation: 1,
+        multipart_upload_id: None,
         object_key: key.clone(),
         sha256: key
             .as_ref()
@@ -1044,6 +1045,7 @@ async fn a_restoring_computer_view_reports_the_optional_restoring_flag() {
         last_awake_at: now,
         unassigned_since: None,
         archive_generation: 1,
+        multipart_upload_id: None,
         object_key: Some(neha_blob::blobs::workspace_archive_key(
             Id::new(),
             1,

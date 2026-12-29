@@ -167,6 +167,7 @@ async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
                         last_awake_at: now,
                         unassigned_since: Some(now),
                         archive_generation: 0,
+                        multipart_upload_id: None,
                         object_key: None,
                         sha256: None,
                         bytes: None,

@@ -8,13 +8,15 @@
 //! arrive only through the read-only files the Supervisor mounts under
 //! [`DEFAULT_XFER_DIR`], never through arguments or logs.
 //!
-//! Packing writes a deterministic `tar.gz` twice. The first pass walks the
-//! Workspace in sorted order into a hashing sink to measure the exact
-//! compressed length and SHA-256. The second pass repeats the walk while
-//! streaming the same bytes into a pre-signed `PUT` with that exact
-//! `Content-Length` (AWS S3 answers an unsized upload with `411 Length
-//! Required`), then checks that both passes produced identical bytes. The
-//! archive entry rules skip what a Workspace can hold ephemerally: Unix
+//! Packing writes a deterministic `tar.gz`. With only `url`/`headers`, the
+//! first pass walks the Workspace in sorted order into a hashing sink to
+//! measure the exact compressed length and SHA-256, and the second pass
+//! repeats the walk while streaming the same bytes into a pre-signed `PUT`
+//! with that exact `Content-Length` (AWS S3 answers an unsized upload with
+//! `411 Length Required`). A `parts.json` manifest instead makes one pass
+//! split the same stream at its declared part size and upload at most two
+//! exact-length parts at once, one pre-signed URL per part. The archive entry
+//! rules skip what a Workspace can hold ephemerally: Unix
 //! sockets, FIFOs, Chromium's `SingletonLock`/`SingletonSocket`/
 //! `SingletonCookie`, tool caches, and symlinks whose target leaves the Workspace. Hard
 //! links are stored as ordinary regular files, so hard-link identity is not
@@ -22,15 +24,20 @@
 //! fail the whole Job, and a sparse file fails the pack with
 //! `archive_sparse_unsupported` rather than silently allocating its holes.
 //!
-//! Unpacking streams a pre-signed `GET` through gzip and tar, validating every
-//! entry (relative path, entry type, symlink target, conflicts) before it
-//! writes to the Workspace, hashes the raw compressed stream while reading,
-//! and clears the Workspace when validation fails or the digest differs from
-//! the expected one. Every symlink in the finished tree is resolved against
-//! the real filesystem (through chains and `..`) and must stay inside the
-//! Workspace. A successful restore leaves every entry owned by the Worker's
-//! `10001:10001` when the Job runs as root, or already owned by `10001:10001`
-//! when it runs as the Worker user.
+//! Unpacking streams a pre-signed `GET` through gzip or zstd (chosen by its
+//! magic) and tar, validating every entry (relative path, entry type, symlink
+//! target, conflicts) before it writes to the Workspace, hashes the raw
+//! compressed stream while reading, and clears the Workspace when validation
+//! fails or the digest differs from the expected one. When the first response
+//! declares the complete length, an interrupted download resumes at the
+//! interrupted byte with validated `Range` requests into the same decoder and
+//! hasher. Every symlink in the finished tree is resolved against the real
+//! filesystem (through chains and `..`) and must stay inside the Workspace. A
+//! successful restore leaves every entry owned by the Worker's `10001:10001`
+//! when the Job runs as root, or already owned by `10001:10001` when it runs
+//! as the Worker user. A successful pack reports its SHA-256, byte count, and
+//! optional part count as JSON to the termination log, or as one standalone
+//! stdout line when `NEHA_XFER_RESULT=stdout`.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -43,12 +50,17 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use flate2::read::MultiGzDecoder;
 use flate2::{Compression, GzBuilder};
-use futures_util::{StreamExt as _, stream};
-use reqwest::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
-use serde::Serialize;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use neha::blob::{ARCHIVE_PART_SIZE, ArchiveParts, MAX_ARCHIVE_PARTS};
+use reqwest::header::{
+    CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, HeaderName, HeaderValue, RANGE, TRANSFER_ENCODING,
+};
 use sha2::{Digest as _, Sha256};
 use tar::{Builder, Entry, EntryType, Header};
 use tokio::sync::mpsc;
+
+/// The SHA-256, byte count, and optional part count of one compressed archive.
+pub use neha::blob::ArchiveMetadata as ArchiveSummary;
 
 /// The Worker image's user and group; restored entries belong to them.
 pub const WORKER_UID: u32 = 10_001;
@@ -80,6 +92,12 @@ pub const XFER_DIR_ENV: &str = "NEHA_XFER_DIR";
 pub const XFER_TERMINATION_LOG_ENV: &str = "NEHA_XFER_TERMINATION_LOG";
 /// The environment variable that carries the expected archive SHA-256.
 pub const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
+/// The internal environment that redirects the pack result to stdout.
+///
+/// Docker's Supervisor reads the result from the one-shot container's engine
+/// logs because its read-only rootfs has no termination log; Kubernetes leaves
+/// this unset and reads [`DEFAULT_TERMINATION_LOG`].
+const XFER_RESULT_ENV: &str = "NEHA_XFER_RESULT";
 /// A test-only override for the Workspace path; the transfer Job never sets it
 /// and always uses [`DEFAULT_WORKSPACE`] (or the Worker's existing
 /// `NEHA_WORKER_WORKING_DIR` when a container sets that). Only compiled into
@@ -103,6 +121,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Compressed chunks buffered between the blocking compressor and HTTP.
 const TRANSFER_CHUNKS: usize = 8;
+/// Parts uploaded to S3 at the same time.
+const MAX_PART_UPLOADS: usize = 2;
+/// A buffered part is streamed to HTTP in chunks this large so the upload
+/// watchdog observes progress without copying the whole part again.
+const PART_BODY_CHUNK: usize = 64 * 1024;
+/// Range requests attempted after the first download response is interrupted.
+const MAX_DOWNLOAD_RESUMES: usize = 3;
+/// The pause before one range request retries a broken download.
+const RESUME_BACKOFF: Duration = Duration::from_millis(100);
+/// The first two bytes of every gzip member.
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+/// Zstandard's little-endian frame magic.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 /// How many symlinks one target resolution may expand before it is refused.
 ///
 /// Linux refuses a walk after 40 link expansions; the same bound makes a link
@@ -158,20 +189,12 @@ struct SparseFileError {
     path: PathBuf,
 }
 
-/// The SHA-256 and byte count of one complete compressed archive stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArchiveSummary {
-    /// Lowercase hex SHA-256 over the raw `tar.gz` bytes.
-    pub sha256: String,
-    /// The exact length of the raw `tar.gz` bytes.
-    pub bytes: u64,
-}
-
 /// A pre-signed object store URL and the signed headers that go with it.
 ///
 /// Neither the URL (its query carries the signature) nor the header values are
 /// ever printed: this type deliberately has no `Debug` implementation and its
 /// loading errors name only the file or the field shape.
+#[derive(Clone)]
 pub struct Transfer {
     url: reqwest::Url,
     headers: HeaderMap,
@@ -200,13 +223,86 @@ impl Transfer {
     }
 }
 
+/// A validated multipart upload manifest: one pre-signed `PUT` per part.
+///
+/// Like [`Transfer`], this type deliberately has no `Debug` implementation:
+/// every URI and header carries a signature that must not reach logs.
+struct MultipartTransfer {
+    part_size: u64,
+    parts: Vec<Transfer>,
+}
+
+impl MultipartTransfer {
+    /// Reads `parts.json` when present. A missing file selects the single-PUT
+    /// path; an unreadable or invalid file fails instead of falling back.
+    fn load_if_present(directory: &Path) -> Result<Option<Self>> {
+        let path = directory.join("parts.json");
+        // A Secret volume mounts keys as symlinks: a dangling link is an
+        // unreadable manifest, not an absent one that may fall back.
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "cannot inspect the multipart transfer manifest {}",
+                        path.display()
+                    )
+                });
+            }
+        }
+        let bytes = std::fs::read(&path).with_context(|| {
+            format!(
+                "cannot read the multipart transfer manifest {}",
+                path.display()
+            )
+        })?;
+        let manifest: ArchiveParts = serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "the multipart transfer manifest {} is not valid",
+                path.display()
+            )
+        })?;
+        if manifest.part_size_bytes == 0 || manifest.part_size_bytes > ARCHIVE_PART_SIZE {
+            bail!("the multipart transfer manifest has an unsupported part size");
+        }
+        if manifest.multipart_parts.is_empty() || manifest.multipart_parts.len() > MAX_ARCHIVE_PARTS
+        {
+            bail!("the multipart transfer manifest has an unsupported part count");
+        }
+        let mut parts = Vec::with_capacity(manifest.multipart_parts.len());
+        for part in manifest.multipart_parts {
+            parts.push(Transfer {
+                url: parse_transfer_url_value(&part.uri)?,
+                headers: parse_transfer_header_entries(part.headers)?,
+            });
+        }
+        Ok(Some(Self {
+            part_size: manifest.part_size_bytes,
+            parts,
+        }))
+    }
+
+    /// The most compressed bytes this manifest can carry.
+    fn capacity(&self) -> u64 {
+        self.part_size
+            .saturating_mul(u64::try_from(self.parts.len()).expect("a part count fits u64"))
+    }
+}
+
 /// Runs the `archive-pack` command from its environment.
 pub async fn pack_command() -> Result<ArchiveSummary, PackError> {
-    let transfer = Transfer::load(&xfer_directory()).map_err(PackError::Failed)?;
+    let directory = xfer_directory();
     let workspace = workspace_directory();
     let termination_log = termination_log_path();
-    let limit = archive_size_limit().map_err(PackError::Failed)?;
-    pack_with_limit(&workspace, &transfer, &termination_log, limit).await
+    match MultipartTransfer::load_if_present(&directory).map_err(PackError::Failed)? {
+        Some(multipart) => pack_multipart(&workspace, &multipart, &termination_log).await,
+        None => {
+            let transfer = Transfer::load(&directory).map_err(PackError::Failed)?;
+            let limit = archive_size_limit().map_err(PackError::Failed)?;
+            pack_with_limit(&workspace, &transfer, &termination_log, limit).await
+        }
+    }
 }
 
 /// Runs the `archive-unpack` command from its environment.
@@ -312,8 +408,208 @@ async fn pack_with_limit(
             second.sha256
         )));
     }
-    write_termination_log(termination_log, &first).map_err(PackError::Failed)?;
+    write_archive_result(termination_log, &first).map_err(PackError::Failed)?;
     Ok(first)
+}
+
+/// Packs `workspace` in one streaming pass, uploading exact-length parts as
+/// the manifest's part size fills.
+///
+/// Every part but the last has exactly `part_size` bytes. The part URLs are
+/// pre-signed for one upload each, so more parts than the manifest names fails
+/// as `archive_too_large` instead of requesting another URL.
+async fn pack_multipart(
+    workspace: &Path,
+    transfer: &MultipartTransfer,
+    termination_log: &Path,
+) -> Result<ArchiveSummary, PackError> {
+    let client = transfer_client(None).map_err(PackError::Failed)?;
+    let workspace = workspace.to_path_buf();
+    let part_size = usize::try_from(transfer.part_size)
+        .map_err(|_| PackError::Failed(anyhow!("the part size does not fit memory")))?;
+    let limit = transfer.capacity();
+    let (tx, rx) = mpsc::channel::<(u32, Vec<u8>)>(1);
+    let producer =
+        tokio::task::spawn_blocking(move || multipart_pass(&workspace, part_size, limit, tx));
+    // Dropping the receiver on the first failure unblocks the producer. Join
+    // it before returning so neither the workspace nor any upload outlives us.
+    let uploads: Result<()> = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    })
+    .map(|(index, data)| {
+        let client = &client;
+        async move {
+            // PartSink numbers from one and enforces the manifest capacity.
+            let part = &transfer.parts[index as usize - 1];
+            upload_part(client, part, data)
+                .await
+                .with_context(|| format!("part {index} upload failed"))
+        }
+    })
+    .buffer_unordered(MAX_PART_UPLOADS)
+    .try_collect()
+    .await;
+    let produced = producer.await.map_err(|error| {
+        PackError::Failed(anyhow!("the archive producer did not finish: {error}"))
+    })?;
+    // A closed upload channel is a consequence, not the upload error. Preserve
+    // distinct exit codes for a sparse or over-limit workspace.
+    if let Err(error @ (PackError::TooLarge { .. } | PackError::SparseFile { .. })) = produced {
+        return Err(error);
+    }
+    uploads.map_err(PackError::Failed)?;
+    let summary = produced?;
+    write_archive_result(termination_log, &summary).map_err(PackError::Failed)?;
+    Ok(summary)
+}
+
+/// Uploads one buffered part with its exact `Content-Length`, failing when the
+/// upload makes no progress for [`IDLE_TIMEOUT`].
+async fn upload_part(client: &reqwest::Client, part: &Transfer, data: Vec<u8>) -> Result<()> {
+    let total = data.len();
+    let progress = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&progress);
+    let body = stream::unfold((data, 0_usize), move |(data, offset)| {
+        let counted = Arc::clone(&counted);
+        async move {
+            if offset >= data.len() {
+                return None;
+            }
+            let end = (offset + PART_BODY_CHUNK).min(data.len());
+            let chunk = data[offset..end].to_vec();
+            counted.fetch_add((end - offset) as u64, Ordering::Relaxed);
+            Some((Ok::<Vec<u8>, io::Error>(chunk), (data, end)))
+        }
+    });
+    let mut headers = part.headers.clone();
+    headers.remove(CONTENT_LENGTH);
+    headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&total.to_string())
+            .expect("a byte count is always a valid header value"),
+    );
+    let send = client
+        .put(part.url.clone())
+        .headers(headers)
+        .body(reqwest::Body::wrap_stream(body))
+        .send();
+    tokio::pin!(send);
+    let mut seen = 0_u64;
+    let mut deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+    loop {
+        tokio::select! {
+            response = &mut send => return upload_status(response),
+            () = tokio::time::sleep_until(deadline) => {
+                let current = progress.load(Ordering::Relaxed);
+                if current == seen {
+                    bail!("the archive upload stalled with no progress");
+                }
+                seen = current;
+                deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+            }
+        }
+    }
+}
+
+/// Produces one archive stream, hashing it and dividing it into exact parts.
+fn multipart_pass(
+    workspace: &Path,
+    part_size: usize,
+    limit: u64,
+    tx: mpsc::Sender<(u32, Vec<u8>)>,
+) -> Result<ArchiveSummary, PackError> {
+    let mut sink = PartSink {
+        hasher: Sha256::new(),
+        bytes: 0,
+        limit,
+        part_size,
+        next_part: 1,
+        buffer: Vec::with_capacity(part_size),
+        tx,
+    };
+    match write_archive_into(workspace, &mut sink) {
+        Ok(()) => sink.finish().map_err(classify_pack_error),
+        Err(error) => {
+            if sink.bytes > limit {
+                Err(PackError::TooLarge {
+                    bytes: sink.bytes,
+                    limit,
+                })
+            } else {
+                Err(classify_pack_error(error))
+            }
+        }
+    }
+}
+
+/// Buffers one pack pass into exactly-sized upload parts.
+struct PartSink {
+    hasher: Sha256,
+    bytes: u64,
+    limit: u64,
+    part_size: usize,
+    next_part: u32,
+    buffer: Vec<u8>,
+    tx: mpsc::Sender<(u32, Vec<u8>)>,
+}
+
+impl PartSink {
+    fn finish(mut self) -> Result<ArchiveSummary> {
+        if !self.buffer.is_empty() {
+            self.send_current()
+                .context("cannot upload the final archive part")?;
+        }
+        let parts = self.next_part - 1;
+        if parts == 0 {
+            bail!("the archive produced no bytes");
+        }
+        Ok(ArchiveSummary {
+            sha256: hex_digest(&Sha256::finalize(self.hasher)),
+            bytes: self.bytes,
+            parts: Some(parts),
+        })
+    }
+
+    fn send_current(&mut self) -> io::Result<()> {
+        let data = std::mem::replace(&mut self.buffer, Vec::with_capacity(self.part_size));
+        let index = self.next_part;
+        self.tx
+            .blocking_send((index, data))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the upload stream closed"))?;
+        self.next_part += 1;
+        Ok(())
+    }
+}
+
+impl io::Write for PartSink {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let total = self.bytes.saturating_add(buffer.len() as u64);
+        self.bytes = total;
+        if total > self.limit {
+            return Err(io::Error::other(
+                "the compressed archive exceeds its size limit",
+            ));
+        }
+        self.hasher.update(buffer);
+        let mut remaining = buffer;
+        while !remaining.is_empty() {
+            let room = self.part_size - self.buffer.len();
+            let take = room.min(remaining.len());
+            self.buffer.extend_from_slice(&remaining[..take]);
+            remaining = &remaining[take..];
+            if self.buffer.len() == self.part_size {
+                self.send_current()?;
+            }
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Downloads a pre-signed archive into an emptied `workspace`, validating
@@ -330,7 +626,7 @@ pub async fn unpack(
     headers.remove(CONTENT_LENGTH);
     let response = client
         .get(transfer.url.clone())
-        .headers(headers)
+        .headers(headers.clone())
         .send()
         .await
         .map_err(|error| anyhow!("the archive download failed: {}", http_error(error)))?;
@@ -346,26 +642,10 @@ pub async fn unpack(
     clear_directory(&root).context("cannot clear the workspace before restoring it")?;
 
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>(TRANSFER_CHUNKS);
+    let url = transfer.url.clone();
     let producer = tokio::spawn(async move {
-        let mut response = response;
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    if tx.send(Ok(chunk.to_vec())).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    let _ = tx
-                        .send(Err(format!(
-                            "the archive download failed: {}",
-                            http_error(error)
-                        )))
-                        .await;
-                    break;
-                }
-            }
+        if let Err(message) = stream_download(client, response, url, headers, &tx).await {
+            let _ = tx.send(Err(message)).await;
         }
     });
     let task_root = root.clone();
@@ -389,9 +669,79 @@ pub async fn unpack(
     }
 }
 
+/// Streams one download into `tx`, resuming a broken response with `Range`
+/// requests only when the first response declared the complete length.
+///
+/// The replacement response continues into the same channel, so the decoder
+/// and SHA-256 hasher never see more than one continuous byte stream.
+async fn stream_download(
+    client: reqwest::Client,
+    mut response: reqwest::Response,
+    url: reqwest::Url,
+    headers: HeaderMap,
+    tx: &mpsc::Sender<Result<Vec<u8>, String>>,
+) -> Result<(), String> {
+    let total = response.content_length();
+    let mut offset = 0_u64;
+    let mut resumes = 0;
+    loop {
+        let failure = loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    offset += chunk.len() as u64;
+                    if tx.send(Ok(chunk.to_vec())).await.is_err() {
+                        return Ok(());
+                    }
+                }
+                Ok(None) if total.is_none_or(|size| offset == size) => return Ok(()),
+                Ok(None) => break format!("the archive download ended after {offset} bytes"),
+                Err(error) => break format!("the archive download failed: {}", http_error(error)),
+            }
+        };
+        let Some(total) = total.filter(|size| offset < *size) else {
+            return Err(failure);
+        };
+        response = loop {
+            if resumes >= MAX_DOWNLOAD_RESUMES {
+                return Err(format!(
+                    "{failure}; {MAX_DOWNLOAD_RESUMES} resume attempts were not enough"
+                ));
+            }
+            resumes += 1;
+            tokio::time::sleep(RESUME_BACKOFF).await;
+            if let Ok(next) = client
+                .get(url.clone())
+                .headers(headers.clone())
+                .header(RANGE, format!("bytes={offset}-"))
+                .send()
+                .await
+            {
+                break next;
+            }
+        };
+        // A 200 would replay the prefix. An open-ended range must cover
+        // exactly the rest of the originally sized object, in one response.
+        let expected = format!("bytes {offset}-{}/{total}", total - 1);
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+            || response
+                .headers()
+                .get(CONTENT_RANGE)
+                .is_none_or(|value| value != expected.as_str())
+            || response.content_length() != Some(total - offset)
+        {
+            return Err("the archive download did not resume at the requested byte range".into());
+        }
+    }
+}
+
 /// Parses the transfer URL file.
 fn parse_transfer_url(text: &str) -> Result<reqwest::Url> {
     let line = text.trim_end_matches(['\r', '\n']);
+    parse_transfer_url_value(line)
+}
+
+/// Parses one HTTP(S) URL that must not carry credentials or whitespace.
+fn parse_transfer_url_value(line: &str) -> Result<reqwest::Url> {
     if line.is_empty() {
         bail!("the transfer URL is empty");
     }
@@ -418,6 +768,11 @@ fn parse_transfer_url(text: &str) -> Result<reqwest::Url> {
 fn parse_transfer_headers(text: &str) -> Result<HeaderMap> {
     let entries: BTreeMap<String, String> = serde_json::from_str(text)
         .context("the transfer headers must be a JSON object of string values")?;
+    parse_transfer_header_entries(entries)
+}
+
+/// Converts a manifest's headers object into signed request headers.
+fn parse_transfer_header_entries(entries: BTreeMap<String, String>) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     for (name, value) in entries {
         let name =
@@ -473,18 +828,22 @@ fn upload_status(response: Result<reqwest::Response, reqwest::Error>) -> Result<
     bail!("the archive upload was rejected with HTTP {status}");
 }
 
-/// Writes the compact termination message the Supervisor reads on success.
-fn write_termination_log(path: &Path, summary: &ArchiveSummary) -> Result<()> {
-    #[derive(Serialize)]
-    struct Message<'a> {
-        sha256: &'a str,
-        bytes: u64,
+/// Writes the compact result message the Supervisor reads on success.
+///
+/// Kubernetes reads it from the termination log. When `NEHA_XFER_RESULT=stdout`
+/// the same JSON is printed as one standalone stdout line instead, and the
+/// termination log is neither written nor required.
+fn write_archive_result(path: &Path, summary: &ArchiveSummary) -> Result<()> {
+    let message =
+        serde_json::to_string(summary).context("cannot encode the archive termination message")?;
+    if std::env::var(XFER_RESULT_ENV).is_ok_and(|value| value == "stdout") {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{message}").context("cannot write the archive result to stdout")?;
+        stdout
+            .flush()
+            .context("cannot write the archive result to stdout")?;
+        return Ok(());
     }
-    let message = serde_json::to_vec(&Message {
-        sha256: &summary.sha256,
-        bytes: summary.bytes,
-    })
-    .context("cannot encode the archive termination message")?;
     std::fs::write(path, message)
         .with_context(|| format!("cannot write the termination log {}", path.display()))
 }
@@ -503,7 +862,11 @@ fn first_pass(workspace: &Path, limit: u64) -> Result<ArchiveSummary, PackError>
     match write_archive(workspace, sink) {
         Ok(sink) => {
             let (sha256, bytes) = sink.finish();
-            Ok(ArchiveSummary { sha256, bytes })
+            Ok(ArchiveSummary {
+                sha256,
+                bytes,
+                parts: None,
+            })
         }
         Err(error) => {
             if exceeded.load(Ordering::Relaxed) {
@@ -545,11 +908,22 @@ fn second_pass(
     };
     let sink = write_archive(workspace, sink)?;
     let (sha256, bytes) = sink.finish();
-    Ok(ArchiveSummary { sha256, bytes })
+    Ok(ArchiveSummary {
+        sha256,
+        bytes,
+        parts: None,
+    })
 }
 
 /// Writes one deterministic `tar.gz` of `workspace` into `out`.
-fn write_archive<W: Write>(workspace: &Path, out: W) -> Result<W> {
+fn write_archive<W: Write>(workspace: &Path, mut out: W) -> Result<W> {
+    write_archive_into(workspace, &mut out)?;
+    Ok(out)
+}
+
+/// Writes one deterministic `tar.gz` of `workspace` into `out`, leaving the
+/// writer available to the caller even when the pass fails.
+fn write_archive_into<W: Write>(workspace: &Path, out: &mut W) -> Result<()> {
     let root = workspace_root(workspace)?;
     let encoder = GzBuilder::new().mtime(0).write(out, Compression::default());
     let mut builder = Builder::new(encoder);
@@ -557,7 +931,8 @@ fn write_archive<W: Write>(workspace: &Path, out: W) -> Result<W> {
     let encoder = builder
         .into_inner()
         .context("cannot finish the tar stream")?;
-    encoder.finish().context("cannot finish the gzip stream")
+    encoder.finish().context("cannot finish the gzip stream")?;
+    Ok(())
 }
 
 /// Returns the canonical path of an existing Workspace directory.
@@ -1205,6 +1580,7 @@ impl<R: Read> HashingReader<R> {
         ArchiveSummary {
             sha256: hex_digest(&Sha256::finalize(self.hasher)),
             bytes: self.bytes,
+            parts: None,
         }
     }
 }
@@ -1251,19 +1627,32 @@ fn restore_from_reader<R: Read>(reader: R, root: &Path, expected: &str) -> Resul
     }
 }
 
-/// Validates and extracts every tar entry, drains every gzip member, and then
-/// verifies every restored symlink against the complete restored tree.
+/// Validates and extracts every tar entry, drains the complete compressed
+/// stream, and then verifies every restored symlink against the restored tree.
 fn extract_archive<R: Read>(raw: &mut R, root: &Path) -> Result<()> {
+    let mut magic = [0_u8; 4];
+    let mut filled = 0;
+    while filled < magic.len() {
+        match raw.read(&mut magic[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                return Err(error).context("the archive stream cannot be read");
+            }
+        }
+    }
+    if filled == 0 {
+        bail!("the archive is empty");
+    }
+    // The format probe consumed these bytes, so replay them ahead of the
+    // still-unread stream for whichever decoder is selected.
+    let mut prefix = std::io::Cursor::new(magic[..filled].to_vec()).chain(&mut *raw);
     let mut seen = HashSet::new();
     let mut directories = BTreeMap::new();
-    {
-        let decoder = MultiGzDecoder::new(&mut *raw);
-        let mut archive = tar::Archive::new(decoder);
-        for entry in archive.entries().context("the archive cannot be read")? {
-            let mut entry = entry.context("an archive entry cannot be read")?;
-            extract_entry(&mut entry, root, &mut seen, &mut directories)?;
-        }
-        let mut decoder = archive.into_inner();
+    if magic[..filled].starts_with(&GZIP_MAGIC) {
+        let decoder = MultiGzDecoder::new(&mut prefix);
+        let mut decoder = extract_tar_entries(decoder, root, &mut seen, &mut directories)?;
         // MultiGzDecoder consumes every member and validates each member's CRC;
         // non-gzip bytes after a member are an invalid next header.
         io::copy(&mut decoder, &mut io::sink()).context("the gzip stream cannot be finished")?;
@@ -1276,9 +1665,41 @@ fn extract_archive<R: Read>(raw: &mut R, root: &Path) -> Result<()> {
         {
             bail!("the archive has trailing data after its gzip stream");
         }
+    } else if filled == magic.len() && magic == ZSTD_MAGIC {
+        let decoder = zstd::stream::read::Decoder::new(&mut prefix)
+            .context("the zstd archive cannot be decoded")?;
+        let mut decoder = extract_tar_entries(decoder, root, &mut seen, &mut directories)?;
+        io::copy(&mut decoder, &mut io::sink()).context("the zstd stream cannot be finished")?;
+        let mut trailing = decoder.finish();
+        let mut probe = [0_u8; 1];
+        if trailing
+            .read(&mut probe)
+            .context("the archive stream cannot be finished")?
+            != 0
+        {
+            bail!("the archive has trailing data after its zstd stream");
+        }
+    } else {
+        bail!("the archive is neither gzip nor zstd");
     }
     validate_workspace_symlinks(root)?;
     apply_directory_modes(root, &directories)
+}
+
+/// Reads every tar entry from one decoder and returns that decoder so the
+/// remaining compressed stream can be drained and validated.
+fn extract_tar_entries<R: Read>(
+    decoder: R,
+    root: &Path,
+    seen: &mut HashSet<PathBuf>,
+    directories: &mut BTreeMap<PathBuf, u32>,
+) -> Result<R> {
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries().context("the archive cannot be read")? {
+        let mut entry = entry.context("an archive entry cannot be read")?;
+        extract_entry(&mut entry, root, seen, directories)?;
+    }
+    Ok(archive.into_inner())
 }
 
 /// Validates one entry and writes it inside `root`.
@@ -2232,7 +2653,7 @@ mod tests {
 
     type RawEntry<'a> = (&'a [u8], EntryType, Option<&'a [u8]>, &'a [u8]);
 
-    fn raw_archive(entries: &[RawEntry<'_>]) -> Vec<u8> {
+    fn raw_tar(entries: &[RawEntry<'_>]) -> Vec<u8> {
         let mut builder = Builder::new(Vec::new());
         for (name, kind, link, data) in entries {
             let mut header = Header::new_gnu();
@@ -2256,7 +2677,11 @@ mod tests {
             header.set_cksum();
             builder.append(&header, *data).unwrap();
         }
-        let tar = builder.into_inner().unwrap();
+        builder.into_inner().unwrap()
+    }
+
+    fn raw_archive(entries: &[RawEntry<'_>]) -> Vec<u8> {
+        let tar = raw_tar(entries);
         let mut encoder = GzBuilder::new()
             .mtime(0)
             .write(Vec::new(), Compression::default());
@@ -2816,6 +3241,26 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let expected = hex_digest(&Sha256::digest(&bad_first));
         assert!(restore_from_reader(bad_first.as_slice(), root.path(), &expected).is_err());
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn unpack_restores_a_zstd_stream_and_rejects_trailing_data() {
+        let tar = raw_tar(&[(b"keep.txt", EntryType::Regular, None, b"keep")]);
+        let valid = zstd::stream::encode_all(tar.as_slice(), 0).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&valid));
+        restore_from_reader(valid.as_slice(), root.path(), &expected).unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("keep.txt")).unwrap(),
+            b"keep"
+        );
+
+        let mut trailing = valid;
+        trailing.extend_from_slice(b"trailing data");
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&trailing));
+        assert!(restore_from_reader(trailing.as_slice(), root.path(), &expected).is_err());
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     }
 

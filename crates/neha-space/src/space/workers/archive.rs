@@ -3,7 +3,7 @@
 //! The durable ledger (`computer_workspace_archives`) is the authority and the
 //! worker manager drives every transition under the Computer's lifecycle lock:
 //!
-//! - an `active` Computer whose idle deadline is due signs one S3 `PUT`,
+//! - an `active` Computer whose idle deadline is due signs a bounded upload,
 //!   asks the Supervisor for an archive Job, waits for its terminal state,
 //!   verifies the object with an S3 `HEAD`, records `archived`, and only then
 //!   deletes the Worker PVC;
@@ -20,10 +20,13 @@
 //! the Run binder, and commands can see the state without a database read;
 //! every transition here also writes the durable ledger first.
 
+mod multipart;
+
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use neha::cluster::transfer::ArchiveMetadata;
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -41,14 +44,6 @@ use neha_record_sql::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState
 
 use super::{ComputerTick, ComputerTickOutcome, compute_admission};
 use super::{demanded, refuse_compute_start, refused_outcome, supervised, token_for};
-
-/// Smallest byte size a verified Workspace archive may have.
-///
-/// A gzip stream alone carries a 10-byte header and an 8-byte trailer, and a
-/// tar stream ends with two 512-byte zero blocks; 32 bytes rejects the empty
-/// and truncated objects that a broken Job could report while leaving room for
-/// the smallest valid compressed tar.
-const MIN_WORKSPACE_ARCHIVE_BYTES: u64 = 32;
 
 /// Refreshes the in-memory mirror from the durable ledger.
 ///
@@ -174,17 +169,17 @@ pub(crate) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerR
     };
     let referenced = archive_referenced_keys(&rows);
     let now = Timestamp::now().as_microseconds();
-    let keys: Vec<String> = {
+    let keys: Vec<_> = {
         let memory = runtime.archive_memory();
         memory
             .orphan_objects
             .iter()
             .filter(|entry| entry.next_retry_at <= now)
             .take(ORPHAN_RETRY_MAX)
-            .map(|entry| entry.key.clone())
+            .map(|entry| (entry.key.clone(), entry.upload_id.clone()))
             .collect()
     };
-    for key in keys {
+    for (key, upload_id) in keys {
         if server.is_closed() || !server.is_live_owner() {
             return;
         }
@@ -197,7 +192,16 @@ pub(crate) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerR
                 .retain(|entry| entry.key != key);
             continue;
         }
-        match server.blobs.delete_workspace_archive(&key).await {
+        let delete = async {
+            if let Some(upload_id) = upload_id {
+                server
+                    .blobs
+                    .abort_multipart_upload(&key, &upload_id)
+                    .await?;
+            }
+            server.blobs.delete_workspace_archive(&key).await
+        };
+        match delete.await {
             Ok(()) => {
                 runtime
                     .archive_memory()
@@ -629,6 +633,7 @@ async fn active_tick(
         ));
     }
     archiving.object_key = Some(key.clone());
+    archiving.multipart_upload_id = None;
     archiving.sha256 = None;
     archiving.bytes = None;
     archiving.updated_at = now;
@@ -641,54 +646,43 @@ async fn active_tick(
         run.archive_generation = Some(generation);
         run.retry_after = None;
     }
-    let signed = match server
-        .blobs
-        .presign_workspace_archive_write(&key, WORKSPACE_ARCHIVE_PRESIGN_TTL)
-        .await
-    {
-        Ok(signed) => signed,
-        Err(error) => {
-            return Some(
-                fail_archive(
-                    server,
-                    runtime,
-                    tick,
-                    &archiving,
-                    stopped,
-                    format!("the archive upload could not be signed: {error}"),
-                )
-                .await,
-            );
+    Some(match multipart::begin(server, &mut archiving, &key).await {
+        Ok(true) => {
+            runtime.set_workspace_archive_row(archiving.clone());
+            start_archive_job(server, runtime, tick, &archiving, stopped).await
         }
-    };
-    Some(
-        start_archive_job(
-            server,
-            runtime,
-            tick,
-            &archiving,
-            stopped,
-            &signed.uri,
-            &signed.headers,
-        )
-        .await,
-    )
+        Ok(false) => {
+            refresh_row(server, runtime, computer).await;
+            outcome(
+                computer,
+                WorkerPhase::Asleep,
+                tick.provisioned,
+                false,
+                stopped,
+                tick.last_work_active,
+                None,
+            )
+        }
+        Err(message) => fail_archive(server, runtime, tick, &archiving, stopped, message).await,
+    })
 }
 
-/// Sends `POST /archive` for one `archiving` row and classifies the answer.
+/// Re-sign the recorded upload for the initial POST and all repair attempts.
 async fn start_archive_job(
     server: &SpaceServer,
     runtime: &WorkerRuntime,
     tick: &ComputerTick,
     row: &WorkspaceArchiveRow,
     stopped: bool,
-    url: &str,
-    headers: &BTreeMap<String, String>,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
     let generation = row.archive_generation;
+    let (single, parts) = match multipart::sign(&server.blobs, row).await {
+        Ok(signed) => signed,
+        Err(message) => return fail_archive(server, runtime, tick, row, stopped, message).await,
+    };
     let result = runtime
-        .workspace_archive_start(computer, generation, &tick.workspace, url, headers)
+        .workspace_archive_start(computer, generation, &tick.workspace, single, parts)
         .await;
     match result {
         TransferPostOutcome::Accepted => {
@@ -793,17 +787,7 @@ async fn advance_archive(
     {
         match runtime.workspace_archive_cancel(computer, generation).await {
             CancelArchiveOutcome::Cancelled => {
-                let result =
-                    roll_back_archive_attempt(server, runtime, computer, &row, now_micros()).await;
-                if matches!(result, Ok(true)) {
-                    tracing::info!(
-                        target: "neha::worker",
-                        event = "worker.archive.cancelled",
-                        computer_id = %computer,
-                        "cancelled an archive for a wake; keeping the original PVC"
-                    );
-                }
-                return waiting(result.err());
+                return waiting(cancel_for_wake(server, runtime, &row).await);
             }
             CancelArchiveOutcome::Unsupported => (),
             CancelArchiveOutcome::Refused(error) | CancelArchiveOutcome::Failed(error) => {
@@ -858,112 +842,23 @@ async fn advance_archive(
                     // or has no Job for it. If a wake arrived before any upload
                     // started, roll back instead of launching a fresh Job.
                     if !verified && demanded(server, runtime, computer) {
-                        let result = roll_back_archive_attempt(
-                            server,
-                            runtime,
-                            computer,
-                            &row,
-                            now_micros(),
-                        )
-                        .await;
-                        if matches!(result, Ok(true)) {
-                            tracing::info!(
-                                target: "neha::worker",
-                                event = "worker.archive.cancelled",
-                                computer_id = %computer,
-                                "cancelled an archive for a wake; keeping the original PVC"
-                            );
-                        }
-                        return waiting(result.err());
+                        return waiting(cancel_for_wake(server, runtime, &row).await);
                     }
-                    let Some(key) = row.object_key.clone() else {
-                        return fail_archive(
-                            server,
-                            runtime,
-                            tick,
-                            &row,
-                            stopped,
-                            "the archiving row lost its persisted object key".to_owned(),
-                        )
-                        .await;
-                    };
-                    let signed = match server
-                        .blobs
-                        .presign_workspace_archive_write(&key, WORKSPACE_ARCHIVE_PRESIGN_TTL)
-                        .await
-                    {
-                        Ok(signed) => signed,
-                        Err(error) => {
-                            return fail_archive(
-                                server,
-                                runtime,
-                                tick,
-                                &row,
-                                stopped,
-                                format!("the archive upload could not be signed: {error}"),
-                            )
-                            .await;
-                        }
-                    };
-                    start_archive_job(
-                        server,
-                        runtime,
-                        tick,
-                        &row,
-                        stopped,
-                        &signed.uri,
-                        &signed.headers,
-                    )
-                    .await
+                    start_archive_job(server, runtime, tick, &row, stopped).await
                 }
                 (Ordering::Equal, TransferState::Running) => waiting(None),
                 (Ordering::Equal, TransferState::Complete) => {
-                    let Some(sha256) = status.sha256.clone() else {
-                        return fail_archive(
-                            server,
-                            runtime,
-                            tick,
-                            &row,
-                            stopped,
-                            "the archive job reported no checksum".to_owned(),
-                        )
-                        .await;
+                    let ArchiveMetadata {
+                        sha256,
+                        bytes,
+                        parts,
+                    } = match status.into_metadata() {
+                        Ok(metadata) => metadata,
+                        Err(message) => {
+                            return fail_archive(server, runtime, tick, &row, stopped, message)
+                                .await;
+                        }
                     };
-                    let Some(bytes) = status.bytes else {
-                        return fail_archive(
-                            server,
-                            runtime,
-                            tick,
-                            &row,
-                            stopped,
-                            "the archive job reported no size".to_owned(),
-                        )
-                        .await;
-                    };
-                    if bytes < MIN_WORKSPACE_ARCHIVE_BYTES {
-                        return fail_archive(
-                            server,
-                            runtime,
-                            tick,
-                            &row,
-                            stopped,
-                            format!(
-                                "the archive job reported an impossibly small object of {bytes} bytes"
-                            ),
-                        )
-                        .await;
-                    }
-                    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                        return fail_archive(
-                            server,
-                            runtime,
-                            tick,
-                            &row,
-                            stopped,
-                            "the archive job reported an invalid checksum".to_owned(),
-                        )
-                        .await;
-                    }
                     let Some(key) = row.object_key.clone() else {
                         return fail_archive(
                             server,
@@ -975,6 +870,17 @@ async fn advance_archive(
                         )
                         .await;
                     };
+                    if let Err(message) = multipart::finish(
+                        &server.blobs,
+                        &key,
+                        row.multipart_upload_id.as_deref(),
+                        parts,
+                        bytes,
+                    )
+                    .await
+                    {
+                        return fail_archive(server, runtime, tick, &row, stopped, message).await;
+                    }
                     match server.blobs.workspace_archive_head(&key).await {
                         Ok(length) if length == bytes => {
                             row.object_key = Some(key);
@@ -1020,6 +926,26 @@ async fn advance_archive(
     }
 }
 
+/// Both a confirmed cancellation and a wake before launch retain the source.
+/// Release the pending upload only after the rollback owns this generation.
+async fn cancel_for_wake(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    row: &WorkspaceArchiveRow,
+) -> Option<String> {
+    let computer = row.computer_id;
+    let result = roll_back_archive_attempt(server, runtime, computer, row, now_micros()).await;
+    if matches!(result, Ok(true)) {
+        tracing::info!(
+            target: "neha::worker",
+            event = "worker.archive.cancelled",
+            computer_id = %computer,
+            "cancelled an archive for a wake; keeping the original PVC"
+        );
+    }
+    result.err()
+}
+
 /// Rolls one `archiving` row back to `active` through the generation CAS.
 ///
 /// Only an explicit successful CAS proves the ledger no longer references this
@@ -1048,6 +974,7 @@ async fn roll_back_archive_attempt(
             active.last_awake_at = now;
             active.unassigned_since = None;
             active.object_key = None;
+            active.multipart_upload_id = None;
             active.sha256 = None;
             active.bytes = None;
             active.updated_at = now;
@@ -1069,7 +996,7 @@ async fn roll_back_archive_attempt(
         run.retry_after = None;
     }
     if ledger_cleared && let Some(key) = row.object_key.as_deref() {
-        cleanup_archive_object(runtime, key);
+        runtime.queue_archive_cleanup(key, row.multipart_upload_id.as_deref());
     }
     Ok(ledger_cleared)
 }
@@ -1138,6 +1065,7 @@ async fn complete_verified_archive(
         }
     }
     row.state = WorkspaceArchiveState::Archived;
+    row.multipart_upload_id = None;
     row.object_key = Some(key);
     row.sha256 = Some(sha256);
     row.bytes = Some(bytes);
@@ -1873,7 +1801,7 @@ pub(crate) async fn cleanup_deleted_computer_archives(
         {
             Ok(_) => {
                 if let Some(key) = row.object_key {
-                    runtime.queue_orphan_object(&key);
+                    runtime.queue_archive_cleanup(&key, row.multipart_upload_id.as_deref());
                 }
                 runtime.forget_workspace_archive(row.computer_id);
                 tracing::info!(

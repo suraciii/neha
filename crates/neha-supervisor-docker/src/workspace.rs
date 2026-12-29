@@ -254,6 +254,27 @@ pub fn remove_space_workspaces(spaces_dir: &Path, space_id: &str) -> Result<(), 
     unix::remove_chain(spaces_dir, &parts)
 }
 
+/// Reports whether one Computer's Workspace directory exists, without
+/// following a symlink in any component below the configured root.
+///
+/// A permission or I/O error is returned instead of being treated as absence,
+/// so a transfer never mistakes an unreadable Workspace for a missing one.
+pub fn workspace_exists(
+    workspaces_dir: &Path,
+    spaces_dir: &Path,
+    workspace: &str,
+    space_id: Option<&str>,
+    computer: &str,
+) -> Result<bool, Error> {
+    let parts = workspace_components(workspace, space_id, Some(computer))?;
+    let root = if space_id.is_some() {
+        spaces_dir
+    } else {
+        workspaces_dir
+    };
+    unix::exists_chain(root, &parts)
+}
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::CString;
@@ -319,6 +340,10 @@ mod unix {
         drop(target_fd);
         unlinkat(&parent_fd, name.as_str(), AtFlags::REMOVEDIR)
             .map_err(|error| Error::Internal(format!("cannot remove workspace directory: {error}")))
+    }
+
+    pub(super) fn exists_chain(root: &Path, parts: &[String]) -> Result<bool, Error> {
+        Ok(open_directory_chain(root, parts, false, &system_chown)?.is_some())
     }
 
     enum OpenAtError {
@@ -514,6 +539,12 @@ mod unix {
     }
 
     pub(super) fn remove_chain(_root: &Path, _parts: &[String]) -> Result<(), Error> {
+        Err(Error::Internal(
+            "standalone filesystem workspace management requires Unix".to_owned(),
+        ))
+    }
+
+    pub(super) fn exists_chain(_root: &Path, _parts: &[String]) -> Result<bool, Error> {
         Err(Error::Internal(
             "standalone filesystem workspace management requires Unix".to_owned(),
         ))

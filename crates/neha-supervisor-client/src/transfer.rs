@@ -1,50 +1,10 @@
-//! The Supervisor Workspace transfer contract DTOs.
-//!
-//! The Space signs one S3 object request and hands the URL and signed headers
-//! to the Supervisor's independent archive and restore endpoints. The wire
-//! shapes mirror `crates/neha-supervisor-k8s/src/transfer.rs`; this client
-//! crate keeps its own copy so the Supervisor stays independent of the Space.
-//! The presigned URL and its headers are never logged or recorded.
+//! Supervisor client outcomes. HTTP bodies live in the shared cluster contract.
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-/// The state the Supervisor reports for one transfer Job.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransferState {
-    /// No transfer has been recorded for this Computer.
-    None,
-    /// The transfer Job is running or pending.
-    Running,
-    /// The transfer Job completed successfully.
-    Complete,
-    /// The transfer Job failed, timed out, or produced unusable metadata.
-    Failed,
-}
-
-/// One archive status read from the Supervisor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ArchiveStatus {
-    /// The transfer state.
-    pub state: TransferState,
-    /// The archive generation recorded on the PVC.
-    pub generation: u64,
-    /// The verified archive SHA-256, once completed.
-    pub sha256: Option<String>,
-    /// The verified archive length, once completed.
-    pub bytes: Option<u64>,
-}
-
-/// One restore status read from the Supervisor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RestoreStatus {
-    /// The transfer state.
-    pub state: TransferState,
-    /// The restore generation recorded on the fresh PVC.
-    pub generation: u64,
-}
+pub use neha::cluster::{
+    ArchiveStatusResponse as ArchiveStatus, RestoreStatusResponse as RestoreStatus, TransferState,
+};
 
 /// What one Supervisor transfer status read answered.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -108,49 +68,4 @@ pub struct RestoreStart<'a> {
     pub download_headers: &'a BTreeMap<String, String>,
     /// The archive SHA-256 the Job must verify before unpacking.
     pub sha256: &'a str,
-}
-
-#[derive(Serialize)]
-pub(crate) struct ArchiveWireRequest {
-    pub(crate) space_id: Option<String>,
-    pub(crate) workspace: String,
-    pub(crate) public_host: Option<String>,
-    pub(crate) generation: u64,
-    pub(crate) url: String,
-    pub(crate) headers: BTreeMap<String, String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct RestoreWireRequest {
-    pub(crate) space_id: Option<String>,
-    pub(crate) workspace: String,
-    pub(crate) public_host: Option<String>,
-    pub(crate) token: String,
-    pub(crate) image: Option<String>,
-    pub(crate) generation: u64,
-    pub(crate) download_url: String,
-    pub(crate) download_headers: BTreeMap<String, String>,
-    pub(crate) sha256: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct TransferAcceptedWire {
-    #[allow(dead_code)]
-    pub(crate) generation: u64,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct ArchiveStatusWire {
-    pub(crate) state: TransferState,
-    pub(crate) generation: u64,
-    #[serde(default)]
-    pub(crate) sha256: Option<String>,
-    #[serde(default)]
-    pub(crate) bytes: Option<u64>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct RestoreStatusWire {
-    pub(crate) state: TransferState,
-    pub(crate) generation: u64,
 }

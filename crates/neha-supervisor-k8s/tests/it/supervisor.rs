@@ -5095,6 +5095,13 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
     zero_generation["generation"] = json!(0);
     let mut bad_url = archive_body(COMPUTER, 1);
     bad_url["url"] = json!("ftp://s3.neha.test/archive");
+    let mut malformed_parts = archive_body(COMPUTER, 1);
+    malformed_parts["multipart_parts"] = json!([{"uri":false}]);
+    let mut oversized_manifest = archive_body(COMPUTER, 1);
+    oversized_manifest["multipart_parts"] = json!(vec![
+        json!({"uri":format!("https://s3.neha.test/{}", "x".repeat(800))});
+        1024
+    ]);
     let mut bad_header_name = archive_body(COMPUTER, 1);
     bad_header_name["headers"] = json!({ "bad header": "1" });
     let mut bad_header_value = archive_body(COMPUTER, 1);
@@ -5116,6 +5123,8 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
         wrong_workspace,
         zero_generation,
         bad_url,
+        malformed_parts,
+        oversized_manifest,
         bad_header_name,
         bad_header_value,
         bad_header_control,
@@ -5789,16 +5798,27 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
     let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
     assert_eq!(body, json!({ "state": "none", "generation": 0 }));
 
-    app.call(
-        "POST",
-        &archive_uri,
-        Some(archive_body(COMPUTER, 1)),
-        Some(2),
-        true,
-    )
-    .await;
+    // Only the mounted Secret may contain a signed part URL. Keep the single
+    // PUT in that Secret so the previous Worker image can still run the Job.
+    let mut request = archive_body(COMPUTER, 1);
+    request["part_size_bytes"] = json!(neha::blob::ARCHIVE_PART_SIZE);
+    request["multipart_parts"] =
+        json!([{"uri":"https://store.example/object?partNumber=1&sig=private-part"}]);
+    app.call("POST", &archive_uri, Some(request.clone()), Some(2), true)
+        .await;
     let job_name = transfer_job_name("archive", COMPUTER, 1);
     let job = app.mock.get("jobs", &job_name).unwrap();
+    assert!(!job.to_string().contains("private-part"));
+    let secret = app
+        .mock
+        .get("secrets", &transfer_secret_name(COMPUTER, 1))
+        .unwrap();
+    let manifest: Value = serde_json::from_slice(&secret_bytes(&secret, "parts.json")).unwrap();
+    assert_eq!(manifest["multipart_parts"], request["multipart_parts"]);
+    assert_eq!(
+        secret_bytes(&secret, "url"),
+        request["url"].as_str().unwrap().as_bytes()
+    );
     let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
     assert_eq!(body, json!({ "state": "running", "generation": 1 }));
 
@@ -5810,7 +5830,9 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
         &pod_name,
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":1234}}"#)),
+        Some(&format!(
+            r#"{{"sha256":"{TRANSFER_SHA}","bytes":1234,"parts":1}}"#
+        )),
     );
     app.mock.update_status(
         "jobs",
@@ -5831,6 +5853,7 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
             "generation": 1,
             "sha256": TRANSFER_SHA,
             "bytes": 1234,
+            "parts": 1,
         })
     );
 
@@ -9017,7 +9040,8 @@ async fn archive_status_rejects_zero_small_or_malformed_metadata() {
     );
     let bad_messages = [
         format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":0}}"#),
-        format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":19}}"#),
+        format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":15}}"#),
+        format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":64,"parts":0}}"#),
         r#"{"sha256":"not-a-digest","bytes":64}"#.to_owned(),
         r#"{"bytes":64}"#.to_owned(),
         "not-json".to_owned(),

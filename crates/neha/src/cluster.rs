@@ -19,6 +19,11 @@ use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
 pub mod admission;
+pub mod transfer;
+pub use transfer::{
+    ArchiveRequest, ArchiveStatusResponse, RestoreRequest, RestoreStatusResponse,
+    TransferAcceptedResponse, TransferState,
+};
 
 /// The HTTP header that carries one Gateway signature.
 pub const GATEWAY_SIGNATURE_HEADER: &str = "x-neha-gateway-signature";

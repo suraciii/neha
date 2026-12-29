@@ -74,6 +74,21 @@ impl Supervisor {
         }
         let headers =
             transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
+        let mut secret = self.transfer_secret_object(
+            computer,
+            actual_space.as_deref(),
+            generation,
+            &request.url,
+            &headers,
+        );
+        if let Some(parts) = &request.multipart {
+            let manifest =
+                neha::cluster::transfer::encode_archive_parts(parts).map_err(Error::BadRequest)?;
+            secret
+                .data
+                .get_or_insert_default()
+                .insert("parts.json".into(), k8s_openapi::ByteString(manifest));
+        }
         let mut repair = false;
         if recorded > 0 && generation == recorded {
             if pvc.annotations().get(CANCELLED_ARCHIVE) == Some(&generation.to_string()) {
@@ -106,13 +121,6 @@ impl Supervisor {
                     .map_err(backend_error)?
                     .is_none()
                 {
-                    let secret = self.transfer_secret_object(
-                        computer,
-                        actual_space.as_deref(),
-                        generation,
-                        &request.url,
-                        &headers,
-                    );
                     self.ensure_transfer_secret(
                         computer,
                         actual_space.as_deref(),
@@ -261,13 +269,6 @@ impl Supervisor {
         let pvc = self
             .set_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION, Some(generation))
             .await?;
-        let secret = self.transfer_secret_object(
-            computer,
-            actual_space.as_deref(),
-            generation,
-            &request.url,
-            &headers,
-        );
         self.ensure_transfer_secret(computer, actual_space.as_deref(), epoch, &pvc, &secret)
             .await?;
         let job = self.transfer_job(
@@ -432,6 +433,7 @@ impl Supervisor {
                 generation: 0,
                 sha256: None,
                 bytes: None,
+                parts: None,
             });
         }
         let job = self
@@ -442,28 +444,22 @@ impl Supervisor {
                 TransferKind::Archive,
             )
             .await?;
-        let (state, sha256, bytes, terminal) = match job {
+        let (state, metadata, terminal) = match job {
             None => (
                 TransferState::Failed,
                 None,
-                None,
                 !pvc_has_intent(&pvc, TransferKind::Archive),
             ),
-            Some(job) if job_is_failed(&job) => (TransferState::Failed, None, None, true),
-            Some(job) if !job_is_complete(&job) => (TransferState::Running, None, None, false),
+            Some(job) if job_is_failed(&job) => (TransferState::Failed, None, true),
+            Some(job) if !job_is_complete(&job) => (TransferState::Running, None, false),
             Some(job) => {
                 let metadata = match self.transfer_pod(&job, computer).await? {
                     Some(pod) => transfer::archive_pod_metadata(&pod),
                     None => None,
                 };
                 match metadata {
-                    Some(metadata) => (
-                        TransferState::Complete,
-                        Some(metadata.sha256),
-                        Some(metadata.bytes),
-                        true,
-                    ),
-                    None => (TransferState::Failed, None, None, true),
+                    Some(metadata) => (TransferState::Complete, Some(metadata), true),
+                    None => (TransferState::Failed, None, true),
                 }
             }
         };
@@ -485,8 +481,9 @@ impl Supervisor {
         Ok(ArchiveStatusResponse {
             state,
             generation,
-            sha256,
-            bytes,
+            parts: metadata.as_ref().and_then(|metadata| metadata.parts),
+            bytes: metadata.as_ref().map(|metadata| metadata.bytes),
+            sha256: metadata.map(|metadata| metadata.sha256),
         })
     }
 

@@ -14,6 +14,9 @@ use opendal_http_transport_reqwest::ReqwestTransport;
 use sha2::{Digest as _, Sha256};
 
 use super::keys::{hex_digest, key};
+use super::s3_multipart::S3MultipartClient;
+#[cfg(any(test, feature = "test-support"))]
+use super::s3_multipart::StaticCredentials;
 use super::{BlobsError, StoredBlob};
 
 /// The largest piece one S3 write sends before its own I/O deadline resets.
@@ -32,7 +35,7 @@ const S3_ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The per-operation timeout layer bounds the transfer itself; this bounds
 /// connection setup so a black-holed endpoint fails promptly instead of waiting
 /// for the platform TCP timeout.
-const S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one S3 operation may take before it fails as unavailable.
 ///
@@ -416,7 +419,7 @@ pub(crate) fn has_test_s3_overrides_for_endpoint(endpoint: &str) -> bool {
 }
 
 /// Returns how long operations on one S3 store may take.
-fn s3_timeout(storage: &S3Storage) -> Duration {
+pub(super) fn s3_timeout(storage: &S3Storage) -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(timeout) = TEST_S3_TIMEOUTS
         .lock()
@@ -438,13 +441,7 @@ pub(super) fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
     #[cfg(any(test, feature = "test-support"))]
     let builder = {
         let mut builder = s3_builder(storage);
-        let credentials = TEST_S3_CREDENTIALS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|map| map.get(storage.endpoint.trim_end_matches('/')))
-            .cloned();
-        if let Some((access_key, secret_key)) = credentials {
+        if let Some((access_key, secret_key)) = test_s3_credentials(storage) {
             builder = builder
                 .access_key_id(&access_key)
                 .secret_access_key(&secret_key);
@@ -460,6 +457,51 @@ pub(super) fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
             .with_timeout(timeout)
             .with_io_timeout(timeout),
     ))
+}
+
+/// Builds the multipart signer for the same configured store and credentials
+/// the operator uses.
+pub(super) fn multipart_client(storage: &S3Storage) -> Result<S3MultipartClient, BlobsError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let credentials =
+        test_s3_credentials(storage).map(|(access_key, secret_key)| StaticCredentials {
+            access_key,
+            secret_key,
+            session_token: None,
+        });
+    #[cfg(not(any(test, feature = "test-support")))]
+    let credentials = None;
+
+    S3MultipartClient::new(storage, credentials, s3_timeout(storage))
+}
+
+/// Builds the multipart signer with explicit credentials, as the test
+/// constructors do for the operator.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn multipart_client_with_credentials(
+    storage: &S3Storage,
+    access_key: &str,
+    secret_key: &str,
+) -> Result<S3MultipartClient, BlobsError> {
+    S3MultipartClient::new(
+        storage,
+        Some(StaticCredentials {
+            access_key: access_key.to_owned(),
+            secret_key: secret_key.to_owned(),
+            session_token: None,
+        }),
+        s3_timeout(storage),
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_s3_credentials(storage: &S3Storage) -> Option<(String, String)> {
+    TEST_S3_CREDENTIALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|map| map.get(storage.endpoint.trim_end_matches('/')))
+        .cloned()
 }
 
 /// Gives one S3 operator a transport whose connection setup is bounded.

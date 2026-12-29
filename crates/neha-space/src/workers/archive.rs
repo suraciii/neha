@@ -55,6 +55,7 @@ pub(crate) async fn record_workspace_awake(
                         last_awake_at: now,
                         unassigned_since: None,
                         archive_generation: 0,
+                        multipart_upload_id: None,
                         object_key: None,
                         sha256: None,
                         bytes: None,

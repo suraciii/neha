@@ -805,6 +805,39 @@ impl ArchiveStore for SqliteStore {
         })
     }
 
+    fn set_workspace_archive_upload<'a>(
+        &'a self,
+        computer: Id,
+        generation: i64,
+        object_key: &'a str,
+        upload_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                archive::validate_object_key(object_key)?;
+                archive::validate_upload_id(upload_id)?;
+                let object_key = object_key.to_owned();
+                let upload_id = upload_id.to_owned();
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::set_workspace_archive_upload(
+                                &mut exec,
+                                computer,
+                                generation,
+                                &object_key,
+                                &upload_id,
+                            )
+                            .await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn defer_workspace_archive(
         &self,
         computer: Id,

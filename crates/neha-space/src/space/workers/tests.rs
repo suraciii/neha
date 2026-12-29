@@ -2007,6 +2007,7 @@ mod archive_tests {
                     last_awake_at: now - 10 * DAY_MICROS,
                     unassigned_since: None,
                     archive_generation: 0,
+                    multipart_upload_id: None,
                     object_key: None,
                     sha256: None,
                     bytes: None,
@@ -2034,6 +2035,7 @@ mod archive_tests {
                     last_awake_at: Timestamp::now().as_microseconds() - 10 * DAY_MICROS,
                     unassigned_since: None,
                     archive_generation: generation,
+                    multipart_upload_id: None,
                     object_key,
                     sha256,
                     bytes,
@@ -2077,6 +2079,8 @@ mod archive_tests {
         let row = fixture.row().await;
         assert_eq!(row.state, WorkspaceArchiveState::Archiving);
         assert_eq!(row.archive_generation, 1);
+        assert!(row.multipart_upload_id.is_some());
+        assert_eq!(fixture.objects.pending_uploads(), 1);
         assert_eq!(
             row.object_key.as_deref(),
             Some(fixture.object_key(1).as_str()),
@@ -2130,14 +2134,30 @@ mod archive_tests {
         assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
         assert_eq!(fixture.calls("delete"), 0);
 
-        // The Job uploads and reports its termination-log metadata.
+        // Only the first of the authorized parts was needed. The reload must
+        // recover its upload ID; a part is not yet a readable S3 object.
         fixture
             .supervisor
-            .complete_archive(fixture.computer, b"archive-payload-0123456789abcdef")
+            .upload_archive(
+                fixture.computer,
+                b"archive-payload-0123456789abcdef",
+                true,
+                32,
+            )
             .await;
+        assert_eq!(fixture.objects.part_uploads(), 1);
+        assert_eq!(
+            fixture
+                .objects
+                .len(&format!("test/{}", fixture.object_key(1))),
+            None
+        );
+        fixture.runtime.forget_workspace_archive(fixture.computer);
         fixture.tick(&mut state).await;
         let row = fixture.row().await;
         assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.multipart_upload_id, None);
+        assert_eq!(fixture.objects.pending_uploads(), 0);
         assert_eq!(
             row.object_key.as_deref(),
             Some(fixture.object_key(1).as_str())
@@ -2306,6 +2326,32 @@ mod archive_tests {
         );
         fixture.close().await;
 
+        // A worker report that disagrees with ListParts cannot publish the object.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture
+            .supervisor
+            .upload_archive(
+                fixture.computer,
+                b"archive-payload-0123456789abcdef",
+                true,
+                33,
+            )
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        assert_eq!(fixture.calls("delete"), 0);
+        assert_eq!(
+            fixture
+                .objects
+                .len(&format!("test/{}", fixture.object_key(1))),
+            None
+        );
+        fixture.close().await;
+
         // A mismatched S3 HEAD after a completed Job.
         let fixture = Fixture::open(timings()).await;
         fixture.supervisor.set_pvc(fixture.computer, true);
@@ -2420,6 +2466,11 @@ mod archive_tests {
         fixture.tick(&mut state).await;
         assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
         assert_eq!(
+            fixture.objects.aborted_uploads(),
+            1,
+            "legacy PUT leaves no dangling upload"
+        );
+        assert_eq!(
             fixture.calls("archive_cancel"),
             1,
             "a completed archive refuses cancellation"
@@ -2498,6 +2549,11 @@ mod archive_tests {
             fixture.supervisor.archive_state(fixture.computer),
             ("none", 1)
         );
+        assert_eq!(row.multipart_upload_id, None);
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert_eq!(fixture.objects.aborted_uploads(), 1);
+        assert_eq!(fixture.objects.pending_uploads(), 0);
 
         fixture.tick(&mut state).await;
         assert!(
@@ -3001,6 +3057,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: Some(now - 1),
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: Some(neha::blob::digest(b"stale-restore")),
             bytes: Some(14),
@@ -3073,6 +3130,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: Some(now - 1),
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: Some(neha::blob::digest(b"stale-restore")),
             bytes: Some(14),
@@ -3084,6 +3142,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 2,
+            multipart_upload_id: None,
             object_key: None,
             sha256: None,
             bytes: None,
@@ -3148,6 +3207,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: Some(now - 1),
             archive_generation: 0,
+            multipart_upload_id: None,
             object_key: None,
             sha256: None,
             bytes: None,
@@ -3222,6 +3282,7 @@ mod archive_tests {
             last_awake_at: old,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: Some(sha),
             bytes: Some(bytes.len() as i64),
@@ -3298,6 +3359,7 @@ mod archive_tests {
             last_awake_at: old,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: Some(sha),
             bytes: Some(bytes.len() as i64),
@@ -3353,6 +3415,7 @@ mod archive_tests {
             last_awake_at: now - 10 * DAY_MICROS,
             unassigned_since: None,
             archive_generation: generation,
+            multipart_upload_id: None,
             sha256: key.as_ref().map(|_| neha::blob::digest(payload)),
             bytes: key.as_ref().map(|_| payload.len() as i64),
             object_key: key,
@@ -3499,6 +3562,7 @@ mod archive_tests {
                 last_awake_at: now,
                 unassigned_since: None,
                 archive_generation: 2,
+                multipart_upload_id: None,
                 object_key: Some(in_flight_key.clone()),
                 sha256: None,
                 bytes: None,
@@ -3734,6 +3798,7 @@ mod archive_tests {
                 last_awake_at: now - 2 * DAY_MICROS,
                 unassigned_since: Some(unassigned),
                 archive_generation: 0,
+                multipart_upload_id: None,
                 object_key: None,
                 sha256: None,
                 bytes: None,
@@ -3793,6 +3858,7 @@ mod archive_tests {
                 last_awake_at: old,
                 unassigned_since: None,
                 archive_generation: 0,
+                multipart_upload_id: None,
                 object_key: None,
                 sha256: None,
                 bytes: None,
@@ -3843,6 +3909,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: None,
             sha256: None,
             bytes: None,
@@ -3870,6 +3937,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: None,
             bytes: None,
@@ -3891,6 +3959,7 @@ mod archive_tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
+            multipart_upload_id: None,
             object_key: Some(fixture.object_key(1)),
             sha256: None,
             bytes: None,
@@ -4625,6 +4694,7 @@ mod archive_endpoint_tests {
                     last_awake_at: now - 10 * 86_400_000_000,
                     unassigned_since: None,
                     archive_generation: 0,
+                    multipart_upload_id: None,
                     object_key: None,
                     sha256: None,
                     bytes: None,

@@ -2004,7 +2004,7 @@ async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_in
     // the archive carries a forward-compatible manifest 33.
     let mut forward = base_manifest.clone();
     forward.meta.hot_state_manifest_version = "33".to_owned();
-    forward.meta.min_reader_version = neha_record_sql::schema::SCHEMA_VERSION - 1;
+    forward.meta.min_reader_version = neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION - 1;
     let archive = Box::pin(write_archive(
         &tables,
         EXPORT_TABLES,
