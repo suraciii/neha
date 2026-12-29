@@ -1667,7 +1667,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     for (const cleanup of cleanups) cleanup();
   }
 
-  function watchCaptureTracks(mediaStream: MediaStream, gen: number): void {
+  function watchCaptureTracks(
+    mediaStream: MediaStream,
+    gen: number,
+    allowEndedFallback = true,
+  ): void {
     unwatchCaptureTracks();
     let tracks: MediaStreamTrack[];
     try {
@@ -1680,7 +1684,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       const onEnded = () => {
         if (stream !== mediaStream || gen !== setupGeneration || closed || !captureReady) return;
         unwatchCaptureTracks();
-        void setInputDevice(null);
+        if (!allowEndedFallback) {
+          callbacks.onError?.({ kind: "recording", recoverable: true });
+          return;
+        }
+        void switchInputDevice(null, false);
       };
       track.addEventListener("ended", onEnded, { once: true });
       captureTrackCleanup.push(() => {
@@ -1745,10 +1753,12 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
-  async function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+  async function switchInputDevice(
+    deviceId: string | null,
+    allowEndedFallback: boolean,
+  ): Promise<VoiceInputDeviceResult> {
     const preferred = deviceId === null || deviceId.trim() === "" ? null : deviceId.trim();
-    const previous = voiceMicDeviceId();
-    if (closed) return { ok: false, deviceId: previous };
+    if (closed) return { ok: false, deviceId: voiceMicDeviceId() };
     if (!captureReady || captureContext === null || workletNodeCtor === undefined) {
       // No live capture to swap: remember the choice for the next recording
       // or conversation.
@@ -1757,7 +1767,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
     const devices = microphoneDevices();
     if (!devices || typeof devices.getUserMedia !== "function") {
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const gen = setupGeneration;
     const switchId = ++captureSwitchId;
@@ -1767,31 +1777,31 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     try {
       mediaStream = await requestMicrophoneStream(devices, preferred);
     } catch (error) {
-      if (!current()) return { ok: false, deviceId: previous };
+      if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
       if (preferred === null || !isMissingInputDeviceError(error)) {
         callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: previous };
+        return { ok: false, deviceId: voiceMicDeviceId() };
       }
       // The chosen microphone disappeared: fall back to the default input,
       // but only while this attempt is still the current one.
       try {
         mediaStream = await requestMicrophoneStream(devices, null);
       } catch {
-        if (!current()) return { ok: false, deviceId: previous };
+        if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
         callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: previous };
+        return { ok: false, deviceId: voiceMicDeviceId() };
       }
       used = null;
     }
     if (!current()) {
       stopStream(mediaStream);
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const capture = attachCapture(mediaStream);
     if (capture === null) {
       stopStream(mediaStream);
       callbacks.onError?.({ kind: "recording", recoverable: true });
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const oldNode = captureNode;
     const oldSource = captureSource;
@@ -1799,7 +1809,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     captureNode = capture.node;
     captureSource = capture.source;
     stream = mediaStream;
-    watchCaptureTracks(mediaStream, gen);
+    watchCaptureTracks(mediaStream, gen, allowEndedFallback);
     if (oldNode !== null) {
       detachCapture(oldNode, oldSource);
     } else if (oldSource !== null) {
@@ -1824,6 +1834,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       setVoiceMicDeviceId(used);
     }
     return { ok: true, deviceId: used };
+  }
+
+  function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+    return switchInputDevice(deviceId, true);
   }
 
   async function startMicrophone(gen: number): Promise<void> {

@@ -844,7 +844,7 @@ describe("microphone selection", () => {
       deviceId: "mic-second",
     });
     resolveFirst(firstStream);
-    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: "mic-second" });
 
     expect(firstTrack.stop).toHaveBeenCalledTimes(1);
     expect(secondTrack.stop).not.toHaveBeenCalled();
@@ -941,7 +941,7 @@ describe("microphone selection", () => {
       deviceId: "mic-second",
     });
     rejectFirst(Object.assign(new Error("gone"), { name: "OverconstrainedError" }));
-    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: "mic-second" });
 
     expect(env.getUserMedia).toHaveBeenCalledTimes(3);
     expect(env.getUserMedia.mock.calls.map((call) => call[0])).toEqual([
@@ -1053,6 +1053,57 @@ describe("microphone selection", () => {
     await flush();
     expect(env.getUserMedia).toHaveBeenCalledTimes(3);
     expect(manualTrack.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after one automatic fallback when the fallback default track also ends", async () => {
+    const makeTrack = () => {
+      const listeners = new Set<() => void>();
+      return {
+        stop: vi.fn(),
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.add(cb);
+        }),
+        removeEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.delete(cb);
+        }),
+        emitEnded: () => {
+          for (const listener of [...listeners]) {
+            listeners.delete(listener);
+            listener();
+          }
+        },
+      };
+    };
+
+    const initialTrack = makeTrack();
+    const initialStream = {
+      getTracks: () => [initialTrack],
+      getAudioTracks: () => [initialTrack],
+    } as unknown as MediaStream;
+    const fallbackTrack = makeTrack();
+    const fallbackStream = {
+      getTracks: () => [fallbackTrack],
+      getAudioTracks: () => [fallbackTrack],
+    } as unknown as MediaStream;
+
+    const env = setup();
+    env.getUserMedia.mockResolvedValueOnce(initialStream).mockResolvedValueOnce(fallbackStream);
+    await open(env);
+
+    initialTrack.emitEnded();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+
+    // If the fallback default track also ends, emit a recoverable error instead of looping.
+    fallbackTrack.emitEnded();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "recording",
+      recoverable: true,
+    });
+    env.session.hangUp();
   });
 });
 
