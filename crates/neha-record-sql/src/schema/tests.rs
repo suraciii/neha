@@ -787,6 +787,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
     insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Über")).await;
     for (key, value) in [
         ("last_seq", "7"),
+        ("projection_seq", "7"),
         ("used_bot_workspace_dirs_complete_seq", "7"),
         ("used_bot_workspace_dirs", r#"["Über","über"]"#),
         (
@@ -916,6 +917,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
     insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Alpha")).await;
     for (key, value) in [
         ("last_seq", "9"),
+        ("projection_seq", "9"),
         ("used_bot_workspace_dirs", r#"["Über"]"#),
     ] {
         sqlx::query(
@@ -2322,7 +2324,7 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     )
     .await;
     sqlx::query(
-        "INSERT INTO meta (key, value) VALUES ('last_seq', '100') \
+        "INSERT INTO meta (key, value) VALUES ('last_seq', '100'), ('projection_seq', '100') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .execute(&mut connection)
@@ -3208,5 +3210,137 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             .close()
             .await
             .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_schema_sixty_nine_database_with_an_unfinished_rebuild_cursor() {
+    use crate::store::{Store, StoreError};
+
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("space.db");
+    let mut connection = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    migrate(&mut connection).await.unwrap();
+    for (key, value) in [
+        ("last_seq", "4"),
+        ("projection_seq", "4"),
+        ("rebuild_cursor", "2"),
+        ("min_reader_version", "69"),
+    ] {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 69")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    let error = migrate(&mut connection)
+        .await
+        .expect_err("a v69 database with rebuild_cursor must refuse upgrade");
+    assert!(matches!(error, SchemaError::Refused(_)), "{error}");
+    assert_eq!(
+        user_version(&mut connection).await,
+        69,
+        "refused upgrade must leave user_version untouched"
+    );
+    let cursor: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'rebuild_cursor'")
+            .fetch_optional(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        cursor.as_deref(),
+        Some("2"),
+        "refused v69 upgrade must never delete rebuild_cursor"
+    );
+    connection.close().await.unwrap();
+
+    let open_error = Store::open(&db_path)
+        .await
+        .err()
+        .expect("Store::open must refuse an unfinished v69 rebuild");
+    assert!(
+        matches!(open_error, StoreError::Refused(_)),
+        "Store::open must surface SchemaError::Refused as StoreError::Refused: {open_error}"
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_pre_retirement_sqlite_database_with_stale_or_missing_projection_seq() {
+    for (release, gate, projection_seq) in [
+        (76_i64, 76_i64, Some("5")),
+        (76_i64, 76_i64, None),
+        (77_i64, 77_i64, Some("5")),
+        (77_i64, 77_i64, None),
+        (77_i64, 77_i64, Some("+10")),
+        (77_i64, 78_i64, Some("5")),
+    ] {
+        let mut connection = connection().await;
+        migrate(&mut connection).await.unwrap();
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('last_seq', '10') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        match projection_seq {
+            Some(seq) => {
+                sqlx::query(
+                    "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(seq)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            }
+            None => {
+                sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            }
+        }
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind(gate.to_string())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {release}"
+        )))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        let error = migrate(&mut connection).await.expect_err(&format!(
+            "release {release} (gate {gate}) with projection_seq={projection_seq:?} must be refused"
+        ));
+        assert!(matches!(error, SchemaError::Refused(_)), "{error}");
+        assert_eq!(
+            user_version(&mut connection).await,
+            release,
+            "refused upgrade must leave release {release} user_version untouched"
+        );
+        assert_eq!(
+            min_reader_version(&mut connection).await,
+            gate,
+            "refused upgrade must not advance min_reader_version"
+        );
     }
 }

@@ -1058,19 +1058,18 @@ def _normal_build_dep_declarations(
 def _feature_table_tokio(
     data: dict[str, object],
     dep_aliases: dict[str, str],
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Return `(requested tokio features, enabled optional aliases)`.
+) -> frozenset[str]:
+    """Return `tokio` features forwarded through Cargo `[features]`.
 
-    Scans Cargo `[features]` forwarding entries (`dep:x`, `x/feature`,
-    `x?/feature`, and bare optional-dependency aliases) so a crate cannot hide
-    a `tokio` feature behind its own feature table. Every forwarding entry
-    counts conservatively, regardless of whether a dependent enables it.
+    Scans Cargo `[features]` forwarding entries (`x/feature`, `x?/feature`) so a
+    crate cannot hide a `tokio` feature behind its own feature table. Every
+    forwarding entry counts conservatively, regardless of whether a dependent
+    enables it.
     """
     requested: set[str] = set()
-    enabled_optional: set[str] = set()
     features = data.get("features")
     if not isinstance(features, dict):
-        return frozenset(), frozenset()
+        return frozenset()
     for values in features.values():
         if not isinstance(values, list):
             continue
@@ -1078,21 +1077,12 @@ def _feature_table_tokio(
             if not isinstance(raw, str):
                 continue
             value = raw.strip()
-            if value.startswith("dep:"):
-                enabled_optional.add(value[4:].strip())
-                continue
             if "/" in value:
                 dep_part, _, feature = value.partition("/")
-                gated = dep_part.endswith("?")
-                alias = dep_part[:-1] if gated else dep_part
+                alias = dep_part[:-1] if dep_part.endswith("?") else dep_part
                 if dep_aliases.get(alias) == "tokio":
                     requested.add(feature)
-                    if not gated:
-                        enabled_optional.add(alias)
-                continue
-            if dep_aliases.get(value) == "tokio":
-                enabled_optional.add(value)
-    return frozenset(requested), frozenset(enabled_optional)
+    return frozenset(requested)
 
 
 def _engine_tokio_feature_origins(
@@ -1103,9 +1093,11 @@ def _engine_tokio_feature_origins(
     """Collect `tokio` features requested across an engine's normal/build closure.
 
     Reads Cargo.toml dependency declarations (never the merged
-    `cargo metadata --all-features` resolve feature set). Only workspace
-    members in the normal/build closure are traversed; the layer matrix keeps
-    `domain` crates' closure inside the domain.
+    `cargo metadata --all-features` resolve feature set). Every optional
+    normal/build dependency is included conservatively because Cargo exposes an
+    implicit feature for optional dependencies even without a `[features]`
+    entry. External third-party dependencies in the closure are verified
+    separately in `check_metadata_graph`.
     """
     origins: dict[str, set[str]] = {}
     seen: set[str] = set()
@@ -1121,12 +1113,9 @@ def _engine_tokio_feature_origins(
         _, data = entry
         declarations = _normal_build_dep_declarations(data, workspace_specs)
         aliases = {alias: package for alias, package, _, _ in declarations}
-        requested, enabled_optional = _feature_table_tokio(data, aliases)
-        for feature in requested:
+        for feature in _feature_table_tokio(data, aliases):
             origins.setdefault(feature, set()).add(current)
-        for alias, package, features, optional in declarations:
-            if optional and alias not in enabled_optional:
-                continue
+        for _alias, package, features, _optional in declarations:
             if package == "tokio":
                 for feature in features:
                     origins.setdefault(feature, set()).add(current)
@@ -1566,8 +1555,9 @@ def check_metadata_graph(
     layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
     manifest_paths: dict[str, str] | None = None,
     forbidden_crate_deps: dict[str, tuple[set[str], str]] = FORBIDDEN_CRATE_DEPS,
+    engine_crates: frozenset[str] | None = None,
 ) -> list[str]:
-    """Verify transitive normal/build layer, heavy-I/O, and forbidden-crate purity."""
+    """Verify transitive normal/build layer, heavy-I/O, tokio-feature, and forbidden-crate purity."""
     problems: list[str] = []
     packages = metadata.get("packages")
     resolve = metadata.get("resolve")
@@ -1578,15 +1568,21 @@ def check_metadata_graph(
         return ["cargo metadata output missing `resolve.nodes`"]
 
     pkg_name: dict[str, str] = {}
+    pkg_by_id: dict[str, dict[str, object]] = {}
     for pkg in packages:
         if isinstance(pkg, dict) and isinstance(pkg.get("id"), str) and isinstance(pkg.get("name"), str):
             pkg_name[pkg["id"]] = pkg["name"]
+            pkg_by_id[pkg["id"]] = pkg
 
     adj: dict[str, list[str]] = {}
+    node_features: dict[str, set[str]] = {}
     for node in nodes_raw:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str):
             continue
         nid = node["id"]
+        raw_feats = node.get("features")
+        if isinstance(raw_feats, list):
+            node_features[nid] = {f for f in raw_feats if isinstance(f, str)}
         children: list[str] = []
         for dep in node.get("deps", []):
             if not isinstance(dep, dict) or not isinstance(dep.get("pkg"), str):
@@ -1738,6 +1734,119 @@ def check_metadata_graph(
                         )
                 queue.append(nxt_state)
 
+    # Verify per-package declared `tokio` features across every `engine = true`
+    # domain crate's transitive normal/build closure (including third-party
+    # crates not in `HEAVY_IO_CRATES`). Inspects each package's own dependency
+    # declarations and resolved feature forwarding, never the workspace-unified
+    # `resolve.nodes[tokio].features` set.
+    if engine_crates:
+        for src in sorted(engine_crates):
+            src_arch = arch.get(src)
+            if src_arch is None or src_arch[0] != "domain":
+                continue
+            start = id_by_name.get(src)
+            if start is None:
+                continue
+            rel = paths.get(src, f"crates/{src}/Cargo.toml")
+            visited: set[str] = {start}
+            queue: deque[str] = deque([start])
+            extra_origins: dict[str, set[str]] = {}
+
+            while queue:
+                cur = queue.popleft()
+                cur_pkg = pkg_by_id.get(cur)
+                cur_children = adj.get(cur, [])
+                if cur_pkg is not None:
+                    cur_tokio_ids = [
+                        cid for cid in cur_children if pkg_name.get(cid) == "tokio"
+                    ]
+                    if cur_tokio_ids:
+                        tokio_aliases: set[str] = set()
+                        deps_raw = cur_pkg.get("dependencies")
+                        if isinstance(deps_raw, list):
+                            for dep in deps_raw:
+                                if not isinstance(dep, dict):
+                                    continue
+                                if dep.get("name") != "tokio":
+                                    continue
+                                if dep.get("kind") not in (None, "build"):
+                                    continue
+                                alias = dep.get("rename") or dep.get("name")
+                                if isinstance(alias, str):
+                                    tokio_aliases.add(alias)
+                                feats = dep.get("features")
+                                if isinstance(feats, list):
+                                    for feat in feats:
+                                        if (
+                                            isinstance(feat, str)
+                                            and feat not in ENGINE_TOKIO_ALLOWED_FEATURES
+                                        ):
+                                            extra_origins.setdefault(feat, set()).add(
+                                                pkg_name.get(cur, cur)
+                                            )
+                                if dep.get("uses_default_features", True):
+                                    for tid in cur_tokio_ids:
+                                        tpkg = pkg_by_id.get(tid)
+                                        tfeats = (
+                                            tpkg.get("features")
+                                            if isinstance(tpkg, dict)
+                                            else None
+                                        )
+                                        default_list = (
+                                            tfeats.get("default")
+                                            if isinstance(tfeats, dict)
+                                            else None
+                                        )
+                                        if isinstance(default_list, list):
+                                            for df in default_list:
+                                                if (
+                                                    isinstance(df, str)
+                                                    and df not in ENGINE_TOKIO_ALLOWED_FEATURES
+                                                ):
+                                                    extra_origins.setdefault(
+                                                        df, set()
+                                                    ).add(pkg_name.get(cur, cur))
+                        pkg_features = cur_pkg.get("features")
+                        if isinstance(pkg_features, dict) and tokio_aliases:
+                            active_feats = node_features.get(cur, set())
+                            for enabled in active_feats:
+                                entries = pkg_features.get(enabled)
+                                if not isinstance(entries, list):
+                                    continue
+                                for raw_entry in entries:
+                                    if not isinstance(raw_entry, str) or "/" not in raw_entry:
+                                        continue
+                                    dep_part, _, feat = raw_entry.partition("/")
+                                    alias = (
+                                        dep_part[:-1]
+                                        if dep_part.endswith("?")
+                                        else dep_part
+                                    )
+                                    if (
+                                        alias in tokio_aliases
+                                        and feat not in ENGINE_TOKIO_ALLOWED_FEATURES
+                                    ):
+                                        extra_origins.setdefault(feat, set()).add(
+                                            pkg_name.get(cur, cur)
+                                        )
+                for nxt in cur_children:
+                    if nxt in visited:
+                        continue
+                    visited.add(nxt)
+                    if pkg_name.get(nxt) != "tokio":
+                        queue.append(nxt)
+
+            if extra_origins:
+                details = "; ".join(
+                    f"`{feature}` from {', '.join(sorted(extra_origins[feature]))}"
+                    for feature in sorted(extra_origins)
+                )
+                problems.append(
+                    f"{rel}: `engine` domain crate `{src}` transitively requests "
+                    f"disallowed `tokio` feature(s) outside "
+                    f"{sorted(ENGINE_TOKIO_ALLOWED_FEATURES)}: {details}"
+                )
+
     return problems
 
 
@@ -1765,6 +1874,7 @@ def check_workspace_metadata(
         arch,
         layer_allowlist,
         manifest_paths=manifest_paths,
+        engine_crates=parse_engine_crates(manifests),
     )
 
 

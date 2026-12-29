@@ -503,8 +503,8 @@ pub(super) async fn schedule_container_locked(
             });
             // A Task created in a Run that read external content passes its taint
             // to the claiming Run, so the Run starts external from enqueue on.
-            // A missing `TaskCreated` event (pruned history or a transferred
-            // archive) cannot prove the Task clean, so it reads as tainted.
+            // A missing `tasks` origin fact cannot prove the Task clean, so it
+            // fails closed as tainted.
             let tainted = store
                 .reader()
                 .task_created_origin(task_id)

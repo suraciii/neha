@@ -23,11 +23,12 @@ use crate::schema;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::store::PruneEventsReport;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::AppendResult;
 #[cfg(feature = "postgres")]
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
-#[cfg(any(test, feature = "test-support"))]
 #[cfg(any(test, feature = "test-support"))]
 use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
@@ -36,9 +37,9 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, ArchiveStore, ChannelStore, CommandRecord,
-    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
-    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
+    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, EventPage,
+    MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite, ReadBackend,
+    ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
     StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
     StoredVaultValue, UsageLedger, append, auxiliary, billing, channel, projection_metadata, reads,
 };
@@ -478,7 +479,7 @@ impl SqliteStore {
                 .map_err(sql_error)?;
         Box::pin(schema::migrate(&mut writer))
             .await
-            .map_err(|error| StoreError::Schema(error.to_string()))?;
+            .map_err(StoreError::from)?;
         Ok(writer)
     }
 

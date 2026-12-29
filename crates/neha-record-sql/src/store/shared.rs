@@ -1490,6 +1490,7 @@ macro_rules! common_record_backend_methods {
     }
 
 
+    #[cfg(any(test, feature = "test-support"))]
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>> {
         Box::pin(async move {
             let planned = self.append_inner(request, None).await.map_err(StoreError::from)?;

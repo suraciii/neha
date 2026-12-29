@@ -1,6 +1,6 @@
 //! Unified Space + Host PostgreSQL schema initialization and rollout.
 //!
-//! `neha-space` owns only the Space baseline (`neha_schema` and Space tables)
+//! `neha-record-sql` owns the Space baseline (`neha_schema` and Space tables)
 //! and `neha-host` owns the Host schema definitions and pure Host helpers.
 //! This module layers the Control Plane schema (`host_schema` and Host tables)
 //! on top in the same owner transaction, so Space and Host initialize, upgrade,

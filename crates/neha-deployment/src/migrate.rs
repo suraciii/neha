@@ -5615,6 +5615,28 @@ mod tests {
                 migrated.contains("run_steers: 0 -> 1"),
                 "schema {version} backfills run_steers: {migrated}"
             );
+            let lines: Vec<&str> = migrated.lines().collect();
+            for table in [
+                "runs",
+                "tasks",
+                "standing_works",
+                "file_scopes",
+                "memory_tombstones",
+                "run_steers",
+            ] {
+                let prefix = format!("  {table}: ");
+                let index = lines
+                    .iter()
+                    .position(|line| line.starts_with(&prefix))
+                    .unwrap_or_else(|| {
+                        panic!("schema {version} report missing {table}: {migrated}")
+                    });
+                let next = lines.get(index + 1).copied().unwrap_or("");
+                assert!(
+                    next.starts_with("    checksum: "),
+                    "schema {version} table {table} must be checksum-verified, got {next:?} in:\n{migrated}"
+                );
+            }
             let mut actual_tasks: Vec<(String, Option<i32>, Option<String>)> = sqlx::query_as(
                 "SELECT task_id, external_taint, origin_message_id FROM tasks \
                  WHERE space_id = $1",

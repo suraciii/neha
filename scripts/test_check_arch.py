@@ -1874,6 +1874,104 @@ def test_domain_tokio_dependency_rules() -> None:
         assert "`process` from neha-record" in joined, joined
         assert "crates/neha-bot/Cargo.toml: `engine`" in joined, joined
 
+        # An optional tokio dependency with no `[features]` entry still exposes
+        # an implicit Cargo feature and must not bypass the engine check.
+        write_domain_engine_fixture(root)
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'tokio = { version = "1", optional = true, features = ["full"] }\n',
+        )
+        problems = run_checks(root)
+        joined = "\n".join(problems)
+        assert "`full` from neha-record" in joined, joined
+        assert "crates/neha-bot/Cargo.toml: `engine`" in joined, joined
+
+        # Third-party transitive crates in an engine's normal/build closure
+        # cannot pull disallowed tokio features even if they are outside
+        # HEAVY_IO_CRATES.
+        metadata = {
+            "workspace_members": ["neha-record-id", "neha-bot-id"],
+            "packages": [
+                {
+                    "id": "neha-record-id",
+                    "name": "neha-record",
+                    "dependencies": [
+                        {"name": "tokio", "kind": None, "features": ["rt", "sync", "time"]},
+                        {"name": "third-party-async", "kind": None, "features": []},
+                    ],
+                    "features": {},
+                },
+                {
+                    "id": "neha-bot-id",
+                    "name": "neha-bot",
+                    "dependencies": [
+                        {"name": "neha-record", "kind": None, "features": []},
+                    ],
+                    "features": {},
+                },
+                {
+                    "id": "third-party-id",
+                    "name": "third-party-async",
+                    "dependencies": [
+                        {"name": "tokio", "kind": None, "features": ["net"]},
+                    ],
+                    "features": {"extra": ["tokio/fs"]},
+                },
+                {
+                    "id": "tokio-id",
+                    "name": "tokio",
+                    "dependencies": [],
+                    "features": {"default": []},
+                },
+            ],
+            "resolve": {
+                "nodes": [
+                    {
+                        "id": "neha-record-id",
+                        "features": [],
+                        "deps": [
+                            {"pkg": "tokio-id", "dep_kinds": [{"kind": None}]},
+                            {"pkg": "third-party-id", "dep_kinds": [{"kind": None}]},
+                        ],
+                    },
+                    {
+                        "id": "neha-bot-id",
+                        "features": [],
+                        "deps": [
+                            {"pkg": "neha-record-id", "dep_kinds": [{"kind": None}]},
+                        ],
+                    },
+                    {
+                        "id": "third-party-id",
+                        "features": ["extra"],
+                        "deps": [
+                            {"pkg": "tokio-id", "dep_kinds": [{"kind": None}]},
+                        ],
+                    },
+                    {"id": "tokio-id", "features": ["fs", "net", "rt"], "deps": []},
+                ]
+            },
+        }
+        meta_problems = check_arch.check_metadata_graph(
+            metadata,
+            {
+                "neha-record": ("domain", False, False),
+                "neha-bot": ("domain", False, False),
+            },
+            frozenset(),
+            engine_crates=frozenset({"neha-record", "neha-bot"}),
+        )
+        meta_joined = "\n".join(meta_problems)
+        assert "`net` from third-party-async" in meta_joined, meta_joined
+        assert "`fs` from third-party-async" in meta_joined, meta_joined
+        assert "crates/neha-record/Cargo.toml: `engine` domain crate `neha-record`" in meta_joined, meta_joined
+        assert "crates/neha-bot/Cargo.toml: `engine` domain crate `neha-bot`" in meta_joined, meta_joined
+
 
 def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
     token_snippets = (

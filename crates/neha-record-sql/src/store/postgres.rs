@@ -52,13 +52,15 @@ use super::shared::{
 use super::sql_error::SqlError;
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::AppendResult;
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, ArchiveStore, ChannelStore, CommandRecord,
-    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
-    RawEventPage, ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError,
-    StoreReader, StoredChannelConnection, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredVaultValue, UsageLedger, WakeupContext, append, archive, auxiliary,
-    background, billing, channel, projection_metadata, reads,
+    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, EventPage,
+    MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite, RawEventPage,
+    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
+    StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
+    StoredVaultValue, UsageLedger, WakeupContext, append, archive, auxiliary, background, billing,
+    channel, projection_metadata, reads,
 };
 
 #[cfg(test)]

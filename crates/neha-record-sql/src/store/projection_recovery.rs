@@ -5687,3 +5687,248 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
         "WakeupState must clear req1's earlier expiry and advance to req2's expiry"
     );
 }
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_prune_space_events_guards_and_begin_read_readonly() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+
+    let space = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "prune-guard:seed".to_owned(),
+            vec![
+                joined(owner, "GuardOwner"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "computer": computer,
+                        "name": "guard-bot",
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 1. ScopedPgTx::begin_read must reject DML at the PostgreSQL engine level (25006).
+    {
+        let mut read_tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let write_err =
+            sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'ro_probe', '1')")
+                .bind(*space.as_uuid())
+                .execute(read_tx.conn_mut())
+                .await
+                .expect_err("ScopedPgTx::begin_read must enforce READ ONLY");
+        assert_eq!(
+            write_err
+                .as_database_error()
+                .and_then(|err| err.code())
+                .as_deref(),
+            Some("25006"),
+            "expected PG read_only_sql_transaction (25006), got: {write_err}"
+        );
+        read_tx.rollback().await.unwrap();
+    }
+
+    // 2. Wrong target space_id rejected.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        let wrong_space = Id::new();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*wrong_space.as_uuid())
+                .bind(2_i64)
+                .bind(1_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    // 3. NULL or non-positive max_seq / batch_limit rejected.
+    for (max_seq, batch_limit) in [
+        (None, Some(2_i32)),
+        (Some(0_i64), Some(2_i32)),
+        (Some(2_i64), None),
+        (Some(2_i64), Some(0_i32)),
+    ] {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(max_seq)
+                .bind(batch_limit)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err(),
+            "invalid args ({max_seq:?}, {batch_limit:?}) must be rejected"
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    // 4. Missing meta.floor_seq rejected before pruning.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(2_i64)
+                .bind(1_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    // 5. max_seq > space_cursors.last_seq rejected even when floor_seq >= max_seq.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '99') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(99_i64)
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+
+    // 6. Lowering neha_schema.min_reader_version below 47 makes neha_prune_space_events refuse.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
+        .execute(&admin)
+        .await
+        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(3_i64)
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+        .bind(crate::schema::SCHEMA_VERSION)
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    // 7. With floor_seq set and NO projection_seq marker, bounded batch_limit = 2 prunes 2 then 1.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        let first_batch: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+            .bind(*space.as_uuid())
+            .bind(3_i64)
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        assert_eq!(first_batch, 2);
+        let second_batch: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+            .bind(*space.as_uuid())
+            .bind(3_i64)
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        assert_eq!(second_batch, 1);
+        tx.commit().await.unwrap();
+    }
+
+    pool.close().await;
+    admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

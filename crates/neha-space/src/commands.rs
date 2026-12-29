@@ -1587,13 +1587,13 @@ fn settle_retired_policy(value: &mut Value) {
 /// command-specific owner marker when the standard one is absent.
 ///
 /// Rolling-upgrade note: the legacy fallback exists for rows an N-1 (schema
-/// 77) Pod wrote before this build served commands. New receipts
-/// intentionally stop carrying the non-contract `"user"` marker — only a
-/// response type's own `user` field stays — so during the expand→contract
-/// window a retry of a new receipt that lands on an N-1 Pod is refused with
-/// 403 for the modules that used to inject the marker; the command itself
-/// already committed, and the refusal disappears once contract retires the
-/// N-1 readers.
+/// 77) Pod wrote before this build served commands. While a Space's
+/// `meta.min_reader_version` is still below 78 (during PostgreSQL `--expand`
+/// or a rollback window), the SQL command storage layer preserves the legacy
+/// `"user"` JSON marker on persisted receipts without adding it to live wire
+/// responses, so retries landing on an N-1 Pod still authorize cleanly; once
+/// `--contract` advances `min_reader_version` to 78, persisted receipts stop
+/// carrying the non-contract marker.
 pub(crate) fn recorded_actor(
     record: &CommandRecord,
     fallback: impl FnOnce(&Value) -> Option<Id>,

@@ -77,7 +77,10 @@ pub enum SqlError {
 
 impl From<crate::schema::SchemaError> for SqlError {
     fn from(error: crate::schema::SchemaError) -> Self {
-        Self::Schema(error.to_string())
+        match error {
+            crate::schema::SchemaError::Refused(reason) => Self::Refused(reason),
+            other => Self::Schema(other.to_string()),
+        }
     }
 }
 

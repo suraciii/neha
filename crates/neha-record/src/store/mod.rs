@@ -953,7 +953,14 @@ pub trait RecordBackend:
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>>;
+    #[cfg(any(test, feature = "test-support"))]
+    fn append(&self, _request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record backend does not support unplanned raw appends".to_owned(),
+            ))
+        })
+    }
 
     fn append_planned(
         &self,

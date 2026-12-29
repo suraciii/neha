@@ -1740,6 +1740,14 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             .begin()
             .await
             .map_err(crate::schema::schema_database)?;
+        if stored_min_reader_version.is_none() {
+            ensure_pre_retirement_sqlite_trust(
+                &mut transaction,
+                version,
+                stored_min_reader_version,
+            )
+            .await?;
+        }
         if needs_standing_index {
             recreate_runs_standing_active(&mut transaction).await?;
         }
@@ -1768,6 +1776,10 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .begin()
         .await
         .map_err(crate::schema::schema_database)?;
+    if version > 0 {
+        ensure_pre_retirement_sqlite_trust(&mut transaction, version, stored_min_reader_version)
+            .await?;
+    }
     if version == 0 {
         for statement in BASELINE_V69_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
@@ -1788,13 +1800,6 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         recreate_runs_standing_active(&mut transaction).await?;
     }
     if version < BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION {
-        // A schema 69 checkpoint may have been written by an N-1 writer whose
-        // folder maps the new table replaced; clearing it forces a clean replay
-        // instead of resuming a checkpoint that skipped reservation writes.
-        sqlx::query("DELETE FROM meta WHERE key = 'rebuild_cursor'")
-            .execute(&mut *transaction)
-            .await
-            .map_err(crate::schema::schema_database)?;
         backfill_workspace_dir_reservations(&mut DbExec::Sqlite(&mut transaction)).await?;
     }
     if version < MEMORY_TOMBSTONES_SCHEMA_VERSION {
@@ -1846,6 +1851,111 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         .commit()
         .await
         .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Refuses to advance an existing pre-78 SQLite Space across the marker
+/// retirement gate when its saved markers are missing, lagging, or interrupted.
+///
+/// `Store::open` runs `schema::migrate` before `ProjectedStore::open` inspects
+/// `ProjectionMetadata`. Once `migrate` sets `meta.min_reader_version = 78`,
+/// `manifest.rs` treats `projection_seq` as retired; verifying the pre-78 trust
+/// markers before mutating the schema keeps an untrusted database untouched and
+/// refuses cleanly instead of silently promoting lagging tables to `Trusted`.
+async fn ensure_pre_retirement_sqlite_trust(
+    transaction: &mut SqliteConnection,
+    version: i64,
+    stored_min_reader_version: Option<i64>,
+) -> Result<(), SchemaError> {
+    if version >= neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION
+        && neha_record::projection::projection_markers_retired(stored_min_reader_version)
+    {
+        return Ok(());
+    }
+    let has_meta: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    if has_meta.is_none() {
+        return Ok(());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM meta \
+         WHERE key IN ('last_seq', 'floor_seq', 'projection_seq', 'rebuild_cursor')",
+    )
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(crate::schema::schema_database)?;
+
+    let mut last_seq_raw: Option<String> = None;
+    let mut floor_seq_raw: Option<String> = None;
+    let mut projection_seq_raw: Option<String> = None;
+    let mut rebuild_cursor: Option<String> = None;
+    for (key, value) in rows {
+        match key.as_str() {
+            "last_seq" => last_seq_raw = Some(value),
+            "floor_seq" => floor_seq_raw = Some(value),
+            "projection_seq" => projection_seq_raw = Some(value),
+            "rebuild_cursor" => rebuild_cursor = Some(value),
+            _ => {}
+        }
+    }
+    if rebuild_cursor.is_some() {
+        return Err(SchemaError::Refused(
+            "previous projection rebuild did not finish".to_owned(),
+        ));
+    }
+    let parse_seq = |raw: &str, name: &str| -> Result<Seq, SchemaError> {
+        if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(SchemaError::Refused(format!(
+                "the saved {name} is unreadable"
+            )));
+        }
+        raw.parse::<i64>()
+            .ok()
+            .and_then(Seq::from_i64)
+            .ok_or_else(|| SchemaError::Refused(format!("the saved {name} is unreadable")))
+    };
+    let last_seq = match last_seq_raw.as_deref() {
+        Some(raw) => parse_seq(raw, "last_seq")?,
+        None => Seq::ZERO,
+    };
+    let floor_seq = match floor_seq_raw.as_deref() {
+        Some(raw) => parse_seq(raw, "floor_seq")?,
+        None => Seq::ZERO,
+    };
+    if floor_seq > last_seq {
+        return Err(SchemaError::Refused(format!(
+            "floor_seq {} exceeds last_seq {}",
+            floor_seq.as_i64(),
+            last_seq.as_i64(),
+        )));
+    }
+    if last_seq == Seq::ZERO {
+        return Ok(());
+    }
+    let Some(marker) = projection_seq_raw.as_deref() else {
+        return Err(SchemaError::Refused(
+            "the saved state cursor is missing".to_owned(),
+        ));
+    };
+    let projection_seq = parse_seq(marker, "state cursor")?;
+    if projection_seq > last_seq {
+        return Err(SchemaError::Refused(format!(
+            "the saved state cursor {projection_seq:?} is ahead of last_seq {last_seq:?}",
+        )));
+    }
+    if projection_seq < floor_seq {
+        return Err(SchemaError::Refused(format!(
+            "the saved state cursor {projection_seq:?} is behind pruned floor_seq {floor_seq:?}",
+        )));
+    }
+    if projection_seq != last_seq {
+        return Err(SchemaError::Refused(format!(
+            "the saved state cursor {projection_seq:?} does not match last_seq {last_seq:?}",
+        )));
+    }
     Ok(())
 }
 
