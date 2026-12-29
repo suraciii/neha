@@ -44,10 +44,24 @@ pub fn sorted_unique_ids(mut ids: Vec<Id>) -> Vec<Id> {
     ids
 }
 
-/// Quotes one folded query as an FTS5 phrase. Doubling a quote is FTS5's
-/// string-literal escape; the query never becomes FTS syntax.
+/// Maximum Unicode scalars passed to SQLite's FTS5 trigram prefilter phrase.
+///
+/// Every caller pairs `messages_fts MATCH` with an exact `instr(text_folded, query) > 0`
+/// check on the full query. Capping the trigram phrase to a prefix has zero
+/// false negatives (every match of `query` contains its prefix) and prevents
+/// SQLite's trigram tokenizer from doing `O(N^2)` posting-list intersection on
+/// multi-kilobyte queries.
+const MAX_FTS_TRIGRAM_PREFIX_CHARS: usize = 64;
+
+/// Quotes one folded query (or its bounded trigram prefilter prefix) as an FTS5
+/// phrase. Doubling a quote is FTS5's string-literal escape; the query never
+/// becomes FTS syntax.
 pub fn sqlite_fts_query(query: &str) -> String {
-    format!("\"{}\"", query.replace('"', "\"\""))
+    let prefix = match query.char_indices().nth(MAX_FTS_TRIGRAM_PREFIX_CHARS) {
+        Some((byte_index, _)) => &query[..byte_index],
+        None => query,
+    };
+    format!("\"{}\"", prefix.replace('"', "\"\""))
 }
 
 /// Makes one folded query a literal SQL LIKE substring. Both backends use the

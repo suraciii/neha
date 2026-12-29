@@ -572,12 +572,6 @@ async fn paired_queued_bot(
     (chat, computer, machine, device)
 }
 
-/// Takes a paired Computer offline so its Bot's pump queues work.
-async fn take_offline(socket: &mut Socket, mut device: Socket, computer: Id) {
-    device.close(None).await.unwrap();
-    wait_offline(socket, computer).await;
-}
-
 /// Connects a Provider speaking `protocol` and creates the Hosted Bot the
 /// tool tests run.
 async fn tool_bot_on(

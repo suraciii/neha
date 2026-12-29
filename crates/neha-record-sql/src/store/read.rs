@@ -976,6 +976,27 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_fts_query_caps_long_prefilter_phrases_on_char_boundaries() {
+        let long_ascii = format!("{}tail", "x".repeat(200));
+        assert_eq!(
+            sqlite_fts_query(&long_ascii),
+            format!("\"{}\"", "x".repeat(64))
+        );
+
+        let long_cjk = format!("{}尾", "报".repeat(70));
+        assert_eq!(
+            sqlite_fts_query(&long_cjk),
+            format!("\"{}\"", "报".repeat(64))
+        );
+
+        let quoted_prefix = format!("{}\"tail", "a".repeat(63));
+        assert_eq!(
+            sqlite_fts_query(&quoted_prefix),
+            format!("\"{}\"\"\"", "a".repeat(63))
+        );
+    }
+
+    #[test]
     fn automation_baseline_requires_firing_proof_and_rejects_malformed_outcome() {
         let run = Id::new();
         let started = AutomationOutcome::Started {
