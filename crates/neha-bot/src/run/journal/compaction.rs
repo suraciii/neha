@@ -201,6 +201,33 @@ const COMPACTION_CACHE_DIAGNOSTIC_MIN_TOKENS: u64 = 16_384;
 /// silent flush prompt so deleted-memory reminders stay bounded.
 const FLUSH_TOMBSTONE_PROMPT_MAX_CHARS: usize = 2_400;
 
+/// Outcome of one `Compactor::summarize_outcome` call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SummaryOutcome {
+    Produced(String),
+    /// A low-budget background meter quietly skipped the call so the remaining
+    /// budget stays available for User-visible turns.
+    SkippedLowBudget,
+    Failed,
+}
+
+/// Outcome of one `Hmid` middle-trim summary attempt.
+enum MidSummaryOutcome {
+    /// `Hmid` either produced a summary, yielded to a low-budget skip, or hit
+    /// a non-context error that would repeat on the flattened channel.
+    Done(SummaryOutcome),
+    /// `Hmid` could not fit or was refused for length/tool-call output; fall
+    /// through to the flattened transcript fallback.
+    FallbackToFlattened,
+}
+
+/// Returns whether a Model refusal is the internal low-budget background skip.
+fn is_low_budget_skip(failure: &neha_loop::ModelFailure) -> bool {
+    failure.budget_exceeded
+        && failure.error_code == Some(neha::model::RunFailureCode::QuotaExceeded)
+        && failure.detail == neha::billing::QuotaRefusal::LowBudgetSkipped.message()
+}
+
 /// The extra Model calls a compaction makes.
 ///
 /// The silent turn writes what the Bot has not written down and the summary
@@ -581,6 +608,21 @@ impl<'a> Compactor<'a> {
         span: &[LoopMessage],
         tools: &[ToolSpec],
     ) -> Option<String> {
+        match self.summarize_outcome(system, span, tools).await {
+            SummaryOutcome::Produced(summary) => Some(summary),
+            SummaryOutcome::SkippedLowBudget | SummaryOutcome::Failed => None,
+        }
+    }
+
+    /// Summarizes a projected span, distinguishing a quiet low-budget skip
+    /// from a genuine summary failure so background pre-compaction does not
+    /// warn or back off when the budget meter intentionally yielded.
+    pub(crate) async fn summarize_outcome(
+        &self,
+        system: Option<&LoopMessage>,
+        span: &[LoopMessage],
+        tools: &[ToolSpec],
+    ) -> SummaryOutcome {
         let cap = summary_output_cap(self.context_window, self.model_max_output);
         let mut cleaned_span = span.to_vec();
         for message in &mut cleaned_span {
@@ -613,7 +655,8 @@ impl<'a> Compactor<'a> {
                 .await
             {
                 Ok(reply) if reply.tool_calls.is_empty() => {
-                    return summary_text(reply.content);
+                    return summary_text(reply.content)
+                        .map_or(SummaryOutcome::Failed, SummaryOutcome::Produced);
                 }
                 // A reply that still names a tool call is the preamble to that
                 // call, never a summary; the flattened transcript follows
@@ -623,7 +666,10 @@ impl<'a> Compactor<'a> {
                 // overflow cut keeps almost the whole prompt, so the summary
                 // request would be refused the same way.
                 Err(failure) if failure.context_too_large => {}
-                Err(_) => return None,
+                Err(failure) if is_low_budget_skip(&failure) => {
+                    return SummaryOutcome::SkippedLowBudget;
+                }
+                Err(_) => return SummaryOutcome::Failed,
             }
         }
 
@@ -635,29 +681,45 @@ impl<'a> Compactor<'a> {
         let folded = fold_tool_rounds_to_plain_turns(settled.clone());
         let hall_messages = summary_channel_messages(folded);
         let transcript_budget = self.transcript_budget(cap);
-        if neha_loop::estimate_tokens(&hall_messages, &[]) <= transcript_budget {
+        let hall_tokens = neha_loop::estimate_tokens(&hall_messages, &[]);
+        let mut mid_budget = transcript_budget;
+        let mut hall_attempted = false;
+        if hall_tokens <= transcript_budget {
+            hall_attempted = true;
             match self
                 .complete(hall_messages, Vec::new(), cap, false, false)
                 .await
             {
                 Ok(reply) if reply.tool_calls.is_empty() => {
-                    return summary_text(reply.content);
+                    return summary_text(reply.content)
+                        .map_or(SummaryOutcome::Failed, SummaryOutcome::Produced);
                 }
-                // A reply that still names a tool call is not a summary; the
-                // middle-trimmed channel follows without a tool table.
-                Ok(_) => {}
-                // Only a request refused as too long says the plain turns are
-                // the problem; another failure would repeat on every narrower
-                // channel, so it ends the compaction instead of paying for two
-                // more calls.
-                Err(failure) if failure.context_too_large => {}
-                Err(_) => return None,
+                // A reply that still names a tool call is not a summary; skip
+                // straight to the flattened transcript instead of resending
+                // the same plain turns through `Hmid`.
+                Ok(_) => return self.summarize_degraded(&cleaned_span, cap).await,
+                // The Provider counted more tokens than the heuristic: tighten
+                // `Hmid` strictly below `hall_tokens` so it drops at least one
+                // optional turn instead of replaying the refused `Hall` request.
+                Err(failure) if failure.context_too_large => {
+                    let tightened =
+                        u32::try_from(u64::from(hall_tokens) * 3 / 4).unwrap_or(transcript_budget);
+                    mid_budget = tightened.min(hall_tokens.saturating_sub(1));
+                }
+                Err(failure) if is_low_budget_skip(&failure) => {
+                    return SummaryOutcome::SkippedLowBudget;
+                }
+                Err(_) => return SummaryOutcome::Failed,
             }
         }
         // Level 2 (`Hmid`): keep the first closure and every original User
         // turn, and binary-search how many newer middle turns still fit.
-        if let Some(summary) = self.summarize_mid(&settled, cap, transcript_budget).await {
-            return Some(summary);
+        match self
+            .summarize_mid(&settled, cap, mid_budget, hall_attempted)
+            .await
+        {
+            MidSummaryOutcome::Done(outcome) => return outcome,
+            MidSummaryOutcome::FallbackToFlattened => {}
         }
         // Level 3 (`Flattened`): the deterministic transcript fallback.
         self.summarize_degraded(&cleaned_span, cap).await
@@ -671,10 +733,11 @@ impl<'a> Compactor<'a> {
         settled: &[LoopMessage],
         cap: u32,
         transcript_budget: u32,
-    ) -> Option<String> {
+        hall_attempted: bool,
+    ) -> MidSummaryOutcome {
         let closures = turn_closures(settled);
         if closures.is_empty() {
-            return None;
+            return MidSummaryOutcome::FallbackToFlattened;
         }
         let mandatory: Vec<bool> = closures
             .iter()
@@ -690,7 +753,7 @@ impl<'a> Compactor<'a> {
             .filter(|index| !mandatory[*index])
             .collect();
         if !mid_mandatory_fits(&closures, &mandatory, transcript_budget) {
-            return None;
+            return MidSummaryOutcome::FallbackToFlattened;
         }
         let fits = |keep: usize| {
             neha_loop::estimate_tokens(
@@ -699,7 +762,16 @@ impl<'a> Compactor<'a> {
             ) <= transcript_budget
         };
         let mut low = 0usize;
-        let mut high = optional.len();
+        let mut high = if hall_attempted {
+            // `Hall` already tried keeping every optional closure and was
+            // refused as too long; `Hmid` must omit at least one optional turn.
+            let Some(max_keep) = optional.len().checked_sub(1) else {
+                return MidSummaryOutcome::FallbackToFlattened;
+            };
+            max_keep
+        } else {
+            optional.len()
+        };
         while low < high {
             let middle = low + (high - low).div_ceil(2);
             if fits(middle) {
@@ -709,32 +781,43 @@ impl<'a> Compactor<'a> {
             }
         }
         if !fits(low) {
-            return None;
+            return MidSummaryOutcome::FallbackToFlattened;
         }
         let messages = mid_channel_messages(&closures, &mandatory, &optional, low);
         match self.complete(messages, Vec::new(), cap, false, false).await {
-            Ok(reply) if reply.tool_calls.is_empty() => summary_text(reply.content),
-            _ => None,
+            Ok(reply) if reply.tool_calls.is_empty() => MidSummaryOutcome::Done(
+                summary_text(reply.content)
+                    .map_or(SummaryOutcome::Failed, SummaryOutcome::Produced),
+            ),
+            Ok(_) => MidSummaryOutcome::FallbackToFlattened,
+            Err(failure) if failure.context_too_large => MidSummaryOutcome::FallbackToFlattened,
+            Err(failure) if is_low_budget_skip(&failure) => {
+                MidSummaryOutcome::Done(SummaryOutcome::SkippedLowBudget)
+            }
+            Err(_) => MidSummaryOutcome::Done(SummaryOutcome::Failed),
         }
     }
 
     /// Retries a summary the Provider could not serve: no tools, a standalone
     /// prompt, and the span flattened to a transcript sized to the window.
-    async fn summarize_degraded(&self, span: &[LoopMessage], cap: u32) -> Option<String> {
+    async fn summarize_degraded(&self, span: &[LoopMessage], cap: u32) -> SummaryOutcome {
         let transcript = flattened_transcript(span, self.transcript_budget(cap));
         let messages = vec![
             LoopMessage::system(SUMMARY_PROMPT),
             LoopMessage::user(format!("{transcript}\n\n{SUMMARY_INSTRUCTION}")),
         ];
-        let reply = self
-            .complete(messages, Vec::new(), cap, false, false)
-            .await
-            .ok()?;
+        let reply = match self.complete(messages, Vec::new(), cap, false, false).await {
+            Ok(reply) => reply,
+            Err(failure) if is_low_budget_skip(&failure) => {
+                return SummaryOutcome::SkippedLowBudget;
+            }
+            Err(_) => return SummaryOutcome::Failed,
+        };
         if !reply.tool_calls.is_empty() {
-            return None;
+            return SummaryOutcome::Failed;
         }
 
-        summary_text(reply.content)
+        summary_text(reply.content).map_or(SummaryOutcome::Failed, SummaryOutcome::Produced)
     }
 
     /// The tokens the transcript of a degraded summary may fill.
@@ -1102,29 +1185,33 @@ fn mid_mandatory_fits(
 }
 
 /// Builds the middle-trim channel keeping the newest `keep_optional` optional
-/// closures and replacing every omitted closure with one omission line.
+/// closures and replacing each omitted contiguous gap with one omission line.
 fn mid_channel_messages(
     closures: &[Vec<LoopMessage>],
     mandatory: &[bool],
     optional: &[usize],
     keep_optional: usize,
 ) -> Vec<LoopMessage> {
-    let omitted_total = optional.len().saturating_sub(keep_optional);
     let keep_from = optional.len().saturating_sub(keep_optional);
     let mut keep = mandatory.to_vec();
     for index in &optional[keep_from..] {
         keep[*index] = true;
     }
     let mut raw = Vec::new();
-    let mut wrote_omission = false;
-    for (index, closure) in closures.iter().enumerate() {
+    let mut index = 0usize;
+    while index < closures.len() {
         if keep[index] {
-            raw.extend(closure.iter().cloned());
-        } else if !wrote_omission {
+            raw.extend(closures[index].iter().cloned());
+            index += 1;
+        } else {
+            let start = index;
+            while index < closures.len() && !keep[index] {
+                index += 1;
+            }
+            let omitted = index - start;
             raw.push(LoopMessage::user(format!(
-                "[... {omitted_total} earlier turns omitted ...]"
+                "[... {omitted} earlier turns omitted ...]"
             )));
-            wrote_omission = true;
         }
     }
     summary_channel_messages(fold_tool_rounds_to_plain_turns(raw))
@@ -1302,13 +1389,16 @@ fn clip_middle_chars(chars: &[char], keep: usize, with_marker: bool) -> String {
     let head_target = ((keep * SUMMARY_HEAD_PERCENT as usize + 50) / 100).clamp(1, keep);
     let tail_target = keep - head_target;
     let mut head_end = head_target;
-    if let Some(newline) = chars[..head_target].iter().rposition(|ch| *ch == '\n') {
+    if let Some(newline) = chars[..head_target].iter().rposition(|ch| *ch == '\n')
+        && newline >= head_target / 2
+    {
         head_end = newline;
     }
     let tail_base = chars.len() - tail_target;
     let mut tail_start = tail_base;
     if tail_target > 0
         && let Some(offset) = chars[tail_base..].iter().position(|ch| *ch == '\n')
+        && chars.len().saturating_sub(tail_base + offset + 1) >= tail_target / 2
     {
         tail_start = tail_base + offset + 1;
     }
@@ -2372,6 +2462,8 @@ mod tests {
         TooLarge,
         /// The Provider fails for a reason other than the request being too long.
         Failed,
+        /// A background budget meter quietly skipped the call.
+        LowBudgetSkipped,
     }
 
     /// A Model port that refuses a request the way a Provider does when the
@@ -2504,6 +2596,17 @@ mod tests {
                         usage: neha::usage::Usage::default(),
                         context_too_large: false,
                         budget_exceeded: false,
+                        truncated_tool_call: false,
+                        partial_reasoning: None,
+                    }),
+                    Some(Answer::LowBudgetSkipped) => Err(neha_loop::ModelFailure {
+                        code: neha::error::ErrorCode::Unavailable,
+                        detail: neha::billing::QuotaRefusal::LowBudgetSkipped.message(),
+                        partial_text: None,
+                        error_code: Some(neha::model::RunFailureCode::QuotaExceeded),
+                        usage: neha::usage::Usage::default(),
+                        context_too_large: false,
+                        budget_exceeded: true,
                         truncated_tool_call: false,
                         partial_reasoning: None,
                     }),
@@ -4115,5 +4218,151 @@ mod tests {
         assert!(flat.tools.is_empty() && !flat.disable_tools);
         assert_eq!(flat.messages.len(), 2);
         assert_eq!(flat.messages[0].content.as_deref(), Some(SUMMARY_PROMPT));
+    }
+
+    #[tokio::test]
+    async fn hall_too_large_tightens_hmid_and_tool_calls_jump_straight_to_flattened() {
+        let span = vec![
+            LoopMessage::user("opening request"),
+            LoopMessage::assistant("opening reply"),
+            LoopMessage::user("second request"),
+            LoopMessage::assistant(format!("A1 {}", "x".repeat(2_000))),
+            LoopMessage::user("third request"),
+            LoopMessage::assistant(format!("A2 {}", "y".repeat(2_000))),
+        ];
+        // H0 fails TooLarge, Hall fits heuristic but Provider refuses TooLarge:
+        // Hmid must omit at least one optional turn instead of replaying Hall.
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[
+                Answer::TooLarge,
+                Answer::TooLarge,
+                Answer::Text("hmid summary"),
+            ],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 128_000;
+        compactor.model_max_output = 8_192;
+
+        let summary = compactor.summarize(None, &span, &[]).await;
+        assert_eq!(summary.as_deref(), Some("hmid summary"));
+        {
+            let calls = model.calls();
+            assert_eq!(calls.len(), 3, "H0 -> Hall -> Hmid");
+            let hall_text = calls[1]
+                .request
+                .messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mid_text = calls[2]
+                .request
+                .messages
+                .iter()
+                .filter_map(|m| m.content.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_ne!(hall_text, mid_text, "Hmid must not replay identical Hall");
+            assert!(mid_text.contains("earlier turns omitted"));
+        }
+
+        // Hall returning unexpected tool calls jumps straight to Flattened
+        // (2 messages: system + flattened user transcript) without calling Hmid.
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[
+                Answer::TooLarge,
+                Answer::Calls,
+                Answer::Text("flattened summary"),
+            ],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 128_000;
+        compactor.model_max_output = 8_192;
+        let summary = compactor.summarize(None, &span, &[]).await;
+        assert_eq!(summary.as_deref(), Some("flattened summary"));
+        let calls = model.calls();
+        assert_eq!(calls.len(), 3, "H0 -> Hall(tool call) -> Flattened");
+        assert_eq!(calls[2].request.messages.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn hmid_non_context_error_stops_without_calling_flattened() {
+        let mut span = vec![LoopMessage::user("opening"), LoopMessage::assistant("open")];
+        for index in 0..8 {
+            span.push(LoopMessage::user(format!("U{index}")));
+            span.push(LoopMessage::assistant(format!(
+                "A{index} {}",
+                "a".repeat(8_000)
+            )));
+        }
+        // Hall is skipped by estimate on 24k window; Hmid fails with a
+        // non-context error and must NOT pay for a doomed Flattened call.
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[
+                Answer::TooLarge,
+                Answer::Failed,
+                Answer::Text("should never be called"),
+            ],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 24_000;
+        compactor.model_max_output = 4_096;
+
+        assert_eq!(compactor.summarize(None, &span, &[]).await, None);
+        assert_eq!(
+            model.calls().len(),
+            2,
+            "Hmid non-context error must stop before Flattened"
+        );
+    }
+
+    #[test]
+    fn hmid_marks_each_non_contiguous_omitted_gap_and_clip_retains_budget() {
+        let closures = vec![
+            vec![LoopMessage::user("U0")],
+            vec![LoopMessage::assistant("A0")],
+            vec![LoopMessage::user("U1")],
+            vec![LoopMessage::assistant("A1")],
+            vec![LoopMessage::user("U2")],
+        ];
+        let mandatory = vec![true, false, true, false, true];
+        let optional = vec![1, 3];
+        let messages = mid_channel_messages(&closures, &mandatory, &optional, 0);
+        let joined = messages
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            joined.matches("[... 1 earlier turns omitted ...]").count(),
+            2,
+            "each non-contiguous omitted gap receives its own omission marker"
+        );
+
+        let single_long = format!("Heading:\n{}\nEnd", "a".repeat(50_000));
+        let clipped = bound_compaction_summary(single_long, 1_000);
+        assert!(summary_tokens(&clipped) <= 1_000);
+        assert!(
+            clipped.chars().count() > 2_000,
+            "newline snapping must not discard the budget before a single long line: {} chars",
+            clipped.chars().count()
+        );
+    }
+
+    #[tokio::test]
+    async fn summarize_outcome_distinguishes_low_budget_skip_from_failure() {
+        let model = LimitModel::new(1_000_000, 4, &[Answer::LowBudgetSkipped]);
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        let span = vec![LoopMessage::user("hello"), LoopMessage::assistant("world")];
+        assert_eq!(
+            compactor.summarize_outcome(None, &span, &[]).await,
+            SummaryOutcome::SkippedLowBudget
+        );
     }
 }

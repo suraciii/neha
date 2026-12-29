@@ -14551,3 +14551,156 @@ async fn compacted_history_recall_reads_only_the_summary_span_and_attaches_to_th
         "the System Prompt is never modified"
     );
 }
+
+#[tokio::test]
+async fn recall_extracts_adjacent_han_filename_and_filters_common_words_in_sql() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "recall-han-finish-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let file_id = Id::new();
+    let real_msg_id = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::FileAdded,
+            Author::User(owner),
+            json!({
+                "file": file_id,
+                "chat": chat,
+                "name": "报价表.xlsx",
+                "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "size": 128,
+                "sha256": "b".repeat(64),
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": real_msg_id,
+                "chat": chat,
+                "text": "报价表.xlsx 最终确认版本",
+            }),
+        ),
+    ];
+    // Seed 7 newer messages repeating a common phrase ("季度总结") so the
+    // rarity gate filters it out (> RARE_MAX_HITS) while the adjacent Han
+    // filename ("报价表.xlsx" in "上次那个报价表.xlsx怎么定的？") still recalls.
+    for index in 0..7 {
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": Id::new(),
+                "chat": chat,
+                "text": format!("第 {index} 次讨论季度总结进度"),
+            }),
+        ));
+    }
+    let seeded = space
+        .record_events(Id::new(), "recall-han-seed", drafts, json!({}))
+        .await;
+    let real_seq = seeded[1].seq;
+    let boundary_seq = seeded.last().expect("seeded event").seq;
+
+    let current_message = Id::new();
+    let new_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "recall-han-compact-and-ask",
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": boundary_seq,
+                        "summary": "Earlier messages are summarized.",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": current_message,
+                        "chat": chat,
+                        "text": "上次那个报价表.xlsx怎么定的？季度总结呢？",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": new_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": new_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let (snapshot, pending, window) = {
+        let (snapshot, state_guard) = neha_bot::run::load_history_snapshot(store, state, new_run)
+            .await
+            .expect("snapshot loads");
+        let mut pending = pending(&state_guard, bot, chat, owner);
+        pending.run = new_run;
+        pending.message = current_message;
+        let window = neha_bot::run::history_memory_window(&snapshot, Some(current_message));
+        (snapshot, pending, window)
+    };
+
+    let hints = neha_bot::run::recall::recall_history_hints(store, &pending, &snapshot, window)
+        .await
+        .expect("adjacent Han filename without spaces recalls the compacted message");
+    assert!(
+        hints.contains(&format!("seq={}", real_seq.as_i64())),
+        "expected genuine hit seq={} in hints: {hints}",
+        real_seq.as_i64()
+    );
+    assert!(
+        !hints.contains("季度总结"),
+        "common phrase exceeding RARE_MAX_HITS must not be recalled: {hints}"
+    );
+}

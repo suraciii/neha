@@ -651,6 +651,54 @@ impl Projection {
         self.refresh_estimate();
     }
 
+    /// Appends one Message to the projection and updates its incremental
+    /// estimate so subsequent per-index edits stay aligned with `units` and
+    /// `tail_units`.
+    pub(super) fn push_message(&mut self, message: Message) {
+        let added = message_token_units(&message);
+        self.messages.push(message);
+        if let Some(anchored) = self.anchored.as_mut() {
+            anchored.tail_units.push(added);
+            anchored.rest_units = anchored.rest_units.saturating_add(added);
+        } else if let Some(units) = self.units.as_mut() {
+            units.push(added);
+            self.total_units = self.total_units.saturating_add(added);
+        }
+        self.refresh_estimate();
+    }
+
+    /// Merges one runtime hint onto a trailing User turn, or appends a fresh
+    /// User turn when the projection ends on another role, keeping the
+    /// incremental unit tables and estimate in sync.
+    pub(super) fn append_user_hint(&mut self, hint: &str, tools: &[ToolSpec]) {
+        if let Some(last_index) = self
+            .messages
+            .len()
+            .checked_sub(1)
+            .filter(|&index| self.messages[index].role == Role::User)
+        {
+            let content = self.messages[last_index].content.get_or_insert_default();
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
+            content.push_str(hint);
+            self.recount(last_index, tools);
+        } else {
+            self.push_message(Message::user(hint));
+        }
+    }
+
+    /// Returns the unanchored heuristic token estimate of the projection so
+    /// overflow comparisons and targets share one unit space with unanchored
+    /// retry candidates.
+    pub(super) fn unanchored_estimate(&self, tools: &[ToolSpec]) -> u32 {
+        if self.anchored.is_none() {
+            self.estimate
+        } else {
+            estimate_tokens(&self.messages, tools)
+        }
+    }
+
     /// Replaces the Messages and estimates them from zero, without an anchor.
     pub(super) fn replace_messages(&mut self, messages: Vec<Message>, tools: &[ToolSpec]) {
         self.messages = messages;
@@ -1130,7 +1178,8 @@ fn clip_overflow_tool_result(message: &mut Message) -> bool {
     let Some(content) = message.content.as_deref() else {
         return false;
     };
-    if content.chars().count() <= EMERGENCY_TOOL_CLIP_CHARS {
+    let chars = content.chars().count();
+    if chars <= EMERGENCY_TOOL_CLIP_CHARS {
         return false;
     }
     let marker =
@@ -1141,6 +1190,9 @@ fn clip_overflow_tool_result(message: &mut Message) -> bool {
         EMERGENCY_TOOL_TAIL_CHARS,
         &marker,
     );
+    if clipped.chars().count() >= chars {
+        return false;
+    }
     message.content = Some(clipped);
 
     true
@@ -1365,15 +1417,16 @@ pub(super) fn slim_for_overflow_for_budget(
 
     // Stage 5: progressive halving of every remaining User/Assistant text body,
     // down to a floor, across passes until the target is met or nothing can
-    // shrink further.
+    // shrink further. `halve_overflow_text` edits only `content` and leaves
+    // `tool_calls` untouched, so Assistant turns carrying tool calls can still
+    // shed long narration safely.
     loop {
         let mut halved = false;
         for index in 0..projection.messages.len() {
             if !matches!(
                 projection.messages[index].role,
                 Role::User | Role::Assistant
-            ) || !projection.messages[index].tool_calls.is_empty()
-            {
+            ) {
                 continue;
             }
             if edit_message(projection, index, tools, &mut figures, halve_overflow_text) {
@@ -3532,5 +3585,55 @@ mod tests {
                 "message {index} keeps its anchored fingerprint on the next step"
             );
         }
+    }
+
+    #[test]
+    fn stage_5_halves_assistant_narration_carrying_tool_calls_without_touching_calls() {
+        let tools = probe_tools();
+        let mut messages = vec![Message::system("system"), Message::user("start")];
+        for index in 0..8 {
+            messages.push(Message::assistant_with_calls(
+                Some(format!("step {index}: {}", "n".repeat(4_000))),
+                vec![call(
+                    &format!("call-{index}"),
+                    "shell",
+                    json!({"command": "echo ok"}),
+                )],
+            ));
+            messages.push(Message::tool_result(format!("call-{index}"), "ok"));
+        }
+        let mut projection = project(&messages, &tools, None, 1_000_000, 1_000);
+        let (sent_chars, sent_pic_bytes) = super::projection_chars_and_picture_bytes(&projection);
+        let sent_estimate = projection.estimate;
+
+        let changed = super::slim_for_overflow_for_budget(
+            &mut projection,
+            &tools,
+            Some(3_000),
+            sent_chars,
+            sent_pic_bytes,
+            sent_estimate,
+            false,
+        );
+        assert!(changed);
+        assert!(
+            projection.estimate < 3_000,
+            "Stage 5 halves Assistant narration even when tool_calls are present: {}",
+            projection.estimate
+        );
+        for index in 0..8 {
+            let assistant = &projection.messages[2 + index * 2];
+            assert_eq!(assistant.tool_calls.len(), 1);
+            assert_eq!(assistant.tool_calls[0].id, format!("call-{index}"));
+        }
+    }
+
+    #[test]
+    fn clip_overflow_tool_result_never_grows_on_long_call_id() {
+        let mut msg = Message::tool_result("x".repeat(500), "y".repeat(4_700));
+        assert!(
+            !super::clip_overflow_tool_result(&mut msg),
+            "clipping must not replace a tool result with a longer clipped form"
+        );
     }
 }

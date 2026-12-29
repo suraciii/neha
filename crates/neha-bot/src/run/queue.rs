@@ -161,6 +161,29 @@ struct BackgroundLaneState {
     pending_commit: Option<PreparedCompaction>,
 }
 
+/// How long after a failure backoff expires an otherwise-idle lane entry stays
+/// cached before pruning, bounding memory across deleted or quiet Chats while
+/// preserving recent same-cut suppression.
+const BG_COMPACTION_STALE_TTL: Duration = Duration::from_secs(3_600);
+
+impl BackgroundLaneState {
+    fn is_idle(&self) -> bool {
+        !self.in_flight
+            && self.pending_commit.is_none()
+            && self.consecutive_failures == 0
+            && self.last_failed_up_to_seq.is_none()
+            && self.next_attempt_at.is_none()
+    }
+
+    fn is_expired(&self, now: Instant) -> bool {
+        !self.in_flight
+            && self.pending_commit.is_none()
+            && self
+                .next_attempt_at
+                .is_some_and(|at| now >= at + BG_COMPACTION_STALE_TTL)
+    }
+}
+
 /// Space-level background pre-compaction state, held on the [`RunQueue`]
 /// instance (no process-global statics).
 struct BackgroundCompactions {
@@ -855,15 +878,17 @@ impl RunQueue {
         thread: Option<Id>,
     ) -> Option<BackgroundCompactionGuard> {
         let lane = (bot, chat, thread);
+        let now = Instant::now();
         let mut lanes = self
             .bg_compactions
             .lanes
             .lock()
             .expect("background compactions lock");
+        lanes.retain(|_, state| !state.is_idle() && !state.is_expired(now));
         if let Some(state) = lanes.get(&lane)
             && (state.in_flight
                 || state.pending_commit.is_some()
-                || state.next_attempt_at.is_some_and(|at| Instant::now() < at))
+                || state.next_attempt_at.is_some_and(|at| now < at))
         {
             return None;
         }
@@ -907,12 +932,7 @@ impl RunQueue {
             }
             BackgroundLaneOutcome::Skipped => {}
         }
-        let idle = !state.in_flight
-            && state.pending_commit.is_none()
-            && state.consecutive_failures == 0
-            && state.last_failed_up_to_seq.is_none()
-            && state.next_attempt_at.is_none();
-        if idle {
+        if state.is_idle() {
             lanes.remove(&lane);
         }
     }
@@ -1022,15 +1042,20 @@ impl RunQueue {
         if self.draining() {
             return;
         }
+        let lane = (bot, chat, thread);
         let prepared = {
             let mut lanes = self
                 .bg_compactions
                 .lanes
                 .lock()
                 .expect("background compactions lock");
-            lanes
-                .get_mut(&(bot, chat, thread))
-                .and_then(|state| state.pending_commit.take())
+            let taken = lanes
+                .get_mut(&lane)
+                .and_then(|state| state.pending_commit.take());
+            if lanes.get(&lane).is_some_and(BackgroundLaneState::is_idle) {
+                lanes.remove(&lane);
+            }
+            taken
         };
         let Some(prepared) = prepared else {
             return;
@@ -2431,17 +2456,25 @@ impl RunQueue {
             workers.extend(deliveries.drain().filter_map(|(_, coord)| coord.worker));
             let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
             workers.extend(wake_tasks.drain(..));
-            let mut bg_tasks = self
-                .bg_compactions
-                .tasks
-                .lock()
-                .expect("background compactions lock");
-            workers.extend(bg_tasks.drain(..));
             workers
         };
         for worker in workers {
             worker.abort();
             let _ = worker.await;
+        }
+        // Drain background compaction tasks after pump workers finish so a
+        // pump racing `shutdown()` cannot leave an un-awaited task behind.
+        let bg_tasks: Vec<JoinHandle<()>> = {
+            let mut tasks = self
+                .bg_compactions
+                .tasks
+                .lock()
+                .expect("background compactions lock");
+            tasks.drain(..).collect()
+        };
+        for task in bg_tasks {
+            task.abort();
+            let _ = task.await;
         }
     }
 
@@ -7503,5 +7536,46 @@ mod background_compaction_tests {
             ended.load(Ordering::SeqCst),
             "the fatal-path join aborts and joins background tasks too"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_background_lane_entries_are_pruned_instead_of_leaking() {
+        let queue = Arc::new(RunQueue::new());
+        let (bot, old_chat, fresh_chat) = (Id::new(), Id::new(), Id::new());
+        let guard = queue
+            .begin_background_compaction(bot, old_chat, None)
+            .expect("slot");
+        guard.fail(Some(Seq::from_i64(10).unwrap()));
+        assert_eq!(
+            queue.bg_compactions.lanes.lock().expect("lanes lock").len(),
+            1
+        );
+
+        // Once the backoff plus stale TTL pass, a later compaction prunes the
+        // dead lane entry.
+        tokio::time::advance(Duration::from_secs(60) + BG_COMPACTION_STALE_TTL).await;
+        let fresh = queue
+            .begin_background_compaction(bot, fresh_chat, None)
+            .expect("fresh slot");
+        assert!(
+            !queue
+                .bg_compactions
+                .lanes
+                .lock()
+                .expect("lanes lock")
+                .contains_key(&(bot, old_chat, None)),
+            "expired lane entry was pruned"
+        );
+        fresh.succeed();
+        assert!(
+            queue
+                .bg_compactions
+                .lanes
+                .lock()
+                .expect("lanes lock")
+                .is_empty(),
+            "settled idle lane entry was removed"
+        );
+        queue.shutdown().await;
     }
 }
