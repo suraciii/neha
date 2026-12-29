@@ -67,9 +67,20 @@ The Space uses the acting User's usable speech-to-text Models through an
 OpenAI-compatible `POST {base_url}/audio/transcriptions` endpoint. The audio
 bytes leave the Space exactly as recorded. The Space never transcodes them.
 
-Models that serve speech-to-text are recognized from the Model name
+Models that serve speech-to-text are recognized from an explicit speech role
+first: a role set by an Admin in **Settings → Models → model → Speech role**
+wins, then the role a Provider's model metadata, model listing, or catalog
+entry states. Models without an explicit role fall back to their name
 (`whisper`, `transcribe`, `asr`, `sensevoice`, `stt`). Anthropic Messages
 Providers never qualify because that protocol has no speech endpoint.
+
+An endpoint that offers only speech Models (for example a local speech server
+or a custom `whisper`/`tts` connection) can be added as a Provider with no
+default chat Model. In the custom endpoint form choose **Speech-to-text** or
+**Text-to-speech** for a manually entered Model, or pick only speech Models from
+the endpoint's listing; the Provider is saved without a default chat Model. A
+speech Model can never become the Space's default chat Model, and a Provider
+that also offers chat Models still needs at least one tool-capable chat Model.
 
 ### Automatic selection
 
@@ -185,9 +196,11 @@ speech synthesis Model changes; the Message and its Record are untouched.
 
 The read-aloud choice under **Settings → Models → Voice models** lists
 OpenAI-compatible synthesis Models that serve
-`POST {base_url}/audio/speech`. Like speech-to-text, models are
-recognized by name (`tts`, `speech`, `cosyvoice`, `kokoro`, `fish-speech`,
-`speech-02`), and Anthropic Messages Providers never qualify.
+`POST {base_url}/audio/speech`. Like speech-to-text, models use their explicit
+speech role first (model metadata, listing type, catalog entry, or the **Speech
+role** setting) and fall back to the name (`tts`, `speech`, `cosyvoice`,
+`kokoro`, `fish-speech`, `speech-02`). Anthropic Messages Providers never
+qualify.
 
 Auto chooses in this order:
 

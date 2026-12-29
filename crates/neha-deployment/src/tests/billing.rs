@@ -653,6 +653,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
                     tools: Some(true),
                     thinking: None,
                     pricing: Some(ModelPricing::free()),
+                    speech: None,
                     enabled: None,
                 },
             }],

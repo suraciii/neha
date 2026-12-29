@@ -744,6 +744,11 @@ fn check_default_model(model: &ModelView) -> Result<(), ApiError> {
             "a paused Model cannot be the Space's default Model",
         ));
     }
+    if model.speech.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a speech Model cannot be the Space's default Model",
+        ));
+    }
     if !model.tools {
         return Err(ApiError::invalid_argument(
             "the Model cannot call tools, so a Bot cannot use it",

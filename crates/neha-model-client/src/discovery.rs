@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use neha::model::{SpeechRole, speech_role_for_listing_type};
 use neha::surface::ProviderProtocol;
 use reqwest::Url;
 use serde_json::{Map, Value};
@@ -31,6 +32,8 @@ pub struct DiscoveredModel {
     pub context_limit: Option<u32>,
     /// The largest completion, in tokens.
     pub max_output: Option<u32>,
+    /// The speech role the listing states through `type`/`model_type`, when any.
+    pub speech: Option<SpeechRole>,
 }
 
 /// A Provider's Models could not be discovered.
@@ -316,6 +319,7 @@ fn parse_data_entry(entry: &Value) -> Option<DiscoveredModel> {
         display_name: fields.and_then(display_name),
         context_limit: fields.and_then(context_limit),
         max_output: fields.and_then(max_output),
+        speech: fields.and_then(listing_speech),
     })
 }
 
@@ -331,6 +335,17 @@ fn parse_map_entry(name: &str, entry: &Value) -> Option<DiscoveredModel> {
         display_name: display_name(fields),
         context_limit: context_limit(fields),
         max_output: max_output(fields),
+        speech: listing_speech(fields),
+    })
+}
+
+/// Reads an explicit speech role from the listing's `type` or `model_type`.
+fn listing_speech(fields: &Map<String, Value>) -> Option<SpeechRole> {
+    ["type", "model_type"].iter().find_map(|key| {
+        fields
+            .get(*key)
+            .and_then(Value::as_str)
+            .and_then(speech_role_for_listing_type)
     })
 }
 
@@ -515,48 +530,56 @@ mod tests {
                     display_name: Some("Camel label".to_owned()),
                     context_limit: Some(128_000),
                     max_output: Some(8_192),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "snake".to_owned(),
                     display_name: Some("Snake label".to_owned()),
                     context_limit: Some(64_000),
                     max_output: Some(4_096),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "length".to_owned(),
                     display_name: Some("Length label".to_owned()),
                     context_limit: Some(32_000),
                     max_output: Some(2_048),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "input".to_owned(),
                     display_name: Some("Input label".to_owned()),
                     context_limit: Some(16_000),
                     max_output: Some(1_024),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "nested".to_owned(),
                     display_name: None,
                     context_limit: Some(8_000),
                     max_output: Some(512),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "router".to_owned(),
                     display_name: None,
                     context_limit: None,
                     max_output: Some(256),
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "invalid-capacities".to_owned(),
                     display_name: None,
                     context_limit: None,
                     max_output: None,
+                    speech: None,
                 },
                 DiscoveredModel {
                     name: "string-id".to_owned(),
                     display_name: None,
                     context_limit: None,
                     max_output: None,
+                    speech: None,
                 },
             ]
         );
@@ -590,6 +613,47 @@ mod tests {
         assert_eq!(models[0].max_output, Some(100));
         assert_eq!(models[1].name, "other");
         assert_eq!(models[1].display_name.as_deref(), Some("Other label"));
+    }
+
+    #[test]
+    fn listing_types_expose_explicit_speech_roles() {
+        let models = parse_listing(&json!({
+            "data": [
+                {"id": "non-name-a", "type": "transcription"},
+                {"id": "non-name-b", "model_type": "tts"},
+                {"id": "non-name-c", "type": "stt"},
+                {"id": "non-name-d", "model_type": "speech"},
+                {"id": "whisper-1", "type": "chat"},
+                {"id": "gpt-4o-realtime", "type": "realtime"},
+                {"id": "gpt-4o"}
+            ]
+        }))
+        .unwrap();
+        let role = |name: &str| {
+            models
+                .iter()
+                .find(|model| model.name == name)
+                .and_then(|model| model.speech)
+        };
+        assert_eq!(
+            role("non-name-a"),
+            Some(neha::model::SpeechRole::Transcribe)
+        );
+        assert_eq!(
+            role("non-name-b"),
+            Some(neha::model::SpeechRole::Synthesize)
+        );
+        assert_eq!(
+            role("non-name-c"),
+            Some(neha::model::SpeechRole::Transcribe)
+        );
+        assert_eq!(
+            role("non-name-d"),
+            Some(neha::model::SpeechRole::Synthesize)
+        );
+        assert_eq!(role("whisper-1"), None);
+        assert_eq!(role("gpt-4o-realtime"), None);
+        assert_eq!(role("gpt-4o"), None);
     }
 
     #[test]

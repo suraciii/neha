@@ -26,9 +26,7 @@ use axum::response::{IntoResponse, Response};
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::model::{
-    SpeechRole, speech_role_for_name, streaming_only_transcribe, streaming_transcribe_kind,
-};
+use neha::model::{SpeechRole, streaming_only_transcribe, streaming_transcribe_kind};
 use neha::surface::ProviderProtocol;
 use neha::usage::{ModelPricing, ProviderScope, Usage};
 use neha_model_client::{
@@ -1346,7 +1344,7 @@ fn state_candidates(
         .models
         .values()
         .filter_map(|model| {
-            if !serves_audience(&model.name, role, audience) {
+            if !serves_audience(model, role, audience) {
                 return None;
             }
             if model
@@ -1402,7 +1400,7 @@ fn deployment_candidates(
         .models
         .iter()
         .filter_map(|model| {
-            if !serves_audience(&model.name, role, audience) {
+            if !serves_audience(model, role, audience) {
                 return None;
             }
             if model
@@ -1443,13 +1441,13 @@ fn deployment_candidates(
 /// Every caller takes the Models whose name implies the role. A Model only a
 /// realtime transcription session can feed never serves a plain request:
 /// dictation would otherwise pick a Model its HTTP call cannot use.
-fn serves_audience(name: &str, role: SpeechRole, audience: Audience) -> bool {
-    if speech_role_for_name(name) != Some(role) {
+fn serves_audience(model: &ModelView, role: SpeechRole, audience: Audience) -> bool {
+    if model.speech != Some(role) {
         return false;
     }
     role != SpeechRole::Transcribe
         || audience == Audience::Conversation
-        || !streaming_only_transcribe(name)
+        || !streaming_only_transcribe(&model.name)
 }
 
 /// Parses one Provider's stored protocol name.

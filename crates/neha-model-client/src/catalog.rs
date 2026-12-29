@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use neha::catalog::CatalogConfig;
-use neha::model::{SpeechRole, speech_role_for_name};
+use neha::model::{SpeechRole, speech_role_for_listing_type, speech_role_for_name};
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
@@ -887,17 +887,13 @@ impl CatalogProvider {
 
     /// Whether the catalog can offer this Provider for voice.
     ///
-    /// A catalog speech tag alone is insufficient. The Provider still needs
-    /// a usable default, and voice routes must recognize the recorded Model
-    /// name and protocol after connection.
+    /// A catalog speech tag must be on a connectable Provider whose protocol
+    /// serves speech; the voice routes use the explicit role after connection.
     #[must_use]
     pub fn supports_speech(&self) -> bool {
         self.selectable()
             && self.protocol().is_some_and(ProviderProtocol::serves_speech)
-            && self
-                .models
-                .values()
-                .any(|model| model.speech.is_some() && speech_role_for_name(&model.id).is_some())
+            && self.models.values().any(|model| model.speech.is_some())
     }
 
     /// Returns the Model a fresh connection should use.
@@ -909,20 +905,20 @@ impl CatalogProvider {
     /// a Model that reads images leads a text-only one when their release
     /// dates are in the same generation window; otherwise the newer release
     /// date leads, and the larger id breaks remaining ties. Without a
-    /// tool-calling Model the vendor has no default.
+    /// tool-calling non-speech Model the vendor has no default.
     #[must_use]
     pub fn default_model_name(&self) -> Option<String> {
         let active = |model: &&CatalogModel| model.status.as_deref() != Some("deprecated");
         let mut candidates: Vec<&CatalogModel> = self
             .models
             .values()
-            .filter(|model| model.tool_call && active(model))
+            .filter(|model| model.tool_call && model.speech.is_none() && active(model))
             .collect();
         if candidates.is_empty() {
             candidates = self
                 .models
                 .values()
-                .filter(|model| model.tool_call)
+                .filter(|model| model.tool_call && model.speech.is_none())
                 .collect();
         }
         let vendor = Some(self.id.as_str());
@@ -1639,10 +1635,9 @@ impl WireModel {
             .map(str::to_ascii_lowercase)
             .as_deref()
         {
-            Some("transcription") => Some(SpeechRole::Transcribe),
-            Some("speech") => Some(SpeechRole::Synthesize),
             Some("realtime") => None,
-            _ => speech_role_for_name(&id),
+            Some(kind) => speech_role_for_listing_type(kind).or_else(|| speech_role_for_name(&id)),
+            None => speech_role_for_name(&id),
         };
         let mut pricing = cost.and_then(WireCost::into_pricing);
         if speech.is_none()

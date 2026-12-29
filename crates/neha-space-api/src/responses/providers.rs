@@ -86,6 +86,10 @@ pub struct PreviewModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub pricing: Option<neha::usage::ModelPricing>,
+    /// The speech role the Model serves under the Provider's protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub speech: Option<neha::model::SpeechRole>,
 }
 
 /// One recorded Model as a Provider command answers it.

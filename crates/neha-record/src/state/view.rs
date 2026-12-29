@@ -40,6 +40,39 @@ pub fn speech_role_of(
         .is_some_and(neha::surface::ProviderProtocol::serves_speech)
         .then_some(role)
 }
+
+/// The speech role a recorded Model serves, preferring an explicit role over
+/// the name classifier.
+///
+/// `overrides.speech` is the sparse Admin choice; `field_sources.speech` keeps
+/// the resolved role and its layer for records written before or without the
+/// override. Older records omit both and fall back to the name and protocol.
+/// A voice role is always gated by the Provider's current protocol, so replay
+/// and hydration agree after a protocol change.
+#[must_use]
+pub fn speech_role_of_recorded(
+    name: &str,
+    protocol: Option<neha::surface::ProviderProtocol>,
+    overrides: Option<&neha::surface::ModelOverrides>,
+    field_sources: Option<&neha::surface::ModelFieldSources>,
+) -> Option<neha::model::SpeechRole> {
+    let protocol = protocol.filter(|protocol| protocol.serves_speech())?;
+    if let Some(role) = overrides.and_then(|overrides| overrides.speech) {
+        return Some(role);
+    }
+    if let Some(source) = field_sources.and_then(|sources| sources.speech.as_ref()) {
+        match source.source.as_str() {
+            "name" | "legacy" => return speech_role_of(name, Some(protocol)),
+            "custom" | "catalog" | "discovered" => {
+                if let Some(role) = source.role {
+                    return Some(role);
+                }
+            }
+            _ => {}
+        }
+    }
+    speech_role_of(name, Some(protocol))
+}
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
@@ -155,11 +188,11 @@ pub struct ModelView {
     /// The speech role this Model serves, when it is a speech-to-text or
     /// text-to-speech Model rather than a conversational one.
     ///
-    /// The projection derives it from the Model's name through the same
-    /// classifier the voice routes choose candidates with, so a Model Settings
-    /// page can tell the speech Models apart without classifying names
-    /// itself. `None` means the Model is not a speech Model, which is also how
-    /// a reader written before the field reads it.
+    /// The projection prefers an explicit role from the Model's override or
+    /// its persisted field sources, then falls back to the name classifier,
+    /// always gated by the Provider's protocol. `None` means the Model is not
+    /// a speech Model, which is also how a reader written before the field
+    /// reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub speech: Option<neha::model::SpeechRole>,

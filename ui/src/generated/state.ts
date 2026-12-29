@@ -1522,11 +1522,11 @@ release_date?: string | null,
  * The speech role this Model serves, when it is a speech-to-text or
  * text-to-speech Model rather than a conversational one.
  *
- * The projection derives it from the Model's name through the same
- * classifier the voice routes choose candidates with, so a Model Settings
- * page can tell the speech Models apart without classifying names
- * itself. `None` means the Model is not a speech Model, which is also how
- * a reader written before the field reads it.
+ * The projection prefers an explicit role from the Model's override or
+ * its persisted field sources, then falls back to the name classifier,
+ * always gated by the Provider's protocol. `None` means the Model is not
+ * a speech Model, which is also how a reader written before the field
+ * reads it.
  */
 speech?: SpeechRole | null,
 /**

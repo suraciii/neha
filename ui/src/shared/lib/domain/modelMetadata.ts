@@ -74,9 +74,14 @@ export function metadataUnavailable(
   return model.metadata_unavailable ?? sourceOf(model, vendor).kind === "fallback";
 }
 
+/** Protocols that serve a Provider's speech endpoints (transcription/TTS). */
+export function protocolServesSpeech(protocol: string | null | undefined): boolean {
+  return protocol === "chat_completions" || protocol === "openai_responses";
+}
+
 /** Protocols whose wire request omits max output when no ceiling was stated. */
 export function protocolAllowsUnsetMaxOutput(protocol: string | null | undefined): boolean {
-  return protocol === "chat_completions" || protocol === "openai_responses";
+  return protocolServesSpeech(protocol);
 }
 
 /**

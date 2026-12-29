@@ -61,6 +61,7 @@ export {
   metadataUnavailable,
   modelFieldSource,
   protocolAllowsUnsetMaxOutput,
+  protocolServesSpeech,
   sourceOf,
 } from "./modelMetadata";
 export { isSoloOwnerBoard, isSoloOwnerContainer, isSoloOwnerGroup } from "./soloContainer";

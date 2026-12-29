@@ -156,28 +156,43 @@ pub(in crate::commands) async fn provider_refresh(
             "the Provider listed no Models; keep the current ones",
         ));
     }
+    // A Provider whose Models are all speech needs no chat/tool Model. A
+    // mixed Provider still needs at least one Model that can call tools.
+    let all_speech = models.iter().all(|model| model.speech.is_some());
+    if !all_speech && !models.iter().any(|model| model.tools) {
+        return Err(ApiError::invalid_argument(
+            "the Provider needs at least one Model that can call tools",
+        ));
+    }
     // A Provider that did not hold the Space's default must not take it away
     // from the Provider that does. Only a Provider that was the default keeps
     // (or replaces) its mark. Personal Providers never hold a Space default.
     let default_name = if view.owner.is_none() && default_before.is_some() {
-        Some(
-            default_before
-                .filter(|name| {
-                    models
-                        .iter()
-                        .any(|model| &model.name == name && model.overrides.enabled != Some(false))
-                })
-                .or_else(|| {
-                    choose_default(
-                        &models,
-                        view.metadata_vendor.as_deref().or(view.vendor.as_deref()),
-                    )
-                    .ok()
-                })
-                .ok_or_else(|| {
+        let kept = default_before.as_deref().filter(|name| {
+            models.iter().any(|model| {
+                &model.name == name
+                    && model.overrides.enabled != Some(false)
+                    && model.speech.is_none()
+            })
+        });
+        if let Some(name) = kept {
+            Some(name.to_owned())
+        } else if all_speech {
+            // The old default became a speech Model (or stayed one from a
+            // legacy record) and every enabled Model is speech: clear the
+            // default instead of failing the whole refresh.
+            None
+        } else {
+            Some(
+                choose_default(
+                    &models,
+                    view.metadata_vendor.as_deref().or(view.vendor.as_deref()),
+                )
+                .map_err(|_| {
                     ApiError::invalid_argument("the Provider names no Model that can call tools")
                 })?,
-        )
+            )
+        }
     } else {
         None
     };
@@ -211,12 +226,17 @@ pub(in crate::commands) async fn provider_refresh(
             .map(|(view, _)| view)
     });
     let _decisions = context.locks().approvals().await;
-    if let Some(view) = default_view
-        && !view.tools
-    {
-        return Err(ApiError::invalid_argument(
-            "the new default Model cannot call tools, so a Bot cannot use it",
-        ));
+    if let Some(view) = default_view {
+        if view.speech.is_some() {
+            return Err(ApiError::invalid_argument(
+                "a speech Model cannot be the default Model",
+            ));
+        }
+        if !view.tools {
+            return Err(ApiError::invalid_argument(
+                "the new default Model cannot call tools, so a Bot cannot use it",
+            ));
+        }
     }
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
     // A refresh names where its data came from: `Discover` asked the endpoint;
@@ -284,12 +304,30 @@ fn refresh_named(
 }
 
 fn resolved_from_view(old: &ModelView) -> ResolvedModel {
+    let mut overrides = old.overrides.clone().unwrap_or_default();
+    let derived_speech = old.speech.is_some() && overrides.speech.is_none();
+    let stale_tools = derived_speech && overrides.tools == Some(true);
+    if stale_tools {
+        overrides.tools = None;
+    }
+    let mut field_sources = old
+        .field_sources
+        .clone()
+        .unwrap_or_else(|| legacy_field_sources(old));
+    if stale_tools && field_sources.tools == "custom" {
+        field_sources.tools = if matches!(old.source, Some(ModelSource::Legacy)) {
+            "legacy"
+        } else {
+            "fallback"
+        }
+        .to_owned();
+    }
     ResolvedModel {
         name: old.name.clone(),
         context_limit: old.context_limit,
         max_output: old.max_output,
         reads_images: old.reads_images,
-        tools: old.tools,
+        tools: if derived_speech { false } else { old.tools },
         thinking: old.thinking.clone(),
         // The projection already resolved the role against the Provider's
         // protocol, so a refreshed Model keeps what the record projects.
@@ -298,13 +336,10 @@ fn resolved_from_view(old: &ModelView) -> ResolvedModel {
         status: old.status.clone(),
         release_date: old.release_date.clone(),
         metadata_unavailable: old.metadata_unavailable.unwrap_or(false),
-        field_sources: old
-            .field_sources
-            .clone()
-            .unwrap_or_else(|| legacy_field_sources(old)),
+        field_sources,
         pricing: old.pricing.clone(),
         source: old.source.clone().unwrap_or(ModelSource::Legacy),
-        overrides: old.overrides.clone().unwrap_or_default(),
+        overrides,
     }
 }
 
@@ -331,6 +366,10 @@ fn legacy_field_sources(model: &ModelView) -> ModelFieldSources {
         tools: field(overrides.is_some_and(|o| o.tools.is_some())),
         thinking: field(overrides.is_some_and(|o| o.thinking.is_some())),
         pricing: pricing_source,
+        speech: Some(SpeechFieldSource {
+            role: model.speech,
+            source: "legacy".to_owned(),
+        }),
     }
 }
 
@@ -385,6 +424,27 @@ pub(super) fn legacy_edit_field_sources(
     {
         sources.pricing = Some("unpriced".to_owned());
     }
+    if let Some(role) = overrides.speech {
+        sources.speech = Some(SpeechFieldSource {
+            role: Some(role),
+            source: "custom".to_owned(),
+        });
+    } else if old.is_some_and(|old| old.speech.is_some())
+        && sources
+            .speech
+            .as_ref()
+            .is_some_and(|speech| speech.source == "custom")
+    {
+        sources.speech = Some(SpeechFieldSource {
+            role: None,
+            source: "legacy".to_owned(),
+        });
+    } else if sources.speech.is_none() {
+        sources.speech = Some(SpeechFieldSource {
+            role: selected.speech,
+            source: "legacy".to_owned(),
+        });
+    }
     sources
 }
 
@@ -399,6 +459,7 @@ pub(super) fn merge_overrides(base: &ModelOverrides, patch: &ModelOverrides) -> 
         tools: patch.tools.or(base.tools),
         thinking: patch.thinking.clone().or_else(|| base.thinking.clone()),
         pricing: patch.pricing.clone().or_else(|| base.pricing.clone()),
+        speech: patch.speech.or(base.speech),
         enabled,
     }
 }
@@ -424,6 +485,7 @@ pub(super) fn clear_overrides(
             ModelOverrideField::Tools => next.tools = None,
             ModelOverrideField::Thinking => next.thinking = None,
             ModelOverrideField::Pricing => next.pricing = None,
+            ModelOverrideField::Speech => next.speech = None,
             ModelOverrideField::Enabled => next.enabled = None,
         }
     }
@@ -435,6 +497,7 @@ pub(super) fn reset_legacy_fields(
     resolved: &mut ResolvedModel,
     fields: &[ModelOverrideField],
     entry: Option<&CatalogLookup>,
+    protocol: ProviderProtocol,
 ) {
     for field in fields {
         match field {
@@ -470,8 +533,14 @@ pub(super) fn reset_legacy_fields(
                 .to_owned();
             }
             ModelOverrideField::Tools => {
-                resolved.tools = entry.is_none_or(|metadata| metadata.tools);
-                resolved.field_sources.tools = if entry.is_some() {
+                resolved.tools = if resolved.speech.is_some() {
+                    false
+                } else {
+                    entry.is_none_or(|metadata| metadata.tools)
+                };
+                resolved.field_sources.tools = if resolved.speech.is_some() {
+                    "fallback"
+                } else if entry.is_some() {
                     "catalog"
                 } else {
                     "fallback"
@@ -497,6 +566,27 @@ pub(super) fn reset_legacy_fields(
                     }
                     .to_owned(),
                 );
+            }
+            ModelOverrideField::Speech => {
+                let speech = entry
+                    .and_then(|metadata| metadata.speech)
+                    .or_else(|| neha_record::state::speech_role_of(&resolved.name, Some(protocol)));
+                resolved.speech = speech;
+                if speech.is_some() {
+                    resolved.tools = false;
+                    resolved.field_sources.tools = "fallback".to_owned();
+                }
+                let source = if entry.is_some_and(|metadata| metadata.speech.is_some()) {
+                    "catalog"
+                } else if neha::model::speech_role_for_name(&resolved.name).is_some() {
+                    "name"
+                } else {
+                    "legacy"
+                };
+                resolved.field_sources.speech = Some(SpeechFieldSource {
+                    role: speech,
+                    source: source.to_owned(),
+                });
             }
             ModelOverrideField::Enabled => {}
         }

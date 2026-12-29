@@ -445,6 +445,7 @@ fn preview_model(model: &ResolvedModel) -> PreviewModel {
         reads_images: model.reads_images,
         thinks: model.thinks(),
         tools: model.tools,
+        speech: model.speech,
         thinking: model.thinking.clone(),
         thinking_levels: legacy_thinking_levels(model.thinking.as_ref()),
         source: Some(model.source.clone()),

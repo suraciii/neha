@@ -143,12 +143,49 @@ pub(super) fn resolve_model(
         .reads_images
         .or_else(|| catalog.map(|metadata| metadata.reads_images))
         .unwrap_or(false);
-    let tools = overrides
-        .tools
-        .or_else(|| catalog.map(|metadata| metadata.tools))
-        // A speech Model that no catalog entry describes must not become the
-        // chat default: only a Model that can call tools may hold that role.
-        .unwrap_or(neha::model::speech_role_for_name(name).is_none());
+    // Explicit speech metadata wins over catalog/discovery metadata, then the
+    // shared name classifier; the Provider protocol always gates it. An
+    // explicit role on a protocol without speech endpoints is a caller error
+    // rather than a silently ignored override.
+    let explicit_speech = overrides.speech.is_some();
+    let (speech, speech_source) = if let Some(role) = overrides.speech {
+        if !protocol.serves_speech() {
+            return Err(ApiError::invalid_argument(
+                "the Provider protocol does not support speech Models",
+            ));
+        }
+        (Some(role), "custom")
+    } else if !protocol.serves_speech() {
+        (None, "name")
+    } else if let Some(role) = catalog.and_then(|metadata| metadata.speech) {
+        (Some(role), "catalog")
+    } else if let Some(role) = discovered.and_then(|model| model.speech) {
+        (Some(role), "discovered")
+    } else {
+        (neha::model::speech_role_for_name(name), "name")
+    };
+    // A speech Model never calls tools and never becomes a chat/tool default.
+    // An explicit speech role plus tools=true is refused. A derived speech
+    // role (catalog, discovery, or name) predating speech metadata may still
+    // carry a stale tools=true override; resolving it to false and dropping
+    // that override lets refresh/edit heal the old record.
+    let mut effective_overrides = overrides.clone();
+    if speech.is_some() && !explicit_speech && effective_overrides.tools == Some(true) {
+        effective_overrides.tools = None;
+    }
+    let tools = if speech.is_some() {
+        if explicit_speech && overrides.tools == Some(true) {
+            return Err(ApiError::invalid_argument(
+                "a speech Model cannot call tools",
+            ));
+        }
+        false
+    } else {
+        effective_overrides
+            .tools
+            .or_else(|| catalog.map(|metadata| metadata.tools))
+            .unwrap_or(true)
+    };
     let thinking = match &overrides.thinking {
         Some(ThinkingOverride::Disabled) => None,
         Some(ThinkingOverride::Mapping(mapping)) => {
@@ -211,9 +248,20 @@ pub(super) fn resolve_model(
         context_limit: field(overrides.context_limit.is_some(), context_source),
         max_output: field(overrides.max_output.is_some(), output_source),
         reads_images: field(overrides.reads_images.is_some(), catalog_capabilities),
-        tools: field(overrides.tools.is_some(), catalog_capabilities),
+        tools: field(
+            effective_overrides.tools.is_some(),
+            if speech.is_some() {
+                None
+            } else {
+                catalog_capabilities
+            },
+        ),
         thinking: field(overrides.thinking.is_some(), catalog_capabilities),
         pricing: pricing_source,
+        speech: Some(neha::surface::SpeechFieldSource {
+            role: speech,
+            source: speech_source.to_owned(),
+        }),
     };
 
     Ok(ResolvedModel {
@@ -223,7 +271,7 @@ pub(super) fn resolve_model(
         reads_images,
         tools,
         thinking,
-        speech: neha_record::state::speech_role_of(name, Some(protocol)),
+        speech,
         display_name,
         status,
         release_date,
@@ -231,17 +279,19 @@ pub(super) fn resolve_model(
         field_sources,
         pricing,
         source,
-        overrides: overrides.clone(),
+        overrides: effective_overrides,
     })
 }
 
 /// Filters clear non-chat utility/media endpoints from a live `/models`
-/// response without dropping any Model the catalog knows can call tools or
-/// whose name names a speech role (`whisper`, `transcribe`, `asr`, `tts`,
-/// `speech`), so voice Models stay selectable for dictation and read-aloud.
+/// response without dropping any Model the catalog knows can call tools,
+/// whose listing states an explicit speech role, or whose name names a speech
+/// role (`whisper`, `transcribe`, `asr`, `tts`, `speech`), so voice Models
+/// stay selectable for dictation and read-aloud.
 ///
 /// If every entry on an unusual proxy would be filtered out, keeps the
-/// original list so discovery never turns a non-empty response empty.
+/// original list so discovery never turns a non-empty response empty, except
+/// entries whose explicit speech role is gated off by the protocol.
 pub(super) fn filter_discovered_chat_models(
     discovered: Vec<DiscoveredModel>,
     catalog: Option<&Catalog>,
@@ -258,6 +308,7 @@ pub(super) fn filter_discovered_chat_models(
                 lookup_catalog_model(catalog, metadata_vendor, &model.name, protocol)
                     .is_some_and(|metadata| metadata.tools);
             catalog_supports_tools
+                || (model.speech.is_some() && protocol.serves_speech())
                 || is_likely_chat_model(&model.name)
                 || neha::model::speech_role_for_name(&model.name).is_some()
         })
@@ -265,6 +316,9 @@ pub(super) fn filter_discovered_chat_models(
         .collect();
     if filtered.is_empty() {
         discovered
+            .into_iter()
+            .filter(|model| model.speech.is_none() || protocol.serves_speech())
+            .collect()
     } else {
         filtered
     }
@@ -356,6 +410,11 @@ fn resolve_default_model(
                         "the default Model cannot be paused",
                     ));
                 }
+                if model.speech.is_some() {
+                    return Err(ApiError::invalid_argument(
+                        "a speech Model cannot be the default Model",
+                    ));
+                }
                 if !model.tools {
                     return Err(ApiError::invalid_argument(
                         "the default Model cannot call tools, so a Bot cannot use it",
@@ -368,7 +427,16 @@ fn resolve_default_model(
                 ))
             }
         }
-        None => Ok(Some(choose_default(models, vendor)?)),
+        None => {
+            let enabled: Vec<&ResolvedModel> = models
+                .iter()
+                .filter(|model| model.overrides.enabled != Some(false))
+                .collect();
+            if !enabled.is_empty() && enabled.iter().all(|model| model.speech.is_some()) {
+                return Ok(None);
+            }
+            Ok(Some(choose_default(models, vendor)?))
+        }
     }
 }
 
@@ -506,6 +574,11 @@ pub(super) async fn vendor_plan(
     } else {
         resolve_default_model(&models, input.default_model, Some(vendor))?
     };
+    if discovery_mode == ProviderDiscoveryMode::Catalog && default_model.is_none() {
+        return Err(ApiError::invalid_argument(format!(
+            "the catalog vendor {vendor:?} names no Model that can call tools"
+        )));
+    }
 
     Ok(ProviderPlan {
         protocol,
@@ -669,7 +742,9 @@ pub(super) fn choose_default(
 ) -> Result<String, ApiError> {
     let usable: Vec<&ResolvedModel> = models
         .iter()
-        .filter(|model| model.tools && model.overrides.enabled != Some(false))
+        .filter(|model| {
+            model.speech.is_none() && model.tools && model.overrides.enabled != Some(false)
+        })
         .collect();
     if usable.is_empty() {
         return Err(ApiError::invalid_argument(
@@ -749,12 +824,13 @@ pub(super) fn resolved_view(
 mod tests {
     use super::{
         FALLBACK_CONTEXT_LIMIT, FALLBACK_MAX_OUTPUT, ResolvedModel, choose_default,
-        filter_discovered_chat_models, lookup_catalog_model, resolve_model,
+        filter_discovered_chat_models, lookup_catalog_model, resolve_default_model, resolve_model,
     };
     use crate::catalog::CatalogStore;
     use crate::config::{CatalogConfig, SecurityPolicy};
     use neha::surface::{ModelFieldSources, ModelOverrides, ModelSource, ProviderProtocol};
     use neha_model_client::DiscoveredModel;
+    use neha_model_client::catalog::CatalogLookup;
     use neha_model_client::catalog::{base_model_id, normalized_model_id, strict_majority};
 
     #[test]
@@ -775,6 +851,7 @@ mod tests {
             display_name: None,
             context_limit: None,
             max_output: None,
+            speech: None,
         })
         .collect::<Vec<_>>();
         let kept: Vec<String> = filter_discovered_chat_models(
@@ -828,6 +905,311 @@ mod tests {
         assert_eq!(
             choose_default(&[stt, chat, tts], None).unwrap(),
             "custom-chat"
+        );
+    }
+
+    fn catalog_with_speech(role: Option<neha::model::SpeechRole>) -> CatalogLookup {
+        CatalogLookup {
+            vendor: "vendor".to_owned(),
+            model: "custom-voice".to_owned(),
+            display_name: None,
+            context_limit: None,
+            max_output: None,
+            reads_images: false,
+            tools: true,
+            speech: role,
+            thinking: None,
+            status: None,
+            release_date: None,
+            pricing: None,
+            exact: true,
+        }
+    }
+
+    fn discovered_with_speech(role: Option<neha::model::SpeechRole>) -> DiscoveredModel {
+        DiscoveredModel {
+            name: "custom-voice".to_owned(),
+            display_name: None,
+            context_limit: None,
+            max_output: None,
+            speech: role,
+        }
+    }
+
+    #[test]
+    fn speech_precedence_is_override_then_catalog_then_discovered_then_name() {
+        use neha::model::SpeechRole::{Synthesize, Transcribe};
+        use neha::surface::ProviderProtocol::ChatCompletions;
+
+        let override_role = ModelOverrides {
+            speech: Some(Synthesize),
+            ..ModelOverrides::default()
+        };
+        let resolved = resolve_model(
+            "whisper-1",
+            Some(&catalog_with_speech(Some(Transcribe))),
+            Some(&discovered_with_speech(Some(Transcribe))),
+            &override_role,
+            ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(Synthesize));
+        assert_eq!(
+            resolved
+                .field_sources
+                .speech
+                .as_ref()
+                .map(|speech| (speech.role, speech.source.as_str())),
+            Some((Some(Synthesize), "custom"))
+        );
+        assert!(!resolved.tools);
+
+        let resolved = resolve_model(
+            "whisper-1",
+            Some(&catalog_with_speech(Some(Synthesize))),
+            Some(&discovered_with_speech(Some(Transcribe))),
+            &ModelOverrides::default(),
+            ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(Synthesize));
+        assert_eq!(
+            resolved
+                .field_sources
+                .speech
+                .as_ref()
+                .map(|speech| (speech.role, speech.source.as_str())),
+            Some((Some(Synthesize), "catalog"))
+        );
+
+        let resolved = resolve_model(
+            "custom-voice",
+            Some(&catalog_with_speech(None)),
+            Some(&discovered_with_speech(Some(Synthesize))),
+            &ModelOverrides::default(),
+            ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(Synthesize));
+        assert_eq!(
+            resolved
+                .field_sources
+                .speech
+                .as_ref()
+                .map(|speech| (speech.role, speech.source.as_str())),
+            Some((Some(Synthesize), "discovered"))
+        );
+
+        let resolved = resolve_model(
+            "whisper-1",
+            None,
+            None,
+            &ModelOverrides::default(),
+            ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(Transcribe));
+        assert_eq!(
+            resolved
+                .field_sources
+                .speech
+                .as_ref()
+                .map(|speech| (speech.role, speech.source.as_str())),
+            Some((Some(Transcribe), "name"))
+        );
+    }
+
+    #[test]
+    fn speech_roles_are_protocol_gated_and_conflicting_tools_are_refused() {
+        let overrides = ModelOverrides {
+            speech: Some(neha::model::SpeechRole::Transcribe),
+            ..ModelOverrides::default()
+        };
+        let error = resolve_model(
+            "custom-voice",
+            None,
+            None,
+            &overrides,
+            ProviderProtocol::AnthropicMessages,
+        )
+        .expect_err("explicit speech on a non-speech protocol is refused");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+
+        let name_only = resolve_model(
+            "whisper-1",
+            None,
+            None,
+            &ModelOverrides::default(),
+            ProviderProtocol::AnthropicMessages,
+        )
+        .unwrap();
+        assert_eq!(
+            name_only.speech, None,
+            "a name-derived role is gated by the protocol"
+        );
+        assert!(name_only.tools);
+
+        let conflict = ModelOverrides {
+            speech: Some(neha::model::SpeechRole::Synthesize),
+            tools: Some(true),
+            ..ModelOverrides::default()
+        };
+        let error = resolve_model(
+            "custom-voice",
+            None,
+            None,
+            &conflict,
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect_err("a speech Model cannot also state tools=true");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn derived_speech_clears_a_stale_tools_override() {
+        let stale = ModelOverrides {
+            tools: Some(true),
+            ..ModelOverrides::default()
+        };
+        let resolved = resolve_model(
+            "whisper-1",
+            None,
+            None,
+            &stale,
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(neha::model::SpeechRole::Transcribe));
+        assert!(!resolved.tools);
+        assert_eq!(resolved.overrides.tools, None);
+        assert_eq!(resolved.field_sources.tools, "fallback");
+
+        let resolved = resolve_model(
+            "custom-voice",
+            Some(&catalog_with_speech(Some(
+                neha::model::SpeechRole::Synthesize,
+            ))),
+            None,
+            &stale,
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(resolved.speech, Some(neha::model::SpeechRole::Synthesize));
+        assert!(!resolved.tools);
+        assert_eq!(
+            resolved.overrides.tools, None,
+            "a derived catalog speech Model also drops the stale override"
+        );
+
+        let explicit = ModelOverrides {
+            speech: Some(neha::model::SpeechRole::Transcribe),
+            tools: Some(true),
+            ..ModelOverrides::default()
+        };
+        let error = resolve_model(
+            "custom-voice",
+            None,
+            None,
+            &explicit,
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect_err("an explicit speech role with tools=true is still refused");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn explicit_discovered_speech_is_kept_only_on_a_speech_protocol() {
+        let discovered = vec![
+            DiscoveredModel {
+                name: "gpt-4o".to_owned(),
+                display_name: None,
+                context_limit: None,
+                max_output: None,
+                speech: None,
+            },
+            DiscoveredModel {
+                name: "audio-typed".to_owned(),
+                display_name: None,
+                context_limit: None,
+                max_output: None,
+                speech: Some(neha::model::SpeechRole::Synthesize),
+            },
+        ];
+        let kept: Vec<String> = filter_discovered_chat_models(
+            discovered.clone(),
+            None,
+            None,
+            ProviderProtocol::ChatCompletions,
+        )
+        .into_iter()
+        .map(|model| model.name)
+        .collect();
+        assert_eq!(kept, ["gpt-4o", "audio-typed"]);
+        let gated: Vec<String> = filter_discovered_chat_models(
+            discovered,
+            None,
+            None,
+            ProviderProtocol::AnthropicMessages,
+        )
+        .into_iter()
+        .map(|model| model.name)
+        .collect();
+        assert_eq!(
+            gated,
+            ["gpt-4o"],
+            "typed speech is not kept on a protocol without speech endpoints"
+        );
+        let only_typed = vec![DiscoveredModel {
+            name: "audio-typed".to_owned(),
+            display_name: None,
+            context_limit: None,
+            max_output: None,
+            speech: Some(neha::model::SpeechRole::Synthesize),
+        }];
+        assert!(
+            filter_discovered_chat_models(
+                only_typed,
+                None,
+                None,
+                ProviderProtocol::AnthropicMessages
+            )
+            .is_empty(),
+            "even the all-filtered fallback does not resurrect gated speech"
+        );
+    }
+
+    #[test]
+    fn speech_only_default_is_none_but_an_explicit_speech_default_is_refused() {
+        let speech = resolve_model(
+            "custom-voice",
+            None,
+            None,
+            &ModelOverrides {
+                speech: Some(neha::model::SpeechRole::Transcribe),
+                ..ModelOverrides::default()
+            },
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_default_model(std::slice::from_ref(&speech), None, None).unwrap(),
+            None
+        );
+        let error = resolve_default_model(&[speech], Some("custom-voice".to_owned()), None)
+            .expect_err("a speech Model cannot be named the default");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+
+        let chat = resolve_model(
+            "custom-chat",
+            None,
+            None,
+            &ModelOverrides::default(),
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_default_model(std::slice::from_ref(&chat), None, None).unwrap(),
+            Some("custom-chat".to_owned())
         );
     }
 

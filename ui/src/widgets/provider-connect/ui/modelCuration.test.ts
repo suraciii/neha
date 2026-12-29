@@ -19,6 +19,7 @@ function model(name: string, overrides: Partial<PreviewModel> = {}): PreviewMode
     tools: true,
     thinking: null,
     thinking_levels: [],
+    speech: null,
     ...overrides,
   };
 }
@@ -193,6 +194,21 @@ describe("modelCuration", () => {
       "acme",
     );
     expect(generic.map((entry) => entry.name)).toEqual(["gamma", "alpha", "beta", "zeta"]);
+  });
+
+  it("never prefers or ranks speech Models as a default", () => {
+    const speech = model("acme-stt", { tools: true, speech: "transcribe" });
+    const chat = model("acme-chat");
+    expect(isPreferredDefault(speech, "acme")).toBe(false);
+    expect(rankPreviewModels([speech, chat], "acme").map((entry) => entry.name)).toEqual([
+      "acme-chat",
+    ]);
+
+    const speechOnly = Array.from({ length: 8 }, (_, index) =>
+      model(`acme-speech-${index}`, { tools: false, speech: "transcribe" }),
+    );
+    const result = curatePreviewModels(speechOnly, "acme-speech-0", "acme");
+    expect(result.defaultModel).toBeNull();
   });
 
   it("still opens with a small selection when only one Model can call tools", () => {

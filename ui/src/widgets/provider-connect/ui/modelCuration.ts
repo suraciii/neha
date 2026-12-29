@@ -103,7 +103,7 @@ function isSpecialized(model: PreviewModel): boolean {
 }
 
 function isDefaultCandidate(model: PreviewModel): boolean {
-  return model.tools && !deprecated(model) && !isSpecialized(model);
+  return model.speech == null && model.tools && !deprecated(model) && !isSpecialized(model);
 }
 
 function modelTier(model: PreviewModel): number {

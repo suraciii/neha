@@ -13,6 +13,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
+use neha::model::SpeechRole;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel, ThinkingOption};
 use neha::usage::ModelPricing;
 
@@ -119,6 +120,8 @@ pub struct CatalogLookup {
     pub reads_images: bool,
     /// Whether the Model supports tool calling.
     pub tools: bool,
+    /// The speech role the catalog states, only when the protocol serves speech.
+    pub speech: Option<SpeechRole>,
     /// Resolved thinking levels for the target protocol, if supported.
     pub thinking: Option<Thinking>,
     /// Lifecycle status (only for exact/same-vendor matches).
@@ -164,6 +167,7 @@ impl CatalogLookup {
             max_output: model.max_output_stated.then_some(model.max_output),
             reads_images: model.reads_images,
             tools: model.tool_call,
+            speech: protocol.serves_speech().then_some(model.speech).flatten(),
             thinking: model.thinking_for(protocol),
             status: model.status.clone(),
             release_date: model.release_date.clone(),
@@ -200,6 +204,11 @@ impl CatalogLookup {
                 .map(|model| model.max_output),
         );
         let thinking = consensus_thinking(candidates, protocol);
+        let speech = protocol
+            .serves_speech()
+            .then(|| strict_majority(candidates.iter().map(|model| model.speech)))
+            .flatten()
+            .flatten();
         let (status, release_date, pricing) = if cross_vendor {
             (None, None, None)
         } else {
@@ -217,6 +226,7 @@ impl CatalogLookup {
             max_output,
             reads_images,
             tools,
+            speech,
             thinking,
             status,
             release_date,

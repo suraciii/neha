@@ -64,7 +64,8 @@ export interface CustomProviderInput {
   name?: string;
   // A manual Model keeps its name and only the fields the Admin changed.
   model: string;
-  // A manual entry may name several Models at once; the first is the default.
+  // A manual entry may name several Models at once; the first is the default
+  // unless the manual speech override makes them speech Models.
   models?: string[];
   overrides?: ModelOverrides;
   // Live discovery connects all discovered Models, optionally keeping only a
@@ -104,6 +105,7 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     }
     return declaration;
   });
-  if (!input.personal) args.default_model = names[0] ?? input.model;
+  const speechOnly = overrides.speech !== null && overrides.speech !== undefined;
+  if (!input.personal && !speechOnly) args.default_model = names[0] ?? input.model;
   return args;
 }

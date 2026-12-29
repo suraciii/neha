@@ -21,6 +21,7 @@ import {
   maxOutputIsAuto,
   metadataUnavailable,
   protocolAllowsUnsetMaxOutput,
+  protocolServesSpeech,
   sourceOf,
 } from "@/shared/lib/domain";
 import {
@@ -39,7 +40,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Field, Input } from "@/shared/ui/Field";
+import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ModelConfigDialog.css";
@@ -80,10 +81,12 @@ const EDITOR_FIELDS: readonly ModelOverrideField[] = [
   "max_output",
   "reads_images",
   "tools",
+  "speech",
   "thinking",
   "pricing",
 ];
 
+type SpeechRole = NonNullable<Model["speech"]>;
 type Tab = "specs" | "thinking" | "pricing";
 type ThinkingMode = "inherit" | "disabled" | "mapping";
 // What a typed rate says: nothing wrong, or the problem that names itself in
@@ -163,6 +166,33 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     overrides()[field] !== null && overrides()[field] !== undefined;
 
   const hasThinkingField = () => "thinking" in model();
+  const speechSupported = () => protocolServesSpeech(props.protocol);
+  const speechRoleLabel = (role: SpeechRole | null) => {
+    if (role === "transcribe") return t("settings.models.config.speechRole.transcribe");
+    if (role === "synthesize") return t("settings.models.config.speechRole.synthesize");
+    return t("settings.models.config.speechRole.chat");
+  };
+  const speechSourceLabel = (source: string | undefined) => {
+    switch (source) {
+      case "custom":
+        return t("settings.models.config.speechRole.source.custom");
+      case "catalog":
+        return t("settings.models.config.speechRole.source.catalog");
+      case "discovered":
+        return t("settings.models.config.speechRole.source.discovered");
+      case "name":
+        return t("settings.models.config.speechRole.source.name");
+      case "legacy":
+        return t("settings.models.config.speechRole.source.legacy");
+      default:
+        return t("settings.models.config.speechRole.source.fallback");
+    }
+  };
+  const speechResolvedHint = () =>
+    t("settings.models.config.speechRole.current", {
+      role: speechRoleLabel(model().speech ?? null),
+      source: speechSourceLabel(model().field_sources?.speech?.source),
+    });
   const supportsAutoOutput = () => protocolAllowsUnsetMaxOutput(props.protocol);
   const autoOutput = () => maxOutputIsAuto(model(), props.vendor, props.protocol);
   const fallbackMetadata = () => metadataUnavailable(model(), props.vendor);
@@ -187,6 +217,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
       maxOutput: initialAuto ? "" : String(current.max_output),
       readsImages: current.reads_images,
       tools: current.tools,
+      speech: current.overrides?.speech ?? null,
       thinkingMode: mode,
       rows:
         statedThinking !== null && statedThinking.mode === "mapping"
@@ -206,6 +237,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   const [maxOutput, setMaxOutput] = createSignal(initial.maxOutput);
   const [readsImages, setReadsImages] = createSignal(initial.readsImages);
   const [tools, setTools] = createSignal(initial.tools);
+  const [speech, setSpeech] = createSignal<SpeechRole | null>(initial.speech);
   const [thinkingMode, setThinkingMode] = createSignal<ThinkingMode>(initial.thinkingMode);
   const [rows, setRows] = createSignal<ThinkingRows>(initial.rows);
   const [catalogHits, setCatalogHits] = createSignal<CatalogModelMatch[]>([]);
@@ -271,6 +303,13 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   // reader can still undo before anything is written.
   const [resets, setResets] = createSignal<Set<ModelOverrideField>>(new Set());
   const reset = (field: ModelOverrideField) => resets().has(field);
+  const speechForcesTools = () => {
+    if (!speechSupported()) return false;
+    const overrideActive = !reset("speech") && speech() !== null;
+    const inheritedSpeech = !customized("speech") && model().speech != null;
+    return overrideActive || inheritedSpeech;
+  };
+  const speechSelectValue = () => (reset("speech") ? "" : (speech() ?? ""));
   const [restoreAll, setRestoreAll] = createSignal(false);
   let restoreSnapshot: Set<ModelOverrideField> | undefined;
 
@@ -501,7 +540,24 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     if (owns("reads_images") && (applied || readsImages() !== model().reads_images)) {
       stated.reads_images = readsImages();
     }
-    if (owns("tools") && (applied || tools() !== model().tools)) stated.tools = tools();
+    if (!props.priceOnly && speechSupported()) {
+      if (owns("speech")) {
+        const currentSpeech = model().overrides?.speech ?? null;
+        if (speech() === null) {
+          if (customized("speech")) cleared.push("speech");
+        } else if (speech() !== currentSpeech) {
+          stated.speech = speech() as SpeechRole;
+        }
+      }
+      // A speech Model cannot call tools; clear an explicit tools override so
+      // the speech role's own default applies instead of conflicting with it.
+      if (speechForcesTools() && speech() !== initial.speech && model().overrides?.tools === true) {
+        cleared.push("tools");
+      }
+    }
+    if (owns("tools") && !speechForcesTools() && (applied || tools() !== model().tools)) {
+      stated.tools = tools();
+    }
     if (
       !props.priceOnly &&
       hasThinkingField() &&
@@ -542,6 +598,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
       if (maxOutput() !== initial.maxOutput) return true;
       if (readsImages() !== initial.readsImages) return true;
       if (tools() !== initial.tools) return true;
+      if (speechSupported() && speech() !== initial.speech) return true;
       if (thinkingMode() !== initial.thinkingMode) return true;
       if (JSON.stringify(rows()) !== JSON.stringify(initial.rows)) return true;
     }
@@ -928,6 +985,45 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               aria-label={t("settings.models.config.capabilities")}
             >
               <h3 class="model-config__heading">{t("settings.models.config.capabilities")}</h3>
+              <Show when={speechSupported()}>
+                <div class="model-config__spec">
+                  <div class="model-config__label-row">
+                    <label class="field__label" for="model-speech-role">
+                      {t("settings.models.config.speechRole")}
+                    </label>
+                    {resetLink("speech", t("settings.models.config.speechRole"))}
+                  </div>
+                  <Field forId="model-speech-role">
+                    <Select
+                      id="model-speech-role"
+                      name="model_speech_role"
+                      value={speechSelectValue()}
+                      disabled={busy() || model().is_default || reset("speech")}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        edit(setSpeech, value === "" ? null : (value as SpeechRole));
+                      }}
+                    >
+                      <option value="">{t("settings.models.config.speechRole.inherit")}</option>
+                      <option value="transcribe">
+                        {t("settings.models.config.speechRole.transcribe")}
+                      </option>
+                      <option value="synthesize">
+                        {t("settings.models.config.speechRole.synthesize")}
+                      </option>
+                    </Select>
+                  </Field>
+                  <span class="field__hint">{speechResolvedHint()}</span>
+                  <Show when={model().is_default}>
+                    <p class="field__hint">
+                      {t("settings.models.config.speechRole.defaultDisabled")}
+                    </p>
+                  </Show>
+                  <Show when={reset("speech")}>
+                    <span class="field__hint">{t("settings.models.config.willReset")}</span>
+                  </Show>
+                </div>
+              </Show>
               <div class="model-config__label-row">
                 <Checkbox
                   class="model-config__check"
@@ -944,8 +1040,8 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 <Checkbox
                   class="model-config__check"
                   name="model_tools"
-                  checked={reset("tools") ? false : tools()}
-                  disabled={busy() || reset("tools") || model().is_default}
+                  checked={reset("tools") || speechForcesTools() ? false : tools()}
+                  disabled={busy() || reset("tools") || model().is_default || speechForcesTools()}
                   onChange={(value) => edit(setTools, value)}
                 >
                   <span>{t("bot.model.callsTools")}</span>
@@ -955,7 +1051,12 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               <Show when={model().is_default}>
                 <p class="field__hint">{t("model.metadata.defaultTools")}</p>
               </Show>
-              <Show when={!model().is_default && !tools() && !reset("tools")}>
+              <Show when={speechForcesTools()}>
+                <p class="field__hint">{t("settings.models.config.speechRole.toolsOff")}</p>
+              </Show>
+              <Show
+                when={!model().is_default && !tools() && !reset("tools") && !speechForcesTools()}
+              >
                 <p class="field__hint">{t("settings.models.config.toolsNotDefault")}</p>
               </Show>
             </section>

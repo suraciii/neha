@@ -230,17 +230,20 @@ pub(in crate::commands) async fn edit_provider_models(
             "a Provider needs at least one Model",
         ));
     }
+    // Old records may carry tools=true on a name-derived speech Model; heal
+    // those kept Models before returning or checking the Provider rules.
+    for model in &mut kept {
+        heal_derived_speech_model(model);
+    }
     if add.is_empty() {
-        if !kept.iter().any(|model| model.tools) {
+        if !kept.iter().all(|model| model.speech.is_some()) && !kept.iter().any(|model| model.tools)
+        {
             return Err(ApiError::invalid_argument(
                 "a Provider needs at least one Model that can call tools",
             ));
         }
         return Ok(ProviderModelsChange {
-            default_model: kept
-                .iter()
-                .find(|model| model.is_default)
-                .map(|model| json!(model.id)),
+            default_model: kept_default_model(&kept)?,
             models: kept.iter().map(recorded_model_view).collect(),
         });
     }
@@ -320,16 +323,13 @@ pub(in crate::commands) async fn edit_provider_models(
             provider.scope,
         ));
     }
-    if !kept.iter().any(|model| model.tools) {
+    if !kept.iter().all(|model| model.speech.is_some()) && !kept.iter().any(|model| model.tools) {
         return Err(ApiError::invalid_argument(
             "a Provider needs at least one Model that can call tools",
         ));
     }
     Ok(ProviderModelsChange {
-        default_model: kept
-            .iter()
-            .find(|model| model.is_default)
-            .map(|model| json!(model.id)),
+        default_model: kept_default_model(&kept)?,
         models: kept.iter().map(recorded_model_view).collect(),
     })
 }
@@ -443,7 +443,8 @@ async fn edit_model(
             && patch.reads_images.is_none()
             && patch.tools.is_none()
             && patch.thinking.is_none()
-            && patch.pricing.is_none());
+            && patch.pricing.is_none()
+            && patch.speech.is_none());
     if availability_only {
         let Edit::Set(patch) = &edit else {
             unreachable!("availability-only edits are Sets");
@@ -455,13 +456,18 @@ async fn edit_model(
                 .map_err(|_| ApiError::internal("state lock"))?;
             let base = selected.overrides.clone().unwrap_or_default();
             let overrides = merge_overrides(&base, patch);
-            if overrides.enabled == Some(false) && effective_default == Some(selected.id) {
+            let old_derived_speech_default = selected.speech.is_some() && base.speech.is_none();
+            if overrides.enabled == Some(false)
+                && effective_default == Some(selected.id)
+                && !old_derived_speech_default
+            {
                 return Err(ApiError::invalid_argument(
                     "the Space's default Model cannot be disabled; choose another default first",
                 ));
             }
             let mut edited = selected.clone();
             edited.overrides = (!overrides.is_empty()).then_some(overrides);
+            heal_derived_speech_model(&mut edited);
             let mut provider_models: Vec<&ModelView> = state
                 .models
                 .values()
@@ -487,8 +493,21 @@ async fn edit_model(
                     .find(|view| view.is_default)
                     .map(|view| view.id)
             };
-            let default_model =
+            let mut default_model =
                 default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
+            if default_model == Some(model) && edited.speech.is_some() {
+                if edited
+                    .overrides
+                    .as_ref()
+                    .and_then(|overrides| overrides.speech)
+                    .is_some()
+                {
+                    return Err(ApiError::invalid_argument(
+                        "the Space's default Model cannot be a speech Model; choose another default first",
+                    ));
+                }
+                default_model = None;
+            }
             (models, default_model)
         };
         return append_models_updated(
@@ -565,6 +584,12 @@ async fn edit_model(
                         display_name,
                         context_limit,
                         max_output,
+                        speech: selected
+                            .field_sources
+                            .as_ref()
+                            .and_then(|sources| sources.speech.as_ref())
+                            .filter(|speech| speech.source == "discovered")
+                            .and_then(|speech| speech.role),
                     })
                 } else {
                     None
@@ -583,7 +608,11 @@ async fn edit_model(
             Edit::Set(patch) => merge_overrides(&base, patch),
             Edit::Reset(fields) => clear_overrides(&base, fields),
         };
-        if overrides.enabled == Some(false) && effective_default == Some(selected.id) {
+        let old_derived_speech_default = selected.speech.is_some() && base.speech.is_none();
+        if overrides.enabled == Some(false)
+            && effective_default == Some(selected.id)
+            && !old_derived_speech_default
+        {
             return Err(ApiError::invalid_argument(
                 "the Space's default Model cannot be disabled; choose another default first",
             ));
@@ -614,7 +643,7 @@ async fn edit_model(
             && matches!(selected.source, Some(ModelSource::Legacy))
         {
             let entry = catalog_model(&selected, &provider_view, catalog.as_deref(), protocol);
-            reset_legacy_fields(&mut resolved, fields, entry.as_ref());
+            reset_legacy_fields(&mut resolved, fields, entry.as_ref(), protocol);
         }
         let edited = resolved_view(
             selected.id,
@@ -648,12 +677,29 @@ async fn edit_model(
                 }
             })
             .collect();
-        let default_model =
+        let mut default_model =
             default_id.filter(|default| provider_models.iter().any(|view| view.id == *default));
-        if default_model == Some(model) && !edited.tools {
-            return Err(ApiError::invalid_argument(
-                "the default Model cannot call tools, so a Bot cannot use it",
-            ));
+        if default_model == Some(model) {
+            if edited.speech.is_some() {
+                if edited
+                    .overrides
+                    .as_ref()
+                    .and_then(|overrides| overrides.speech)
+                    .is_some()
+                {
+                    return Err(ApiError::invalid_argument(
+                        "the Space's default Model cannot be a speech Model; choose another default first",
+                    ));
+                }
+                // A legacy name-derived speech Model that was the default
+                // loses its default rather than failing the edit; the Admin
+                // can choose another default explicitly.
+                default_model = None;
+            } else if !edited.tools {
+                return Err(ApiError::invalid_argument(
+                    "the default Model cannot call tools, so a Bot cannot use it",
+                ));
+            }
         }
         (provider_id, models, default_model)
     };
@@ -712,15 +758,21 @@ fn resolve_edit(
                 display_name: selected.display_name.clone(),
                 context_limit: Some(selected.context_limit),
                 max_output: Some(selected.max_output),
+                speech: None,
             };
             let mut resolved =
                 resolve_model(&selected.name, None, Some(&base), overrides, protocol)?;
+            let effective_overrides = resolved.overrides.clone();
             // The legacy record's capabilities live only in its resolved
             // values; editing one field must not reset the others.
             resolved.context_limit = overrides.context_limit.unwrap_or(selected.context_limit);
             resolved.max_output = overrides.max_output.unwrap_or(selected.max_output);
             resolved.reads_images = overrides.reads_images.unwrap_or(selected.reads_images);
-            resolved.tools = overrides.tools.unwrap_or(selected.tools);
+            resolved.tools = if resolved.speech.is_some() {
+                false
+            } else {
+                effective_overrides.tools.unwrap_or(selected.tools)
+            };
             if overrides.thinking.is_none() {
                 resolved.thinking = selected.thinking.clone();
             }
@@ -729,7 +781,7 @@ fn resolve_edit(
             }
             resolved.source = ModelSource::Legacy;
             resolved.display_name = selected.display_name.clone();
-            resolved.field_sources = legacy_edit_field_sources(selected, overrides);
+            resolved.field_sources = legacy_edit_field_sources(selected, &effective_overrides);
             resolved
         }
         _ => {
@@ -866,6 +918,88 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
                 }
             }
         }
+        let explicit_speech = model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.speech)
+            .is_some();
+        if explicit_speech && !new_protocol.serves_speech() {
+            return Err(ApiError::invalid_argument(
+                "the Provider protocol does not support speech Models",
+            ));
+        }
+        let speech = neha_record::state::speech_role_of_recorded(
+            &model.name,
+            Some(new_protocol),
+            model.overrides.as_ref(),
+            model.field_sources.as_ref(),
+        );
+        if speech.is_some()
+            && explicit_speech
+            && model
+                .overrides
+                .as_ref()
+                .and_then(|overrides| overrides.tools)
+                == Some(true)
+        {
+            return Err(ApiError::invalid_argument(
+                "a speech Model cannot call tools",
+            ));
+        }
+        // A legacy default or a derived speech Model with tools=true predates
+        // the speech metadata. Heal the stale override instead of blocking the
+        // protocol edit; an explicit speech override is still refused above.
+        let stale_tools_cleared =
+            speech.is_some() && !explicit_speech && clear_stale_speech_tools_override(&mut model);
+        if stale_tools_cleared {
+            if let Some(sources) = model.field_sources.as_mut()
+                && sources.tools == "custom"
+            {
+                sources.tools = if matches!(model.source, Some(ModelSource::Legacy)) {
+                    "legacy"
+                } else {
+                    "fallback"
+                }
+                .to_owned();
+            }
+            changed = true;
+        }
+        if model.is_default && speech.is_some() {
+            if explicit_speech {
+                return Err(ApiError::invalid_argument(
+                    "the Space's default Model cannot be a speech Model; choose another default first",
+                ));
+            }
+            // An old default whose name now resolves as speech loses the
+            // default rather than blocking the protocol change.
+            model.is_default = false;
+            changed = true;
+        }
+        if model.speech != speech {
+            model.speech = speech;
+            if let Some(sources) = model.field_sources.as_mut()
+                && let Some(source) = sources.speech.as_mut()
+                && matches!(source.source.as_str(), "name" | "legacy")
+            {
+                source.role = speech;
+            }
+            changed = true;
+        }
+        let tools_overridden = model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools)
+            .is_some();
+        if speech.is_some() && model.tools {
+            model.tools = false;
+            if !tools_overridden
+                && !stale_tools_cleared
+                && let Some(sources) = model.field_sources.as_mut()
+            {
+                sources.tools = "fallback".to_owned();
+            }
+            changed = true;
+        }
         updated_models.push(model);
     }
 
@@ -900,4 +1034,84 @@ fn catalog_model(
         .as_deref()
         .or(provider.vendor.as_deref());
     lookup_catalog_model(Some(catalog), preferred_vendor, &selected.name, protocol)
+}
+
+/// Drops a stale `tools=true` override from a Model whose speech role is
+/// derived rather than explicitly stated.
+fn clear_stale_speech_tools_override(model: &mut ModelView) -> bool {
+    let empty = {
+        let Some(overrides) = model.overrides.as_mut() else {
+            return false;
+        };
+        if overrides.speech.is_some() || overrides.tools != Some(true) {
+            return false;
+        }
+        overrides.tools = None;
+        overrides.is_empty()
+    };
+    if empty {
+        model.overrides = None;
+    }
+    true
+}
+
+/// Heals a kept Model whose speech role is derived while a legacy tools=true
+/// override or resolved value still survives from before speech metadata.
+fn heal_derived_speech_model(model: &mut ModelView) -> bool {
+    if model.speech.is_none()
+        || model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.speech)
+            .is_some()
+    {
+        return false;
+    }
+    let cleared = clear_stale_speech_tools_override(model);
+    let tools_overridden = model
+        .overrides
+        .as_ref()
+        .and_then(|overrides| overrides.tools)
+        .is_some();
+    if !cleared && !model.tools {
+        return false;
+    }
+    if let Some(sources) = model.field_sources.as_mut() {
+        if cleared && sources.tools == "custom" {
+            sources.tools = if matches!(model.source, Some(ModelSource::Legacy)) {
+                "legacy"
+            } else {
+                "fallback"
+            }
+            .to_owned();
+        } else if !tools_overridden && model.tools {
+            sources.tools = "fallback".to_owned();
+        }
+    }
+    if model.tools {
+        model.tools = false;
+    }
+    true
+}
+
+/// Returns the default Model id a kept list may keep: an old derived-speech
+/// default loses the mark; an explicit speech default is still refused.
+fn kept_default_model(kept: &[ModelView]) -> Result<Option<Value>, ApiError> {
+    let Some(model) = kept.iter().find(|model| model.is_default) else {
+        return Ok(None);
+    };
+    if model.speech.is_some() {
+        if model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.speech)
+            .is_some()
+        {
+            return Err(ApiError::invalid_argument(
+                "the Space's default Model cannot be a speech Model; choose another default first",
+            ));
+        }
+        return Ok(None);
+    }
+    Ok(Some(json!(model.id)))
 }

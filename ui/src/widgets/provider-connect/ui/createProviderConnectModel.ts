@@ -27,6 +27,7 @@ import {
   normalizeVendorTerm,
   popularVendorLimit,
   popularVendorOrder,
+  protocolServesSpeech,
   vendorDisplayName,
   vendorMatchedAlias,
   vendorMatchesQuery,
@@ -151,7 +152,8 @@ export function createProviderConnectModel(
   const [curateOpen, setCurateOpen] = createSignal(false);
   const [customAdvanced, setCustomAdvanced] = createSignal(false);
   const [customBaseUrl, setCustomBaseUrl] = createSignal("");
-  const [customProtocol, setCustomProtocol] = createSignal<ProviderProtocol>("chat_completions");
+  const [customProtocol, setCustomProtocolSignal] =
+    createSignal<ProviderProtocol>("chat_completions");
   const [metadataVendor, setMetadataVendor] = createSignal("");
   const [manualOpen, setManualOpen] = createSignal(
     untrack(() => props.onPreviewProvider === undefined),
@@ -160,6 +162,20 @@ export function createProviderConnectModel(
   const [contextLimit, setContextLimit] = createSignal<number | "">(128_000);
   const [maxOutput, setMaxOutput] = createSignal<number | "">(8_192);
   const [manualOverrides, setManualOverrides] = createSignal<ModelOverrides>({});
+  const setCustomProtocol = (protocol: ProviderProtocol) => {
+    setCustomProtocolSignal(protocol);
+    // A manual speech override is invalid under a protocol without speech
+    // endpoints; switching protocol drops it instead of sending an invalid
+    // declaration.
+    if (!protocolServesSpeech(protocol)) {
+      setManualOverrides((current) => {
+        if (current.speech == null) return current;
+        const next = { ...current };
+        delete next.speech;
+        return next;
+      });
+    }
+  };
   const [readsImages, setReadsImages] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [failed, setFailed] = createSignal(false);
@@ -213,6 +229,16 @@ export function createProviderConnectModel(
   const pickedNames = createMemo(() =>
     (discovery()?.models ?? []).map((entry) => entry.name).filter((name) => picked().has(name)),
   );
+  const pickedModels = createMemo(() => {
+    const names = new Set(pickedNames());
+    return (discovery()?.models ?? []).filter((entry) => names.has(entry.name));
+  });
+  const speechOnlySelection = createMemo(() => {
+    const selected = pickedModels();
+    return (
+      discovery() !== null && selected.length > 0 && selected.every((entry) => entry.speech != null)
+    );
+  });
   const isCuratedSubset = () => {
     const total = discovery()?.models.length ?? 0;
     const count = pickedNames().length;
@@ -230,11 +256,13 @@ export function createProviderConnectModel(
     const curated = curatedDefault();
     if (curated && picked().has(curated)) {
       const matched = preview.models.find((entry) => entry.name === curated);
-      if (matched?.tools) return matched.name;
+      if (matched?.tools && matched.speech == null) return matched.name;
     }
     if (preview.default_model && picked().has(preview.default_model)) {
       const matched = preview.models.find((entry) => entry.name === preview.default_model);
-      if (matched && isPreferredDefault(matched, vendorId)) return matched.name;
+      if (matched && matched.speech == null && isPreferredDefault(matched, vendorId)) {
+        return matched.name;
+      }
     }
     const ranked = rankPreviewModels(
       preview.models.filter((entry) => picked().has(entry.name)),
@@ -243,9 +271,12 @@ export function createProviderConnectModel(
     if (ranked.length > 0) return ranked[0]?.name ?? null;
     const ordered = baseDiscoveredModels();
     return (
-      ordered.find((entry) => picked().has(entry.name) && entry.tools && !deprecated(entry))
+      ordered.find(
+        (entry) =>
+          picked().has(entry.name) && entry.tools && entry.speech == null && !deprecated(entry),
+      )?.name ??
+      ordered.find((entry) => picked().has(entry.name) && entry.tools && entry.speech == null)
         ?.name ??
-      ordered.find((entry) => picked().has(entry.name) && entry.tools)?.name ??
       null
     );
   });
@@ -255,7 +286,10 @@ export function createProviderConnectModel(
     sortDiscoveredModels(discovery()?.models ?? [], activeDefaultModel()),
   );
   const missingToolModel = () =>
-    discovery() !== null && pickedNames().length > 0 && activeDefaultModel() === null;
+    discovery() !== null &&
+    pickedNames().length > 0 &&
+    activeDefaultModel() === null &&
+    !speechOnlySelection();
   const defaultCandidate = createMemo(() => {
     const preview = discovery();
     if (!preview) return null;
@@ -269,8 +303,10 @@ export function createProviderConnectModel(
     const ranked = rankPreviewModels(preview.models, vendorId);
     if (ranked.length > 0) return ranked[0]?.name ?? null;
     return (
-      baseDiscoveredModels().find((entry) => entry.tools && !deprecated(entry))?.name ??
-      baseDiscoveredModels().find((entry) => entry.tools)?.name ??
+      baseDiscoveredModels().find(
+        (entry) => entry.tools && entry.speech == null && !deprecated(entry),
+      )?.name ??
+      baseDiscoveredModels().find((entry) => entry.tools && entry.speech == null)?.name ??
       baseDiscoveredModels()[0]?.name ??
       null
     );
@@ -996,7 +1032,7 @@ export function createProviderConnectModel(
     // never states a subset: an empty `enabled_models` is the backend's own
     // "every Model stays enabled".
     const curated = !directoryMode() && isCuratedSubset();
-    const defaultChoice = activeDefaultModel();
+    const defaultChoice = speechOnlySelection() ? null : activeDefaultModel();
     if (current === "catalog") {
       if (vendor() === "" || !connectable().some((entry) => entry.id === vendor())) {
         setFailed(false);
@@ -1098,6 +1134,7 @@ export function createProviderConnectModel(
     pickedNames,
     isCuratedSubset,
     activeDefaultModel,
+    speechOnlySelection,
     missingToolModel,
     defaultCandidate,
     onlyDefaultDisabled,
