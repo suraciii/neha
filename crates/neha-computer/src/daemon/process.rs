@@ -718,14 +718,9 @@ async fn serve(
                 Ok(runtime) => runtime,
                 Err(message) => return Served::answered(DeviceFrame::Failed { id, message }),
             };
-            match crate::local::coding_transcript::read_historical_slice(
-                &runtime,
-                tool,
-                &agent_session_id,
-                started_at,
-                ended_at,
-            )
-            .await
+            match runtime
+                .coding_transcript_slice(tool, &agent_session_id, started_at, ended_at)
+                .await
             {
                 Ok(slice) => match serde_json::to_string(&slice) {
                     Ok(text) => DeviceFrame::Result {

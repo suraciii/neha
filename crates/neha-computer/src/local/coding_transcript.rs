@@ -181,7 +181,7 @@ struct TrackerState {
     bound_path: Option<PathBuf>,
     offset: u64,
     fresh: bool,
-    baseline: Option<BTreeSet<PathBuf>>,
+    baseline: Option<Arc<BTreeSet<PathBuf>>>,
     baseline_complete: bool,
     ambiguous: bool,
     blocked: bool,
@@ -205,6 +205,9 @@ pub(crate) struct TranscriptTracker {
     process_id: String,
     active: Arc<AtomicBool>,
     opencode_cache: Mutex<Option<OpencodeCache>>,
+    /// Serializes one tracker's observations so concurrent reads cannot race
+    /// on binding, watermarks, or the opencode cache.
+    observe_lock: tokio::sync::Mutex<()>,
 }
 
 impl Drop for TranscriptTracker {
@@ -229,172 +232,166 @@ impl TranscriptTracker {
         stream: &CodingConversationTurn,
         running: bool,
     ) -> TranscriptObservation {
+        let _guard = self.observe_lock.lock().await;
         if self.kind == CodingAgentKind::Opencode {
             self.observe_opencode(stream, running).await
         } else {
-            self.observe_file(stream)
+            self.observe_file(stream, running).await
         }
     }
 
-    fn observe_file(&self, stream: &CodingConversationTurn) -> TranscriptObservation {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if state.blocked {
+    async fn observe_file(
+        &self,
+        stream: &CodingConversationTurn,
+        running: bool,
+    ) -> TranscriptObservation {
+        let (
+            blocked,
+            fresh,
+            mut session_id,
+            baseline_complete,
+            ambiguous,
+            baseline,
+            mut offset,
+            mut bound_path,
+        ) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            (
+                state.blocked,
+                state.fresh,
+                state.session_id.clone(),
+                state.baseline_complete,
+                state.ambiguous,
+                state.baseline.clone(),
+                state.offset,
+                state.bound_path.clone(),
+            )
+        };
+        if blocked {
             return TranscriptObservation::default();
         }
-        if state.session_id.is_none() && state.fresh {
+        if session_id.is_none() && fresh {
             if let Some(id) = stream
                 .agent_session_id
                 .as_deref()
                 .filter(|id| is_safe_session_id(id))
             {
-                self.try_bind_stream_id(&mut state, id);
+                let kind = self.kind;
+                let context = self.context.clone();
+                let started_at = self.started_at;
+                let baseline_complete_snapshot = baseline_complete;
+                let baseline_snapshot = baseline.clone();
+                let id_owned = id.to_owned();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    bind_stream_id_blocking(
+                        kind,
+                        &context,
+                        &id_owned,
+                        started_at,
+                        baseline_complete_snapshot,
+                        baseline_snapshot.as_deref(),
+                    )
+                })
+                .await
+                .unwrap_or(StreamBindOutcome::Rejected);
+                if let StreamBindOutcome::Bound(path) = outcome {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.session_id = Some(id.to_owned());
+                    state.bound_path = path.clone();
+                    state.offset = 0;
+                    state.fresh = false;
+                    session_id = Some(id.to_owned());
+                    bound_path = path;
+                    offset = 0;
+                }
             }
-            if state.session_id.is_none() && !self.try_bind_unique_new_file(&mut state) {
-                return TranscriptObservation::default();
+            if session_id.is_none()
+                && !ambiguous
+                && baseline_complete
+                && let Some(baseline_snapshot) = baseline
+            {
+                let kind = self.kind;
+                let context = self.context.clone();
+                let started_at = self.started_at;
+                let cwd_agent = context.cwd_agent.clone();
+                let activities = Arc::clone(&self.activities);
+                let process_id = self.process_id.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    bind_unique_new_file_blocking(
+                        kind,
+                        &context,
+                        &baseline_snapshot,
+                        started_at,
+                        &cwd_agent,
+                        &activities,
+                        &process_id,
+                    )
+                })
+                .await
+                .unwrap_or(UniqueBindOutcome::Rejected);
+                match outcome {
+                    UniqueBindOutcome::Ambiguous => {
+                        let mut state =
+                            self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.ambiguous = true;
+                    }
+                    UniqueBindOutcome::Bound { id, path } => {
+                        let mut state =
+                            self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.session_id = Some(id.clone());
+                        state.bound_path = Some(path.clone());
+                        state.offset = 0;
+                        state.fresh = false;
+                        session_id = Some(id);
+                        bound_path = Some(path);
+                        offset = 0;
+                    }
+                    UniqueBindOutcome::Rejected => {}
+                }
             }
         }
-        let Some(id) = state.session_id.clone() else {
+        let Some(id) = session_id else {
             return TranscriptObservation::default();
         };
-        if state.bound_path.is_none() {
-            match locate_transcript_file(self.kind, &self.context, &id) {
-                LocateOutcome::Found(path) => state.bound_path = Some(path),
+        if bound_path.is_none() {
+            let kind = self.kind;
+            let context = self.context.clone();
+            let id_for_locate = id.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                locate_transcript_file(kind, &context, &id_for_locate)
+            })
+            .await
+            .unwrap_or(LocateOutcome::Missing);
+            match outcome {
+                LocateOutcome::Found(path) => {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    if state.blocked {
+                        return TranscriptObservation::default();
+                    }
+                    state.bound_path = Some(path.clone());
+                    bound_path = Some(path);
+                }
                 LocateOutcome::Missing => return TranscriptObservation::default(),
                 LocateOutcome::Unsafe(_) => {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     state.blocked = true;
                     return TranscriptObservation::default();
                 }
             }
         }
-        let Some(path) = state.bound_path.clone() else {
+        let Some(path) = bound_path else {
             return TranscriptObservation::default();
         };
-        let offset = state.offset;
-        let read = match read_transcript_bytes(
-            &self.context,
-            self.kind,
-            &path,
-            offset,
-            MAX_TRANSCRIPT_READ_BYTES,
-        ) {
-            Ok(Some(read)) => read,
-            Ok(None) | Err(_) => return TranscriptObservation::default(),
-        };
-        let mtime = read.mtime;
-        let (mut slice, truncated) = if read.bytes.is_empty() {
-            (TranscriptSlice::default(), false)
-        } else if self.kind == CodingAgentKind::Dsh {
-            let (text, frames, truncated) =
-                decompress_zstd_frames(&read.bytes, MAX_TRANSCRIPT_DECOMPRESSED_BYTES);
-            if frames == 0 {
-                return TranscriptObservation::default();
-            }
-            let projcache = read_projcache(&self.context, &id);
-            (
-                parse_dsh_transcript(&text, projcache.as_deref(), None),
-                truncated,
-            )
-        } else {
-            let text = String::from_utf8_lossy(&read.bytes);
-            (parse_transcript_slice(self.kind, &text, None), false)
-        };
-        if slice.session_id.is_none() {
-            slice.session_id = Some(id);
-        }
-        slice.truncated |= read.truncated || truncated;
-        TranscriptObservation {
-            slice: Some(slice),
-            last_activity_at: mtime,
-        }
-    }
-
-    fn try_bind_stream_id(&self, state: &mut TrackerState, id: &str) -> bool {
-        match locate_transcript_file(self.kind, &self.context, id) {
-            LocateOutcome::Found(path) => {
-                if state
-                    .baseline
-                    .as_ref()
-                    .is_some_and(|baseline| baseline.contains(&path))
-                {
-                    return false;
-                }
-                if file_modified_before(&path, self.started_at) {
-                    return false;
-                }
-                if ensure_safe_session_file(&self.context, self.kind, &path).is_err() {
-                    return false;
-                }
-                state.session_id = Some(id.to_owned());
-                state.bound_path = Some(path);
-                state.offset = 0;
-                state.fresh = false;
-                true
-            }
-            LocateOutcome::Missing => {
-                state.session_id = Some(id.to_owned());
-                state.offset = 0;
-                state.fresh = false;
-                true
-            }
-            LocateOutcome::Unsafe(_) => false,
-        }
-    }
-
-    fn try_bind_unique_new_file(&self, state: &mut TrackerState) -> bool {
-        if state.ambiguous || !state.baseline_complete {
-            return false;
-        }
-        let Some(baseline) = state.baseline.as_ref() else {
-            return false;
-        };
-        let scan = scan_session_files(self.kind, &self.context);
-        if !scan.complete {
-            return false;
-        }
-        let mut candidates: Vec<PathBuf> = scan
-            .files
-            .iter()
-            .filter(|path| !baseline.contains(*path))
-            .filter(|path| !file_modified_before(path, self.started_at))
-            .cloned()
-            .collect();
-        if candidates.len() >= 2 {
-            state.ambiguous = true;
-            return false;
-        }
-        if candidates.len() != 1 {
-            return false;
-        }
-        let path = candidates.remove(0);
-        let (metadata, cwd) = match read_candidate_binding_info(self.kind, &self.context, &path) {
-            Some(info) => info,
-            None => return false,
-        };
-        let Some(cwd) = cwd else {
-            return false;
-        };
-        if normalize_cwd(&self.context.cwd_agent).as_deref() != normalize_cwd(&cwd).as_deref() {
-            return false;
-        }
-        if self.activities.has_concurrent_fresh(
-            &self.process_id,
-            self.kind,
-            &self.context.cwd_agent,
-        ) {
-            return false;
-        }
-        let Some(id) = metadata
-            .session_id
-            .or_else(|| session_id_from_path(self.kind, &self.context, &path))
-            .filter(|id| is_safe_session_id(id))
-        else {
-            return false;
-        };
-        state.session_id = Some(id);
-        state.bound_path = Some(path);
-        state.offset = 0;
-        state.fresh = false;
-        true
+        let kind = self.kind;
+        let context = self.context.clone();
+        let started_at = self.started_at;
+        let observation = tokio::task::spawn_blocking(move || {
+            read_file_observation(kind, &context, &id, &path, offset, started_at, running)
+        })
+        .await
+        .ok()
+        .flatten();
+        observation.unwrap_or_default()
     }
 
     async fn observe_opencode(
@@ -467,6 +464,163 @@ impl TranscriptTracker {
     }
 }
 
+enum StreamBindOutcome {
+    Bound(Option<PathBuf>),
+    Rejected,
+}
+
+/// Resolves a fresh session reported by the agent's stream without trusting an
+/// incomplete or stale baseline.
+fn bind_stream_id_blocking(
+    kind: CodingAgentKind,
+    context: &TranscriptContext,
+    id: &str,
+    started_at: SystemTime,
+    baseline_complete: bool,
+    baseline: Option<&BTreeSet<PathBuf>>,
+) -> StreamBindOutcome {
+    if !baseline_complete {
+        return StreamBindOutcome::Rejected;
+    }
+    let Some(baseline) = baseline else {
+        return StreamBindOutcome::Rejected;
+    };
+    match locate_transcript_file(kind, context, id) {
+        LocateOutcome::Found(path) => {
+            if baseline.contains(&path) {
+                // An existing file such as `claude --continue` must never be
+                // read from offset 0: that would expose pre-spawn history.
+                return StreamBindOutcome::Rejected;
+            }
+            if file_modified_before(&path, started_at) {
+                return StreamBindOutcome::Rejected;
+            }
+            if ensure_safe_session_file(context, kind, &path).is_err() {
+                return StreamBindOutcome::Rejected;
+            }
+            StreamBindOutcome::Bound(Some(path))
+        }
+        LocateOutcome::Missing => StreamBindOutcome::Bound(None),
+        LocateOutcome::Unsafe(_) => StreamBindOutcome::Rejected,
+    }
+}
+
+enum UniqueBindOutcome {
+    Bound { id: String, path: PathBuf },
+    Ambiguous,
+    Rejected,
+}
+
+fn bind_unique_new_file_blocking(
+    kind: CodingAgentKind,
+    context: &TranscriptContext,
+    baseline: &BTreeSet<PathBuf>,
+    started_at: SystemTime,
+    cwd_agent: &str,
+    activities: &TranscriptActivityRegistry,
+    process_id: &str,
+) -> UniqueBindOutcome {
+    let scan = scan_session_files(kind, context);
+    if !scan.complete {
+        return UniqueBindOutcome::Rejected;
+    }
+    let mut candidates: Vec<PathBuf> = scan
+        .files
+        .iter()
+        .filter(|path| !baseline.contains(*path))
+        .filter(|path| !file_modified_before(path, started_at))
+        .cloned()
+        .collect();
+    if candidates.len() >= 2 {
+        return UniqueBindOutcome::Ambiguous;
+    }
+    if candidates.len() != 1 {
+        return UniqueBindOutcome::Rejected;
+    }
+    let path = candidates.remove(0);
+    let (metadata, cwd) = match read_candidate_binding_info(kind, context, &path) {
+        Some(info) => info,
+        None => return UniqueBindOutcome::Rejected,
+    };
+    let Some(cwd) = cwd else {
+        return UniqueBindOutcome::Rejected;
+    };
+    if normalize_cwd(cwd_agent).as_deref() != normalize_cwd(&cwd).as_deref() {
+        return UniqueBindOutcome::Rejected;
+    }
+    if activities.has_concurrent_fresh(process_id, kind, cwd_agent) {
+        return UniqueBindOutcome::Rejected;
+    }
+    let Some(id) = metadata
+        .session_id
+        .or_else(|| session_id_from_path(kind, context, &path))
+        .filter(|id| is_safe_session_id(id))
+    else {
+        return UniqueBindOutcome::Rejected;
+    };
+    UniqueBindOutcome::Bound { id, path }
+}
+
+fn read_file_observation(
+    kind: CodingAgentKind,
+    context: &TranscriptContext,
+    id: &str,
+    path: &Path,
+    offset: u64,
+    started_at: SystemTime,
+    running: bool,
+) -> Option<TranscriptObservation> {
+    let read = match read_transcript_bytes(context, kind, path, offset, MAX_TRANSCRIPT_READ_BYTES) {
+        Ok(Some(read)) => read,
+        Ok(None) | Err(_) => return None,
+    };
+    let mtime = read.mtime;
+    let (mut slice, truncated) = if kind == CodingAgentKind::Dsh {
+        if read.bytes.is_empty() {
+            if running
+                && let Some((text, modified)) = read_projcache_with_modified(context, id)
+                && modified.is_some_and(|modified| modified >= started_at)
+            {
+                let mut slice = parse_dsh_transcript("", Some(&text), None);
+                if slice.session_id.is_none() {
+                    slice.session_id = Some(id.to_owned());
+                }
+                slice.truncated |= read.truncated;
+                let last_activity_at = modified.and_then(system_time_to_timestamp).or(mtime);
+                return Some(TranscriptObservation {
+                    slice: Some(slice),
+                    last_activity_at,
+                });
+            }
+            (TranscriptSlice::default(), false)
+        } else {
+            let (text, frames, truncated) =
+                decompress_zstd_frames(&read.bytes, MAX_TRANSCRIPT_DECOMPRESSED_BYTES);
+            if frames == 0 {
+                return None;
+            }
+            let projcache = read_projcache(context, id);
+            (
+                parse_dsh_transcript(&text, projcache.as_deref(), None),
+                truncated,
+            )
+        }
+    } else if read.bytes.is_empty() {
+        (TranscriptSlice::default(), false)
+    } else {
+        let text = String::from_utf8_lossy(&read.bytes);
+        (parse_transcript_slice(kind, &text, None), false)
+    };
+    if slice.session_id.is_none() {
+        slice.session_id = Some(id.to_owned());
+    }
+    slice.truncated |= read.truncated || truncated;
+    Some(TranscriptObservation {
+        slice: Some(slice),
+        last_activity_at: mtime,
+    })
+}
+
 impl LocalRuntime {
     /// Prepares one session's transcript tracker before its child is spawned.
     ///
@@ -474,7 +628,7 @@ impl LocalRuntime {
     /// offset watermark. For a fresh session it records a light baseline of
     /// existing session files and leaves binding to a stream-reported id or a
     /// strict unique-new-file check.
-    pub(crate) fn prepare_transcript(
+    pub(crate) async fn prepare_transcript(
         &self,
         command: &str,
         cwd: Option<&str>,
@@ -483,42 +637,51 @@ impl LocalRuntime {
         process_id: &str,
     ) -> Option<TranscriptTracker> {
         let kind = detect_coding_agent_command(command)?;
-        let context = self.transcript_context(kind, cwd, env)?;
         let session_id = extract_session_id_from_command(kind, command);
         let fresh = session_id.is_none();
-        let started_at = SystemTime::now();
-        let started_wall = Timestamp::now();
-        let mut state = TrackerState {
-            session_id: session_id.clone(),
-            bound_path: None,
-            offset: 0,
-            fresh,
-            baseline: None,
-            baseline_complete: false,
-            ambiguous: false,
-            blocked: false,
-            ended_at: None,
-        };
-        if let Some(id) = &session_id {
-            if kind != CodingAgentKind::Opencode {
-                match locate_transcript_file(kind, &context, id) {
-                    LocateOutcome::Found(path) => {
-                        if let Ok(read) = read_plain_metadata(&path) {
-                            state.offset = read.len;
-                            state.bound_path = Some(path);
-                        } else {
-                            state.blocked = true;
+        let handle = self.read_handle();
+        let cwd = cwd.map(str::to_owned);
+        let env = env.to_vec();
+        let (context, started_at, started_wall, state) = tokio::task::spawn_blocking(move || {
+            let context = handle.transcript_context(kind, cwd.as_deref(), &env)?;
+            let started_at = SystemTime::now();
+            let started_wall = Timestamp::now();
+            let mut state = TrackerState {
+                session_id: session_id.clone(),
+                bound_path: None,
+                offset: 0,
+                fresh,
+                baseline: None,
+                baseline_complete: false,
+                ambiguous: false,
+                blocked: false,
+                ended_at: None,
+            };
+            if let Some(id) = &session_id {
+                if kind != CodingAgentKind::Opencode {
+                    match locate_transcript_file(kind, &context, id) {
+                        LocateOutcome::Found(path) => {
+                            if let Ok(read) = read_plain_metadata(&path) {
+                                state.offset = read.len;
+                                state.bound_path = Some(path);
+                            } else {
+                                state.blocked = true;
+                            }
                         }
+                        LocateOutcome::Missing => {}
+                        LocateOutcome::Unsafe(_) => state.blocked = true,
                     }
-                    LocateOutcome::Missing => {}
-                    LocateOutcome::Unsafe(_) => state.blocked = true,
                 }
+            } else if kind != CodingAgentKind::Opencode {
+                let scan = scan_session_files(kind, &context);
+                state.baseline = Some(Arc::new(scan.files));
+                state.baseline_complete = scan.complete;
             }
-        } else if kind != CodingAgentKind::Opencode {
-            let scan = scan_session_files(kind, &context);
-            state.baseline = Some(scan.files);
-            state.baseline_complete = scan.complete;
-        }
+            Some((context, started_at, started_wall, state))
+        })
+        .await
+        .ok()
+        .flatten()?;
         let active = activities.register(process_id, kind, context.cwd_agent.clone(), fresh);
         Some(TranscriptTracker {
             kind,
@@ -530,6 +693,7 @@ impl LocalRuntime {
             process_id: process_id.to_owned(),
             active,
             opencode_cache: Mutex::new(None),
+            observe_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -671,14 +835,18 @@ pub(crate) async fn read_historical_slice(
     if ended_at < started_at {
         return Err("started_at is after ended_at".to_owned());
     }
-    let context = runtime
-        .transcript_context(tool, None, &[])
-        .ok_or_else(|| "this Computer cannot resolve a safe transcript home".to_owned())?;
-    let window = TranscriptWindow::bounded(started_at, ended_at);
     if tool == CodingAgentKind::Opencode {
+        let handle = runtime.read_handle();
+        let context =
+            tokio::task::spawn_blocking(move || handle.transcript_context(tool, None, &[]))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| "this Computer cannot resolve a safe transcript home".to_owned())?;
         let Ok(text) = run_opencode_export(&context, agent_session_id).await else {
             return Ok(CodingTranscriptSlice::unreadable(agent_session_id));
         };
+        let window = TranscriptWindow::bounded(started_at, ended_at);
         return Ok(match parse_opencode_export(&text, Some(&window)) {
             Some(mut slice) => {
                 if slice.session_id.is_none() {
@@ -689,47 +857,57 @@ pub(crate) async fn read_historical_slice(
             None => CodingTranscriptSlice::unreadable(agent_session_id),
         });
     }
-    let path = match locate_transcript_file(tool, &context, agent_session_id) {
-        LocateOutcome::Found(path) => path,
-        LocateOutcome::Missing => {
-            return Ok(CodingTranscriptSlice::unreadable(agent_session_id));
-        }
-        LocateOutcome::Unsafe(reason) => return Err(reason),
-    };
-    let read = read_historical_bytes(&context, tool, &path)?;
-    let (text, truncated) = if tool == CodingAgentKind::Dsh {
-        let (text, frames, truncated) =
-            decompress_zstd_frames(&read.bytes, MAX_TRANSCRIPT_DECOMPRESSED_BYTES);
-        if frames == 0 && !read.bytes.is_empty() {
-            return Ok(CodingTranscriptSlice::unreadable(agent_session_id));
-        }
-        (text, truncated)
-    } else {
-        let bytes = if read.drop_first_line {
-            read.bytes
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(&[][..], |index| &read.bytes[index + 1..])
-        } else {
-            &read.bytes[..]
+    let handle = runtime.read_handle();
+    let id = agent_session_id.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<CodingTranscriptSlice, String> {
+        let context = handle
+            .transcript_context(tool, None, &[])
+            .ok_or_else(|| "this Computer cannot resolve a safe transcript home".to_owned())?;
+        let window = TranscriptWindow::bounded(started_at, ended_at);
+        let path = match locate_transcript_file(tool, &context, &id) {
+            LocateOutcome::Found(path) => path,
+            LocateOutcome::Missing => {
+                return Ok(CodingTranscriptSlice::unreadable(&id));
+            }
+            LocateOutcome::Unsafe(reason) => return Err(reason),
         };
-        (String::from_utf8_lossy(bytes).into_owned(), false)
-    };
-    let projcache = if tool == CodingAgentKind::Dsh {
-        read_projcache(&context, agent_session_id)
-    } else {
-        None
-    };
-    let mut slice = if tool == CodingAgentKind::Dsh {
-        parse_dsh_transcript(&text, projcache.as_deref(), Some(&window))
-    } else {
-        parse_transcript_slice(tool, &text, Some(&window))
-    };
-    if slice.session_id.is_none() {
-        slice.session_id = Some(agent_session_id.to_owned());
-    }
-    slice.truncated |= truncated || read.truncated;
-    Ok(CodingTranscriptSlice::from_slice(agent_session_id, &slice))
+        let read = read_historical_bytes(&context, tool, &path)?;
+        let (text, truncated) = if tool == CodingAgentKind::Dsh {
+            let (text, frames, truncated) =
+                decompress_zstd_frames(&read.bytes, MAX_TRANSCRIPT_DECOMPRESSED_BYTES);
+            if frames == 0 && !read.bytes.is_empty() {
+                return Ok(CodingTranscriptSlice::unreadable(&id));
+            }
+            (text, truncated)
+        } else {
+            let bytes = if read.drop_first_line {
+                read.bytes
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(&[][..], |index| &read.bytes[index + 1..])
+            } else {
+                &read.bytes[..]
+            };
+            (String::from_utf8_lossy(bytes).into_owned(), false)
+        };
+        let projcache = if tool == CodingAgentKind::Dsh {
+            read_projcache(&context, &id)
+        } else {
+            None
+        };
+        let mut slice = if tool == CodingAgentKind::Dsh {
+            parse_dsh_transcript(&text, projcache.as_deref(), Some(&window))
+        } else {
+            parse_transcript_slice(tool, &text, Some(&window))
+        };
+        if slice.session_id.is_none() {
+            slice.session_id = Some(id.clone());
+        }
+        slice.truncated |= truncated || read.truncated;
+        Ok(CodingTranscriptSlice::from_slice(&id, &slice))
+    })
+    .await
+    .map_err(|_| "the transcript read could not be started".to_owned())?
 }
 
 fn env_last<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -801,7 +979,6 @@ enum LocateOutcome {
 
 struct SessionFileScan {
     files: BTreeSet<PathBuf>,
-    symlinks: BTreeSet<PathBuf>,
     complete: bool,
 }
 
@@ -828,15 +1005,11 @@ impl ScanBudget {
     }
 }
 
-fn classify_entry(path: &Path, files: &mut BTreeSet<PathBuf>, symlinks: &mut BTreeSet<PathBuf>) {
+fn classify_entry(path: &Path, files: &mut BTreeSet<PathBuf>) {
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return;
     };
-    if metadata.file_type().is_symlink() {
-        symlinks.insert(path.to_path_buf());
-        return;
-    }
-    if !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
         return;
     }
     if NEVER_READ.iter().any(|name| {
@@ -848,21 +1021,42 @@ fn classify_entry(path: &Path, files: &mut BTreeSet<PathBuf>, symlinks: &mut BTr
     files.insert(path.to_path_buf());
 }
 
+enum AgyTranscriptCandidate {
+    Found(PathBuf),
+    Symlink,
+    Missing,
+}
+
+/// AGY writes a complete transcript beside the truncated one; prefer the
+/// complete file and refuse a symlinked complete file instead of falling back.
+fn agy_transcript_candidate(logs: &Path) -> AgyTranscriptCandidate {
+    for name in ["transcript_full.jsonl", "transcript.jsonl"] {
+        let candidate = logs.join(name);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return AgyTranscriptCandidate::Symlink;
+            }
+            Ok(metadata) if metadata.is_file() => {
+                return AgyTranscriptCandidate::Found(candidate);
+            }
+            _ => {}
+        }
+    }
+    AgyTranscriptCandidate::Missing
+}
+
 fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> SessionFileScan {
     let mut files = BTreeSet::new();
-    let mut symlinks = BTreeSet::new();
     let mut budget = ScanBudget::new();
     let Some(trust_root) = context.trust_root(kind) else {
         return SessionFileScan {
             files,
-            symlinks,
             complete: true,
         };
     };
     let Some(session_root) = context.session_root(kind) else {
         return SessionFileScan {
             files,
-            symlinks,
             complete: true,
         };
     };
@@ -871,38 +1065,43 @@ fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> Ses
         ChainState::Missing => {
             return SessionFileScan {
                 files,
-                symlinks,
                 complete: true,
             };
         }
         ChainState::Unsafe => {
             return SessionFileScan {
                 files,
-                symlinks,
                 complete: false,
             };
         }
     }
     match kind {
         CodingAgentKind::Agy => {
-            let root = context
-                .home
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("brain");
-            scan_dirs(&root, 0, &mut budget, |path, depth| {
-                if depth == 1
-                    && path
-                        .file_name()
-                        .is_some_and(|name| is_safe_session_id(&name.to_string_lossy()))
-                {
-                    let transcript = path
-                        .join(".system_generated")
-                        .join("logs")
-                        .join("transcript.jsonl");
-                    classify_entry(&transcript, &mut files, &mut symlinks);
+            // Only the first level holds session directories; each session's
+            // fixed `logs/` candidates are probed directly, so deep
+            // `.system_generated/steps/` trees never consume the scan budget.
+            let root = context.agy_root().join("brain");
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    if !budget.spend() {
+                        break;
+                    }
+                    let Ok(file_type) = entry.file_type() else {
+                        continue;
+                    };
+                    if file_type.is_symlink() || !file_type.is_dir() {
+                        continue;
+                    }
+                    let name = entry.file_name();
+                    if !is_safe_session_id(&name.to_string_lossy()) {
+                        continue;
+                    }
+                    let logs = entry.path().join(".system_generated").join("logs");
+                    if let AgyTranscriptCandidate::Found(path) = agy_transcript_candidate(&logs) {
+                        classify_entry(&path, &mut files);
+                    }
                 }
-            });
+            }
         }
         CodingAgentKind::Claude => {
             let root = context.home.join(".claude").join("projects");
@@ -933,45 +1132,45 @@ fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> Ses
                         if !child_name.ends_with(".jsonl") {
                             continue;
                         }
-                        classify_entry(&child.path(), &mut files, &mut symlinks);
+                        classify_entry(&child.path(), &mut files);
                     }
                 }
             }
         }
         CodingAgentKind::Codex => {
             let root = context.codex_home.join("sessions");
-            scan_dirs(&root, 0, &mut budget, |path, depth| {
+            scan_dirs(&root, 0, 4, &mut budget, |path, depth| {
                 if depth == 4
                     && path.file_name().is_some_and(|name| {
                         let name = name.to_string_lossy();
                         name.starts_with("rollout-") && name.ends_with(".jsonl")
                     })
                 {
-                    classify_entry(path, &mut files, &mut symlinks);
+                    classify_entry(path, &mut files);
                 }
             });
         }
         CodingAgentKind::Pi => {
             let root = context.home.join(".pi").join("agent").join("sessions");
-            scan_dirs(&root, 0, &mut budget, |path, depth| {
+            scan_dirs(&root, 0, 2, &mut budget, |path, depth| {
                 if depth == 2
                     && path
                         .file_name()
                         .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl"))
                 {
-                    classify_entry(path, &mut files, &mut symlinks);
+                    classify_entry(path, &mut files);
                 }
             });
         }
         CodingAgentKind::Dsh => {
             let root = context.dsh_home.join("sessions");
-            scan_dirs(&root, 0, &mut budget, |path, depth| {
+            scan_dirs(&root, 0, 3, &mut budget, |path, depth| {
                 if depth == 3
                     && path
                         .file_name()
                         .is_some_and(|name| name == "session.v4.jsonl.zstd")
                 {
-                    classify_entry(path, &mut files, &mut symlinks);
+                    classify_entry(path, &mut files);
                 }
             });
         }
@@ -979,7 +1178,6 @@ fn scan_session_files(kind: CodingAgentKind, context: &TranscriptContext) -> Ses
     }
     SessionFileScan {
         files,
-        symlinks,
         complete: budget.complete,
     }
 }
@@ -1021,21 +1219,24 @@ fn directory_chain_state(root: &Path, target: &Path) -> ChainState {
 }
 
 /// Walks directories without following symlinks, calling `visit` for every
-/// entry at a relative depth (root's direct children are depth 1).
+/// entry at a relative depth (root's direct children are depth 1) and never
+/// descending past `max_depth`.
 fn scan_dirs(
     root: &Path,
     start_depth: usize,
+    max_depth: usize,
     budget: &mut ScanBudget,
     mut visit: impl FnMut(&Path, usize),
 ) {
     fn walk(
         directory: &Path,
         start_depth: usize,
+        max_depth: usize,
         depth: usize,
         budget: &mut ScanBudget,
         visit: &mut impl FnMut(&Path, usize),
     ) {
-        if depth >= 6 {
+        if depth >= max_depth {
             return;
         }
         let Ok(entries) = std::fs::read_dir(directory) else {
@@ -1054,68 +1255,228 @@ fn scan_dirs(
             }
             let next_depth = start_depth + depth + 1;
             visit(&path, next_depth);
-            if file_type.is_dir() {
-                walk(&path, start_depth, depth + 1, budget, visit);
+            if file_type.is_dir() && next_depth < max_depth {
+                walk(&path, start_depth, max_depth, depth + 1, budget, visit);
             }
         }
     }
-    walk(root, start_depth, 0, budget, &mut visit);
+    walk(root, start_depth, max_depth, 0, budget, &mut visit);
 }
 
-fn session_id_matches(
-    kind: CodingAgentKind,
+enum CandidateOutcome {
+    Missing,
+    Found(PathBuf),
+    Unsafe(String),
+}
+
+/// Checks one fixed candidate path without enumerating sibling directories.
+fn probe_candidate(
     context: &TranscriptContext,
+    kind: CodingAgentKind,
     path: &Path,
-    id: &str,
-) -> bool {
-    match kind {
-        CodingAgentKind::Agy => path
-            .strip_prefix(
-                context
-                    .home
-                    .join(".gemini")
-                    .join("antigravity-cli")
-                    .join("brain"),
-            )
-            .ok()
-            .and_then(|relative| relative.components().next())
-            .is_some_and(|component| component.as_os_str() == id),
-        CodingAgentKind::Claude => {
-            path.file_stem().is_some_and(|stem| stem == id)
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == "jsonl")
+) -> CandidateOutcome {
+    let Some(trust_root) = context.trust_root(kind) else {
+        return CandidateOutcome::Missing;
+    };
+    let parent = path.parent().unwrap_or(path);
+    match directory_chain_state(trust_root, parent) {
+        ChainState::Safe => {}
+        ChainState::Missing => return CandidateOutcome::Missing,
+        ChainState::Unsafe => {
+            return CandidateOutcome::Unsafe("transcript path uses a symlink".to_owned());
         }
-        CodingAgentKind::Codex => {
-            path.file_name()
-                .map(|name| name.to_string_lossy())
-                .is_some_and(|name| {
-                    name.starts_with("rollout-") && name.ends_with(&format!("-{id}.jsonl"))
-                })
-                || session_id_from_path(kind, context, path).as_deref() == Some(id)
-        }
-        CodingAgentKind::Pi => path
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .is_some_and(|name| {
-                name == format!("{id}.jsonl") || name.ends_with(&format!("_{id}.jsonl"))
-            }),
-        CodingAgentKind::Dsh => path
-            .strip_prefix(context.dsh_home.join("sessions"))
-            .ok()
-            .and_then(|relative| {
-                let mut components = relative.components();
-                components.next()?;
-                components.next()
-            })
-            .is_some_and(|component| {
-                let name = component.as_os_str().to_string_lossy();
-                name == id
-                    || name.strip_prefix("session-") == Some(id)
-                    || name == format!("session-{id}")
-            }),
-        CodingAgentKind::Opencode => false,
     }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return CandidateOutcome::Unsafe("transcript path is a symlink".to_owned());
+        }
+        Ok(metadata) if !metadata.is_file() => return CandidateOutcome::Missing,
+        Ok(_) => {}
+        Err(_) => return CandidateOutcome::Missing,
+    }
+    match ensure_safe_session_file(context, kind, path) {
+        Ok(()) => CandidateOutcome::Found(path.to_path_buf()),
+        Err(reason) => CandidateOutcome::Unsafe(reason),
+    }
+}
+
+fn select_located_match(id: &str, mut matches: Vec<PathBuf>) -> LocateOutcome {
+    if matches.len() > 1 {
+        return LocateOutcome::Unsafe(format!(
+            "more than one transcript file matches session {id}"
+        ));
+    }
+    match matches.pop() {
+        Some(path) => LocateOutcome::Found(path),
+        None => LocateOutcome::Missing,
+    }
+}
+
+fn locate_claude_transcript(context: &TranscriptContext, id: &str) -> LocateOutcome {
+    let Some(trust_root) = context.trust_root(CodingAgentKind::Claude) else {
+        return LocateOutcome::Missing;
+    };
+    let root = context.home.join(".claude").join("projects");
+    match directory_chain_state(trust_root, &root) {
+        ChainState::Safe => {}
+        ChainState::Missing => return LocateOutcome::Missing,
+        ChainState::Unsafe => {
+            return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return LocateOutcome::Missing;
+    };
+    let mut matches = Vec::new();
+    let mut budget = ScanBudget::new();
+    for entry in entries.flatten() {
+        if !budget.spend() {
+            break;
+        }
+        if entry.file_name() == "subagents" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let candidate = entry.path().join(format!("{id}.jsonl"));
+        match probe_candidate(context, CodingAgentKind::Claude, &candidate) {
+            CandidateOutcome::Missing => {}
+            CandidateOutcome::Found(path) => matches.push(path),
+            CandidateOutcome::Unsafe(reason) => return LocateOutcome::Unsafe(reason),
+        }
+    }
+    select_located_match(id, matches)
+}
+
+fn locate_dsh_transcript(context: &TranscriptContext, id: &str) -> LocateOutcome {
+    let Some(trust_root) = context.trust_root(CodingAgentKind::Dsh) else {
+        return LocateOutcome::Missing;
+    };
+    let root = context.dsh_home.join("sessions");
+    match directory_chain_state(trust_root, &root) {
+        ChainState::Safe => {}
+        ChainState::Missing => return LocateOutcome::Missing,
+        ChainState::Unsafe => {
+            return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return LocateOutcome::Missing;
+    };
+    let mut matches = Vec::new();
+    let mut budget = ScanBudget::new();
+    for entry in entries.flatten() {
+        if !budget.spend() {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let project = entry.path();
+        for directory in [id.to_owned(), format!("session-{id}")] {
+            let candidate = project.join(directory).join("session.v4.jsonl.zstd");
+            match probe_candidate(context, CodingAgentKind::Dsh, &candidate) {
+                CandidateOutcome::Missing => {}
+                CandidateOutcome::Found(path) => matches.push(path),
+                CandidateOutcome::Unsafe(reason) => return LocateOutcome::Unsafe(reason),
+            }
+        }
+    }
+    select_located_match(id, matches)
+}
+
+fn locate_pi_transcript(context: &TranscriptContext, id: &str) -> LocateOutcome {
+    let Some(trust_root) = context.trust_root(CodingAgentKind::Pi) else {
+        return LocateOutcome::Missing;
+    };
+    let root = context.home.join(".pi").join("agent").join("sessions");
+    match directory_chain_state(trust_root, &root) {
+        ChainState::Safe => {}
+        ChainState::Missing => return LocateOutcome::Missing,
+        ChainState::Unsafe => {
+            return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+        }
+    }
+    let Ok(projects) = std::fs::read_dir(&root) else {
+        return LocateOutcome::Missing;
+    };
+    let mut matches = Vec::new();
+    let mut budget = ScanBudget::new();
+    for project in projects.flatten() {
+        if !budget.spend() {
+            break;
+        }
+        let Ok(file_type) = project.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let Ok(children) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
+        for child in children.flatten() {
+            if !budget.spend() {
+                break;
+            }
+            let name = child.file_name();
+            let name = name.to_string_lossy();
+            if name != format!("{id}.jsonl") && !name.ends_with(&format!("_{id}.jsonl")) {
+                continue;
+            }
+            match probe_candidate(context, CodingAgentKind::Pi, &child.path()) {
+                CandidateOutcome::Missing => {}
+                CandidateOutcome::Found(path) => matches.push(path),
+                CandidateOutcome::Unsafe(reason) => return LocateOutcome::Unsafe(reason),
+            }
+        }
+    }
+    select_located_match(id, matches)
+}
+
+fn locate_codex_transcript(context: &TranscriptContext, id: &str) -> LocateOutcome {
+    let Some(trust_root) = context.trust_root(CodingAgentKind::Codex) else {
+        return LocateOutcome::Missing;
+    };
+    let root = context.codex_home.join("sessions");
+    match directory_chain_state(trust_root, &root) {
+        ChainState::Safe => {}
+        ChainState::Missing => return LocateOutcome::Missing,
+        ChainState::Unsafe => {
+            return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+        }
+    }
+    let mut matches = Vec::new();
+    let mut unsafe_reason = None;
+    let mut budget = ScanBudget::new();
+    scan_dirs(&root, 0, 4, &mut budget, |path, depth| {
+        if unsafe_reason.is_some() || depth != 4 {
+            return;
+        }
+        let matches_id = path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("rollout-") && name.ends_with(&format!("-{id}.jsonl"))
+        });
+        if !matches_id {
+            return;
+        }
+        match probe_candidate(context, CodingAgentKind::Codex, path) {
+            CandidateOutcome::Missing => {}
+            CandidateOutcome::Found(path) => matches.push(path),
+            CandidateOutcome::Unsafe(reason) => unsafe_reason = Some(reason),
+        }
+    });
+    if let Some(reason) = unsafe_reason {
+        return LocateOutcome::Unsafe(reason);
+    }
+    select_located_match(id, matches)
 }
 
 fn locate_transcript_file(
@@ -1128,48 +1489,43 @@ fn locate_transcript_file(
             "agent_session_id is not a safe session identifier".to_owned(),
         );
     }
-    let scan = scan_session_files(kind, context);
-    if scan
-        .symlinks
-        .iter()
-        .any(|path| session_id_matches(kind, context, path, id))
-    {
-        return LocateOutcome::Unsafe("transcript path is a symlink".to_owned());
-    }
-    let matches: Vec<PathBuf> = scan
-        .files
-        .into_iter()
-        .filter(|path| session_id_matches(kind, context, path, id))
-        .collect();
-    if matches.len() > 1 {
-        return LocateOutcome::Unsafe(format!(
-            "more than one transcript file matches session {id}"
-        ));
-    }
-    if let Some(path) = matches.into_iter().next() {
-        if let Err(reason) = ensure_safe_session_file(context, kind, &path) {
-            return LocateOutcome::Unsafe(reason);
-        }
-        return LocateOutcome::Found(path);
-    }
-    // A matching path that is a symlink is refused explicitly instead of
-    // reported missing.
-    if kind == CodingAgentKind::Agy {
-        let candidate = context
-            .agy_root()
-            .join("brain")
-            .join(id)
-            .join(".system_generated")
-            .join("logs")
-            .join("transcript.jsonl");
-        match std::fs::symlink_metadata(&candidate) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return LocateOutcome::Unsafe("transcript path is a symlink".to_owned());
+    match kind {
+        CodingAgentKind::Agy => {
+            let Some(trust_root) = context.trust_root(kind) else {
+                return LocateOutcome::Missing;
+            };
+            let logs = context
+                .agy_root()
+                .join("brain")
+                .join(id)
+                .join(".system_generated")
+                .join("logs");
+            match directory_chain_state(trust_root, &logs) {
+                ChainState::Safe => {}
+                ChainState::Missing => return LocateOutcome::Missing,
+                ChainState::Unsafe => {
+                    return LocateOutcome::Unsafe("transcript path uses a symlink".to_owned());
+                }
             }
-            _ => {}
+            match agy_transcript_candidate(&logs) {
+                AgyTranscriptCandidate::Found(path) => {
+                    match ensure_safe_session_file(context, kind, &path) {
+                        Ok(()) => LocateOutcome::Found(path),
+                        Err(reason) => LocateOutcome::Unsafe(reason),
+                    }
+                }
+                AgyTranscriptCandidate::Symlink => {
+                    LocateOutcome::Unsafe("transcript path is a symlink".to_owned())
+                }
+                AgyTranscriptCandidate::Missing => LocateOutcome::Missing,
+            }
         }
+        CodingAgentKind::Claude => locate_claude_transcript(context, id),
+        CodingAgentKind::Codex => locate_codex_transcript(context, id),
+        CodingAgentKind::Pi => locate_pi_transcript(context, id),
+        CodingAgentKind::Dsh => locate_dsh_transcript(context, id),
+        CodingAgentKind::Opencode => LocateOutcome::Missing,
     }
-    LocateOutcome::Missing
 }
 
 fn session_id_from_path(
@@ -1307,7 +1663,10 @@ fn ensure_safe_session_file(
                 || !is_safe_session_id(&parts[0])
                 || parts[1] != ".system_generated"
                 || parts[2] != "logs"
-                || parts[3] != "transcript.jsonl"
+                || !matches!(
+                    parts[3].as_str(),
+                    "transcript.jsonl" | "transcript_full.jsonl"
+                )
             {
                 return Err("transcript path is not an AGY transcript".to_owned());
             }
@@ -1522,10 +1881,18 @@ fn read_small_aux_file(
 }
 
 fn read_projcache(context: &TranscriptContext, id: &str) -> Option<String> {
+    read_projcache_with_modified(context, id).map(|(text, _)| text)
+}
+
+fn read_projcache_with_modified(
+    context: &TranscriptContext,
+    id: &str,
+) -> Option<(String, Option<SystemTime>)> {
     if !is_safe_session_id(id) {
         return None;
     }
     let directory = context.dsh_projcache_dir();
+    let trust_root = context.trust_root(CodingAgentKind::Dsh)?;
     let names: Vec<String> = if let Some(stripped) = id.strip_prefix("session-") {
         vec![id.to_owned(), stripped.to_owned()]
     } else {
@@ -1533,15 +1900,20 @@ fn read_projcache(context: &TranscriptContext, id: &str) -> Option<String> {
     };
     for name in names {
         let path = directory.join(format!("{name}.json"));
-        if let Some(text) = read_small_aux_file(
-            context,
-            CodingAgentKind::Dsh,
-            &path,
-            0,
-            MAX_TRANSCRIPT_PROJCACHE_BYTES,
-        ) {
-            return Some(text);
+        if verify_no_symlinks_below(trust_root, &path).is_err() {
+            continue;
         }
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().ok();
+        let Ok(read) = read_verified(&path, 0, MAX_TRANSCRIPT_PROJCACHE_BYTES) else {
+            continue;
+        };
+        return Some((String::from_utf8_lossy(&read.bytes).into_owned(), modified));
     }
     None
 }

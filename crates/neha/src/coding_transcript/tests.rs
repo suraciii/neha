@@ -617,3 +617,195 @@ fn transcript_reply_count_is_bounded_and_keeps_the_newest_replies() {
     assert_eq!(slice.replies.last().map(String::as_str), Some("reply 99"));
     assert!(slice.truncated);
 }
+
+#[test]
+fn agy_tool_call_steps_count_activity_and_are_not_terminal() {
+    let mut text = String::new();
+    text.push_str(
+        "{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-tools-1\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"<USER_REQUEST>Inspect the tools.</USER_REQUEST>\"}\n",
+    );
+    text.push_str(
+        "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-tools-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:01Z\",\"thinking\":\"plan\",\"tool_calls\":[{\"name\":\"read_file\",\"arguments\":\"{}\"}]}\n",
+    );
+    let interim = parse_agy_transcript(&text, None);
+    assert_eq!(interim.prompt.as_deref(), Some("Inspect the tools."));
+    assert_eq!(interim.activity_count, 1);
+    assert_eq!(interim.live_status, Some(CodingLiveStatus::Reading));
+    assert_eq!(interim.status, None);
+    assert!(interim.replies.is_empty());
+
+    text.push_str(
+        "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-tools-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:02Z\",\"tool_calls\":[{\"tool_name\":\"edit_file\"},{\"name\":\"run_command\"}]}\n",
+    );
+    let interim = parse_agy_transcript(&text, None);
+    assert_eq!(interim.activity_count, 3);
+    assert_eq!(interim.live_status, Some(CodingLiveStatus::RunningCommand));
+    assert_eq!(interim.status, None);
+    assert!(interim.replies.is_empty());
+
+    text.push_str(
+        "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-tools-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"All done.\"}\n",
+    );
+    let finished = parse_agy_transcript(&text, None);
+    assert_eq!(finished.activity_count, 3);
+    assert_eq!(finished.status, Some(CodingTurnStatus::Completed));
+    assert_eq!(finished.live_status, None);
+    assert_eq!(finished.replies, vec!["All done.".to_owned()]);
+}
+
+#[test]
+fn agy_truncated_fallback_markers_are_stripped_and_flagged() {
+    let input = format!(
+        "{}\n{}\n",
+        serde_json::json!({
+            "type": "USER_INPUT",
+            "conversation_id": "agy-trunc-2",
+            "created_at": "2026-12-30T12:00:00Z",
+            "content": "<USER_REQUEST>Instruction head\n<truncated 1234 bytes>\ninstruction tail</USER_REQUEST>",
+        }),
+        serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "conversation_id": "agy-trunc-2",
+            "status": "DONE",
+            "created_at": "2026-12-30T12:00:05Z",
+            "content": "Reply head\n<truncated 2400 bytes>\nreply tail",
+        }),
+    );
+    let slice = parse_agy_transcript(&input, None);
+    assert_eq!(
+        slice.prompt.as_deref(),
+        Some("Instruction head\ninstruction tail")
+    );
+    assert_eq!(slice.replies, vec!["Reply head\nreply tail".to_owned()]);
+    assert!(slice.truncated);
+    let rendered = format!("{slice:?}");
+    assert!(!rendered.contains("<truncated"), "{rendered}");
+}
+
+#[test]
+fn timestamp_numbers_accept_millis_micros_and_nanos() {
+    let seconds = timestamp_from_number(1_700_000_000).expect("seconds");
+    let millis = timestamp_from_number(1_700_000_000_000).expect("millis");
+    let micros = timestamp_from_number(1_700_000_000_000_000).expect("micros");
+    let nanos = timestamp_from_number(1_700_000_000_000_000_000).expect("nanos");
+    assert_eq!(millis, seconds);
+    assert_eq!(micros, seconds);
+    assert_eq!(nanos, seconds);
+    // The maximum nanosecond-scale value is still within jiff's range and
+    // never overflows during unit conversion.
+    assert!(timestamp_from_number(i64::MAX).is_some());
+    assert!(timestamp_from_number(i64::MIN).is_none());
+}
+
+#[test]
+fn merge_passes_through_transcript_failure_without_overriding_stopped_or_stream_error() {
+    let failed = TranscriptSlice {
+        status: Some(CodingTurnStatus::Failed),
+        error: Some("agent tool failed".to_owned()),
+        ..TranscriptSlice::default()
+    };
+    let completed_stream = CodingConversationTurn {
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    let turn = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\"",
+        "",
+        false,
+        &completed_stream,
+        Some(&failed),
+        None,
+    );
+    assert_eq!(turn.status, CodingTurnStatus::Failed);
+    assert_eq!(turn.error.as_deref(), Some("agent tool failed"));
+
+    let stopped_stream = CodingConversationTurn {
+        status: CodingTurnStatus::Stopped,
+        ..CodingConversationTurn::default()
+    };
+    let stopped = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\"",
+        "",
+        false,
+        &stopped_stream,
+        Some(&failed),
+        None,
+    );
+    assert_eq!(stopped.status, CodingTurnStatus::Stopped);
+    assert_eq!(stopped.error, None);
+
+    let stream_error = CodingConversationTurn {
+        status: CodingTurnStatus::Completed,
+        error: Some("stream already failed".to_owned()),
+        ..CodingConversationTurn::default()
+    };
+    let kept = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\"",
+        "",
+        false,
+        &stream_error,
+        Some(&failed),
+        None,
+    );
+    assert_eq!(kept.status, CodingTurnStatus::Completed);
+    assert_eq!(kept.error.as_deref(), Some("stream already failed"));
+}
+
+#[test]
+fn merge_does_not_treat_stream_activity_timestamp_as_progress() {
+    let stream = CodingConversationTurn {
+        live_status: Some(CodingLiveStatus::Waiting),
+        last_activity_at: Some(at("2026-12-30T12:00:04Z")),
+        status: CodingTurnStatus::Running,
+        ..CodingConversationTurn::default()
+    };
+    let turn = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\"",
+        "",
+        true,
+        &stream,
+        Some(&TranscriptSlice::default()),
+        Some(at("2026-12-30T12:00:05Z")),
+    );
+    assert_eq!(turn.live_status, Some(CodingLiveStatus::Waiting));
+    assert_eq!(turn.last_activity_at, None);
+}
+
+#[test]
+fn merge_keeps_transcript_specific_tool_status_when_stream_is_silent() {
+    for status in [
+        CodingLiveStatus::Reading,
+        CodingLiveStatus::Editing,
+        CodingLiveStatus::RunningCommand,
+        CodingLiveStatus::Searching,
+    ] {
+        let transcript = TranscriptSlice {
+            prompt: Some("Transcript prompt".to_owned()),
+            user_messages: 1,
+            entered_session: true,
+            live_status: Some(status),
+            activity_count: 3,
+            ..TranscriptSlice::default()
+        };
+        let stream = CodingConversationTurn {
+            live_status: Some(CodingLiveStatus::Waiting),
+            status: CodingTurnStatus::Running,
+            ..CodingConversationTurn::default()
+        };
+        let turn = merge_stream_and_transcript(
+            CodingAgentKind::Agy,
+            "agy --resume conv-1 -p \"task\"",
+            "",
+            true,
+            &stream,
+            Some(&transcript),
+            Some(at("2026-12-30T12:00:05Z")),
+        );
+        assert_eq!(turn.live_status, Some(status));
+        assert_eq!(turn.activity_count, 3);
+    }
+}

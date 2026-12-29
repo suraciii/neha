@@ -1983,20 +1983,72 @@ fn command_without_heredoc_bodies(command: &str) -> String {
     header
 }
 
-/// Whether a shell command sends any output stream to a file.
-///
-/// Pure descriptor duplication such as `2>&1` is not a file redirection;
-/// quoted text and heredoc bodies are never mistaken for shell operators.
-#[must_use]
-pub fn command_redirects_output(command: &str) -> bool {
-    let header = command_without_heredoc_bodies(command);
-    let tokens = tokenize_command(&header);
+/// Splits one shell line into simple-command token slices without splitting
+/// inside a redirection such as `2>&1` or `&>file`.
+fn split_command_segments(tokens: &[CommandToken]) -> Vec<&[CommandToken]> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if !token.quoted && token.value == "&" && is_redirection_ampersand(tokens, index) {
+            index += 1;
+            continue;
+        }
+        if is_command_separator(token) {
+            if start < index {
+                segments.push(&tokens[start..index]);
+            }
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start < tokens.len() {
+        segments.push(&tokens[start..]);
+    }
+    segments
+}
+
+fn is_redirection_ampersand(tokens: &[CommandToken], index: usize) -> bool {
+    let previous_ends_redirect = index
+        .checked_sub(1)
+        .and_then(|previous| tokens.get(previous))
+        .is_some_and(|token| !token.quoted && token.value.ends_with('>'));
+    let next = tokens.get(index + 1);
+    if previous_ends_redirect
+        && next.is_some_and(|token| {
+            !token.quoted
+                && (token.value == "-"
+                    || (!token.value.is_empty()
+                        && token
+                            .value
+                            .chars()
+                            .all(|character| character.is_ascii_digit())))
+        })
+    {
+        return true;
+    }
+    next.is_some_and(|token| !token.quoted && token.value.starts_with('>'))
+}
+
+/// Whether one simple command redirects standard output (or both output
+/// streams) to a file. Stderr-only redirection (`2>`/`2>>`) and descriptor
+/// duplication (`2>&1`, `>&2`) do not count.
+fn segment_redirects_stdout(tokens: &[CommandToken]) -> bool {
     let mut index = 0;
     while index < tokens.len() {
         let token = &tokens[index];
         if token.quoted {
             index += 1;
             continue;
+        }
+        if token.value == "&"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| !next.quoted && next.value.starts_with('>'))
+        {
+            // `&>file`, `&>>file`, `&> file`: both streams go to a file.
+            return true;
         }
         if !token.value.contains('>') {
             index += 1;
@@ -2018,19 +2070,94 @@ pub fn command_redirects_output(command: &str) -> bool {
             index += 3;
             continue;
         }
-        if let Some(position) = token.value.find('>') {
-            let after = &token.value[position + 1..];
-            if let Some(descriptor) = after.strip_prefix('&')
-                && (descriptor == "-"
-                    || (!descriptor.is_empty() && descriptor.chars().all(|ch| ch.is_ascii_digit())))
-            {
+        let Some(operator) = token.value.find('>') else {
+            index += 1;
+            continue;
+        };
+        let prefix = &token.value[..operator];
+        let descriptor = if prefix.is_empty() || !prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            // A word immediately touching `>` (`word>file`) still redirects
+            // standard output.
+            "1"
+        } else {
+            prefix
+        };
+        if descriptor != "1" {
+            // `2>`, `2>>`, `0>`, etc. redirect another descriptor.
+            index += 1;
+            continue;
+        }
+        let mut rest = &token.value[operator + 1..];
+        if let Some(stripped) = rest.strip_prefix('>') {
+            rest = stripped;
+        }
+        if let Some(stripped) = rest.strip_prefix('|') {
+            rest = stripped;
+        }
+        if rest.starts_with('&') {
+            index += 1;
+            continue;
+        }
+        if !rest.is_empty() {
+            return true;
+        }
+        if let Some(target) = tokens.get(index + 1) {
+            if is_command_separator(target) {
                 index += 1;
                 continue;
             }
+            if !target.quoted && target.value.starts_with('&') {
+                index += 1;
+                continue;
+            }
+            return true;
         }
-        return true;
+        index += 1;
     }
     false
+}
+
+fn script_redirects_agent_output(script: &str, depth: usize) -> bool {
+    if depth > MAX_SHELL_UNWRAP_DEPTH {
+        return false;
+    }
+    let tokens = tokenize_command(script);
+    for segment in split_command_segments(&tokens) {
+        let index = executable_index(segment);
+        if index >= segment.len() {
+            continue;
+        }
+        let name = normalized_command_name(segment.get(index));
+        if is_coding_agent_name(&name) {
+            if segment_redirects_stdout(segment) {
+                return true;
+            }
+        } else if let Some(inner) = shell_c_script(segment, index)
+            && (segment_redirects_stdout(segment)
+                || script_redirects_agent_output(inner, depth + 1))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a shell command's coding-agent segment sends standard output (or
+/// both output streams) to a file.
+///
+/// Only the agent's own simple command is inspected: a redirect in a prelude
+/// or trailing command does not count, stderr-only redirection (`2>err.log`,
+/// `2>>err.log`) does not count, and pure descriptor duplication such as
+/// `2>&1` is not a file redirection. Quoted text and heredoc bodies are never
+/// mistaken for shell operators.
+#[must_use]
+pub fn command_redirects_output(command: &str) -> bool {
+    let header = command_without_heredoc_bodies(command);
+    let lines = logical_command_lines(&header);
+    if lines.is_empty() {
+        return false;
+    }
+    script_redirects_agent_output(&lines.join("; "), 0)
 }
 
 /// Whether a shell command ends by chaining another command after the coding
@@ -5529,18 +5656,29 @@ mod tests {
         for command in [
             "agy --resume conv-1 -p \"task\" > /tmp/agy.log 2>&1",
             "dsh --json \"task\" >> out.log",
-            "claude -p --output-format stream-json \"task\" 2>err.log",
             "codex exec --json \"task\" >*.log 2>&1",
             "opencode run --format json --auto -s ses_1 \"task\" &> run.log",
+            "opencode run --format json --auto -s ses_1 \"task\" &>> run.log",
+            "claude -p --output-format stream-json \"task\" 1>out.log",
+            "claude -p --output-format stream-json \"task\" 1>>out.log",
+            "cd /repo && agy --resume conv-1 -p \"task\" > log 2>&1",
+            "sh -c 'agy --resume conv-1 -p \"task\" > /tmp/agy.log'",
         ] {
             assert!(command_redirects_output(command), "{command}");
         }
         for command in [
             "agy --resume conv-1 -p \"task\"",
             "agy --resume conv-1 -p \"task\" 2>&1",
+            "claude -p --output-format stream-json \"task\" 2>err.log",
+            "claude -p --output-format stream-json \"task\" 2>>err.log",
+            "claude -p --output-format stream-json \"task\" 2>err.log 2>&1",
             "dsh --json \"task\" < /tmp/task.txt",
             "claude -p \"the output > should stay in prose\"",
             "agy --resume conv-1 -p \"$(cat <<'EOF'\nwrite output > result.txt\nEOF\n)\"",
+            "echo hi > /tmp/a && agy --resume conv-1 -p \"task\"",
+            "agy --resume conv-1 -p \"task\" ; echo done > /tmp/a",
+            "echo hi > /tmp/a",
+            "sh -c 'echo hi > /tmp/a; agy --resume conv-1 -p \"task\"'",
         ] {
             assert!(!command_redirects_output(command), "{command}");
         }

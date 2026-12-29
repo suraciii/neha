@@ -56,7 +56,10 @@ pub mod signals;
 
 // The Computer vocabulary is defined in `neha::computer`; re-export it here so
 // every historical `neha_computer::*` path keeps working.
+pub use neha::coding_conversation::CodingAgentKind;
+pub use neha::coding_transcript::CodingTranscriptSlice;
 pub use neha::computer::*;
+pub use neha::time::Timestamp;
 
 pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,

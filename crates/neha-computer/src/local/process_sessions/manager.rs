@@ -490,13 +490,15 @@ impl ProcessManager {
                     .to_owned(),
             );
         }
-        let transcript = runtime.prepare_transcript(
-            request.command,
-            request.cwd,
-            request.env,
-            Arc::clone(&self.transcript_activities),
-            &ticket.id,
-        );
+        let transcript = runtime
+            .prepare_transcript(
+                request.command,
+                request.cwd,
+                request.env,
+                Arc::clone(&self.transcript_activities),
+                &ticket.id,
+            )
+            .await;
         let spawned = runtime
             .spawn_session(
                 request.command,

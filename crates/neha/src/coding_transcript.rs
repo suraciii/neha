@@ -244,13 +244,18 @@ impl SliceBuilder {
         }
     }
 
-    fn push_user(&mut self, raw: &str, at: Option<Timestamp>, window: Option<&TranscriptWindow>) {
+    fn push_user(
+        &mut self,
+        raw: &str,
+        at: Option<Timestamp>,
+        window: Option<&TranscriptWindow>,
+    ) -> bool {
         if !self.accept_time(at, window) {
-            return;
+            return false;
         }
         let cleaned = clean_text(raw);
         if cleaned.is_empty() {
-            return;
+            return false;
         }
         self.slice.user_messages = self.slice.user_messages.saturating_add(1);
         self.slice.entered_session = true;
@@ -259,6 +264,7 @@ impl SliceBuilder {
             self.truncated |= cut;
             self.slice.prompt = Some(prompt);
         }
+        true
     }
 
     fn push_assistant(
@@ -266,14 +272,16 @@ impl SliceBuilder {
         raw: &str,
         at: Option<Timestamp>,
         window: Option<&TranscriptWindow>,
-    ) {
+    ) -> bool {
         if !self.accept_time(at, window) {
-            return;
+            return false;
         }
         let cleaned = clean_text(raw);
         if !cleaned.is_empty() {
             self.replies.push_complete(&cleaned);
+            return true;
         }
+        false
     }
 
     fn note_tool(
@@ -351,7 +359,17 @@ fn parse_json_line(line: &str) -> Option<Value> {
 }
 
 fn timestamp_from_number(raw: i64) -> Option<Timestamp> {
-    let micros = if raw >= 100_000_000_000 {
+    // The unit is chosen by magnitude: modern epoch seconds are 1e9, millis
+    // 1e12, micros 1e15, and nanos 1e18. Each tier starts above the previous
+    // unit's plausible maximum so dates through the far future stay distinct.
+    const MILLIS_FLOOR: i64 = 100_000_000_000;
+    const MICROS_FLOOR: i64 = 100_000_000_000_000;
+    const NANOS_FLOOR: i64 = 100_000_000_000_000_000;
+    let micros = if raw >= NANOS_FLOOR {
+        raw / 1_000
+    } else if raw >= MICROS_FLOOR {
+        raw
+    } else if raw >= MILLIS_FLOOR {
         raw.checked_mul(1_000)?
     } else if raw >= 1_000_000_000 {
         raw.checked_mul(1_000_000)?
@@ -483,6 +501,44 @@ fn agy_user_text(raw: &str) -> String {
     raw.trim().to_owned()
 }
 
+/// Removes AGY's literal `\n<truncated N bytes>\n` markers from fallback
+/// `transcript.jsonl` text while reporting that the source was cut.
+fn strip_agy_truncation_markers(raw: &str) -> (String, bool) {
+    const PREFIX: &str = "<truncated ";
+    const SUFFIX: &str = " bytes>";
+    if !raw.contains(PREFIX) {
+        return (raw.to_owned(), false);
+    }
+    let mut output = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let mut found = false;
+    while let Some(start) = rest.find(PREFIX) {
+        output.push_str(&rest[..start]);
+        let after_prefix = &rest[start + PREFIX.len()..];
+        let digits_end = after_prefix
+            .char_indices()
+            .take_while(|(_, character)| character.is_ascii_digit())
+            .map(|(index, character)| index + character.len_utf8())
+            .last()
+            .unwrap_or(0);
+        if digits_end > 0
+            && let Some(after_suffix) = after_prefix[digits_end..].strip_prefix(SUFFIX)
+        {
+            found = true;
+            let mut next = after_suffix;
+            if let Some(stripped) = next.strip_prefix('\n') {
+                next = stripped;
+            }
+            rest = next;
+        } else {
+            output.push_str(PREFIX);
+            rest = after_prefix;
+        }
+    }
+    output.push_str(rest);
+    (output, found)
+}
+
 /// Parses one incremental AGY `transcript.jsonl` slice.
 #[must_use]
 pub fn parse_agy_transcript(text: &str, window: Option<&TranscriptWindow>) -> TranscriptSlice {
@@ -512,32 +568,72 @@ pub fn parse_agy_transcript(text: &str, window: Option<&TranscriptWindow>) -> Tr
         match event {
             "USER_INPUT" => {
                 let raw = value.get("content").and_then(Value::as_str).unwrap_or("");
-                builder.push_user(&agy_user_text(raw), at, window);
+                let extracted = agy_user_text(raw);
+                let (content, cut) = strip_agy_truncation_markers(&extracted);
+                if builder.push_user(&content, at, window) && cut {
+                    builder.truncated = true;
+                }
             }
             "PLANNER_RESPONSE" => {
                 let status = value.get("status").and_then(Value::as_str).unwrap_or("");
                 let raw = value.get("content").and_then(Value::as_str).unwrap_or("");
-                let content = strip_thinking_blocks(raw);
+                let stripped = strip_thinking_blocks(raw);
+                let (content, content_truncated) = strip_agy_truncation_markers(&stripped);
+                let tool_calls: Vec<Option<String>> = value
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .map(|call| tool_name_from_value(Some(call)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 match status {
                     "RUNNING" => {
-                        builder.note_tool(None, at, window);
+                        if tool_calls.is_empty() {
+                            builder.note_tool(None, at, window);
+                        } else {
+                            for tool in &tool_calls {
+                                builder.note_tool(tool.as_deref(), at, window);
+                            }
+                        }
                     }
                     "DONE" => {
-                        builder.push_assistant(&content, at, window);
-                        builder.finish_status(CodingTurnStatus::Completed, None, at, window);
+                        if builder.push_assistant(&content, at, window) && content_truncated {
+                            builder.truncated = true;
+                        }
+                        if tool_calls.is_empty() {
+                            builder.finish_status(CodingTurnStatus::Completed, None, at, window);
+                        } else {
+                            for tool in &tool_calls {
+                                builder.note_tool(tool.as_deref(), at, window);
+                            }
+                        }
                     }
                     "ERROR" | "CANCELED" | "CANCELLED" => {
-                        let error = value
+                        let raw_error = value
                             .get("error")
                             .or_else(|| value.get("message"))
                             .and_then(Value::as_str)
                             .map(str::to_owned)
-                            .unwrap_or(content);
+                            .unwrap_or_else(|| content.clone());
+                        let (error, cut) = strip_agy_truncation_markers(&raw_error);
+                        if cut
+                            && window.is_none_or(|window| at.is_some_and(|at| window.contains(at)))
+                        {
+                            builder.truncated = true;
+                        }
                         builder.finish_status(CodingTurnStatus::Failed, Some(&error), at, window);
                     }
                     _ => {
-                        if !content.is_empty() {
-                            builder.push_assistant(&content, at, window);
+                        if builder.push_assistant(&content, at, window) && content_truncated {
+                            builder.truncated = true;
+                        }
+                        if !tool_calls.is_empty() {
+                            for tool in &tool_calls {
+                                builder.note_tool(tool.as_deref(), at, window);
+                            }
                         }
                     }
                 }
@@ -1181,8 +1277,12 @@ pub fn parse_opencode_export(
         };
         if !text.trim().is_empty() {
             match role {
-                "user" => builder.push_user(&text, at, window),
-                "assistant" => builder.push_assistant(&text, at, window),
+                "user" => {
+                    builder.push_user(&text, at, window);
+                }
+                "assistant" => {
+                    builder.push_assistant(&text, at, window);
+                }
                 _ => {}
             }
         }
@@ -1534,8 +1634,7 @@ pub fn merge_stream_and_transcript(
             Some(status) if status != CodingLiveStatus::Waiting
         ) || stream.activity_count > 0
             || stream.unstructured_output
-            || !stream.replies.is_empty()
-            || stream.last_activity_at.is_some();
+            || !stream.replies.is_empty();
         let transcript_reports_progress = transcript.is_some_and(|slice| {
             slice.entered_session
                 || slice.activity_count > 0
@@ -1556,7 +1655,11 @@ pub fn merge_stream_and_transcript(
                 .or(transcript_last_activity_at)
                 .or_else(|| transcript.and_then(|slice| slice.last_activity_at));
         } else if transcript_reports_progress {
-            merged.live_status = Some(CodingLiveStatus::Working);
+            merged.live_status = Some(
+                transcript
+                    .and_then(|slice| slice.live_status)
+                    .unwrap_or(CodingLiveStatus::Working),
+            );
             merged.activity_count = transcript.map_or(0, |slice| slice.activity_count);
             merged.last_activity_at = transcript_last_activity_at
                 .or_else(|| transcript.and_then(|slice| slice.last_activity_at));
@@ -1571,6 +1674,14 @@ pub fn merge_stream_and_transcript(
         merged.activity_count = 0;
         merged.unstructured_output = false;
         merged.last_activity_at = None;
+        if merged.status == CodingTurnStatus::Completed
+            && merged.error.is_none()
+            && let Some(slice) = transcript
+            && slice.status == Some(CodingTurnStatus::Failed)
+        {
+            merged.status = CodingTurnStatus::Failed;
+            merged.error = slice.error.clone();
+        }
         if let Some(slice) = transcript
             && slice.user_messages == 0
             && slice.replies.is_empty()
