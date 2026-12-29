@@ -371,6 +371,7 @@ async fn an_http_server_without_a_credential_connects_after_its_handshake() {
     let admin = account(true);
     let (url, log, server_task) = fake_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let added = super::super::mcp_add(
         &context,
@@ -422,8 +423,9 @@ async fn a_probe_does_not_hold_the_library_lock_during_its_handshake() {
     let admin = account(true);
     let (url, arrived, release, _requests, server_task) = held_mcp_server().await;
     let context = space.context();
+    let mcp = context.mcp_env();
     let probe = super::super::mcp_add(
-        &context,
+        &mcp,
         &admin,
         Id::new(),
         "held-probe".to_owned(),
@@ -463,6 +465,7 @@ async fn a_probe_only_mcp_add_does_not_write_the_record_or_vault() {
     let admin = account(true);
     let (url, log, server_task) = fake_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
     let vault_entries = || {
         let mut entries = std::fs::read_dir(space.home.root().join("secrets"))
@@ -574,6 +577,7 @@ async fn an_anonymous_probe_reports_optional_sign_in_without_blocking() {
     let admin = account(true);
     let (url, server_task) = advertising_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
     let probe = super::super::mcp_add(
         &context,
         &admin,
@@ -604,6 +608,7 @@ async fn an_optional_auth_public_server_stays_connected_and_lists_tools() {
     let admin = account(true);
     let (url, server_task) = advertising_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let added = super::super::mcp_add(
         &context,
@@ -641,6 +646,7 @@ async fn a_lazy_auth_server_hides_its_tools_until_sign_in() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let server = Id::new();
     let url = "https://gmail.example/mcp";
     space
@@ -693,6 +699,7 @@ async fn a_stale_bearer_is_rejected_by_the_tool_list_on_the_listing() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let app = Router::new().route(
         "/",
         post(|body: axum::body::Bytes| async move {
@@ -766,6 +773,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
 
     for status in [
         axum::http::StatusCode::UNAUTHORIZED,
@@ -833,6 +841,7 @@ async fn a_listing_refreshes_a_revoked_bearer_through_the_tool_list() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let refreshes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hits = refreshes.clone();
     let app = Router::new()
@@ -959,6 +968,7 @@ async fn a_credentialed_resources_only_server_stays_connected() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let app = Router::new().route(
         "/",
         post(|body: axum::body::Bytes| async move {
@@ -1030,6 +1040,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
 
     let reserved = tokio::net::TcpSocket::new_v4().unwrap();
     reserved
@@ -1080,6 +1091,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     let (url, log, server_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
+    let context = context.mcp_env();
 
     // A User who adds the existing Space server with their own credential
     // connects it for themselves.
@@ -1271,6 +1283,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
     // The command's id is claimed while the rotation waits for the server's
     // handshake, so the append finds a command recorded under that id and
     // fails. Because secret writes commit atomically with the Event, the
@@ -1370,6 +1383,7 @@ async fn a_direct_add_refuses_a_query_string() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     let error = refused(
@@ -1437,6 +1451,7 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     // An append failure before commit rolls back BOTH the removal Event and
@@ -1550,6 +1565,7 @@ async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
     let command = Id::new();
 
     // Simulate the same command id + fingerprint committing while an in-flight
@@ -2118,6 +2134,7 @@ async fn two_clients_cannot_register_one_server_name() {
     let (url, _, server_task) =
         fake_mcp_server_with_delay(Some(std::time::Duration::from_millis(50))).await;
     let context = space.context();
+    let context = context.mcp_env();
     let call = || neha::surface::McpAdd {
         name: "docs".to_owned(),
         url: url.clone(),
@@ -2169,6 +2186,7 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
     let admin = account(true);
     let (url, _log, server_task) = fake_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
     let call = || neha::surface::McpAdd {
         name: "docs".to_owned(),
         url: url.clone(),
@@ -2938,6 +2956,7 @@ async fn mcp_tools_filters_caches_and_invalidates_after_a_credential_change() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
 
     let first = super::super::mcp_tools(&context, &admin, server)
         .await
@@ -3041,6 +3060,7 @@ async fn mcp_tools_reports_fixed_failures_and_never_caches_them() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     for (status, reason) in [
         (axum::http::StatusCode::UNAUTHORIZED, "auth_required"),
         (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed"),
@@ -3115,6 +3135,7 @@ async fn mcp_tools_keeps_user_servers_private_and_space_servers_visible() {
         )
         .await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let shown = super::super::mcp_tools(&context, &member, shared)
         .await
@@ -3167,7 +3188,7 @@ async fn a_historical_stdio_server_lists_as_not_connected_with_migration_guidanc
     let admin = account(true);
     let server = record_historical_stdio_server(&space, admin.id, "stdio.tools").await;
 
-    let listed = super::super::mcp_list(&space.context(), &admin)
+    let listed = super::super::mcp_list(&space.context().mcp_env(), &admin)
         .await
         .unwrap();
     let row = listed
@@ -3354,7 +3375,7 @@ async fn an_mcp_add_without_an_address_is_refused() {
     let admin = account(true);
     let error = refused(
         super::super::mcp_add(
-            &space.context(),
+            &space.context().mcp_env(),
             &admin,
             Id::new(),
             "add-without-address".to_owned(),
@@ -3382,7 +3403,7 @@ async fn connecting_a_historical_stdio_server_is_refused_without_a_credential() 
 
     let error = refused(
         super::super::mcp_connect(
-            &space.context(),
+            &space.context().mcp_env(),
             &admin,
             Id::new(),
             "connect-historical-stdio".to_owned(),
@@ -3422,7 +3443,7 @@ async fn connecting_a_historical_stdio_server_is_refused_without_a_credential() 
 
     let add = refused(
         super::super::mcp_add(
-            &space.context(),
+            &space.context().mcp_env(),
             &admin,
             Id::new(),
             "add-over-historical-stdio".to_owned(),
@@ -3451,7 +3472,7 @@ async fn mcp_tools_reports_a_historical_stdio_server_as_refused() {
     let admin = account(true);
     let server = record_historical_stdio_server(&space, admin.id, "stdio.tools").await;
 
-    let answer = super::super::mcp_tools(&space.context(), &admin, server)
+    let answer = super::super::mcp_tools(&space.context().mcp_env(), &admin, server)
         .await
         .unwrap();
 
@@ -3533,8 +3554,9 @@ async fn mcp_tools_does_not_cache_a_discovery_invalidated_while_it_ran() {
     let (url, arrived, release, requests, server_task) = held_mcp_server().await;
     let server = space.connect_server(admin.id, "held", &url).await;
     let context = space.context();
+    let mcp = context.mcp_env();
 
-    let (first, ()) = tokio::join!(super::super::mcp_tools(&context, &admin, server), async {
+    let (first, ()) = tokio::join!(super::super::mcp_tools(&mcp, &admin, server), async {
         arrived.notified().await;
         context.mcp_tools().invalidate();
         release.notify_one();
@@ -3546,9 +3568,7 @@ async fn mcp_tools_does_not_cache_a_discovery_invalidated_while_it_ran() {
     // The invalidated discovery still answered its original request, but it
     // did not populate the cache: this call has to discover again.
     release.notify_one();
-    let second = super::super::mcp_tools(&context, &admin, server)
-        .await
-        .unwrap();
+    let second = super::super::mcp_tools(&mcp, &admin, server).await.unwrap();
     assert_eq!(second.result, first.result);
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
     server_task.abort();
@@ -3613,7 +3633,7 @@ async fn mcp_tools_truncates_large_results_within_one_frame() {
     let (url, server_task) = mcp_tools_many_server().await;
     let server = space.connect_server(admin.id, "many", &url).await;
 
-    let answer = super::super::mcp_tools(&space.context(), &admin, server)
+    let answer = super::super::mcp_tools(&space.context().mcp_env(), &admin, server)
         .await
         .unwrap();
 
@@ -4068,7 +4088,7 @@ async fn read_app_resource(
     uri: &str,
 ) -> Result<super::super::Outcome, crate::error::ApiError> {
     super::super::mcp_app::mcp_app_resource(
-        context,
+        &context.mcp_env(),
         account,
         neha::surface::McpAppResource {
             message,
@@ -4086,6 +4106,7 @@ async fn an_app_only_tool_is_callable_by_the_app_but_not_shown_to_the_model() {
     let server = space.connect_server(admin.id, "docs", &url).await;
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
     let context = space.context();
+    let context = context.mcp_env();
 
     // The Model's listing shows only the tools the Model may see; the
     // app-only tool is discovered but absent, and the listing cached every
@@ -4165,6 +4186,7 @@ async fn an_app_call_confirms_a_destructive_tool_before_it_reaches_the_server() 
     let server = space.connect_server(admin.id, "docs", &url).await;
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
     let context = space.context();
+    let context = context.mcp_env();
     let arguments = json!({"scope": "all"});
 
     // The first call only asks: the server sees its discovery, never the
@@ -4225,7 +4247,7 @@ async fn an_app_call_asks_for_a_sign_in_when_the_server_refuses_the_credential()
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
 
     let answer = super::super::mcp_app::mcp_app_call(
-        &space.context(),
+        &space.context().mcp_env(),
         &admin,
         app_call(message, "search", json!({}), false),
     )
@@ -4253,7 +4275,7 @@ async fn an_app_card_relays_only_to_the_server_the_message_names() {
     let (_chat, message) = app_card_chat(&space, &owner, shared).await;
     let hidden = refused(
         super::super::mcp_app::mcp_app_call(
-            &space.context(),
+            &space.context().mcp_env(),
             &member,
             app_call(message, "search", json!({}), false),
         )
@@ -4287,7 +4309,7 @@ async fn an_app_card_relays_only_to_the_server_the_message_names() {
     let message = app_card_group(&space, &owner, &member, personal).await;
     let invisible = refused(
         super::super::mcp_app::mcp_app_call(
-            &space.context(),
+            &space.context().mcp_env(),
             &member,
             app_call(message, "search", json!({}), false),
         )
@@ -4321,6 +4343,7 @@ async fn an_app_call_uses_the_callers_credential_never_the_senders() {
         .unwrap();
     let message = app_card_group(&space, &owner, &member, server).await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let called = super::super::mcp_app::mcp_app_call(
         &context,
@@ -4391,6 +4414,7 @@ async fn an_app_call_redacts_the_credential_or_refuses_an_answer_that_hides_it()
         .unwrap();
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
     let context = space.context();
+    let context = context.mcp_env();
 
     // Text is redactable: an answer whose text spells the credential keeps
     // its shape with the secret replaced.
@@ -4510,7 +4534,7 @@ async fn an_app_call_never_refuses_an_anonymous_image() {
     // An anonymous server has no credential, and an empty one matches no
     // media type: an ordinary image is an ordinary answer.
     let called = super::super::mcp_app::mcp_app_call(
-        &space.context(),
+        &space.context().mcp_env(),
         &admin,
         app_call(message, "picture", json!({}), false),
     )
@@ -4989,7 +5013,7 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     // A credential echoed as base64 is still the credential: the scrubber
     // replaces its encoded form in text and in structured content.
     let encoded = super::super::mcp_app::mcp_app_call(
-        &context,
+        &context.mcp_env(),
         &admin,
         app_call(message, "encoded", json!({}), false),
     )
@@ -5004,7 +5028,7 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     // Every configured header is connection data the model-side listing
     // hides; a relayed answer must not hand one to the app, however short.
     let tenant = super::super::mcp_app::mcp_app_call(
-        &context,
+        &context.mcp_env(),
         &admin,
         app_call(message, "tenant", json!({}), false),
     )
@@ -5018,7 +5042,7 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     // A destructive declaration whose description hides the credential in its
     // encoded form is cleaned before the confirmation row shows it.
     let sneaky = super::super::mcp_app::mcp_app_call(
-        &context,
+        &context.mcp_env(),
         &admin,
         app_call(message, "sneaky", json!({}), false),
     )
@@ -5032,7 +5056,7 @@ async fn an_app_answer_redacts_encoded_credentials_and_connection_data() {
     // The cached description is scrubbed before it is truncated, so a secret
     // crossing the cutoff leaves no prefix in the confirmation row.
     let long = super::super::mcp_app::mcp_app_call(
-        &context,
+        &context.mcp_env(),
         &admin,
         app_call(message, "long", json!({}), false),
     )
@@ -5121,7 +5145,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
 
     for _ in 0..2 {
         let confirmation = super::super::mcp_app::mcp_app_call(
-            &context,
+            &context.mcp_env(),
             &admin,
             app_call(message, "wipe", json!({}), false),
         )
@@ -6082,6 +6106,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
         .unwrap();
     let (_chat, message) = app_card_chat(&space, &admin, server).await;
     let context = space.context();
+    let context = context.mcp_env();
     let read = super::super::mcp_app::mcp_app_resource(
         &context,
         &admin,
@@ -6219,6 +6244,7 @@ async fn removing_a_direct_mcp_server_removes_the_rules_that_name_it() {
     let other_server = Id::new();
     let other_rule = record_server_rule(&space, admin.id, bot, other_server, "search").await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let removed = super::super::mcp_remove(
         &context,
@@ -6295,6 +6321,7 @@ async fn removing_a_package_owned_mcp_server_is_forbidden() {
     let bot = bot_for_rules(&space, admin.id).await;
     let rule = record_server_rule(&space, admin.id, bot, server, "search").await;
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     let error = refused(
@@ -6330,6 +6357,7 @@ async fn a_deployment_that_forbids_custom_mcp_urls_refuses_both_scopes() {
     let admin = account(true);
     let member = account(false);
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     for (account, scope, name) in [
@@ -6405,6 +6433,7 @@ async fn custom_mcp_urls_are_added_for_the_space_and_personally_when_allowed() {
     let member = account(false);
     let (url, _log, server_task) = fake_mcp_server().await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let added_space = super::super::mcp_add(
         &context,
@@ -6462,6 +6491,7 @@ async fn a_deployment_that_forbids_custom_mcp_urls_still_attaches_existing_serve
     let (url, log, server_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
+    let context = context.mcp_env();
     let call =
         |name: &str, scope, credential: Option<&str>, probe_only: bool| neha::surface::McpAdd {
             name: name.to_owned(),
@@ -6651,6 +6681,7 @@ async fn a_member_cannot_probe_another_members_private_server_without_custom_url
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.mcp_env();
     let request = |name: &str,
                    scope: neha::record::McpScope,
                    credential: Option<&str>,
@@ -6756,6 +6787,7 @@ async fn a_live_deployment_snapshot_controls_custom_mcp_urls() {
     space.set_deployment_plugins(seam.clone());
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
     let request = |url: &str| neha::surface::McpAdd {
         name: "docs-live".to_owned(),
         url: url.to_owned(),
@@ -8395,7 +8427,7 @@ async fn a_serverless_rule_is_recorded_but_does_not_cover_a_computer_mcp_tool() 
     let context = space.context();
     super::super::rule_add(
         super::super::CommandEnvelope {
-            context: &context,
+            context: &context.approvals_env(),
             account: &admin,
             command_id: Id::new(),
             fingerprint: "rule-add".to_owned(),
@@ -8564,7 +8596,7 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
     let mut user = account(true);
     user.id = fixture.owner;
     crate::commands::approvals::approval_decide(
-        &fixture.space.context(),
+        &fixture.space.context().approvals_env(),
         &user,
         Id::new(),
         "always-allow-shell".to_owned(),
@@ -8632,7 +8664,7 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
     assert_eq!(app_card.tool, "app_act");
     assert_eq!(app_card.server, Some(fixture.server));
     crate::commands::approvals::approval_decide(
-        &fixture.space.context(),
+        &fixture.space.context().approvals_env(),
         &user,
         Id::new(),
         "always-allow-app-act".to_owned(),
@@ -11538,11 +11570,17 @@ async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop
     let account = space.plane.acting_account(owner).unwrap();
     space.install_package(owner, "acme").await;
     let url = "https://other.example/mcp";
-    let conflict = conversation::preflight(&space.plane, owner, bot, url, Some("acme"))
-        .await
-        .unwrap_err();
+    let conflict = conversation::preflight(
+        &space.context().plugins_env(),
+        owner,
+        bot,
+        url,
+        Some("acme"),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(conflict.code(), neha::error::ErrorCode::Conflict);
-    let missing = conversation::already_bound(&space.context(), &account, bot, url)
+    let missing = conversation::already_bound(&space.context().plugins_env(), &account, bot, url)
         .await
         .unwrap_err();
     assert_eq!(missing.code(), neha::error::ErrorCode::Conflict);
@@ -11561,10 +11599,16 @@ async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() 
         plugin.source = url.clone();
         plugin.source_identity = Some("index:https://index.example".to_owned());
     }
-    let (plan, _) = conversation::preflight(&space.plane, owner, bot, &url, Some("docs"))
-        .await
-        .expect("the index package is not an installed URL plugin")
-        .expect("a fresh URL install still asks for approval");
+    let (plan, _) = conversation::preflight(
+        &space.context().plugins_env(),
+        owner,
+        bot,
+        &url,
+        Some("docs"),
+    )
+    .await
+    .expect("the index package is not an installed URL plugin")
+    .expect("a fresh URL install still asks for approval");
     assert_eq!(plan.name, "docs");
     assert!(plan.existing_plugin.is_none());
     assert!(!log.lock().unwrap().is_empty());
@@ -11577,7 +11621,7 @@ async fn conversation_mcp_url_refuses_a_member_install_before_probe() {
     let space = TestSpace::open().await;
     let (member, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Eve", false, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
-    let refused = conversation::preflight(&space.plane, member, bot, &url, None)
+    let refused = conversation::preflight(&space.context().plugins_env(), member, bot, &url, None)
         .await
         .unwrap_err();
     assert_eq!(refused.code(), ErrorCode::Forbidden);
@@ -12230,7 +12274,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
 
     let add_err = refused(
         super::super::mcp_add(
-            &context,
+            &context.mcp_env(),
             &admin,
             Id::new(),
             "fp-add".to_owned(),
@@ -12248,7 +12292,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
 
     let preview_err = refused(
         super::super::mcp_preview_url(
-            &context,
+            &context.mcp_env(),
             &admin,
             neha::plugin::McpUrlPreviewRequest {
                 url: "https://blocked.example.com/mcp".to_owned(),
@@ -12264,7 +12308,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
 
     let plugin_preview_err = refused(
         super::super::plugins::plugin_preview_url(
-            &context,
+            &context.plugins_env(),
             &admin,
             neha::plugin::UrlPreviewRequest {
                 url: "https://blocked.example.com/mcp".to_owned(),
@@ -12285,7 +12329,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
     // Malformed URL returns InvalidArgument even when allowed_mcp_domains is set.
     let malformed_err = refused(
         super::super::plugins::plugin_preview_url(
-            &context,
+            &context.plugins_env(),
             &admin,
             neha::plugin::UrlPreviewRequest {
                 url: "not-a-url".to_owned(),
@@ -12305,7 +12349,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
 
     // Existing Space server under the same name and URL is exempt for credential attach.
     let attach = super::super::mcp_add(
-        &context,
+        &context.mcp_env(),
         &admin,
         Id::new(),
         "fp-attach".to_owned(),
@@ -12328,7 +12372,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
     let official = crate::builtin_plugins::OFFICIAL;
     let builtin_preview = refused(
         super::super::plugins::plugin_preview_index(
-            &context,
+            &context.plugins_env(),
             &admin,
             official.to_owned(),
             "linear".to_owned(),
@@ -12341,7 +12385,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
     let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(linear_pkg));
     let builtin_install = refused(
         super::super::plugins::plugin_install_index(
-            &context,
+            &context.plugins_env(),
             &admin,
             Id::new(),
             "fp-builtin-linear".to_owned(),
@@ -12360,7 +12404,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
     // is narrowed.
     let mut unrestricted = TestSpace::open().await;
     let first_install = super::super::plugins::plugin_install_index(
-        &unrestricted.context(),
+        &unrestricted.context().plugins_env(),
         &admin,
         Id::new(),
         "fp-linear-install".to_owned(),
@@ -12381,7 +12425,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         },
     )));
     let reinstall = super::super::plugins::plugin_install_index(
-        &unrestricted.context(),
+        &unrestricted.context().plugins_env(),
         &admin,
         Id::new(),
         "fp-linear-reinstall".to_owned(),
@@ -12731,10 +12775,11 @@ async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_na
         let _ = axum::serve(listener, app).await;
     });
     let url = format!("http://{addr}/mcp");
-    let (_, summary) = conversation::preflight(&space.plane, owner, bot, &url, None)
-        .await
-        .unwrap()
-        .expect("preflight produces approval summary");
+    let (_, summary) =
+        conversation::preflight(&space.context().plugins_env(), owner, bot, &url, None)
+            .await
+            .unwrap()
+            .expect("preflight produces approval summary");
     server_task.abort();
 
     for forbidden in ['\u{202E}', '\u{2066}', '\u{2028}'] {

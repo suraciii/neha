@@ -29,6 +29,7 @@ async fn a_retried_notification_mute_replays_to_its_actor() {
         .await;
     let command = Id::new();
     let context = space.context();
+    let context = context.preferences_env();
     let fingerprint = || "mute:space:v1".to_owned();
 
     let first = notification_mute(

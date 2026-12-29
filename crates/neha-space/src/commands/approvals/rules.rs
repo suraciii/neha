@@ -63,7 +63,7 @@ fn rule_target(state: &State, bot: Id, account: Id, requested: Option<Id>) -> Re
 
 /// Adds a lasting rule about a Bot the caller owns.
 pub(crate) async fn rule_add(
-    envelope: CommandEnvelope<'_>,
+    envelope: CommandEnvelope<'_, &ApprovalsEnv<'_>>,
     bot: Id,
     effect: RuleEffect,
     input: RuleInput,
@@ -76,19 +76,22 @@ pub(crate) async fn rule_add(
     } = envelope;
     // A command that already ran replays its recorded answer before any
     // discovery: the rule it recorded needs no server today.
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // A rule covers one Computer. Absent names the Bot's Home Computer, and a
     // granted Computer is accepted only while the grant holds.
     let target = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         rule_target(&state, bot, account.id, input.computer)?
     };
-    let path_style = context.links().path_style(target);
+    let path_style = context.computers.links.path_style(target);
     let rule = normalize_rule(input, path_style, effect)?;
     // A rule that names no server and no script matches a tool name, whether
     // the Bot loop runs it or every MCP server of that name's tool. A name
@@ -118,17 +121,20 @@ pub(crate) async fn rule_add(
     // Answers and rule changes serialize together: two clients cannot add one
     // rule twice. The network step above ran before this lock was taken, and a
     // delivery that finished while it ran replays its recorded answer here.
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
 
     // A grant removal can run without the approvals lock. Serialize the final
     // target check and append with assignment changes, not with discovery.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     let resolved = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         resolve_rule(
@@ -162,7 +168,8 @@ pub(crate) async fn rule_add(
         let answer = replayed_rule(existing, resolved.skill_name, resolved.server_name);
         let result = serde_json::to_value(&answer).map_err(json_error)?;
         context
-            .store()
+            .core
+            .store
             .record_command_result(
                 command_id,
                 &fingerprint,
@@ -172,7 +179,7 @@ pub(crate) async fn rule_add(
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store(), command_id, &fingerprint, account).await?
+            replay_owned(context.core.store, command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -188,7 +195,7 @@ pub(crate) async fn rule_add(
     let (draft, answer) = rule_draft(added, bot, account.id, effect, &resolved, &rule, target);
     let result = serde_json::to_value(&answer).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         envelope.account.id,
         command_id,
         fingerprint,
@@ -198,7 +205,7 @@ pub(crate) async fn rule_add(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     let Some(event) = appended.events.first() else {
         return Err(ApiError::internal("the rule was not recorded"));
@@ -385,14 +392,15 @@ fn normalize_rule(
 /// Another User's Bot is answered as missing by the write below, and a rule
 /// that cannot be recorded is worth no discovery.
 async fn discover_unnamed_tool(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     bot: Id,
     account: Id,
     rule: &NormalizedRule,
 ) -> Result<(), ApiError> {
     let owned = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.owned_bot(bot, account).is_some()
@@ -400,19 +408,18 @@ async fn discover_unnamed_tool(
     if !owned {
         return Ok(());
     }
-    let solo_local = context
-        .state()
-        .read()
-        .is_ok_and(|state| crate::commands::authority::is_solo_local(context.deployment(), &state));
-    let deployment = context.deployment_plugins().await?;
+    let solo_local = context.core.state.read().is_ok_and(|state| {
+        crate::commands::authority::is_solo_local(context.core.deployment, &state)
+    });
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let offered = offered_tools(
-        context.state(),
-        context.store().backend(),
-        context.config().policy.security.clone(),
-        context.oauth(),
+        context.core.state,
+        context.core.store.backend(),
+        context.core.config.policy.security.clone(),
+        context.secrets.oauth,
         &deployment.oauth_clients,
-        Some(context.mcp_tools()),
-        context.secrets(),
+        Some(context.plugins.mcp_tools),
+        context.secrets.provider_keys,
         bot,
         account,
         false,
@@ -420,7 +427,7 @@ async fn discover_unnamed_tool(
         neha_bot::run::ScreenOffer::NONE,
         None,
         None,
-        Some(context.links()),
+        Some(context.computers.links),
         None,
         // A rule names a tool, so this discovery never sends the index to a
         // Model and needs no window.
@@ -451,7 +458,7 @@ async fn discover_unnamed_tool(
 /// Bot cannot call, and it cannot fall through to the write and skip the
 /// tool check.
 async fn discover_server_tool(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     bot: Id,
     account: Id,
     rule: &NormalizedRule,
@@ -462,7 +469,8 @@ async fn discover_server_tool(
         .expect("a server rule names its server");
     let (owned, target, usable) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let target = state.mcp_named(name.trim()).map(|view| view.server);
@@ -485,19 +493,18 @@ async fn discover_server_tool(
             "the Bot cannot call this server, so a rule about it would never match",
         ));
     }
-    let solo_local = context
-        .state()
-        .read()
-        .is_ok_and(|state| crate::commands::authority::is_solo_local(context.deployment(), &state));
-    let deployment = context.deployment_plugins().await?;
+    let solo_local = context.core.state.read().is_ok_and(|state| {
+        crate::commands::authority::is_solo_local(context.core.deployment, &state)
+    });
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let offered = offered_tools(
-        context.state(),
-        context.store().backend(),
-        context.config().policy.security.clone(),
-        context.oauth(),
+        context.core.state,
+        context.core.store.backend(),
+        context.core.config.policy.security.clone(),
+        context.secrets.oauth,
         &deployment.oauth_clients,
-        Some(context.mcp_tools()),
-        context.secrets(),
+        Some(context.plugins.mcp_tools),
+        context.secrets.provider_keys,
         bot,
         account,
         false,
@@ -505,7 +512,7 @@ async fn discover_server_tool(
         neha_bot::run::ScreenOffer::NONE,
         None,
         None,
-        Some(context.links()),
+        Some(context.computers.links),
         None,
         // A rule names a tool, so this discovery never sends the index to a
         // Model and needs no window.
@@ -732,19 +739,22 @@ fn replayed_rule(rule: RuleView, skill_name: Option<String>, server_name: Option
 
 /// Removes a lasting rule its maker or the Bot's owner no longer wants.
 pub(crate) async fn rule_remove(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     rule: Id,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // The maker or the Bot's owner is part of the lookup: a rule another
@@ -772,7 +782,7 @@ pub(crate) async fn rule_remove(
     };
     let result = serde_json::to_value(&answer).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -782,7 +792,7 @@ pub(crate) async fn rule_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -796,11 +806,11 @@ pub(crate) async fn rule_remove(
 /// Answers `rule_list`: the caller's own Rules and those of the Bots the
 /// caller owns, each with the Skill and MCP server names a reader can check.
 pub(crate) fn rule_list_command(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    crate::commands::read_json(context.state(), |state| {
+    crate::commands::read_json(context.core.state, |state| {
         let rules: Vec<&RuleView> = state
             .rules
             .iter()
@@ -823,7 +833,8 @@ pub(crate) fn rule_list_command(
                     // reports, exactly as the model sees it.
                     let computer = rule.computer?;
                     context
-                        .links()
+                        .computers
+                        .links
                         .mcp_servers(computer)
                         .into_iter()
                         .find(|known| {

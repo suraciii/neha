@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one vault command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &VaultEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

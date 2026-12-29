@@ -86,7 +86,7 @@ pub(super) async fn prepare_capabilities(
         {
             continue;
         }
-        match read_official_install(context, account, name).await {
+        match read_official_install(&context.plugins_env(), account, name).await {
             Ok(install) => {
                 official.insert(name.clone(), PreparedPlugin::Ready(Box::new(install)));
             }
@@ -386,7 +386,7 @@ pub(super) async fn apply_bot_capabilities(
                 "adding an MCP URL requires a one-time approval",
             ));
         }
-        return url.apply(context, account, bot).await;
+        return url.apply(&context.plugins_env(), account, bot).await;
     }
     let enable_plugins = checked_names(&capabilities.enable_plugins, "enable_plugins")?;
     let disable_plugins = checked_names(&capabilities.disable_plugins, "disable_plugins")?;
@@ -458,7 +458,8 @@ pub(super) async fn apply_bot_capabilities(
             }
             None => match prepared.official.remove(entry) {
                 Some(PreparedPlugin::Ready(install)) => {
-                    let installed = install_official(context, account, &install).await?;
+                    let installed =
+                        install_official(&context.plugins_env(), account, &install).await?;
                     if !installed.skipped.is_empty() {
                         return Err(ApiError::invalid_argument(format!(
                             "the official plugin `{entry}` could not be installed completely: {}",
@@ -831,7 +832,7 @@ fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
 /// read, an unproven server is reported unconnected unless a credential is
 /// stored, so a failed read never claims a sign-in server is ready.
 pub(super) async fn mcp_connected(
-    context: &CommandContext<'_>,
+    secrets: &crate::secrets::Secrets,
     server: &McpServerView,
     acting: Id,
     oauth_clients: Option<&[OAuthClientConfig]>,
@@ -841,13 +842,11 @@ pub(super) async fn mcp_connected(
     {
         return Ok(true);
     }
-    let personal = context
-        .secrets()
+    let personal = secrets
         .has_mcp_credential(server.server, Some(acting))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let space = context
-        .secrets()
+    let space = secrets
         .has_mcp_credential(server.server, None)
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;

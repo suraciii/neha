@@ -8,7 +8,7 @@ use neha_space_api::responses::{ApprovalDecisionResult, ApprovalDecisionStatus};
 /// Answers an approval the acting User is shown.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn approval_decide(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -18,12 +18,15 @@ pub(crate) async fn approval_decide(
     outgoing_draft: Option<neha::record::OutgoingDraftValues>,
 ) -> Result<Outcome, ApiError> {
     // One answer per approval even when two clients answer at once.
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let projected = context
-        .store()
+        .core
+        .store
         .reader()
         .approval_by_id(approval)
         .await
@@ -31,7 +34,8 @@ pub(crate) async fn approval_decide(
         .ok_or_else(|| ApiError::not_found("no such Approval"))?;
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.bots.contains_key(&projected.bot)
@@ -49,7 +53,8 @@ pub(crate) async fn approval_decide(
     let first_use_computer = first_use_consent_computer(&view);
     let (group, solo, computer_owner) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -71,7 +76,7 @@ pub(crate) async fn approval_decide(
         ));
     }
     let _group = if group {
-        Some(context.locks().groups().lock_many(&[view.chat]).await)
+        Some(context.core.locks.groups().lock_many(&[view.chat]).await)
     } else {
         None
     };
@@ -80,7 +85,7 @@ pub(crate) async fn approval_decide(
     if !group {
         // Taking the Bot's access away takes the right to answer what it
         // waits for, even a card the record still lists in that Chat.
-        can_use_bot_or_not_found(context, view.bot, account.id)?;
+        can_use_bot_or_not_found(context.core.state, view.bot, account.id)?;
     }
     refuse_non_owner_grant(context, &view, account.id, lasting)?;
     if view.decided.is_some() || view.expired {
@@ -131,7 +136,8 @@ pub(crate) async fn approval_decide(
             ApprovalReason::Grant | ApprovalReason::ReadGrant
         )
         && context
-            .links()
+            .computers
+            .links
             .access_capabilities(view.computer)
             .is_none_or(|access| !access.grants)
     {
@@ -142,23 +148,25 @@ pub(crate) async fn approval_decide(
     // The read of the Bot's grants and the events this answer writes must not
     // interleave with a run start's read and start event: hold the Bot's admit
     // lock in the same order a Bot update takes it.
-    let _admit = context.runs().admit(view.bot).await;
+    let _admit = context.core.runs.admit(view.bot).await;
     // A per-Bot admit lock serializes the chains for one Bot; after it, take
     // the Bot's gate before Computer assignments (see
-    // `CommandContext::computer_assignments`). The gate orders a stop before
+    // `ApprovalsEnv::computer_assignments`). The gate orders a stop before
     // this answer; assignments then keep the Bot's final Computer stable below
     // a resumed run.
-    let _gate = context.runs().gate(view.bot).await;
-    let _assignment = context.locks().computer_assignments().await;
+    let _gate = context.core.runs.gate(view.bot).await;
+    let _assignment = context.core.locks.computer_assignments().await;
     let current_approval = context
-        .store()
+        .core
+        .store
         .reader()
         .approval_by_id(approval)
         .await
         .map_err(store_error)?;
     let due = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         revalidate_under_locks(
@@ -171,7 +179,7 @@ pub(crate) async fn approval_decide(
         refuse_stale_ssh_lasting(&state, &view, lasting)?;
         neha_bot::expiry::due_request_with(
             &state,
-            context.expiry(),
+            &context.core.expiry,
             neha_record::state::waits::ExpirableWait::Approval(approval),
             current_approval.as_ref(),
             None,
@@ -221,7 +229,8 @@ pub(crate) async fn approval_decide(
             ApprovalReason::FirstScreenUse | ApprovalReason::FirstAppControl
         ) {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         Some(screen_answer_rules(
@@ -277,7 +286,8 @@ pub(crate) async fn approval_decide(
     };
     let (run, external_taint) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let run = state.runs.get(&view.run).cloned();
@@ -301,7 +311,8 @@ pub(crate) async fn approval_decide(
         });
     let first_use_owner_wake_writable = first_use_owner_wake
         && context
-            .store()
+            .core
+            .store
             .schema_75_events_writable()
             .await
             .map_err(store_error)?;
@@ -334,7 +345,8 @@ pub(crate) async fn approval_decide(
         // replayed Space agree on what the owner chose.
         let sharing = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state
@@ -405,7 +417,7 @@ pub(crate) async fn approval_decide(
     }
     let result_value = serde_json::to_value(&result).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -415,11 +427,12 @@ pub(crate) async fn approval_decide(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     if view.reason == ApprovalReason::FirstUseLocal {
         context
-            .runs()
+            .core
+            .runs
             .release_first_use((view.bot, view.acting, first_use_computer));
     }
 
@@ -467,7 +480,7 @@ fn refuse_stale_ssh_lasting(
 /// Refuses a lasting answer to a Space management action that only allows
 /// itself once.
 fn refuse_scoped_management_lasting(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     lasting: bool,
 ) -> Result<(), ApiError> {
@@ -499,7 +512,8 @@ fn refuse_scoped_management_lasting(
     }
     if let neha_loop::tools::SpaceManagementCall::UpdateComputer(arguments) = &management
         && context
-            .links()
+            .computers
+            .links
             .update_info(arguments.computer)
             .and_then(|info| info.capability)
             != Some(neha::computer::ComputerUpdateCapability::OneClick)
@@ -509,7 +523,8 @@ fn refuse_scoped_management_lasting(
         ));
     }
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(run) = state.runs.get(&view.run) else {
@@ -551,7 +566,7 @@ fn update_card_computer(view: &ApprovalView) -> Option<Id> {
 /// updates someone else's machine however they reached the card; the record
 /// answers the owner alone, and an undecodable card is refused outright.
 fn refuse_update_card_from_non_owner(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     computer: Option<Id>,
     account: Id,
@@ -567,7 +582,8 @@ fn refuse_update_card_from_non_owner(
         ));
     };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let owned = state
@@ -618,7 +634,7 @@ fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<b
 /// Computer, so only the owner widens its machine access. The acting User
 /// still allows this one action.
 fn refuse_non_owner_grant(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     account: Id,
     lasting: bool,
@@ -631,7 +647,8 @@ fn refuse_non_owner_grant(
         return Ok(());
     }
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let owner = state
@@ -727,7 +744,7 @@ fn revalidate_under_locks(
 
 /// Records the approval's expiry in place of an answer.
 async fn record_expiry(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     command_id: Id,
     fingerprint: String,
     approval: Id,
@@ -749,7 +766,7 @@ async fn record_expiry(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account,
         command_id,
         fingerprint,
@@ -759,12 +776,14 @@ async fn record_expiry(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     if view.reason == ApprovalReason::FirstUseLocal {
-        context
-            .runs()
-            .release_first_use((view.bot, view.acting, first_use_consent_computer(view)));
+        context.core.runs.release_first_use((
+            view.bot,
+            view.acting,
+            first_use_consent_computer(view),
+        ));
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -784,7 +803,7 @@ async fn record_expiry(
 /// A refused answer writes no decision, so the approval stays pending and the
 /// owner can narrow access and answer again.
 fn check_lasting_grant(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     lasting: bool,
     lasting_grant: Option<&str>,
@@ -814,7 +833,8 @@ fn check_lasting_grant(
     };
     if computer_target {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
@@ -860,7 +880,8 @@ fn check_lasting_grant(
     }
     if let Some(folder) = grant
         && context
-            .links()
+            .computers
+            .links
             .read_isolation(view.computer)
             .is_some_and(|isolation| {
                 isolation
@@ -889,7 +910,8 @@ fn check_lasting_grant(
         // update grant needs: the Bot's final Computer must serve granted
         // folders.
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let computer = state
@@ -905,7 +927,8 @@ fn check_lasting_grant(
             ));
         }
         let access = context
-            .links()
+            .computers
+            .links
             .access_capabilities(computer.id)
             .unwrap_or(AccessCapabilities::UNSUPPORTED);
         if !access.grants {
@@ -933,7 +956,7 @@ struct LastingFolders<'a> {
 /// the ask rule it retires, and the grant it records. The result learns the
 /// rule identifiers, the retired rule, and the grant.
 fn lasting_consequences(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     path_style: neha::folder::PathStyle,
     screen_rules: &Option<Vec<(Id, Option<&'static str>)>>,
@@ -994,7 +1017,8 @@ fn lasting_consequences(
         ) && !view.ambiguous
         {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let ssh = state
@@ -1046,7 +1070,8 @@ fn lasting_consequences(
     if let Some(folder) = folders.write {
         let grants = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let bot = state
@@ -1078,7 +1103,8 @@ fn lasting_consequences(
         // the write list, so the Bot can read the folder and not change it.
         let grants = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             let bot = state
@@ -1160,12 +1186,13 @@ fn decision_draft(
 
 /// Refuses a lasting rule whose package component left while the card waited.
 fn ensure_lasting_target_exists(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     view: &ApprovalView,
     derived: &DerivedRule,
 ) -> Result<(), ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if let Some(server) = derived.server
@@ -1181,7 +1208,8 @@ fn ensure_lasting_target_exists(
         // message.
         let known = state.computers.contains_key(&view.computer)
             && context
-                .links()
+                .computers
+                .links
                 .mcp_servers(view.computer)
                 .iter()
                 .any(|known| {

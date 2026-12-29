@@ -103,7 +103,7 @@ async fn preferences(
     context: &crate::commands::CommandContext<'_>,
     account: &Account,
 ) -> serde_json::Value {
-    preference_list(context, account)
+    preference_list(&context.preferences_env(), account)
         .await
         .expect("preference_list answers")
         .result
@@ -126,7 +126,7 @@ async fn space_review_model_set_changes_the_space_choice_for_an_admin() {
     );
 
     let outcome = space_review_model_set(
-        &space.context(),
+        &space.context().preferences_env(),
         &owner,
         Id::new(),
         "review-model:owner".to_owned(),
@@ -145,7 +145,7 @@ async fn space_review_model_set_changes_the_space_choice_for_an_admin() {
     assert_eq!(space.plane.state.read().unwrap().review_model, Some(beta));
 
     let outcome = space_review_model_set(
-        &space.context(),
+        &space.context().preferences_env(),
         &admin,
         Id::new(),
         "review-model:admin".to_owned(),
@@ -157,7 +157,7 @@ async fn space_review_model_set_changes_the_space_choice_for_an_admin() {
     assert_eq!(space.plane.state.read().unwrap().review_model, Some(alpha));
 
     let outcome = space_review_model_set(
-        &space.context(),
+        &space.context().preferences_env(),
         &admin,
         Id::new(),
         "review-model:clear".to_owned(),
@@ -170,7 +170,7 @@ async fn space_review_model_set_changes_the_space_choice_for_an_admin() {
 
     let error = refused(
         space_review_model_set(
-            &space.context(),
+            &space.context().preferences_env(),
             &member,
             Id::new(),
             "review-model:member".to_owned(),
@@ -215,7 +215,7 @@ async fn space_review_model_set_refuses_paused_personal_and_unknown_models() {
         let owner = &owner;
         async move {
             space_review_model_set(
-                &space.context(),
+                &space.context().preferences_env(),
                 owner,
                 Id::new(),
                 format!("review-model:{}", Id::new()),

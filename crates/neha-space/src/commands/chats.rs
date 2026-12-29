@@ -904,7 +904,7 @@ pub(crate) async fn group_delete(
 /// Only a User the Bot allows may open one. A Chat the record already holds is
 /// answered as it is, so the command is idempotent across retries.
 pub(crate) async fn chat_open(
-    context: &CommandContext<'_>,
+    context: &super::Core<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -913,13 +913,13 @@ pub(crate) async fn chat_open(
     // A retried command answers only while the Bot still lets the User use it:
     // taking access away takes the answer, including one the record already
     // holds.
-    can_use_bot_or_not_found(context, bot, account.id)?;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    can_use_bot_or_not_found(context.state, bot, account.id)?;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
-            .store()
+            .store
             .record_command_result(command_id, fingerprint, account.id, outcome.result.clone())
             .await
             .map_err(store_error)?;
@@ -929,14 +929,14 @@ pub(crate) async fn chat_open(
     // command ids cannot record two Chats for one User and Bot. A sharing
     // change takes the same lock, so the access checked here is the one the
     // replay and the create run under.
-    let _admit = context.runs().admit(bot).await;
-    can_use_bot_or_not_found(context, bot, account.id)?;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _admit = context.runs.admit(bot).await;
+    can_use_bot_or_not_found(context.state, bot, account.id)?;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
-            .store()
+            .store
             .record_command_result(command_id, fingerprint, account.id, outcome.result.clone())
             .await
             .map_err(store_error)?;
@@ -944,7 +944,7 @@ pub(crate) async fn chat_open(
     }
     let chat = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -975,7 +975,7 @@ pub(crate) async fn chat_open(
         json!({"chat": chat, "owner": account.id, "bot": bot}),
     );
     let appended = append(
-        context.store(),
+        context.store,
         account.id,
         command_id,
         fingerprint,
@@ -985,7 +985,7 @@ pub(crate) async fn chat_open(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -998,13 +998,13 @@ pub(crate) async fn chat_open(
 
 /// Answers a `chat_open` with the Chat a User already has, without a record.
 async fn open_chat_outcome(
-    context: &CommandContext<'_>,
+    context: &super::Core<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Option<Outcome>, ApiError> {
     let chat = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // `chat_open` is an act: it answers only while the Bot still lets the

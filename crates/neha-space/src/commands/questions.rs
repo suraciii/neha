@@ -12,13 +12,13 @@ use neha_record::state::{QuestionRefusal, RunStatus, StateAccess};
 use neha_space_api::responses::{QuestionDecideResult, QuestionDecideStatus};
 
 use crate::commands::{
-    CommandContext, Outcome, append, can_use_bot_or_not_found, json_error, recorded_outcome,
+    ApprovalsEnv, Outcome, append, can_use_bot_or_not_found, json_error, recorded_outcome,
     replay_owned, store_error,
 };
 
 /// Answers or skips one Question as its acting User.
 pub(crate) async fn question_decide(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -27,13 +27,16 @@ pub(crate) async fn question_decide(
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     let decision: QuestionDecision = decision.into();
-    let _answers = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _answers = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let hot_view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.question(question).cloned()
@@ -42,14 +45,16 @@ pub(crate) async fn question_decide(
         Some(view) => view,
         None => {
             let projected = context
-                .store()
+                .core
+                .store
                 .reader()
                 .question_by_id(question)
                 .await
                 .map_err(store_error)?
                 .ok_or_else(|| ApiError::not_found("no such Question"))?;
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
@@ -63,7 +68,8 @@ pub(crate) async fn question_decide(
     };
     let group = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.question_refusal(&view, account.id) {
@@ -85,7 +91,7 @@ pub(crate) async fn question_decide(
         }
     };
     if !group {
-        can_use_bot_or_not_found(context, view.bot, account.id)?;
+        can_use_bot_or_not_found(context.core.state, view.bot, account.id)?;
     }
     view.input
         .validate_decision(&decision)
@@ -93,10 +99,11 @@ pub(crate) async fn question_decide(
             neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
             other => ApiError::invalid_argument(other.to_string()),
         })?;
-    let _gate = context.runs().gate(view.bot).await;
+    let _gate = context.core.runs.gate(view.bot).await;
     let (view, run, due) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(view) = state.question(question).cloned() else {
@@ -120,7 +127,7 @@ pub(crate) async fn question_decide(
             run,
             neha_bot::expiry::due_request_with(
                 &state,
-                context.expiry(),
+                &context.core.expiry,
                 neha_record::state::waits::ExpirableWait::Question(question),
                 None,
                 None,
@@ -137,7 +144,7 @@ pub(crate) async fn question_decide(
         })
         .map_err(json_error)?;
         let appended = append(
-            context.store(),
+            context.core.store,
             account.id,
             command_id,
             fingerprint,
@@ -147,7 +154,7 @@ pub(crate) async fn question_decide(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store(), command_id).await;
+            return recorded_outcome(context.core.store, command_id).await;
         }
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
@@ -199,7 +206,7 @@ pub(crate) async fn question_decide(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -209,7 +216,7 @@ pub(crate) async fn question_decide(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -223,13 +230,14 @@ pub(crate) async fn question_decide(
 /// Answers `question_list`: every Question of one Conversation the caller
 /// reads. A Conversation the caller cannot read reads as missing.
 pub(crate) async fn question_list_command(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     conversation: Id,
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(conversation, account.id) {
@@ -237,7 +245,8 @@ pub(crate) async fn question_list_command(
         }
     }
     let views = context
-        .store()
+        .core
+        .store
         .reader()
         .questions_in(conversation, None)
         .await

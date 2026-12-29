@@ -2584,7 +2584,10 @@ impl SpaceServer {
     /// this build's embedded Skills. A failure never blocks serving the Space.
     async fn sync_builtin_plugins(&self) {
         let context = self.plane.context(Id::new());
-        crate::commands::command_root(crate::commands::sync_builtin_plugins(&context)).await;
+        crate::commands::command_root(crate::commands::sync_builtin_plugins(
+            &context.plugins_env(),
+        ))
+        .await;
     }
 
     /// Validates the browser client, records the browser authority, recovers

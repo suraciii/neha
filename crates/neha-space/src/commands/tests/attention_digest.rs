@@ -1874,9 +1874,10 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
 
     // The Primary Bot summary always carries the array, even when empty for
     // a User without own Local Computers.
-    let summary = crate::commands::attention::attention_summary(&space.context(), &owner)
-        .await
-        .expect("the attention summary reads");
+    let summary =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &owner)
+            .await
+            .expect("the attention summary reads");
     let summary_updates = summary["computer_updates"]
         .as_array()
         .expect("the summary always names the computer updates array");
@@ -1887,9 +1888,10 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
             .collect::<Vec<_>>(),
         [json!(available), json!(required), json!(future)]
     );
-    let other_summary = crate::commands::attention::attention_summary(&space.context(), &other)
-        .await
-        .expect("the other User's summary reads");
+    let other_summary =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &other)
+            .await
+            .expect("the other User's summary reads");
     let other_updates = other_summary["computer_updates"].as_array().unwrap();
     assert_eq!(other_updates.len(), 1);
     assert_eq!(other_updates[0]["computer_id"], json!(other_computer));
@@ -1905,9 +1907,10 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     );
     let mut nobody = super::super::fixtures::account(false);
     nobody.id = Id::new();
-    let empty_summary = crate::commands::attention::attention_summary(&space.context(), &nobody)
-        .await
-        .expect("a User with no Computers still reads a summary");
+    let empty_summary =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &nobody)
+            .await
+            .expect("a User with no Computers still reads a summary");
     assert_eq!(
         empty_summary["computer_updates"],
         json!([]),

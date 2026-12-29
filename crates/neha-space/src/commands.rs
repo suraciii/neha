@@ -117,7 +117,11 @@ mod oauth_sign_in;
 pub mod plane;
 mod remote_mcp_url;
 pub use context::CommandContext;
-pub(crate) use context::CommandContextBuilder;
+use context::env::{
+    ApprovalsEnv, AttentionEnv, AutomationEnv, McpEnv, PageEnv, PluginsEnv, PreferencesEnv,
+    SkillEnv, VaultEnv,
+};
+pub(crate) use context::{CommandContextBuilder, Core};
 pub(crate) mod process_sessions_loop;
 pub(crate) mod processes;
 mod read_state;
@@ -436,8 +440,8 @@ pub struct FileUpload {
 /// Every handler that records an event takes these four together, so they
 /// travel as one value instead of four arguments that end in the same order
 /// everywhere.
-pub(crate) struct CommandEnvelope<'a> {
-    pub(crate) context: &'a CommandContext<'a>,
+pub(crate) struct CommandEnvelope<'a, E = &'a CommandContext<'a>> {
+    pub(crate) context: E,
     pub(crate) account: &'a Account,
     pub(crate) command_id: Id,
     pub(crate) fingerprint: String,
@@ -950,14 +954,11 @@ pub(crate) fn check_description(
 }
 
 pub(crate) fn can_use_bot_or_not_found(
-    context: &CommandContext<'_>,
+    state: neha_record::state::StateRef<'_>,
     bot: Id,
     account: Id,
 ) -> Result<(), ApiError> {
-    let state = context
-        .state()
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     state
         .can_use_bot(bot, account)
         .map(|_| ())

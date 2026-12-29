@@ -369,7 +369,10 @@ impl OpeningSpace {
     /// this build's embedded Skills. A failure never blocks opening the Space.
     pub async fn sync_builtin_plugins(&self) {
         let context = self.server.plane.context(Id::new());
-        crate::commands::command_root(crate::commands::sync_builtin_plugins(&context)).await;
+        crate::commands::command_root(crate::commands::sync_builtin_plugins(
+            &context.plugins_env(),
+        ))
+        .await;
     }
 
     /// Starts catalog refresh and recovers Runs interrupted before this open.

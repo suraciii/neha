@@ -12,34 +12,34 @@ use neha_record::state::State;
 
 use neha_space_api::responses::AutomationRemoveResult;
 
-use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
+use crate::commands::{AutomationEnv, Outcome, json_error, read, replay_owned, store_error};
 use neha_bot::run::RunLog;
 
-fn ops<'a>(context: &'a CommandContext<'a>) -> AutomationOps<'a> {
+fn ops<'a>(context: &'a AutomationEnv<'a>) -> AutomationOps<'a> {
     AutomationOps {
-        store: context.store(),
-        state: context.state(),
-        events: context.events(),
-        runs: context.runs(),
-        links: context.links(),
-        expiry: context.expiry(),
-        control: context.automation(),
+        store: context.core.store,
+        state: context.core.state,
+        events: context.delivery.events,
+        runs: context.core.runs,
+        links: context.links,
+        expiry: &context.core.expiry,
+        control: context.core.automation,
         // The reset mark lives on the command plane, not in the link table;
         // a raw `ComputerLinks` port hardcodes `computer_resetting` to false.
         // Use the host so a resetting Computer gates the firing.
-        server: Some(context.bot_host()),
-        quota: Some(context),
+        server: Some(context.bot_host),
+        quota: Some(context.quota),
     }
 }
 
 /// Lists the caller's manageable Automation for one Bot, or for every Bot
 /// the caller may use.
 pub(crate) fn list(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: Id,
     bot: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         if let Some(bot) = bot
             && state.can_use_bot(bot, account).is_none()
         {
@@ -80,18 +80,19 @@ pub(crate) fn list(
 
 /// Creates Automation for a Bot the caller may use.
 pub(crate) async fn create(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
     arguments: AutomationCreate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let resolved_conversation = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.can_use_bot(arguments.bot, account.id).is_none() {
@@ -141,7 +142,7 @@ pub(crate) async fn create(
             );
             let chat_fp = format!("automation-create-chat:{command}");
             let opened = crate::commands::chats::chat_open(
-                context,
+                context.core,
                 account,
                 chat_cmd,
                 chat_fp,
@@ -173,7 +174,8 @@ pub(crate) async fn create(
         )
         .await?;
     let result = context
-        .store()
+        .core
+        .store
         .command(command)
         .await
         .map_err(crate::commands::store_error)?
@@ -189,20 +191,21 @@ pub(crate) async fn create(
 
 /// Updates Automation for its creator or the Bot owner.
 pub(crate) async fn update(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
     arguments: AutomationUpdate,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     ops(context)
         .update(account.id, command, fingerprint, arguments)
         .await?;
     let result = context
-        .store()
+        .core
+        .store
         .command(command)
         .await
         .map_err(crate::commands::store_error)?
@@ -218,13 +221,13 @@ pub(crate) async fn update(
 
 /// Removes Automation for its creator or the Bot owner.
 pub(crate) async fn remove(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
     work: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     ops(context)
@@ -239,18 +242,19 @@ pub(crate) async fn remove(
 
 /// Runs one occurrence now.
 pub(crate) async fn run_now(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: &Account,
     command: Id,
     fingerprint: String,
     work: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command, &fingerprint, account).await? {
+    if let Some(outcome) = replay_owned(context.core.store, command, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (creator, bot) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -260,7 +264,8 @@ pub(crate) async fn run_now(
         (view.creator, view.bot)
     };
     let bot_owner = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .bots
@@ -268,9 +273,9 @@ pub(crate) async fn run_now(
         .map(|bot| bot.owner);
     for user in std::iter::once(creator).chain(bot_owner) {
         if !crate::commands::plane::member_active(
-            context.identity(),
-            context.authority(),
-            context.space_id(),
+            context.core.identity,
+            context.authority,
+            context.core.space_id,
             user,
         )
         .await?
@@ -297,26 +302,28 @@ pub(crate) async fn run_now(
 /// Projected record order is authoritative once every row has its firing
 /// sequence; legacy rows fall back to Hot history.
 pub(crate) async fn history(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: Id,
     work: Id,
     limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         readable(&state, account, work)?;
     }
     let limit = limit.unwrap_or(20).clamp(1, 20);
     let projected = context
-        .store()
+        .core
+        .store
         .reader()
         .automation_history(work, limit)
         .await
         .map_err(store_error)?;
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         readable(state, account, work)?;
         // Hot State retains no firing history; legacy rows without a firing
         // cursor read as an empty history here.
@@ -660,7 +667,7 @@ mod tests {
             .begin_reset(computer);
 
         let context = space.context();
-        super::ops(&context)
+        super::ops(&context.automation_env())
             .fire(work, now, false, Id::new(), None, None)
             .await
             .expect("the due firing is admitted");
@@ -740,7 +747,7 @@ mod tests {
         let context = space.context();
         let create_cmd = Id::new();
         let created = super::create(
-            &context,
+            &context.automation_env(),
             &owner,
             create_cmd,
             format!("automation-create:{create_cmd}"),
@@ -782,7 +789,7 @@ mod tests {
 
         let update_cmd = Id::new();
         super::update(
-            &context,
+            &context.automation_env(),
             &owner,
             update_cmd,
             format!("automation-update:{update_cmd}"),
@@ -811,7 +818,7 @@ mod tests {
 
         let run_cmd = Id::new();
         super::run_now(
-            &context,
+            &context.automation_env(),
             &owner,
             run_cmd,
             format!("automation-run:{run_cmd}"),
@@ -834,7 +841,7 @@ mod tests {
 
         let remove_cmd = Id::new();
         super::remove(
-            &context,
+            &context.automation_env(),
             &owner,
             remove_cmd,
             format!("automation-remove:{remove_cmd}"),

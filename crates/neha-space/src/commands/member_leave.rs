@@ -272,7 +272,7 @@ async fn remove_account_inner(
     let automations = owned_work(&context, account.id)?;
     for work in automations {
         automation_remove(
-            &context,
+            &context.automation_env(),
             account,
             command("standing", account.id, work, generation),
             fingerprint("standing", account.id, work, generation),
@@ -306,7 +306,7 @@ async fn remove_account_inner(
     // editable Pages, while a transferred read-only archive survives.
     for page in private_pages(&context, account.id, &solo_boards).await? {
         page_delete(
-            &context,
+            &context.page_env(),
             account,
             command("page", account.id, page, generation),
             fingerprint("page", account.id, page, generation),
@@ -334,8 +334,13 @@ async fn remove_account_inner(
                 // Close the anonymous assets before recording the revocation
                 // or transfer. The library lock is already held, so this
                 // helper performs no recursive command or lock acquisition.
-                super::public_links::delete_public_link_assets(&context, page.id, &link.token_hash)
-                    .await?;
+                super::public_links::delete_public_link_assets(
+                    context.blobs(),
+                    context.secrets(),
+                    page.id,
+                    &link.token_hash,
+                )
+                .await?;
             }
             let revoked = link
                 .map(|link| {
@@ -441,7 +446,7 @@ async fn remove_account_inner(
 
     for entry in owned_vault_entries(&context, account.id)? {
         vault_remove(
-            &context,
+            &context.vault_env(),
             account,
             command("vault", account.id, entry, generation),
             fingerprint("vault", account.id, entry, generation),
@@ -452,7 +457,7 @@ async fn remove_account_inner(
 
     for server_id in personal_mcp_servers(&context, account.id)? {
         mcp_remove(
-            &context,
+            &context.mcp_env(),
             account,
             command("mcp", account.id, server_id, generation),
             fingerprint("mcp", account.id, server_id, generation),

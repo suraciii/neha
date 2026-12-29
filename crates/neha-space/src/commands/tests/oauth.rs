@@ -79,6 +79,7 @@ async fn a_user_connects_their_own_credential_to_a_server() {
     let (url, _log, server_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
+    let context = context.mcp_env();
 
     // A signed-in User attaches a personal credential to the Space's
     // server; the server stays the Space's and no second one appears.
@@ -394,6 +395,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         .await
         .unwrap();
     let context = space.context();
+    let mcp = context.mcp_env();
     // The command's id is claimed while the connection waits for the
     // server's handshake, so the append finds a command recorded under that
     // id and fails. The uncommitted credential is never visible in
@@ -436,7 +438,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     };
     let connect = async {
         super::super::mcp_connect(
-            &context,
+            &mcp,
             &user,
             command,
             "connect".to_owned(),
@@ -494,7 +496,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     };
     let (replayed, ()) = tokio::join!(
         super::super::mcp_connect(
-            &context,
+            &mcp,
             &user,
             replay_cmd,
             "connect-replay".to_owned(),
@@ -587,6 +589,7 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
         .await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
+    let context = context.mcp_env();
     let view = || {
         space
             .plane
@@ -670,6 +673,7 @@ async fn only_the_account_that_started_a_sign_in_reads_it() {
         signins.insert(sign_in, pending_sign_in(user.id, Some(server), &url));
     }
     let context = space.context();
+    let context = context.mcp_env();
 
     let pending = super::super::mcp_sign_in_status(&context, &user, sign_in)
         .await
@@ -750,6 +754,7 @@ async fn a_command_line_sign_in_finishes_only_for_its_owner_and_state() {
         signins.insert(sign_in, pending);
     }
     let context = space.context();
+    let context = context.mcp_env();
     // The path the plan's redirect registered; a finish names it so the
     // Space can compare it with what the loopback receiver got.
     let callback_path = Some("/api/mcp/signin/callback".to_owned());
@@ -875,6 +880,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         signins.insert(sign_in, pending);
     }
     let context = space.context();
+    let context = context.mcp_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     // A code that arrived on another issuer's path belongs to another
@@ -1066,6 +1072,7 @@ async fn a_redelivered_sign_in_start_repeats_the_flow_it_holds() {
     space.plane.signins.lock().await.insert(sign_in, pending);
 
     let context = space.context();
+    let context = context.mcp_env();
     let replayed = super::super::mcp_sign_in_start(
         &context,
         &user,
@@ -1114,6 +1121,7 @@ async fn a_sign_in_start_replayed_by_another_process_conflicts() {
         .unwrap();
 
     let context = space.context();
+    let context = context.mcp_env();
     let error = refused(
         super::super::mcp_sign_in_start(
             &context,
@@ -1150,6 +1158,7 @@ async fn a_deployment_that_forbids_custom_mcp_urls_refuses_a_new_server_sign_in(
     let (url, log, server_task) = fake_mcp_server().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.mcp_env();
 
     let error = refused(
         super::super::mcp_sign_in_start(
@@ -1196,7 +1205,7 @@ async fn a_forbidden_new_server_sign_in_keeps_existing_servers_and_allowed_urls(
     // target, so reaching that error shows the existing server was admitted.
     let error = refused(
         super::super::mcp_sign_in_start(
-            &context,
+            &context.mcp_env(),
             &admin,
             Id::new(),
             "existing-server-signin".to_owned(),
@@ -1219,7 +1228,7 @@ async fn a_forbidden_new_server_sign_in_keeps_existing_servers_and_allowed_urls(
     let context = open.context();
     let error = refused(
         super::super::mcp_sign_in_start(
-            &context,
+            &context.mcp_env(),
             &admin,
             Id::new(),
             "allowed-new-url-signin".to_owned(),
@@ -1287,6 +1296,7 @@ async fn a_space_client_wins_over_a_deployment_client() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
     let view = space_client_view(
         "space-client",
         true,
@@ -1339,6 +1349,7 @@ async fn a_space_clients_resource_switch_reaches_the_sign_in_choice() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.mcp_env();
     let view = space_client_view(
         "space-client",
         true,
@@ -1371,6 +1382,7 @@ async fn a_space_client_whose_secret_is_missing_is_refused() {
     let (url, _log, server_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
+    let context = context.mcp_env();
     let view = space_client_view(
         "space-client",
         true,
@@ -1399,6 +1411,7 @@ async fn a_deployment_client_matches_the_canonical_address() {
         config.mcp.oauth_clients = vec![deployment_client("https://gmail.example/mcp")];
     });
     let context = space.context();
+    let context = context.mcp_env();
 
     for url in [
         "https://gmail.example/mcp",
@@ -1451,7 +1464,7 @@ async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
     let context = space.context();
 
     let choice = super::super::oauth_sign_in::sign_in_client(
-        &context,
+        &context.mcp_env(),
         None,
         "https://GMAIL.Example:443/mcp/",
         None,
@@ -1473,7 +1486,7 @@ async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
     });
     let context = space.context();
     let choice = super::super::oauth_sign_in::sign_in_client(
-        &context,
+        &context.mcp_env(),
         None,
         "https://gmail.example/mcp",
         None,
@@ -1487,6 +1500,7 @@ async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
 async fn a_new_server_without_a_configured_client_registers_dynamically() {
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.mcp_env();
 
     let choice = super::super::oauth_sign_in::sign_in_client(
         &context,
@@ -1679,6 +1693,7 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
         signins.insert(sign_in, pending);
     }
     let context = space.context();
+    let context = context.mcp_env();
 
     let finished = super::super::mcp_sign_in_finish(
         &context,

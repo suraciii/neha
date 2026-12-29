@@ -26,7 +26,7 @@ use neha_record_sql::store::ProjectedStore;
 use neha_ssh::SshPool;
 use tokio::sync::broadcast;
 
-use crate::assist_llm::{Assist, AssistDeps, AssistPrompt};
+use crate::assist_llm::{Assist, AssistDeps};
 use crate::catalog::CatalogStore;
 use crate::commands::attention::DigestCache;
 use crate::commands::bot_ports::{ReviewSource, SpaceProcessManagers};
@@ -56,6 +56,8 @@ use neha_bot::automation::AutomationControl;
 use neha_record::locks::{LockGuard, Locks};
 
 use super::PendingSignIn;
+
+pub(super) mod env;
 
 /// The record, projection, locks, configuration, and identity every handler
 /// reads through, with the Run queue and clock its writes wake and expire.
@@ -156,6 +158,15 @@ pub(crate) struct Plugins<'a> {
     pub flags: Option<&'a Arc<dyn DeploymentFlags>>,
 }
 
+impl Plugins<'_> {
+    pub(crate) async fn snapshot(
+        &self,
+        config: &SpaceConfig,
+    ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
+        crate::seam::deployment_plugin_snapshot(self.deployment, config).await
+    }
+}
+
 /// The Model access a handler bills: the shared Model client every
 /// Space-served call goes through, and the Deployment-hosted Models and Space
 /// credit accounting, when a Control Plane hosts them.
@@ -166,6 +177,15 @@ pub(crate) struct Billing<'a> {
     pub client: &'a ModelClient,
     /// Deployment hosted Models and Space credit accounting.
     pub models: Option<&'a Arc<dyn DelegatedModels>>,
+}
+
+impl<'a> Billing<'a> {
+    pub(crate) fn delegated_models(
+        self,
+        space_id: &str,
+    ) -> Option<(Id, &'a Arc<dyn DelegatedModels>)> {
+        Some((space_id.parse().ok()?, self.models?))
+    }
 }
 
 /// The ways a command reaches clients outside its own response: external chat
@@ -224,6 +244,44 @@ pub(crate) type ManagementGuard<'c, 'l> = HeldLock<'c, 'l>;
 
 /// The library lock a handler holds across its check and append.
 pub(crate) type LibraryGuard<'c, 'l> = HeldLock<'c, 'l>;
+
+/// Locks a nested management write can borrow instead of acquiring twice.
+/// The borrow ends with the call; the original guard stays with its caller.
+#[derive(Clone, Copy)]
+pub(crate) struct LentLocks<'c, 'a> {
+    locks: &'a Locks,
+    management: Option<&'c LockGuard<'a>>,
+    library: Option<&'c LockGuard<'a>>,
+}
+
+impl<'c, 'a> LentLocks<'c, 'a> {
+    /// The management lock a handler holds across its authority check and
+    /// append.
+    ///
+    /// A hold the caller moved into the context is borrowed; otherwise the
+    /// lock is acquired here and released with the guard.
+    pub(crate) async fn management(self) -> ManagementGuard<'c, 'a> {
+        match self.management {
+            Some(held) => ManagementGuard::Lent { _held: held },
+            None => ManagementGuard::Taken {
+                _held: self.locks.management().await,
+            },
+        }
+    }
+
+    /// The library lock a handler holds across its check and append.
+    ///
+    /// A hold the caller moved into the context is borrowed; otherwise the
+    /// lock is acquired here and released with the guard.
+    pub(crate) async fn library(self) -> LibraryGuard<'c, 'a> {
+        match self.library {
+            Some(held) => LibraryGuard::Lent { _held: held },
+            None => LibraryGuard::Taken {
+                _held: self.locks.library().await,
+            },
+        }
+    }
+}
 
 /// The Space connections one command handler reads and writes through.
 pub struct CommandContext<'a> {
@@ -385,11 +443,6 @@ impl<'a> CommandContext<'a> {
         self.core.space_id
     }
 
-    /// Automation limits and serialized firing decisions.
-    pub(crate) fn automation(&self) -> &'a AutomationControl {
-        self.core.automation
-    }
-
     /// The File store.
     pub fn blobs(&self) -> &'a Blobs {
         self.files.blobs
@@ -403,11 +456,6 @@ impl<'a> CommandContext<'a> {
     /// The Provider keys.
     pub fn secrets(&self) -> &'a crate::secrets::Secrets {
         self.secrets.provider_keys
-    }
-
-    /// The browser sign-ins the Space is waiting on, by sign-in.
-    pub(crate) fn signins(&self) -> &'a tokio::sync::Mutex<HashMap<Id, PendingSignIn>> {
-        self.secrets.signins
     }
 
     /// The OAuth client that plans and finishes a browser sign-in.
@@ -530,16 +578,6 @@ impl<'a> CommandContext<'a> {
         self.deployment.directory
     }
 
-    /// The command layer's in-memory cache of validated empty-Chat suggestions.
-    pub(crate) fn suggestions(&self) -> &'a SuggestionCache {
-        self.assist.suggestions
-    }
-
-    /// The command layer's in-memory cache of validated digest summaries.
-    pub(crate) fn digests(&self) -> &'a DigestCache {
-        self.assist.digests
-    }
-
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) fn quota_reservations(&self) -> &'a Arc<QuotaReservations> {
         self.reservations
@@ -601,30 +639,12 @@ impl<'a> CommandContext<'a> {
         self.library = Some(guard);
     }
 
-    /// The management lock a handler holds across its authority check and
-    /// append.
-    ///
-    /// A hold the caller moved into the context is borrowed; otherwise the
-    /// lock is acquired here and released with the guard.
-    pub(crate) async fn management(&self) -> ManagementGuard<'_, 'a> {
-        match self.management.as_ref() {
-            Some(held) => ManagementGuard::Lent { _held: held },
-            None => ManagementGuard::Taken {
-                _held: self.core.locks.management().await,
-            },
-        }
-    }
-
-    /// The library lock a handler holds across its check and append.
-    ///
-    /// A hold the caller moved into the context is borrowed; otherwise the
-    /// lock is acquired here and released with the guard.
-    pub(crate) async fn library(&self) -> LibraryGuard<'_, 'a> {
-        match self.library.as_ref() {
-            Some(held) => LibraryGuard::Lent { _held: held },
-            None => LibraryGuard::Taken {
-                _held: self.core.locks.library().await,
-            },
+    /// Lend existing holds without moving either guard out of its owner.
+    pub(crate) fn lent_locks(&self) -> LentLocks<'_, 'a> {
+        LentLocks {
+            locks: self.core.locks,
+            management: self.management.as_ref(),
+            library: self.library.as_ref(),
         }
     }
 
@@ -635,11 +655,12 @@ impl<'a> CommandContext<'a> {
     pub(crate) async fn deployment_plugins(
         &self,
     ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
-        crate::seam::deployment_plugin_snapshot(self.plugins.deployment, self.core.config).await
+        self.plugins.snapshot(self.core.config).await
     }
 
     /// The Control Plane's Deployment plugin settings seam itself, for a
     /// caller that resolves the snapshot later with its own configuration.
+    #[cfg(test)]
     pub(crate) fn deployment_plugins_seam(&self) -> Option<&'a Arc<dyn DeploymentPlugins>> {
         self.plugins.deployment
     }
@@ -652,9 +673,7 @@ impl<'a> CommandContext<'a> {
     /// Returns the parsed Space identifier and Deployment Models seam, when
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(&self) -> Option<(Id, &'a Arc<dyn DelegatedModels>)> {
-        let models = self.billing.models?;
-        let space_id = self.core.space_id.parse::<Id>().ok()?;
-        Some((space_id, models))
+        self.billing.delegated_models(self.core.space_id)
     }
 
     /// Returns whether one local Account still belongs to this delegated Space.
@@ -696,10 +715,11 @@ impl<'a> CommandContext<'a> {
     /// A caller that validates the reply itself uses this path so an invalid
     /// or off-spec answer is retried on the next call instead of being served
     /// from the assist cache; only the caller's own validated result is kept.
+    #[cfg(test)]
     pub(crate) async fn assist_complete_uncached(
         &self,
         acting: Id,
-        prompt: AssistPrompt,
+        prompt: crate::assist_llm::AssistPrompt,
     ) -> Option<String> {
         self.assist
             .assist
@@ -865,8 +885,8 @@ mod tests {
         context.hold_management(locks.management().await);
         assert!(!management_free(&locks).await, "the context owns the hold");
         crate::commands::command_root(async {
-            let _held = context.management().await;
-            let _library = context.library().await;
+            let _held = context.lent_locks().management().await;
+            let _library = context.lent_locks().library().await;
         })
         .await;
         drop(context);
@@ -884,7 +904,7 @@ mod tests {
         let context = space.plane.context(Id::new());
         assert!(management_free(context.locks()).await);
         {
-            let _held = context.management().await;
+            let _held = context.lent_locks().management().await;
             assert!(!management_free(context.locks()).await);
         }
         assert!(management_free(context.locks()).await);

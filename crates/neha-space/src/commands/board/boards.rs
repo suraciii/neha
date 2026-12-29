@@ -123,7 +123,7 @@ pub(crate) async fn board_create(
     let context = command.context;
     let owner = command.account.id;
     // A management tool that already holds this lock lent it to the context.
-    let _management = context.management().await;
+    let _management = context.lent_locks().management().await;
     if let Some(outcome) = replay_owned(
         context.store(),
         command.command_id,
@@ -243,7 +243,7 @@ async fn board_grant_inner(
     let context = command.context;
     let actor = command.account.id;
     // A management tool that already holds this lock lent it to the context.
-    let _management = context.management().await;
+    let _management = context.lent_locks().management().await;
     let loses_post = role.is_none_or(|role| !role.includes(GroupRole::Post));
     // Revoking or lowering a Board Grant below Post may cancel pending
     // Approvals alongside active Runs; take `approvals` before `groups` to
@@ -983,7 +983,7 @@ pub(crate) async fn board_update(
         fingerprint,
     } = command;
     // A management tool that already holds this lock lent it to the context.
-    let _management = context.management().await;
+    let _management = context.lent_locks().management().await;
     let _group = context.locks().groups().lock_many(&[board]).await;
     if let Some(mut outcome) =
         replay_owned(context.store(), command_id, &fingerprint, account).await?

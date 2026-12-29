@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one mcp command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

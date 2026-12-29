@@ -34,7 +34,7 @@ use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::short_field;
 use crate::commands::computer_views::computer_update_notices;
 use crate::commands::suggestions::Locale;
-use crate::commands::{CommandContext, Outcome, store_error};
+use crate::commands::{AttentionEnv, Outcome, store_error};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
@@ -84,39 +84,44 @@ const fn digest_assist_system(locale: Locale) -> &'static str {
 /// Builds the full answer of `attention_list`, reading SQL-loaded waiting rows
 /// and each recent outcome's Thread from the record.
 pub(crate) async fn attention_list_command(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let pending_approvals = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store()
+        .core
+        .store
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence()
+        .delivery
+        .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
-        let computer_updates = computer_update_notices(context, &state, account.id);
+        let computer_updates = computer_update_notices(context.computers, &state, account.id);
         AttentionListResult {
             items,
             recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
@@ -202,7 +207,7 @@ pub(crate) struct OutcomeCandidate {
 /// watermark, or the Space process's start cursor when the caller has no
 /// watermark yet. The list is bounded to [`MAX_RECENT_OUTCOMES`].
 pub(crate) async fn outcome_candidates(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: Id,
     floor: Option<Seq>,
 ) -> Result<Vec<OutcomeCandidate>, ApiError> {
@@ -211,7 +216,8 @@ pub(crate) async fn outcome_candidates(
     // Boards cannot make every attention read scan their whole Task table.
     let readable = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut readable = Vec::new();
@@ -236,7 +242,8 @@ pub(crate) async fn outcome_candidates(
     let mut after: Option<(Seq, Id)> = None;
     loop {
         let tasks = context
-            .store()
+            .core
+            .store
             .reader()
             .terminal_tasks_page(readable.clone(), floor, after, OUTCOME_TASK_BATCH_ROWS)
             .await
@@ -247,7 +254,8 @@ pub(crate) async fn outcome_candidates(
         }
         {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             for task in &tasks {
@@ -320,7 +328,7 @@ enum OutcomeDetail {
 /// A failed read degrades the outcome to its state and creation time: the
 /// digest still names what finished without failing the whole attention read.
 async fn enrich_outcomes(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: Id,
     candidates: Vec<OutcomeCandidate>,
     detail: OutcomeDetail,
@@ -329,7 +337,7 @@ async fn enrich_outcomes(
         return Vec::new();
     }
     let full = detail == OutcomeDetail::Full;
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let mut page_titles: HashMap<Id, Option<String>> = HashMap::new();
     let mut outcomes = Vec::with_capacity(candidates.len());
     for candidate in candidates {
@@ -451,7 +459,7 @@ async fn enrich_outcomes(
 /// Reads one Page once and returns whether the account may read it, with its
 /// bounded title when readable.
 async fn readable_page(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     reader: &neha_record_sql::store::StoreReader,
     cache: &mut HashMap<Id, Option<String>>,
     account: Id,
@@ -462,7 +470,8 @@ async fn readable_page(
     }
     let view = reader.page_by_id(page).await.ok().flatten()?;
     let readable = context
-        .state()
+        .core
+        .state
         .read()
         .is_ok_and(|state| state.can_read_page(&view.access, view.owner, view.chat, account));
     if !readable {
@@ -605,41 +614,46 @@ impl DigestCache {
 /// the next read. The fingerprint covers the locale prompt and the redacted
 /// input, so a client knows when its one card describes a different backlog.
 pub(crate) async fn digest_snapshot(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: &Account,
     locale: Option<&str>,
 ) -> Result<Outcome, ApiError> {
     let locale = Locale::parse(locale);
     let pending_approvals = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store()
+        .core
+        .store
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence()
+        .delivery
+        .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let (items, computer_updates) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             waiting_items(&state, account.id, &pending_approvals, &pending_requests),
-            computer_update_notices(context, &state, account.id),
+            computer_update_notices(context.computers, &state, account.id),
         )
     };
     let waiting = u32::try_from(items.len()).unwrap_or(u32::MAX);
@@ -668,15 +682,20 @@ pub(crate) async fn digest_snapshot(
                 digest_fallback_summary(locale, waiting, &outcomes),
                 DigestSummarySource::Fallback,
             )
-        } else if let Some(summary) = context.digests().get(account.id, fingerprint) {
+        } else if let Some(summary) = context.assist.digests.get(account.id, fingerprint) {
             (summary, DigestSummarySource::Model)
         } else {
             let prompt = AssistPrompt::new(AssistKind::Digest, digest_assist_system(locale), input);
-            let output = context.assist_complete_uncached(account.id, prompt).await;
+            let output = context
+                .assist
+                .assist
+                .complete_uncached(&context.assist_deps, account.id, prompt)
+                .await;
             match output.as_deref().and_then(valid_digest_summary) {
                 Some(summary) => {
                     context
-                        .digests()
+                        .assist
+                        .digests
                         .insert(account.id, fingerprint, summary.clone());
                     (summary, DigestSummarySource::Model)
                 }
@@ -708,19 +727,21 @@ pub(crate) async fn digest_snapshot(
 /// a restart or Pod switch keeps what was marked seen; calling it again with
 /// no newer outcome only advances the wall time.
 pub(crate) async fn digest_ack(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: &Account,
     up_to_seq: Option<Seq>,
 ) -> Result<Outcome, ApiError> {
     let last_seq = context
-        .store()
+        .core
+        .store
         .record()
         .last_seq()
         .await
         .map_err(store_error)?;
     let seq = up_to_seq.map_or(last_seq, |up_to| up_to.min(last_seq));
     let watermark = context
-        .store()
+        .core
+        .store
         .set_digest_watermark(account.id, seq, Timestamp::now())
         .await
         .map_err(store_error)?;
@@ -887,34 +908,39 @@ fn digest_fallback_summary(locale: Locale, waiting: u32, outcomes: &[BoardTaskOu
 /// never enter; free text is bounded. The digest watermark and process
 /// baseline bound the outcomes exactly as they do for the digest card.
 pub(crate) async fn attention_summary(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: &Account,
 ) -> Result<serde_json::Value, ApiError> {
     let pending_approvals = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     let pending_requests = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_vault_requests(Some(account.id), None, false)
         .await
         .map_err(store_error)?;
     let watermark = context
-        .store()
+        .core
+        .store
         .reader()
         .digest_watermark(account.id)
         .await
         .map_err(store_error)?;
     let floor = context
-        .presence()
+        .delivery
+        .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let (waiting, computer_updates) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
@@ -946,7 +972,7 @@ pub(crate) async fn attention_summary(
             .collect::<Vec<_>>();
         (
             waiting,
-            computer_update_notices(context, &state, account.id).unwrap_or_default(),
+            computer_update_notices(context.computers, &state, account.id).unwrap_or_default(),
         )
     };
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;

@@ -16,7 +16,7 @@ use super::mcp_discovery::{
     CachedTool, CommandMcp, cached_tool, discover_server_tools, mcp_tool_fits_run,
     server_secret_set,
 };
-use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
+use super::{MAX_COMMAND_RESULT_BYTES, McpEnv, Outcome, ensure_result_size};
 
 /// The most tools one command shows.
 const MAX_TOOLS_SHOWN: usize = 256;
@@ -25,16 +25,17 @@ const MAX_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
 
 /// Lists the tools one visible server offers with the credential the caller uses.
 pub(super) async fn mcp_tools(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     server: Id,
 ) -> Result<Outcome, ApiError> {
     // Capture first: a change after this point either appears in the view read
     // below or invalidates the generation before the result can be cached.
-    let generation = context.mcp_tools().generation();
+    let generation = context.plugins.mcp_tools.generation();
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -51,19 +52,19 @@ pub(super) async fn mcp_tools(
         view
     };
     let key = (server, account.id);
-    if let Some(result) = context.mcp_tools().get(key) {
+    if let Some(result) = context.plugins.mcp_tools.get(key) {
         return Ok(read_outcome(result));
     }
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let discovered = discover_server_tools(
-        context.secrets(),
+        context.secrets.provider_keys,
         account.id,
         &view,
         &CommandMcp {
-            security: context.config().policy.security.clone(),
-            oauth: context.oauth(),
+            security: context.core.config.policy.security.clone(),
+            oauth: context.secrets.oauth,
             deployment: &deployment.oauth_clients,
-            mcp_tools: Some(context.mcp_tools()),
+            mcp_tools: Some(context.plugins.mcp_tools),
         },
     )
     .await;
@@ -143,7 +144,7 @@ pub(super) async fn mcp_tools(
         &outcome.result,
         "the MCP tool list is too large to show in one response",
     )?;
-    context.mcp_tools().put(
+    context.plugins.mcp_tools.put(
         key,
         generation,
         outcome.result.clone(),

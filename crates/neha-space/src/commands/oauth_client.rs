@@ -17,7 +17,7 @@ use neha::surface::VaultSecret;
 use serde_json::json;
 
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append_with_secrets, recorded_outcome, replay_owned,
+    CommandEnvelope, McpEnv, Outcome, append_with_secrets, recorded_outcome, replay_owned,
 };
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -141,7 +141,7 @@ fn sign_in_readiness(
 /// deletes the stored one: leaving it behind would let a public client's
 /// sign-in keep presenting a secret its Admin removed.
 pub(super) async fn mcp_oauth_client_set(
-    envelope: CommandEnvelope<'_>,
+    envelope: CommandEnvelope<'_, &McpEnv<'_>>,
     server: Id,
     client_id: String,
     client_secret: Option<VaultSecret>,
@@ -155,19 +155,24 @@ pub(super) async fn mcp_oauth_client_set(
         command_id,
         fingerprint,
     } = envelope;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // The configuration belongs to the same registry a library change does:
     // its checks and its append are one decision, and a retry that finished
     // while this one waited is answered under the lock.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -194,7 +199,8 @@ pub(super) async fn mcp_oauth_client_set(
     let mut secret_writes = match &client_secret {
         Some(secret) => vec![
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .seal_mcp_oauth_client_write(server, &client_id, auth_method, secret)
                 .map_err(|_| ApiError::internal("cannot seal the OAuth client secret"))?,
         ],
@@ -202,7 +208,8 @@ pub(super) async fn mcp_oauth_client_set(
         // that says so, or an older secret would outlive its configuration.
         None => vec![
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .delete_mcp_oauth_client_write(server)
                 .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
         ],
@@ -214,7 +221,8 @@ pub(super) async fn mcp_oauth_client_set(
     if view.oauth_client.is_some() {
         secret_writes.push(
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .delete_mcp_oauth_credentials_write(server)
                 .map_err(|_| ApiError::internal("cannot drop the previous OAuth credentials"))?,
         );
@@ -249,7 +257,7 @@ pub(super) async fn mcp_oauth_client_set(
     })
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         envelope.account.id,
         command_id,
         fingerprint,
@@ -259,9 +267,9 @@ pub(super) async fn mcp_oauth_client_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -273,7 +281,7 @@ pub(super) async fn mcp_oauth_client_set(
 
 /// Removes one server's preconfigured OAuth client and its secret.
 pub(super) async fn mcp_oauth_client_clear(
-    envelope: CommandEnvelope<'_>,
+    envelope: CommandEnvelope<'_, &McpEnv<'_>>,
     server: Id,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
@@ -282,16 +290,21 @@ pub(super) async fn mcp_oauth_client_clear(
         command_id,
         fingerprint,
     } = envelope;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -306,7 +319,8 @@ pub(super) async fn mcp_oauth_client_clear(
     }
     let mut secret_writes = vec![
         context
-            .secrets()
+            .secrets
+            .provider_keys
             .delete_mcp_oauth_client_write(server)
             .map_err(|_| ApiError::internal("cannot clear the OAuth client secret"))?,
     ];
@@ -316,7 +330,8 @@ pub(super) async fn mcp_oauth_client_clear(
     if view.oauth_client.is_some() {
         secret_writes.push(
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .delete_mcp_oauth_credentials_write(server)
                 .map_err(|_| ApiError::internal("cannot drop the stored OAuth credentials"))?,
         );
@@ -345,7 +360,7 @@ pub(super) async fn mcp_oauth_client_clear(
     })
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         envelope.account.id,
         command_id,
         fingerprint,
@@ -355,9 +370,9 @@ pub(super) async fn mcp_oauth_client_clear(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -374,13 +389,14 @@ pub(super) async fn mcp_oauth_client_clear(
 /// member already reads in `mcp_list`, plus the redirect URI the browser
 /// callback needs.
 pub(super) async fn mcp_oauth_info(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     server: Id,
 ) -> Result<Outcome, ApiError> {
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -399,18 +415,19 @@ pub(super) async fn mcp_oauth_info(
     };
     let redirect_base = format!(
         "{}{}",
-        context.browser_origin().trim_end_matches('/'),
+        context.browser_origin.trim_end_matches('/'),
         super::oauth_sign_in::SIGN_IN_CALLBACK_PATH
     );
     let info = context
-        .oauth()
+        .secrets
+        .oauth
         .authorization_info(&url, &redirect_base, &view.headers)
         .await
         .map_err(|_| ApiError::unavailable(AUTH_METADATA_UNAVAILABLE))?;
     // The Space's own client wins over the Deployment's; a server no one
     // configured offers discovery's dynamic registration instead. The merge
     // lives beside the `mcp_list` row that shows the same client.
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let oauth_client = super::mcp::effective_oauth_client(&view, &deployment.oauth_clients);
     // A Client ID Metadata Document is served by this Space, so the Space needs
     // a public HTTPS origin the authorization server can fetch it from; a

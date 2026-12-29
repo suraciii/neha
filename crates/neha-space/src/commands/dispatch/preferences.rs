@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one preferences command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

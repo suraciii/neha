@@ -99,7 +99,7 @@ pub(super) async fn dispatch(
             .await
         }
         CommandCall::ChatOpen { bot } => {
-            chat_open(context, account, command_id, fingerprint, bot).await
+            chat_open(context.core(), account, command_id, fingerprint, bot).await
         }
         CommandCall::EntityResolve(arguments) => {
             crate::commands::entity_resolve::entity_resolve(context, account, arguments).await

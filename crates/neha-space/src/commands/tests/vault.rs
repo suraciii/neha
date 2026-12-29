@@ -146,7 +146,7 @@ async fn vault_submit(
     value: String,
 ) -> Result<Outcome, ApiError> {
     super::super::vault_submit(
-        context,
+        &context.vault_env(),
         account,
         command_id,
         fingerprint,
@@ -170,7 +170,7 @@ async fn vault_replace(
     value: String,
 ) -> Result<Outcome, ApiError> {
     super::super::vault_replace(
-        context,
+        &context.vault_env(),
         account,
         command_id,
         fingerprint,
@@ -363,6 +363,7 @@ fn answered_entry(outcome: &super::super::Outcome) -> Id {
 async fn a_user_saves_lists_and_removes_their_vault_entries_only() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let stranger = account(false);
     // The stranger acts in no Chat, so no event names them; only their
     // own saves are theirs to see and remove.
@@ -753,7 +754,7 @@ async fn a_card_replacement_upgrades_the_entry_in_place_and_keeps_a_later_replac
     let context = space.context();
     let old = answered_entry(
         &super::super::vault_set(
-            &context,
+            &context.vault_env(),
             &owner,
             Id::new(),
             "set".to_owned(),
@@ -854,6 +855,7 @@ async fn a_card_replacement_upgrades_the_entry_in_place_and_keeps_a_later_replac
 async fn a_selection_revoked_before_the_read_is_unavailable() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1176,6 +1178,7 @@ async fn historical_values_are_clearing_owners() {
 async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1228,7 +1231,7 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     let context = space.context();
     let entry = answered_entry(
         &super::super::vault_set(
-            &context,
+            &context.vault_env(),
             &owner,
             Id::new(),
             "set".to_owned(),
@@ -1330,6 +1333,7 @@ async fn a_declined_request_resumes_the_run_and_the_queue_continues() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let context = space.context();
+    let context = context.vault_env();
     let stranger = account(false);
 
     let forbidden = refused(
@@ -1407,9 +1411,15 @@ async fn a_vault_listing_for_one_chat_keeps_the_answered_requests() {
     .await
     .unwrap();
     let declined = vault_request(&space, owner.clone(), bot, chat, run, "other-key", None).await;
-    super::super::vault_decline(&context, &owner, Id::new(), "decline".to_owned(), declined)
-        .await
-        .unwrap();
+    super::super::vault_decline(
+        &context.vault_env(),
+        &owner,
+        Id::new(),
+        "decline".to_owned(),
+        declined,
+    )
+    .await
+    .unwrap();
 
     // Without a Chat the list holds only what still waits: nothing here.
     let pending_list = list(&space, owner.id, None).await;
@@ -1450,6 +1460,7 @@ async fn a_vault_listing_for_one_chat_keeps_the_answered_requests() {
 async fn a_vault_listing_flags_entries_whose_value_does_not_open() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let readable = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1536,7 +1547,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
     let saved = super::super::vault_set(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "set".to_owned(),
@@ -1602,6 +1613,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
 async fn a_vault_listing_reports_the_last_use() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1661,6 +1673,7 @@ async fn a_vault_listing_reports_the_last_use() {
 async fn a_vault_listing_names_a_bot_only_while_it_exists() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1691,6 +1704,7 @@ async fn a_vault_listing_names_a_bot_only_while_it_exists() {
 async fn a_vault_last_use_survives_a_replay() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -1757,6 +1771,7 @@ async fn a_vault_at_its_entry_limit_refuses_another_one() {
         }
     }
     let context = space.context();
+    let context = context.vault_env();
     let error = refused(
         super::super::vault_set(
             &context,
@@ -1848,7 +1863,7 @@ async fn a_second_request_for_a_held_name_replaces_it() {
     // The owner saves an entry directly, then a Bot asks for the same name
     // and names the entry it replaces.
     let first = super::super::vault_set(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "set".to_owned(),
@@ -1914,7 +1929,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
     let first = super::super::vault_set(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "set".to_owned(),
@@ -1935,7 +1950,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
     .await;
     // The User removes the entry the card names before answering.
     super::super::vault_remove(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "remove".to_owned(),
@@ -2013,6 +2028,7 @@ async fn a_card_whose_entry_changed_conflicts_instead_of_writing_an_impossible_s
 async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let saved = super::super::vault_set(
         &context,
         &owner,
@@ -2137,6 +2153,7 @@ async fn a_vault_entry_owner_edits_the_metadata_the_user_reads() {
 async fn a_vault_update_refuses_a_stale_bots_snapshot() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let saved = super::super::vault_set(
         &context,
         &owner,
@@ -2247,6 +2264,7 @@ async fn a_vault_update_refuses_a_stale_bots_snapshot() {
 async fn a_vault_update_is_its_owners_and_takes_only_real_bots() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let saved = super::super::vault_set(
         &context,
         &owner,
@@ -2375,7 +2393,7 @@ async fn a_vault_replace_seals_a_new_value_and_records_only_that_it_changed() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
     let saved = super::super::vault_set(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "set".to_owned(),
@@ -2518,6 +2536,7 @@ async fn a_vault_replace_seals_a_new_value_and_records_only_that_it_changed() {
 async fn a_metadata_edit_keeps_the_sealed_generation() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let saved = super::super::vault_set(
         &context,
         &owner,
@@ -2564,6 +2583,7 @@ async fn a_metadata_edit_keeps_the_sealed_generation() {
 async fn an_unreadable_value_is_left_out_of_the_delivery() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     // One healthy entry, one whose named generation is missing (a crash
     // before the write became durable, or damage), and one whose sealed
     // bytes do not open: only the healthy one is delivered.
@@ -2666,7 +2686,7 @@ async fn a_foreign_caller_cannot_tell_a_recorded_vault_value_from_a_guess() {
         channel_kind: None,
     };
     let saved = super::super::vault_set(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "set".to_owned(),
@@ -5336,6 +5356,7 @@ fn contact_set(name: &str, contact: &str) -> VaultSet {
 async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -5487,6 +5508,7 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
 async fn a_contact_entry_saves_and_lists_without_a_secret() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -5559,6 +5581,7 @@ async fn a_contact_entry_saves_and_lists_without_a_secret() {
 async fn a_legacy_value_that_starts_with_a_brace_is_not_read_as_structured() {
     let (space, owner, bot, _chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let raw = "{\"token\":\"sk-json-looking\"}";
     let entry = answered_entry(
         &super::super::vault_set(
@@ -5598,6 +5621,7 @@ async fn a_legacy_value_that_starts_with_a_brace_is_not_read_as_structured() {
 async fn a_persistent_grant_adds_the_bot_to_the_entry() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let existing = answered_entry(
         &super::super::vault_set(
             &context,
@@ -5676,6 +5700,7 @@ async fn a_persistent_grant_adds_the_bot_to_the_entry() {
 async fn a_one_off_grant_admits_the_entry_to_its_run_only() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let existing = answered_entry(
         &super::super::vault_set(
             &context,
@@ -5743,6 +5768,7 @@ async fn a_one_off_grant_admits_the_entry_to_its_run_only() {
 async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let submitted = super::super::vault_submit(
         &context,
@@ -5824,6 +5850,7 @@ async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
 async fn a_card_for_another_shape_never_upgrades_an_entry_in_place() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let legacy = answered_entry(
         &super::super::vault_set(
             &context,
@@ -5893,6 +5920,7 @@ async fn a_card_for_another_shape_never_upgrades_an_entry_in_place() {
 async fn a_structured_card_saves_defaults_and_delivers_a_file() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
                b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n\
                -----END OPENSSH PRIVATE KEY-----";
@@ -6046,6 +6074,7 @@ async fn a_listing_answers_the_resolved_schema_of_a_builtin_template() {
 async fn a_saved_builtin_entry_answers_its_resolved_schema() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -6094,6 +6123,7 @@ async fn a_saved_builtin_entry_answers_its_resolved_schema() {
 async fn an_unrelated_append_keeps_a_one_off_value_and_the_run_end_removes_it() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     let submitted = super::super::vault_submit(
         &context,
@@ -6194,7 +6224,7 @@ async fn deleting_a_bot_removes_its_runs_one_off_values() {
     };
     let request = vault_request(&space, owner.clone(), bot, chat, run, "site-api-key", None).await;
     super::super::vault_submit(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "ephemeral".to_owned(),
@@ -6450,7 +6480,7 @@ async fn a_secret_template_entry_replaces_through_a_card() {
     let context = space.context();
     let entry = answered_entry(
         &super::super::vault_set(
-            &context,
+            &context.vault_env(),
             &owner,
             Id::new(),
             "set".to_owned(),
@@ -6516,7 +6546,7 @@ async fn a_secret_template_entry_replaces_through_a_card() {
     )
     .await;
     let submitted = super::super::vault_submit(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "replace-secrets".to_owned(),
@@ -6547,6 +6577,7 @@ async fn a_secret_template_entry_replaces_through_a_card() {
 async fn a_vault_at_its_entry_limit_still_answers_a_grant() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let first = Id::new();
     {
         let mut state = space.plane.state.write().unwrap();
@@ -6612,7 +6643,7 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
     let context = space.context();
     let held = answered_entry(
         &super::super::vault_set(
-            &context,
+            &context.vault_env(),
             &owner,
             Id::new(),
             "set".to_owned(),
@@ -6667,7 +6698,7 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
     // The one-off save answers the card and lives only for the Run: the held
     // entry keeps its identifier and its value.
     let submitted = super::super::vault_submit(
-        &context,
+        &context.vault_env(),
         &owner,
         Id::new(),
         "ephemeral".to_owned(),
@@ -6721,6 +6752,7 @@ async fn a_same_name_one_off_answer_saves_beside_the_held_entry() {
 async fn a_vault_replace_refuses_a_patch_that_changes_no_secret() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -6805,6 +6837,7 @@ async fn a_vault_replace_refuses_a_patch_that_changes_no_secret() {
 async fn a_secret_template_entry_rotates_through_the_legacy_value() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7025,6 +7058,7 @@ async fn a_one_off_grant_admits_the_entry_only_to_its_run() {
 async fn a_no_bots_share_records_a_version_two_event() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     // Saving an entry no Bot may use is a version 2 save even though its shape
     // is the legacy single value: a reader from before the Vault workspace
     // rejects the empty share.
@@ -7146,6 +7180,7 @@ async fn a_no_bots_share_records_a_version_two_event() {
 async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let healthy = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7259,6 +7294,7 @@ async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
 async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() {
     let (space, owner, bot, _chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let password_entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7448,6 +7484,7 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
 async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let persistent = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7564,6 +7601,7 @@ async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
 async fn only_ssh_shaped_vault_entries_can_back_an_ssh_computer() {
     let (space, owner, bot, _chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
 
     // A legacy single-value secret has no SSH schema.
     let _plain = answered_entry(
@@ -7778,6 +7816,7 @@ async fn only_ssh_shaped_vault_entries_can_back_an_ssh_computer() {
 async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
     let (space, owner, bot, _chat, run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
     let entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7886,7 +7925,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
         let context = space.context();
         answered_entry(
             &super::super::vault_set(
-                &context,
+                &context.vault_env(),
                 &owner,
                 Id::new(),
                 "set-ssh-policy".to_owned(),
@@ -8678,6 +8717,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
 async fn payment_card_commands_derive_metadata_forbid_spoofing_and_skip_shell_env() {
     let (space, owner, bot, _chat, _run, _command) = vault_space().await;
     let context = space.context();
+    let context = context.vault_env();
 
     // Client-supplied derived card fields (`brand`, `last4`) are rejected on `vault_set`.
     let spoofed = super::super::vault_set(

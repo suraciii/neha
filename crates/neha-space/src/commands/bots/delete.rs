@@ -45,8 +45,8 @@ pub(crate) async fn bot_delete_inner(
     // Deleting a Bot that may be its owner's Primary Bot waits for a
     // management write that already passed its check; the tool's own delete
     // holds the lock already and lent it to the context.
-    let _management = context.management().await;
-    let _library = context.library().await;
+    let _management = context.lent_locks().management().await;
+    let _library = context.lent_locks().library().await;
     let _decisions = context.locks().approvals().await;
     // A standalone Board holds its own Grants, claimant list, and Task
     // assignees, so its container lock serializes with the deletion too.
@@ -180,7 +180,8 @@ pub(crate) async fn bot_delete_inner(
             .map_err(store_error)?
         {
             crate::commands::public_links::delete_public_link_assets(
-                context,
+                context.blobs(),
+                context.secrets(),
                 *page,
                 &link.token_hash,
             )

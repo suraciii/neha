@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one approvals command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     source_channel: Option<neha::record::MessageSourceChannel>,
     command_id: Id,
