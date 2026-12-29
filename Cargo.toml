@@ -89,6 +89,7 @@ windows-sys = "0.61"
 x11rb = { version = "0.14", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }
+ruzstd = "0.9"
 serde = "1"
 serde_json = "1"
 thiserror = "2"

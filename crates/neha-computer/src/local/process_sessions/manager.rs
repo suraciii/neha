@@ -13,6 +13,8 @@ use std::time::Duration;
 use neha::coding_conversation::detect_coding_agent_command;
 use tokio::sync::Notify;
 
+use crate::local::coding_transcript::TranscriptActivityRegistry;
+
 use super::*;
 
 /// One supervising task, and whether the session it watches outlives its Run.
@@ -215,6 +217,9 @@ pub struct ProcessManager {
     /// Set by [`shutdown`](Self::shutdown): no start may commit after the
     /// manager that would answer for it has ended.
     closed: Arc<AtomicBool>,
+    /// Active transcript-producing sessions for concurrent fresh-session
+    /// safety, shared with each session's tracker.
+    transcript_activities: Arc<TranscriptActivityRegistry>,
 }
 
 impl Default for ProcessManager {
@@ -247,6 +252,7 @@ impl ProcessManager {
             closed: Arc::new(AtomicBool::new(false)),
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            transcript_activities: TranscriptActivityRegistry::new(),
         }
     }
 
@@ -484,6 +490,13 @@ impl ProcessManager {
                     .to_owned(),
             );
         }
+        let transcript = runtime.prepare_transcript(
+            request.command,
+            request.cwd,
+            request.env,
+            Arc::clone(&self.transcript_activities),
+            &ticket.id,
+        );
         let spawned = runtime
             .spawn_session(
                 request.command,
@@ -539,6 +552,7 @@ impl ProcessManager {
             bot: request.bot.to_owned(),
             run: request.run.to_owned(),
             agent: detect_coding_agent_command(request.command),
+            transcript,
             command: request.command.to_owned(),
             stdin_head: Mutex::new(StdinHead::default()),
             pty,
@@ -981,7 +995,7 @@ impl ProcessManager {
         match view {
             ProcessReadView::Stream => session.peek_reply(),
             ProcessReadView::Screen => session.screen_reply(),
-            ProcessReadView::Conversation => session.conversation_reply(),
+            ProcessReadView::Conversation => session.conversation_reply().await,
         }
     }
 
@@ -998,7 +1012,7 @@ impl ProcessManager {
         session: &str,
     ) -> Result<Option<CodingConversationTurn>, String> {
         let session = self.session(owner.into(), session)?;
-        session.conversation_turn()
+        session.conversation_turn().await
     }
 
     /// Writes text, or delivers one signal, into one session.

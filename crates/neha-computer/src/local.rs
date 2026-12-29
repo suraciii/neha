@@ -27,6 +27,7 @@ use crate::picture::Picture;
 
 #[cfg(any(windows, test))]
 mod clixml;
+pub(crate) mod coding_transcript;
 mod document_engine;
 mod fs;
 #[cfg(feature = "daemon")]

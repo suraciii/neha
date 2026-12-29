@@ -1713,6 +1713,9 @@ pub const DOCUMENT_ENGINE_CAPABILITY: &str = "document_engine";
 /// Capability name for reading coding-agent conversations
 /// (`ProcessReadView::Conversation` / `ProcessReply::conversation`).
 pub const CODING_CONVERSATION_CAPABILITY: &str = "coding_conversation";
+/// Capability name for reading a coding agent's historical native transcript
+/// slice (`HostFrame::CodingTranscriptSlice`).
+pub const CODING_TRANSCRIPT_CAPABILITY: &str = "coding_transcript";
 /// Capability name for `read_file` line windowing (`offset`/`limit`) and
 /// `WireAction::EditFile`.
 pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
@@ -1734,7 +1737,7 @@ pub const WORKER_HAS_OFFICE_PYTHON_CAPABILITY: &str = "has_office_python";
 ///
 /// Future additive capabilities leave their legacy floor as `None` so they are
 /// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
-const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 8] = [
     (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
     (
         WORKSPACE_MANAGEMENT_CAPABILITY,
@@ -1753,6 +1756,7 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 7] = [
         CODING_CONVERSATION_CAPABILITY,
         Some(CODING_CONVERSATION_CHANNEL_VERSION),
     ),
+    (CODING_TRANSCRIPT_CAPABILITY, None),
     (FILE_EDIT_WINDOW_CAPABILITY, None),
 ];
 
@@ -3779,6 +3783,7 @@ mod tests {
         assert!(!v28.supports(super::REMOTE_UPDATE_CAPABILITY));
         assert!(!v28.supports(super::DOCUMENT_ENGINE_CAPABILITY));
         assert!(!v28.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(!v28.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(!v28.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert_eq!(
             v28.missing_features(),
@@ -3799,11 +3804,13 @@ mod tests {
             super::CHANNEL_VERSION,
             &[
                 super::CODING_CONVERSATION_CAPABILITY.to_owned(),
+                super::CODING_TRANSCRIPT_CAPABILITY.to_owned(),
                 super::FILE_EDIT_WINDOW_CAPABILITY.to_owned(),
                 "future_experimental_capability".to_owned(),
             ],
         );
         assert!(with_future.supports(super::CODING_CONVERSATION_CAPABILITY));
+        assert!(with_future.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(with_future.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
         assert!(!with_future.supports("future_experimental_capability"));
         assert!(with_future.missing_features().is_empty());
@@ -3811,6 +3818,7 @@ mod tests {
 
         let advertised = super::ChannelCapabilities::advertised();
         assert!(advertised.contains(&super::CODING_CONVERSATION_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::CODING_TRANSCRIPT_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));

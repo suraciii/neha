@@ -174,7 +174,10 @@ impl LocalRuntime {
     /// `self.base()`). A Local session accepts any existing directory the
     /// machine user may use, exactly like the native shell it starts; a
     /// Hosted or managed session keeps its workspace fence.
-    fn resolve_session_cwd(&self, cwd: Option<&str>) -> Result<Option<PathBuf>, ActionResult> {
+    pub(super) fn resolve_session_cwd(
+        &self,
+        cwd: Option<&str>,
+    ) -> Result<Option<PathBuf>, ActionResult> {
         let Some(raw) = cwd else {
             return Ok(None);
         };
