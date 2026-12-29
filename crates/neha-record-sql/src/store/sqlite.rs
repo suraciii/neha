@@ -296,6 +296,28 @@ impl ReadBackend for SqliteReader {
     }
 }
 
+/// Marks the SQLite Space at `db_path` as an interrupted projection rebuild so
+/// its next open refuses it, for tests that drive the restore path through a
+/// real Space process.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn refuse_open_for_test(db_path: &Path) -> Result<(), StoreError> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(false);
+    let mut connection = SqliteConnection::connect_with(&options)
+        .await
+        .map_err(sql_error)?;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES ('rebuild_cursor', '1') \
+         ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )
+    .execute(&mut connection)
+    .await
+    .map_err(sql_error)?;
+    connection.close().await.map_err(sql_error)?;
+    Ok(())
+}
+
 impl SqliteStore {
     /// Returns the database file the metrics gauge measures.
     pub fn database_file(&self) -> Option<&Path> {

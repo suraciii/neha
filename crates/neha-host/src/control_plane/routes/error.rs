@@ -384,6 +384,11 @@ impl From<HostingError> for HostApiError {
                 message: UNFREEZE_INCOMPLETE_MESSAGE.to_owned(),
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::SpaceRefused { .. } => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_store_refused",
+                message: "the Space cannot be opened safely; restore it from a backup".to_owned(),
+            },
             HostingError::ComputePoolUnavailable(_) => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "space_creation_unavailable",
@@ -513,5 +518,21 @@ impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
             ));
         };
         Ok(Self { account, session })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_space_store_answers_a_structured_503() {
+        let (status, body) = HostApiError::from(HostingError::SpaceRefused {
+            space_id: neha::id::Id::new(),
+            reason: "previous projection rebuild did not finish".to_owned(),
+        })
+        .into_test_body();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], json!("space_store_refused"));
     }
 }

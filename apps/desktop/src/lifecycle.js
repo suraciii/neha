@@ -159,7 +159,12 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     return task;
   }
 
-  /** The most cleanup rounds one quiesce waits before it reports failure. */
+  // Quit and update must not exit or take a backup between database renames.
+  // Recovery itself calls quiesce, so it cannot wait on its own barrier.
+  async function quiesceForExit() {
+    if (ctx.localSpaceRestoreTask) await ctx.localSpaceRestoreTask;
+    await ctx.quiesce();
+  }
 
   /** Wait until the current local services are stopped and cleanup is complete. */
   async function quiesce() {
@@ -221,7 +226,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         }
         if (ctx.quitting) {
           // A repeated Quit during teardown must not skip the remaining services.
-          if (!ctx.cleanupDone) event.preventDefault();
+          if (!ctx.cleanupDone || ctx.localSpaceRestoreTask) event.preventDefault();
           return;
         }
         ctx.quitting = true;
@@ -231,7 +236,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.spaceMonitor?.stop();
         void (async () => {
           try {
-            await ctx.quiesce();
+            await quiesceForExit();
           } catch (error) {
             // Never quit over a service that is still running, and never leave the
             // refusal as an unhandled rejection. Keep the app usable for a retry.
@@ -302,7 +307,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
             identity: ctx.appIdentity,
             userDataDir: ctx.userDataDir,
             spaceHome: ctx.spaceHome,
-            quiesce: ctx.quiesce,
+            quiesce: quiesceForExit,
             getQuitState: () => ({
               quitting: ctx.quitting,
               cleanupDone: ctx.cleanupDone,

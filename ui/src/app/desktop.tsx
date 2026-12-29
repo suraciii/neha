@@ -2,7 +2,12 @@
 import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
-import DesktopLauncher, { LoadErrorView, loadErrorRequested } from "@/pages/desktop-launcher";
+import DesktopLauncher, {
+  LoadErrorView,
+  loadErrorRequested,
+  RecoveryView,
+  recoveryRequested,
+} from "@/pages/desktop-launcher";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 import { watchViewportHeight } from "@/shared/lib/interaction";
@@ -18,7 +23,11 @@ const requestedLocale = new URLSearchParams(window.location.search).get("locale"
 if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
   applyRequestedLocale(requestedLocale);
 }
-const Page = loadErrorRequested(window.location.search) ? LoadErrorView : DesktopLauncher;
+const Page = loadErrorRequested(window.location.search)
+  ? LoadErrorView
+  : recoveryRequested(window.location.search)
+    ? RecoveryView
+    : DesktopLauncher;
 
 // The launcher renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.

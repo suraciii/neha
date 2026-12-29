@@ -81,6 +81,15 @@ Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/release
 - Choose **Restart to Update** when you are ready; closing the window never triggers an unexpected install.
 - Use the **Receive Beta previews** toggle in the **Spaces** footer to opt in to or out of Beta releases. Turning Beta off never downgrades an installed app; it simply waits for the next Stable release.
 
+## If your Local Space will not open after an update
+
+Neha backs up the Local Space data before installing an update. If the Local Space cannot open after the update, Neha pauses it and opens a recovery page instead of showing an error.
+
+- **Restore from the backup**: When an automatic backup is available, the page shows when it was made and which version made it. Choose **Restore backup and open** to replace the Local Space data with that backup and open it again. The copy that cannot open stays complete in a recovery folder, and changes made after the backup are not included.
+- **If the Space list also needs restoring**: The recovery page says so before you restore, and the same backup restores both together.
+- **No automatic backup**: If no backup is found, your files and logs are not deleted. Choose **Try again**, open the logs folder, or switch to another Space.
+- **Nothing restores by itself**: Neha never restores a backup or replaces data without your choice on the recovery page. If the restored backup still cannot open, open the logs folder and share the log with support.
+
 ## Language, time zone, and logs
 
 - **Language and time zone**: Set your preferred language (English or Simplified Chinese) and time zone under **Settings → Preferences → This app**. Neha Desktop keeps these choices across restarts and updates.

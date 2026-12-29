@@ -35,6 +35,7 @@ const CHANNELS = __CHANNELS__;
  *
  * @typedef {{ initial?: unknown }} LocaleOptions
  * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown, thread?: unknown }} NotifyPayload
+ * @typedef {{ hostRestore?: unknown, backupTimeIso?: unknown, backupFromVersion?: unknown }} LocalRecoveryConfirmationInput
  *
  * The launcher's bridge. Every call is authorized again in the main process.
  * @typedef {{
@@ -44,6 +45,9 @@ const CHANNELS = __CHANNELS__;
  *   cancelRemoteLogin: () => Promise<unknown>,
  *   errorRetry: () => Promise<unknown>,
  *   errorOpenLauncher: () => Promise<unknown>,
+ *   localRecoveryState: () => Promise<unknown>,
+ *   localRecoveryRestore: (confirmation?: LocalRecoveryConfirmationInput) => Promise<unknown>,
+ *   localRecoveryOpenLogs: () => Promise<unknown>,
  *   remoteAccess: () => Promise<unknown>,
  *   setRemoteAccess: (config: RemoteAccessInput) => Promise<unknown>,
  *   testRemoteAccess: (origin?: unknown) => Promise<unknown>,
@@ -188,6 +192,28 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
     // the saved Space list. The main process owns the failed target.
     errorRetry: () => ipcRenderer.invoke(CHANNELS.errorRetry),
     errorOpenLauncher: () => ipcRenderer.invoke(CHANNELS.errorOpenLauncher),
+    // The trusted Local Space recovery page reads a sanitized status, asks
+    // the shell to restore the pre-update backup, and opens the logs folder.
+    // A Space page, a deployment root, and a companion never receive these.
+    localRecoveryState: () => ipcRenderer.invoke(CHANNELS.localRecoveryState),
+    // The confirmation repeats the backup and scope the page showed, so the
+    // main process can refuse when either changed before the restore ran.
+    localRecoveryRestore: (confirmation) =>
+      ipcRenderer.invoke(
+        CHANNELS.localRecoveryRestore,
+        confirmation !== null && typeof confirmation === "object"
+          ? {
+              hostRestore: confirmation.hostRestore === true,
+              ...(typeof confirmation.backupTimeIso === "string"
+                ? { backupTimeIso: confirmation.backupTimeIso }
+                : {}),
+              ...(typeof confirmation.backupFromVersion === "string"
+                ? { backupFromVersion: confirmation.backupFromVersion }
+                : {}),
+            }
+          : undefined,
+      ),
+    localRecoveryOpenLogs: () => ipcRenderer.invoke(CHANNELS.localRecoveryOpenLogs),
     // Remote Access is a Local Space setting the trusted launcher owns. The
     // probe runs in the main process; a Space page never receives these.
     remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),

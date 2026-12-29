@@ -38,6 +38,9 @@ test("every IPC channel is named once and the preload names exactly those", () =
     "saveChatExportAs",
     "errorRetry",
     "errorOpenLauncher",
+    "localRecoveryState",
+    "localRecoveryRestore",
+    "localRecoveryOpenLogs",
   ]) {
     assert.equal(typeof CHANNELS[name], "string", name);
   }

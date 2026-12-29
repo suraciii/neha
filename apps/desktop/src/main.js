@@ -17,7 +17,7 @@ const { applyAppIdentity, resolveAppIdentity } = require("./app-identity");
 const selection = require("./selection");
 const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
-const { parseStartupLine, startupUrl } = require("./startup");
+const { parseStartupLine, parseStartupRefusal, startupUrl } = require("./startup");
 const {
   ACTION_TARGET,
   CREDENTIAL_REJECTED,
@@ -62,6 +62,7 @@ const { createRemoteAccessShell } = require("./remote-access");
 const createDirect = require("./direct");
 const createWindows = require("./windows");
 const createLocalSpace = require("./local-space");
+const createLocalSpaceRecovery = require("./local-space-recovery");
 const createComputer = require("./computer");
 const createRemoteLogin = require("./remote-login");
 const createDesktopLink = require("./desktop-link");
@@ -168,6 +169,7 @@ function createDesktopShell(options = {}) {
     send,
     parseSpaceTitle,
     parseStartupLine,
+    parseStartupRefusal,
     startupUrl,
     applyPairing,
     findPairing,
@@ -296,6 +298,8 @@ function createDesktopShell(options = {}) {
   ctx.localListening = undefined;
   ctx.spaceStopTask = null;
   ctx.localRecoveryTask = null;
+  ctx.localSpaceRecovery = null;
+  ctx.localSpaceRestoreTask = null;
   // A restart stopped the Space and its replacement failed to start. The next
   // save (a different port, or turning Remote Access off) must start it again.
   ctx.localSpaceNeedsStart = false;
@@ -359,6 +363,7 @@ function createDesktopShell(options = {}) {
 
   const windows = createWindows({ ctx, electron, lib });
   const localSpace = createLocalSpace({ ctx, electron, lib });
+  const localSpaceRecovery = createLocalSpaceRecovery({ ctx, electron, lib });
   const direct = createDirect({ ctx, electron, lib });
   const computer = createComputer({ ctx, electron, lib });
   const remoteLogin = createRemoteLogin({ ctx, electron, lib });
@@ -378,6 +383,7 @@ function createDesktopShell(options = {}) {
     ctx,
     windows,
     localSpace,
+    localSpaceRecovery,
     direct,
     computer,
     remoteLogin,

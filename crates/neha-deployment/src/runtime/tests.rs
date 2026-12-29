@@ -207,6 +207,51 @@ async fn deployment_with_space_and_multi(
 }
 
 #[tokio::test]
+async fn a_refused_space_store_keeps_its_refusal_typed_instead_of_a_generic_status() {
+    let (directory, hosting, space) = deployment_with_space("refused-store").await;
+    let runtime = hosting
+        .open_runtime(&space.address)
+        .await
+        .expect("the Space opens once");
+    drop(runtime);
+    hosting.stop_space_runtime(space.id).await;
+    let database = directory
+        .path()
+        .join("spaces")
+        .join(space.id.to_string())
+        .join("db")
+        .join("neha.sqlite3");
+    neha_record_sql::store::sqlite::refuse_open_for_test(&database)
+        .await
+        .expect("the Space store refuses the next open");
+
+    let active = hosting
+        .space_row_by_address(&space.address)
+        .await
+        .expect("the active Space row");
+    let refusal = hosting
+        .open_runtime_for_result(&active)
+        .await
+        .err()
+        .expect("the refused Space cannot open");
+    match refusal {
+        OpenFailure::Refused { space_id, reason } => {
+            assert_eq!(space_id, space.id);
+            assert!(reason.contains("projection rebuild"), "{reason}");
+        }
+        other => panic!("expected a typed refusal, got {other:?}"),
+    }
+
+    // Request paths do not flatten the refusal into a generic 500 either.
+    let failure = hosting
+        .open_runtime(&space.address)
+        .await
+        .err()
+        .expect("the refused Space cannot open");
+    assert_eq!(failure, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn cluster_open_copies_shared_config_for_host_and_space() {
     let (directory, mut hosting, space) =
         deployment_with_space_and_multi("shared-config", true).await;

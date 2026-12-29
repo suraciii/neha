@@ -20,7 +20,39 @@ use neha_host::types::HostingError;
 
 use super::*;
 
-pub(crate) type OpenResult = Result<Arc<SpaceRuntime>, String>;
+/// Why one Space runtime open failed.
+///
+/// Waiters share a single open, so the recorded failure must be cloneable. A
+/// refused store keeps its Space and reason instead of collapsing into a
+/// generic message: `neha serve` turns it into the startup diagnostic that
+/// lets the Desktop app offer a backup restore.
+#[derive(Clone, Debug)]
+pub(crate) enum OpenFailure {
+    /// A generic failure whose request status the request path chooses.
+    Message(String),
+    /// The request path answers this HTTP status.
+    Status(StatusCode),
+    /// The Space's saved state cannot be trusted; restore a backup.
+    Refused {
+        /// The Space whose saved state refused to open.
+        space_id: Id,
+        /// Why the saved state cannot be trusted.
+        reason: String,
+    },
+}
+
+impl OpenFailure {
+    /// The HTTP status the request path answers for this failure.
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Self::Message(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Status(status) => *status,
+            Self::Refused { .. } => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
+pub(crate) type OpenResult = Result<Arc<SpaceRuntime>, OpenFailure>;
 
 /// One Space's in-flight runtime open, shared across concurrent callers and
 /// decoupled from any single caller's cancellation.
@@ -50,8 +82,9 @@ impl Drop for ResolveOnDrop {
         // `resolve` is write-once, so normal completions are a no-op while
         // panics or aborts (including aborts before first poll) still wake
         // every waiter cleanly.
-        self.0
-            .resolve(Err("the Space open task did not finish".to_owned()));
+        self.0.resolve(Err(OpenFailure::Message(
+            "the Space open task did not finish".to_owned(),
+        )));
     }
 }
 
@@ -129,7 +162,9 @@ impl OpeningCell {
                 return result.clone();
             }
             if rx.changed().await.is_err() {
-                return Err("the Space open was cancelled".to_owned());
+                return Err(OpenFailure::Message(
+                    "the Space open was cancelled".to_owned(),
+                ));
             }
         }
     }
@@ -142,7 +177,7 @@ impl OpeningCell {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            self.resolve(Err(reason.to_owned()));
+            self.resolve(Err(OpenFailure::Message(reason.to_owned())));
         }
         Self::wait_on(rx).await
     }
@@ -164,7 +199,7 @@ impl OpeningCell {
             .is_ok()
         {
             if self.is_fenced() {
-                self.resolve(Err("the Pod is fenced".to_owned()));
+                self.resolve(Err(OpenFailure::Message("the Pod is fenced".to_owned())));
             } else {
                 let cell = self.clone();
                 // Construct the guard outside `async move` so a panic in
@@ -202,6 +237,17 @@ impl OpeningCell {
 /// The open failure that reports a Host-database read error rather than a
 /// Space that no longer exists.
 const OPEN_STORAGE_UNAVAILABLE: &str = "the Space storage is unavailable";
+
+/// Keeps a refused Space store typed so the startup path can tell the operator
+/// to restore a backup instead of answering a generic open failure.
+fn space_store_failure(space_id: Id, error: neha_record_sql::store::StoreError) -> HostingError {
+    match error {
+        neha_record_sql::store::StoreError::Refused(reason) => {
+            HostingError::SpaceRefused { space_id, reason }
+        }
+        error => HostingError::Store(error.to_string()),
+    }
+}
 
 /// Removes one file, treating an absent file as success.
 async fn remove_file_if_present(path: &std::path::Path) -> Result<(), HostingError> {
@@ -783,9 +829,15 @@ impl DeploymentRuntime {
             delegated.database = Some(neha_record_sql::postgres::Database::Postgres(pools));
             delegated.space_id_override = Some(space.id);
         }
-        let opening = neha_space::OpeningSpace::open(options)
-            .await
-            .map_err(|error| HostingError::Server(error.to_string()))?;
+        let opening =
+            neha_space::OpeningSpace::open(options)
+                .await
+                .map_err(|error| match error {
+                    neha_space::server::ServerError::Store(error) => {
+                        space_store_failure(space.id, error)
+                    }
+                    error => HostingError::Server(error.to_string()),
+                })?;
         if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
             opening.set_local_host(public_host);
         }
@@ -863,7 +915,7 @@ impl DeploymentRuntime {
             let cursor = opening
                 .last_seq()
                 .await
-                .map_err(|error| HostingError::Store(error.to_string()))?;
+                .map_err(|error| space_store_failure(space.id, error))?;
             // Run work starts below. Re-check the drain before recovery,
             // background tasks, or Run pumps start. This deliberately does not
             // take the serving map: an open runs inside its OnceCell, and a
@@ -879,7 +931,7 @@ impl DeploymentRuntime {
             opening
                 .recover_runs()
                 .await
-                .map_err(|error| HostingError::Store(error.to_string()))?;
+                .map_err(|error| space_store_failure(space.id, error))?;
             // A drain that began during recovery must not let the spawns and
             // pump wake below start work either.
             if let Some(error) = stopped_opening() {
@@ -1225,20 +1277,31 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
+        self.open_runtime_for_result(space)
+            .await
+            .map_err(|failure| failure.status())
+    }
+
+    /// Opens or returns a Space runtime, keeping the failure typed until the
+    /// caller chooses between an HTTP status and a startup refusal.
+    pub(crate) async fn open_runtime_for_result(
+        self: &Arc<Self>,
+        space: &HostSpace,
+    ) -> Result<Arc<SpaceRuntime>, OpenFailure> {
         if !self.placement.hosts_spaces() {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
+            return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
         }
         if self.pod_is_fenced() {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+            return Err(OpenFailure::Status(StatusCode::SERVICE_UNAVAILABLE));
         }
         // A Space in another compute pool is served by that pool's Pods. Refuse
         // it before any lease claim, runtime open, or Supervisor call, and
         // answer the bare 421 that moves the request to its real owner.
         if space.compute_pool != self.compute_pool {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
+            return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
         }
         if space.deleted_at.is_some() || space.status != SpaceStatus::Active {
-            return Err(StatusCode::NOT_FOUND);
+            return Err(OpenFailure::Status(StatusCode::NOT_FOUND));
         }
         // A Space this Pod already serves keeps serving while the Pod drains:
         // in-flight Bot CLI callbacks, client commands, and file reads must not
@@ -1249,7 +1312,9 @@ impl DeploymentRuntime {
         let cached = self.spaces.read().await.get(&space.id).cloned();
         if let Some(runtime) = cached {
             if runtime.is_draining_store_closed() {
-                return Err(self.wait_for_draining_close(&runtime).await);
+                return Err(OpenFailure::Status(
+                    self.wait_for_draining_close(&runtime).await,
+                ));
             }
             if runtime.is_closed_or_lost_ownership() {
                 // A runtime whose store failed or whose lease moved ownership
@@ -1263,17 +1328,19 @@ impl DeploymentRuntime {
         // Fencing outranks draining; check both before any Cluster owner lookup
         // so a draining Pod avoids a redundant database roundtrip.
         if self.pod_is_fenced() {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+            return Err(OpenFailure::Status(StatusCode::SERVICE_UNAVAILABLE));
         }
         // This Pod no longer holds the Space and is stopping: do not take the
         // lease back. Answer 421 so the client reaches the new Owner.
         if self.pod_is_draining() {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
+            return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
         }
         #[cfg(feature = "postgres")]
         if self.placement.is_cluster() {
             match self.owner(space.id).await {
-                Ok(control::Owner::Remote { .. }) => return Err(StatusCode::MISDIRECTED_REQUEST),
+                Ok(control::Owner::Remote { .. }) => {
+                    return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
+                }
                 // An expired or missing Owner is claimable. The atomic lease
                 // acquire below remains authoritative: draining only keeps
                 // the Gateway from assigning new cold Spaces; liveness is
@@ -1296,7 +1363,9 @@ impl DeploymentRuntime {
         // the shared gate; serve that runtime without another database read.
         if let Some(runtime) = self.spaces.read().await.get(&space.id).cloned() {
             if runtime.is_draining_store_closed() {
-                return Err(self.wait_for_draining_close(&runtime).await);
+                return Err(OpenFailure::Status(
+                    self.wait_for_draining_close(&runtime).await,
+                ));
             }
             if !runtime.is_closed_or_lost_ownership() {
                 return Ok(runtime);
@@ -1309,10 +1378,10 @@ impl DeploymentRuntime {
         let cell = {
             let mut opening = self.opening.lock().await;
             if self.pod_is_fenced() {
-                return Err(StatusCode::SERVICE_UNAVAILABLE);
+                return Err(OpenFailure::Status(StatusCode::SERVICE_UNAVAILABLE));
             }
             if self.pod_is_draining() {
-                return Err(StatusCode::MISDIRECTED_REQUEST);
+                return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
             }
             opening
                 .entry(space.id)
@@ -1333,19 +1402,25 @@ impl DeploymentRuntime {
                     .await
                     {
                         Ok(Ok(current)) => current,
-                        _ => return Err(OPEN_STORAGE_UNAVAILABLE.to_owned()),
+                        _ => {
+                            return Err(OpenFailure::Message(OPEN_STORAGE_UNAVAILABLE.to_owned()));
+                        }
                     };
                     if current.is_none_or(|current| {
                         current.compute_pool != hosting_for_open.compute_pool
                             || current.deleted_at.is_some()
                             || current.status != SpaceStatus::Active
                     }) {
-                        return Err("the Space was deleted".to_owned());
+                        return Err(OpenFailure::Message("the Space was deleted".to_owned()));
                     }
-                    hosting_for_open
-                        .open_space(&space_for_open)
-                        .await
-                        .map_err(|error| error.to_string())
+                    hosting_for_open.open_space(&space_for_open).await.map_err(
+                        |error| match error {
+                            HostingError::SpaceRefused { space_id, reason } => {
+                                OpenFailure::Refused { space_id, reason }
+                            }
+                            error => OpenFailure::Message(error.to_string()),
+                        },
+                    )
                 }
                 .await;
                 match opened {
@@ -1361,7 +1436,8 @@ impl DeploymentRuntime {
                                     opening.remove(&space_for_open.id);
                                 }
                             }
-                            open_cell.resolve(Err("the Pod is fenced".to_owned()));
+                            open_cell
+                                .resolve(Err(OpenFailure::Message("the Pod is fenced".to_owned())));
                             return;
                         }
                         open_cell.resolve(Ok(Arc::clone(&runtime)));
@@ -1403,7 +1479,9 @@ impl DeploymentRuntime {
             Ok(runtime) => {
                 #[cfg(test)]
                 super::pause_after_open_init(space.id).await;
-                self.publish_opened_runtime(space.id, &cell, &runtime).await
+                self.publish_opened_runtime(space.id, &cell, &runtime)
+                    .await
+                    .map_err(OpenFailure::Status)
             }
             Err(error) => {
                 // A failed open leaves no cached failure: the next request
@@ -1420,20 +1498,34 @@ impl DeploymentRuntime {
                 // Fencing outranks a drain: a fenced Pod must answer 503 even
                 // when a stop began during the same open.
                 if self.pod_is_fenced() {
-                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    return Err(OpenFailure::Status(StatusCode::SERVICE_UNAVAILABLE));
                 }
                 // A stop that began during the open makes another Pod the
                 // right destination, whatever the local failure was.
                 if self.pod_is_draining() {
-                    return Err(StatusCode::MISDIRECTED_REQUEST);
+                    return Err(OpenFailure::Status(StatusCode::MISDIRECTED_REQUEST));
                 }
-                if error == OPEN_STORAGE_UNAVAILABLE {
-                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                let message = match error {
+                    OpenFailure::Refused { space_id, reason } => {
+                        tracing::error!(
+                            target: "neha::hosting",
+                            event = "hosting.space.refused",
+                            space = %space_id,
+                            reason = %reason,
+                            "the Space's saved state cannot be trusted; refusing to open"
+                        );
+                        return Err(OpenFailure::Refused { space_id, reason });
+                    }
+                    OpenFailure::Message(message) => message,
+                    OpenFailure::Status(status) => return Err(OpenFailure::Status(status)),
+                };
+                if message == OPEN_STORAGE_UNAVAILABLE {
+                    return Err(OpenFailure::Status(StatusCode::SERVICE_UNAVAILABLE));
                 }
                 tracing::warn!(
                     target: "neha::hosting",
                     space = %space.id,
-                    error = %error,
+                    error = %message,
                     "a Space could not be opened"
                 );
                 #[cfg(feature = "postgres")]
@@ -1442,19 +1534,19 @@ impl DeploymentRuntime {
                         self.owner(space.id).await,
                         Ok(control::Owner::Remote { .. })
                     ) {
-                        Err(StatusCode::MISDIRECTED_REQUEST)
+                        StatusCode::MISDIRECTED_REQUEST
                     } else {
-                        Err(StatusCode::SERVICE_UNAVAILABLE)
+                        StatusCode::SERVICE_UNAVAILABLE
                     }
                 } else {
-                    Err(StatusCode::INTERNAL_SERVER_ERROR)
+                    StatusCode::INTERNAL_SERVER_ERROR
                 };
                 #[cfg(feature = "postgres")]
-                return status;
+                return Err(OpenFailure::Status(status));
                 #[cfg(not(feature = "postgres"))]
                 {
                     let _ = space;
-                    Err(StatusCode::INTERNAL_SERVER_ERROR)
+                    Err(OpenFailure::Status(StatusCode::INTERNAL_SERVER_ERROR))
                 }
             }
         }

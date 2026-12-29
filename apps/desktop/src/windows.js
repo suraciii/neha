@@ -577,14 +577,15 @@ function pickerPageUrl(bounds, locale, baseUrl = DEFAULT_SPACES_URL) {
  * Builds the trusted launcher URL, optionally targeting Remote Access settings.
  * @param {boolean} [remoteAccess]
  * @param {string | null} [returnKey]
- * @param {{ baseUrl?: string, locale?: unknown, fallbackLocale?: unknown }} [options]
+ * @param {{ baseUrl?: string, locale?: unknown, fallbackLocale?: unknown, recovery?: boolean }} [options]
  */
 function launcherPageUrl(
   remoteAccess = false,
   returnKey = null,
-  { baseUrl = DEFAULT_LAUNCHER_URL, locale = null, fallbackLocale = null } = {},
+  { baseUrl = DEFAULT_LAUNCHER_URL, locale = null, fallbackLocale = null, recovery = false } = {},
 ) {
   const url = new URL(baseUrl);
+  if (recovery) url.searchParams.set("recovery", "1");
   if (remoteAccess) url.searchParams.set("remote-access", "1");
   if (remoteAccess && returnKey) url.searchParams.set("return", returnKey);
   const savedLocale = validLocale(locale) ?? validLocale(fallbackLocale);
@@ -1952,7 +1953,8 @@ function createWindows({ ctx, electron, lib }) {
     return views;
   }
 
-  function showLauncher() {
+  /** @param {{ recovery?: boolean }} [options] */
+  function showLauncher(options = {}) {
     if (!ctx.mainWindow) throw new Error("the desktop window is not open");
     let launcher = ctx.liveView(ctx.launcherView);
     if (!launcher) {
@@ -1962,18 +1964,25 @@ function createWindows({ ctx, electron, lib }) {
     ctx.rootActive = false;
     ctx.activeKey = ctx.LAUNCHER_KEY;
     clearLoadError();
-    ctx.log("loading the Space chooser");
+    const recovery = options?.recovery === true;
+    ctx.log(recovery ? "loading the Local Space recovery" : "loading the Space chooser");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(
       launcherPageUrl(false, null, {
         baseUrl: ctx.LAUNCHER_URL,
         locale: ctx.model?.locale,
         fallbackLocale: ctx.pickerLocale,
+        recovery,
       }),
     );
     ctx.mainWindow.setTitle(ctx.appIdentity?.productName ?? "Neha");
     ctx.installMenu();
     ctx.maybeCapture();
+  }
+
+  /** Shows the trusted recovery page for a Local Space whose saved store refused. */
+  function showLocalRecovery() {
+    showLauncher({ recovery: true });
   }
 
   /**
@@ -2822,6 +2831,7 @@ function createWindows({ ctx, electron, lib }) {
     setOnline,
     settleEntry,
     showLauncher,
+    showLocalRecovery,
     showMainWindow,
     showRemoteAccessSettings,
     showSpace,

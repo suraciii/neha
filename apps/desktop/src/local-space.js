@@ -360,6 +360,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     fs,
     os,
     parseStartupLine,
+    parseStartupRefusal,
     path,
     process,
     readline,
@@ -710,6 +711,19 @@ function createLocalSpace({ ctx, electron, lib }) {
         resetRelay();
         ctx.killTree(child);
         const code = exitStatus?.code ?? /** @type {{ code?: string }} */ (error)?.code;
+        const refusal = parseStartupRefusal(stderrText, exitStatus?.code);
+        if (refusal !== null) {
+          ctx.localSpaceRecovery = refusal;
+          ctx.log("the local Space refused to open its saved data:", refusal.reason);
+          ctx.updateSleepPrevention?.();
+          const refused = /** @type {Error & { spaceRefused?: boolean, reason?: string }} */ (
+            new Error("the local Space refused to open its saved data")
+          );
+          refused.spaceRefused = true;
+          refused.reason = refusal.reason;
+          reject(refused);
+          return;
+        }
         if (remoteAccess.enabled && mode === "proxy" && portConflict(stderrText, code)) {
           /** @type {{ portConflict?: boolean }} */ (error).portConflict = true;
           reportPortConflict(remoteAccess.port);
@@ -772,7 +786,8 @@ function createLocalSpace({ ctx, electron, lib }) {
         "close",
         (/** @type {number | null} */ code, /** @type {string | null} */ signal) => {
           if (!settled) {
-            const status = exitStatus ?? { code, signal };
+            exitStatus ??= { code, signal };
+            const status = exitStatus;
             failWhenClosed(
               new Error(`the Space exited before it was ready (${status.code ?? status.signal})`),
             );
@@ -1328,6 +1343,9 @@ function createLocalSpace({ ctx, electron, lib }) {
    */
   async function ensureLocalSpace({ fromRestart = false } = {}) {
     if (ctx.quitting) throw new Error("Neha is quitting");
+    // A recovery that is moving database files owns the Local Space; an open
+    // arriving meanwhile must not start a child against a missing database.
+    if (ctx.localSpaceRestoreTask !== null) await ctx.localSpaceRestoreTask;
     if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
     // A restart replaces the address; an open that arrives while it is between
     // stop and start must wait for the new origin instead of resuming the old one.
@@ -1430,6 +1448,8 @@ function createLocalSpace({ ctx, electron, lib }) {
     ctx.resumeLocalComputer();
     ctx.markLocalServiceStarted();
     ctx.localSpaceNeedsStart = false;
+    // The child opened its saved data, so an earlier refusal no longer holds.
+    ctx.localSpaceRecovery = null;
     ctx.updateSleepPrevention?.();
     return ctx.localUrl;
   }
