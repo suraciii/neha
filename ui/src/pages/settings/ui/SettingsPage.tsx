@@ -20,7 +20,7 @@ import type {
   Provider,
   User,
 } from "@/shared/api";
-import type { PushSyncCoordinator } from "@/shared/lib/browser";
+import type { DevicePushSettingController, PushSyncCoordinator } from "@/shared/lib/browser";
 import { watchProcessChanges } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
 import { channelsEnabled } from "@/shared/lib/flags";
@@ -48,6 +48,7 @@ export interface SettingsPageProps {
   readComputers: () => Promise<Computer[] | null>;
   sharedReads?: SharedSettingsReads;
   pushSync?: PushSyncCoordinator;
+  devicePush?: DevicePushSettingController;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
   refreshVault: () => Promise<"ready" | "error" | "superseded">;
   computerEvents: Accessor<number>;
@@ -118,7 +119,7 @@ export default function SettingsPage(props: SettingsPageProps) {
   // in promises that may settle on the way out, so it reads this memo instead:
   // the last known Account stays readable while the dialog tears down.
   const account = createMemo(() => props.account());
-  const devicePush = createDevicePushSetting({ sync: props.pushSync });
+  const devicePush = props.devicePush ?? createDevicePushSetting({ sync: props.pushSync });
   onSettled(() => void devicePush.initialise());
   const settings = createSettings({
     commands,

@@ -55,10 +55,13 @@ function pushController(state: DevicePushState): DevicePushSettingController {
     state: () => state,
     busy: () => false,
     error: () => null,
+    permission: () => "default",
     initialise: async () => {},
+    recheck: async () => state,
     enable: async () => {},
     turnOff: async () => {},
     retry: () => {},
+    reset: () => {},
   };
 }
 

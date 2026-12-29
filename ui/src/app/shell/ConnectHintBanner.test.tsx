@@ -204,7 +204,7 @@ describe("the home-screen hint after a browser connect", () => {
     flush(() => setLocale("zh-CN"));
     setEnvironment(IPHONE, "iPhone", 5);
     const ios = renderBanner();
-    expect(ios.getByText("把 Neha 添加到主屏幕，全屏使用并接收通知。")).toBeTruthy();
+    expect(ios.getByText("把 Neha 添加到主屏幕，全屏使用并开启通知。")).toBeTruthy();
     expect(hintText(ios.container)).toBe("点击下方「分享」，再选择「添加到主屏幕」。");
     cleanup();
 

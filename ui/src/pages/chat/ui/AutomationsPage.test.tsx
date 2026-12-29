@@ -3,6 +3,11 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, AutomationView, Bot, Commands } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import {
+  AUTOMATIONS_PUSH_HINT_DISMISS_KEY,
+  type DevicePushSettingController,
+  type DevicePushState,
+} from "@/shared/lib/browser";
 import AutomationsPage from "./AutomationsPage";
 
 const bot = {
@@ -44,7 +49,10 @@ function commands(answer: (name: string, args?: object) => unknown) {
 }
 
 beforeEach(() => setLocale("en-US"));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem(AUTOMATIONS_PUSH_HINT_DISMISS_KEY);
+});
 
 describe("AutomationsPage", () => {
   it("lists an Automation under its Bot and pauses it in place", async () => {
@@ -542,6 +550,220 @@ describe("AutomationsPage management", () => {
     expect(onCompose).toHaveBeenCalledWith(
       bot,
       t("automations.draft.edit", { name: "every morning" }),
+    );
+  });
+});
+
+function pushController(
+  options: {
+    state?: DevicePushState;
+    permission?: NotificationPermission;
+    onInitialise?: (setState: (state: DevicePushState) => void) => void;
+  } = {},
+) {
+  const [state, setState] = createSignal<DevicePushState>(options.state ?? "off");
+  const [busy] = createSignal(false);
+  const [error] = createSignal<string | null>(null);
+  const initialise = vi.fn(async () => {
+    options.onInitialise?.(setState);
+  });
+  const enable = vi.fn(async () => {
+    setState("on");
+  });
+  const controller: DevicePushSettingController = {
+    state,
+    busy,
+    error,
+    permission: () => options.permission ?? "default",
+    initialise,
+    recheck: vi.fn(async () => state()),
+    enable,
+    turnOff: vi.fn(async () => {
+      setState("off");
+    }),
+    retry: vi.fn(),
+    reset: vi.fn(),
+  };
+  return { controller, initialise, enable, setState };
+}
+
+function renderAutomationsPage(
+  rows: AutomationView[],
+  options: {
+    devicePush?: DevicePushSettingController;
+    spaceMuted?: boolean;
+    mutesLoaded?: boolean;
+    suppressNotifyHint?: boolean;
+    spacePaused?: boolean;
+  } = {},
+) {
+  const { commands: transport, calls } = commands((name) => {
+    if (name === "automation_list") return rows;
+    if (name === "space_settings") return { automations_paused: options.spacePaused ?? false };
+    return {};
+  });
+  const view = render(() => (
+    <AutomationsPage
+      open
+      commands={transport}
+      bots={[bot]}
+      spacePaused={options.spacePaused}
+      onOpenBot={() => {}}
+      onCompose={() => {}}
+      onBack={() => {}}
+      devicePush={options.devicePush}
+      spaceMuted={options.spaceMuted}
+      mutesLoaded={options.mutesLoaded}
+      suppressNotifyHint={options.suppressNotifyHint}
+    />
+  ));
+  return { view, calls };
+}
+
+describe("AutomationsPage notification prompt", () => {
+  it.each([
+    { label: "an empty list", rows: [], expected: "No Automations yet.", options: {} },
+    {
+      label: "a paused Automation",
+      rows: [work({ paused: true })],
+      expected: "every morning",
+      options: {},
+    },
+    {
+      label: "a finished Automation",
+      rows: [work({ done: true })],
+      expected: "every morning",
+      options: {},
+    },
+    {
+      label: "Space-paused Automations",
+      rows: [work()],
+      expected: "Automations for this Space are paused. Individual settings are kept.",
+      options: { spacePaused: true },
+    },
+  ])("stays quiet for $label", async ({ rows, expected, options }) => {
+    const push = pushController({ state: "loading" });
+    const { view } = renderAutomationsPage(rows, {
+      ...options,
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain(expected));
+    expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+    expect(push.initialise).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "a Schedule", trigger: { kind: "schedule", every_seconds: 300 } as const },
+    {
+      label: "a Watcher",
+      trigger: {
+        kind: "watch",
+        command: "git status --short",
+        every_seconds: 300,
+      } as const,
+    },
+  ])("prompts and probes once for an active $label", async ({ trigger }) => {
+    const push = pushController({
+      state: "loading",
+      onInitialise: (setState) => setState("off"),
+    });
+    const { view } = renderAutomationsPage([work({ trigger })], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+
+    await waitFor(() => expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy());
+    expect(push.initialise).toHaveBeenCalledTimes(1);
+    expect(view.getByText(t("notify.prompt.automations.hint"))).toBeTruthy();
+    expect(
+      view
+        .getByText(t("notify.prompt.automations.title"))
+        .parentElement?.classList.contains("connect-hint--wide"),
+    ).toBe(true);
+  });
+
+  it("stays suppressed while the PWA roster prompt owns the screen", async () => {
+    const push = pushController({
+      state: "loading",
+      onInitialise: (setState) => setState("off"),
+    });
+    const { view } = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+      suppressNotifyHint: true,
+    });
+
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    expect(push.initialise).not.toHaveBeenCalled();
+    expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+  });
+
+  it("waits for mutes and hides when the Space is muted", async () => {
+    const push = pushController({ state: "off" });
+    const waiting = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: false,
+    });
+    await waitFor(() => expect(waiting.view.container.textContent).toContain("every morning"));
+    expect(waiting.view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+    waiting.view.unmount();
+
+    const muted = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+      spaceMuted: true,
+    });
+    await waitFor(() => expect(muted.view.container.textContent).toContain("every morning"));
+    expect(muted.view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+  });
+
+  it("enables notifications from the prompt and hides it while staying shared", async () => {
+    const push = pushController({ state: "off" });
+    const { view } = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+    await waitFor(() => expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy());
+
+    fireEvent.click(view.getByRole("button", { name: t("notify.prompt.enable") }));
+    expect(push.enable).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull());
+  });
+
+  it("remembers its own dismissal and follows another tab's dismissal", async () => {
+    const push = pushController({ state: "off" });
+    const first = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+    await waitFor(() =>
+      expect(first.view.getByText(t("notify.prompt.automations.title"))).toBeTruthy(),
+    );
+    fireEvent.click(first.view.getByRole("button", { name: t("notify.prompt.dismiss") }));
+    expect(localStorage.getItem(AUTOMATIONS_PUSH_HINT_DISMISS_KEY)).toBe("1");
+    await waitFor(() =>
+      expect(first.view.queryByText(t("notify.prompt.automations.title"))).toBeNull(),
+    );
+    first.view.unmount();
+    localStorage.removeItem(AUTOMATIONS_PUSH_HINT_DISMISS_KEY);
+
+    const second = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+    await waitFor(() =>
+      expect(second.view.getByText(t("notify.prompt.automations.title"))).toBeTruthy(),
+    );
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: AUTOMATIONS_PUSH_HINT_DISMISS_KEY,
+        newValue: "1",
+      }),
+    );
+    await waitFor(() =>
+      expect(second.view.queryByText(t("notify.prompt.automations.title"))).toBeNull(),
     );
   });
 });

@@ -39,6 +39,14 @@ vi.mock("@/shared/lib/browser", async (importOriginal) => {
   };
 });
 
+vi.mock("@/shared/lib/browser/push/push", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser/push/push")>();
+  return {
+    ...actual,
+    currentPushEnvironment: () => environment.current,
+  };
+});
+
 const HOSTED: DeploymentConfig = {
   initialized: true,
   ux_mode: "single",
@@ -72,15 +80,16 @@ function browser(options: {
     },
   } as unknown as ServiceWorkerRegistration;
   const requestPermission = vi.fn(async () => options.permission ?? "granted");
-  vi.stubGlobal("Notification", {
+  const notification = {
     permission: options.permission ?? "default",
     requestPermission,
-  });
+  };
+  vi.stubGlobal("Notification", notification);
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
     value: { ready: options.ready ?? Promise.resolve(registration) },
   });
-  return { registration, requestPermission };
+  return { registration, requestPermission, notification };
 }
 
 function fakeSubscription(endpoint = "https://push.example.com/device") {
@@ -388,6 +397,160 @@ describe("device push settings", () => {
         "Notifications are blocked in your browser settings.",
       ),
     );
+  });
+
+  it("names the device scope in both the off and on copy", async () => {
+    browser({ permission: "default" });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const off = render(() => <DevicePushSetting />);
+
+    await waitFor(() =>
+      expect(off.container.textContent).toContain(
+        "Get a notification on this device when a Bot finishes or waits for you. Only this browser.",
+      ),
+    );
+    off.unmount();
+
+    browser({ permission: "granted", subscription: fakeSubscription() });
+    vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const on = render(() => <DevicePushSetting />);
+
+    await waitFor(() =>
+      expect(on.container.textContent).toContain(
+        "Notifications are on for this device. Only this browser.",
+      ),
+    );
+  });
+
+  it("guides a blocked browser permission through a read-only recheck", async () => {
+    const { notification, requestPermission } = browser({ permission: "denied" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const view = render(() => <DevicePushSetting />);
+
+    await waitFor(() =>
+      expect(view.getByText("Notifications are blocked in your browser settings.")).toBeTruthy(),
+    );
+    const guide = view.getByText(
+      "Allow notifications in your browser's site settings from the address bar. This page rechecks when you return.",
+    );
+    const banner = guide.parentElement;
+    expect(banner?.getAttribute("role")).toBe("status");
+    expect(banner?.classList.contains("banner--warning")).toBe(true);
+    expect(view.queryByRole("switch", { name: "Push notifications on this device" })).toBeNull();
+
+    let resolveRecheck!: (value: { key: string; muted: boolean }) => void;
+    const pending = new Promise<{ key: string; muted: boolean }>((resolve) => {
+      resolveRecheck = resolve;
+    });
+    status.mockImplementationOnce(() => pending);
+    fireEvent.click(view.getByRole("button", { name: "Recheck" }));
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Checking…" })).toBeTruthy());
+    resolveRecheck({ key: "BOr", muted: false });
+    await waitFor(() =>
+      expect(
+        view.getByText(
+          "Notifications are still blocked. Allow them in settings, then return here.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    notification.permission = "default";
+    fireEvent.click(view.getByRole("button", { name: "Recheck" }));
+    await waitFor(() =>
+      expect(view.getByRole("switch", { name: "Push notifications on this device" })).toBeTruthy(),
+    );
+    expect(
+      view.queryByText(
+        "Notifications are still blocked. Allow them in settings, then return here.",
+      ),
+    ).toBeNull();
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
+
+  it("shows the iOS Home Screen guide and rechecks read-only on return", async () => {
+    environment.current = {
+      ...environment.current,
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+      standalone: true,
+    };
+    const { notification, requestPermission } = browser({ permission: "denied" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const listeners = new Set<() => void>();
+    const addEventListener = vi.fn((type: string, listener: () => void) => {
+      if (type === "change") listeners.add(listener);
+    });
+    const removeEventListener = vi.fn((type: string, listener: () => void) => {
+      if (type === "change") listeners.delete(listener);
+    });
+    const permissionStatus = {
+      addEventListener,
+      removeEventListener,
+    } as unknown as PermissionStatus;
+    const query = vi.fn(async () => permissionStatus);
+    const originalPermissions = Object.getOwnPropertyDescriptor(navigator, "permissions");
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: { query },
+    });
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    try {
+      const view = render(() => <DevicePushSetting />);
+
+      await waitFor(() =>
+        expect(view.getByText("Notifications are blocked in system settings.")).toBeTruthy(),
+      );
+      const guide = view.getByText(
+        "Open Settings → Notifications on your iPhone or iPad, find this Space, and allow notifications. This page rechecks when you return.",
+      );
+      const banner = guide.parentElement;
+      expect(banner?.getAttribute("role")).toBe("status");
+      expect(banner?.classList.contains("banner--warning")).toBe(true);
+      expect(view.getByRole("button", { name: "Recheck" })).toBeTruthy();
+
+      await waitFor(() => expect(query).toHaveBeenCalledWith({ name: "notifications" }));
+      await waitFor(() => expect(addEventListener).toHaveBeenCalled());
+      status.mockClear();
+      for (const listener of [...listeners]) listener();
+      await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+      expect(requestPermission).not.toHaveBeenCalled();
+      await waitFor(() => expect(view.getByRole("button", { name: "Recheck" })).toBeTruthy());
+
+      status.mockClear();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+      expect(requestPermission).not.toHaveBeenCalled();
+      await waitFor(() => expect(view.getByRole("button", { name: "Recheck" })).toBeTruthy());
+
+      notification.permission = "default";
+      for (const listener of [...listeners]) listener();
+      await waitFor(() =>
+        expect(
+          view.getByRole("switch", { name: "Push notifications on this device" }),
+        ).toBeTruthy(),
+      );
+      expect(requestPermission).not.toHaveBeenCalled();
+      view.unmount();
+      expect(removeEventListener).toHaveBeenCalled();
+    } finally {
+      if (originalPermissions) {
+        Object.defineProperty(navigator, "permissions", originalPermissions);
+      } else {
+        Reflect.deleteProperty(navigator, "permissions");
+      }
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        Reflect.deleteProperty(document, "visibilityState");
+      }
+    }
   });
 
   it("reports a Space with no notification route as unavailable", async () => {

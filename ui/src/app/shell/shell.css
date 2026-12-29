@@ -238,4 +238,16 @@
     align-items: center;
     gap: var(--gap-cluster);
   }
+
+  /* The Automations content column owns its width; the same prompt stretches
+     to fit it instead of the roster's centred reading column. */
+  .connect-hint--wide {
+    max-width: none;
+    margin: 0;
+  }
+
+  .connect-hint > .field__error {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
 }

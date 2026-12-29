@@ -10,12 +10,20 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, AutomationFireView, AutomationView, Bot, Commands } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import {
+  AUTOMATIONS_PUSH_HINT_DISMISS_KEY,
+  type DevicePushSettingController,
+  dismiss as dismissHint,
+  dismissed as hintDismissed,
+  subscribeDismissSync,
+} from "@/shared/lib/browser";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
 import ActionMenu from "@/shared/ui/ActionMenu";
@@ -28,6 +36,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import PageHeader from "@/shared/ui/PageHeader";
+import PushPromptBanner from "@/shared/ui/PushPromptBanner";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
 import Tooltip from "@/shared/ui/Tooltip";
@@ -56,6 +65,13 @@ interface AutomationsPageProps {
   // A tick raised when a record event may have changed Automation state, so an
   // open page refreshes the rows and any expanded history.
   events?: Accessor<number>;
+  // The workspace's shared device push controller and Space notification state.
+  // Optional so standalone renders and tests keep their quiet defaults.
+  devicePush?: DevicePushSettingController;
+  spaceMuted?: boolean;
+  mutesLoaded?: boolean;
+  // Suppresses this prompt while the PWA roster banner is already on screen.
+  suppressNotifyHint?: boolean;
   onOpenBot: (bot: Bot) => void;
   onBack: () => void;
 }
@@ -500,6 +516,59 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     return filter === null ? groups() : groups().filter((group) => group.bot?.id === filter);
   };
 
+  const [notifyHintDismissed, setNotifyHintDismissed] = createSignal(
+    hintDismissed(AUTOMATIONS_PUSH_HINT_DISMISS_KEY),
+  );
+  onCleanup(
+    subscribeDismissSync(AUTOMATIONS_PUSH_HINT_DISMISS_KEY, (value) =>
+      setNotifyHintDismissed(value),
+    ),
+  );
+  const activeAutomation = () => !spacePaused() && rows().some((row) => !row.paused && !row.done);
+  const notifyHintApplies = () => props.open && loaded() && !readError() && activeAutomation();
+  const notifyHintTrigger = () =>
+    notifyHintApplies() &&
+    !notifyHintDismissed() &&
+    props.suppressNotifyHint !== true &&
+    props.devicePush !== undefined &&
+    props.devicePush.permission() === "default";
+  const notifyHintVisible = () => {
+    const controller = props.devicePush;
+    return (
+      controller !== undefined &&
+      notifyHintApplies() &&
+      !notifyHintDismissed() &&
+      props.suppressNotifyHint !== true &&
+      props.mutesLoaded === true &&
+      props.spaceMuted !== true &&
+      controller.state() === "off" &&
+      (controller.permission() === "default" || controller.error() !== null || controller.busy())
+    );
+  };
+  const notifyHintController = () => (notifyHintVisible() ? (props.devicePush ?? null) : null);
+  let notifyHintInitialising = false;
+  createEffect(
+    () => {
+      const controller = props.devicePush;
+      if (controller === undefined) return null;
+      const loading = controller.state() === "loading";
+      return { controller, loading, trigger: loading && notifyHintTrigger() };
+    },
+    (state) => {
+      if (state === null || !state.loading) {
+        notifyHintInitialising = false;
+        return;
+      }
+      if (!state.trigger || notifyHintInitialising) return;
+      notifyHintInitialising = true;
+      void state.controller.initialise();
+    },
+  );
+  function dismissNotifyHint() {
+    dismissHint(AUTOMATIONS_PUSH_HINT_DISMISS_KEY);
+    setNotifyHintDismissed(true);
+  }
+
   async function setPaused(work: AutomationView, paused: boolean): Promise<void> {
     if (busy() !== null) return;
     setBusy(work.work);
@@ -650,6 +719,20 @@ export default function AutomationsPage(props: AutomationsPageProps) {
         />
         <div class="automations-page__body">
           <div class="automations-page__column">
+            <Show when={notifyHintController()}>
+              {(controller) => (
+                <PushPromptBanner
+                  controller={controller()}
+                  title={t("notify.prompt.automations.title")}
+                  hint={t("notify.prompt.automations.hint")}
+                  enableLabel={t("notify.prompt.enable")}
+                  enablingLabel={t("notify.prompt.enabling")}
+                  dismissLabel={t("notify.prompt.dismiss")}
+                  wide
+                  onDismiss={dismissNotifyHint}
+                />
+              )}
+            </Show>
             <Show when={spacePaused() || (loaded() && !readError())}>
               <section
                 class="automations-page__policy"

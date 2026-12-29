@@ -1,10 +1,12 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Group, Message, VaultRequest } from "@/shared/api";
 import { api } from "@/shared/http";
-import { space } from "@/test/fakeSpace";
+import { AUTOMATIONS_PUSH_HINT_DISMISS_KEY, PWA_PUSH_HINT_DISMISS_KEY } from "@/shared/lib/browser";
+import { automationsOf, space } from "@/test/fakeSpace";
 import {
+  drain,
   element,
   openBotPanel,
   openChat,
@@ -16,6 +18,7 @@ import {
   rosterRow,
   useView,
 } from "@/test/view";
+import { chooseWorkspace } from "@/test/workspace";
 
 const pushEnvOverride = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
@@ -28,6 +31,16 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 vi.mock("@/shared/lib/browser", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
+  return {
+    ...actual,
+    currentPushEnvironment: () =>
+      (pushEnvOverride.current as ReturnType<typeof actual.currentPushEnvironment> | null) ??
+      actual.currentPushEnvironment(),
+  };
+});
+
+vi.mock("@/shared/lib/browser/push/push", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser/push/push")>();
   return {
     ...actual,
     currentPushEnvironment: () =>
@@ -542,5 +555,311 @@ describe("the signed-in page's push lifecycle", () => {
       expect(toggle?.checked).toBe(true);
     });
     expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+function pushEnvironment(overrides: Record<string, unknown> = {}) {
+  return {
+    userAgent: "Mozilla/5.0",
+    platform: "Linux",
+    maxTouchPoints: 0,
+    standalone: false,
+    https: true,
+    desktopShell: false,
+    androidInAppBrowser: false,
+    androidWebView: false,
+    registration: true,
+    notification: true,
+    pushManager: true,
+    serviceWorker: true,
+    ...overrides,
+  };
+}
+
+function setStandalone(value: boolean) {
+  Object.defineProperty(navigator, "standalone", { configurable: true, value });
+}
+
+function fakePushSubscription(endpoint = "https://push.example.com/device") {
+  return {
+    endpoint,
+    toJSON: () => ({ endpoint, keys: { p256dh: "p256dh", auth: "auth" } }),
+    unsubscribe: vi.fn(async () => true),
+  } as unknown as PushSubscription;
+}
+
+function installPushBrowser(
+  options: {
+    permission?: NotificationPermission;
+    existing?: PushSubscription | null;
+    created?: PushSubscription | null;
+    requestPermission?: () => Promise<NotificationPermission>;
+  } = {},
+) {
+  const permission = options.permission ?? "default";
+  let current = options.existing ?? null;
+  const registration = {
+    pushManager: {
+      getSubscription: vi.fn(async () => current),
+      subscribe: vi.fn(async () => {
+        current = options.created ?? current;
+        return current;
+      }),
+    },
+  } as unknown as ServiceWorkerRegistration;
+  const requestPermission = vi.fn(options.requestPermission ?? (async () => permission));
+  const notification = { permission, requestPermission };
+  vi.stubGlobal("Notification", notification);
+  Object.defineProperty(navigator, "serviceWorker", {
+    configurable: true,
+    value: { ready: Promise.resolve(registration) },
+  });
+  return { registration, requestPermission, notification };
+}
+
+const PWA_PROMPT_TITLE = "Turn on notifications on this device";
+const PWA_PROMPT_HINT =
+  "Get a notice when a Bot finishes work or waits for your approval. Notices never include conversation content.";
+const AUTOMATIONS_PROMPT_TITLE = "Get notified when Automations finish";
+
+describe("the PWA notification prompt", () => {
+  afterEach(() => {
+    pushEnvOverride.current = null;
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(navigator, "standalone");
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: undefined });
+    localStorage.removeItem(PWA_PUSH_HINT_DISMISS_KEY);
+    localStorage.removeItem(AUTOMATIONS_PUSH_HINT_DISMISS_KEY);
+  });
+
+  it("shows the PWA prompt once and enables from it across surfaces", async () => {
+    space.automation = [automationsOf()];
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    const { notification, requestPermission } = installPushBrowser({
+      permission: "default",
+      created: fakePushSubscription(),
+    });
+    requestPermission.mockImplementation(async () => {
+      notification.permission = "granted";
+      return "granted";
+    });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+
+    const view = renderApp();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    expect(view.getByText(PWA_PROMPT_HINT)).toBeTruthy();
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(
+      view.queryByText("Add Neha to your home screen for full-screen use and notifications."),
+    ).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "Enable notifications" }));
+    await waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledWith({
+      endpoint: "https://push.example.com/device",
+      keys: { p256dh: "p256dh", auth: "auth" },
+    });
+    await waitFor(() => expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull());
+    expect(view.queryByRole("alert")).toBeNull();
+
+    await openSettingsSurface(view);
+    await waitFor(() =>
+      expect(
+        (
+          screen.getByRole("switch", {
+            name: "Push notifications on this device",
+          }) as HTMLInputElement
+        ).checked,
+      ).toBe(true),
+    );
+    expect(
+      screen.getByText("Notifications are on for this device. Only this browser."),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
+    await chooseWorkspace(view, "Automations");
+    await waitFor(() => expect(view.getByText("Weekly report")).toBeTruthy());
+    expect(view.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps normal browsers free of push probes and prompts on cold start", async () => {
+    pushEnvOverride.current = pushEnvironment();
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = await openChat();
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "the desktop shell", env: { desktopShell: true } },
+    { label: "an insecure origin", env: { https: false } },
+    {
+      label: "an Android WebView",
+      env: {
+        androidWebView: true,
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36",
+      },
+    },
+  ])("does not probe or show the prompt in $label", async ({ env }) => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true, ...env });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = renderApp();
+    await waitFor(() => expect(space.asked).toContain("bot_list"));
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it("stays hidden when the Space cannot answer GET /api/push", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockRejectedValue(new Error("503"));
+
+    const view = renderApp();
+    await waitFor(() => expect(status).toHaveBeenCalled());
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+  });
+
+  it("never probes or shows the prompt once the device dismissed it", async () => {
+    localStorage.setItem(PWA_PUSH_HINT_DISMISS_KEY, "1");
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = renderApp();
+    await waitFor(() => expect(space.asked).toContain("bot_list"));
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it("waits for loaded mutes before showing the prompt", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    const releaseMutes = space.holdCommand("notification_list");
+
+    const view = renderApp();
+    await waitFor(() => expect(status).toHaveBeenCalled());
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+
+    releaseMutes();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+  });
+
+  it("keeps the prompt hidden when the Space is muted", async () => {
+    space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = renderApp();
+    await waitFor(() => expect(space.asked).toContain("notification_list"));
+    await waitFor(() => expect(status).toHaveBeenCalled());
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+  });
+
+  it("dismisses for the device and follows another tab's dismissal", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = renderApp();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    expect(localStorage.getItem(PWA_PUSH_HINT_DISMISS_KEY)).toBe("1");
+    await waitFor(() => expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull());
+    view.unmount();
+
+    localStorage.removeItem(PWA_PUSH_HINT_DISMISS_KEY);
+    const second = renderApp();
+    await waitFor(() => expect(second.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: PWA_PUSH_HINT_DISMISS_KEY,
+        newValue: "1",
+      }),
+    );
+    await waitFor(() => expect(second.queryByText(PWA_PROMPT_TITLE)).toBeNull());
+  });
+
+  it("keeps P0 and P1 exclusive, then lets the Automations prompt appear after P0 is closed", async () => {
+    space.automation = [automationsOf()];
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({ permission: "default" });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+
+    const view = renderApp();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    await chooseWorkspace(view, "Automations");
+    await waitFor(() => expect(view.getByText("Weekly report")).toBeTruthy());
+    expect(view.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull());
+    await waitFor(() => expect(view.getByText(AUTOMATIONS_PROMPT_TITLE)).toBeTruthy());
+  });
+
+  it("silently hides the prompt when the browser permission is denied", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    const { requestPermission } = installPushBrowser({
+      permission: "default",
+      requestPermission: async () => "denied",
+    });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+
+    const view = renderApp();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Enable notifications" }));
+
+    await waitFor(() => expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull());
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the prompt visible with a persistent inline error when subscribing fails", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    const { notification, requestPermission } = installPushBrowser({
+      permission: "default",
+      created: fakePushSubscription(),
+    });
+    requestPermission.mockImplementation(async () => {
+      notification.permission = "granted";
+      return "granted";
+    });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    vi.spyOn(api, "subscribePush").mockRejectedValue(new Error("offline"));
+
+    const view = renderApp();
+    await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
+    fireEvent.click(view.getByRole("button", { name: "Enable notifications" }));
+
+    const alert = await waitFor(() => view.getByRole("alert"));
+    expect(alert.textContent).toBe("The notification setting could not be changed.");
+    expect(alert.classList.contains("field__error")).toBe(true);
+    expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy();
+    expect(view.getByRole("button", { name: "Enable notifications" })).toBeTruthy();
   });
 });

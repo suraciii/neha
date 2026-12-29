@@ -430,7 +430,7 @@ const core: Record<CoreKey, string> = {
     "点击右上角菜单选择「在浏览器中打开」，再添加到主屏幕或下载 Android 应用。",
   "connect.homeScreen.androidInappTitle": "在系统浏览器中打开，可开启通知或下载应用。",
   "connect.homeScreen.androidMenu": "在浏览器菜单中选择「添加到主屏幕」或「安装应用」。",
-  "connect.homeScreen.androidPrompt": "直接安装当前 Space，可全屏使用并接收通知。",
+  "connect.homeScreen.androidPrompt": "直接安装当前 Space，可全屏使用并开启通知。",
   "connect.homeScreen.dismiss": "关闭",
   "connect.homeScreen.ios": "点击下方「分享」，再选择「添加到主屏幕」。",
   "connect.homeScreen.iosInappBody":
@@ -439,7 +439,7 @@ const core: Record<CoreKey, string> = {
   "connect.homeScreen.iosOtherTitle": "在 Safari 中打开，可将 Neha 添加到主屏幕。",
   "connect.homeScreen.other":
     "在浏览器菜单里选择“添加到主屏幕”或“安装应用”。如果用多个 Space，需要把每个 Space 分别添加到主屏幕，可以放进同一个文件夹。",
-  "connect.homeScreen.text": "把 Neha 添加到主屏幕，全屏使用并接收通知。",
+  "connect.homeScreen.text": "把 Neha 添加到主屏幕，全屏使用并开启通知。",
   "connect.open": "打开 Neha",
   "connect.password": "改用密码登录",
   "connect.request": "请求连接这台设备",
