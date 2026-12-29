@@ -493,32 +493,36 @@ async fn conversation_targets(
 /// Resolves upstream voice-activity detection for one streaming transcription
 /// Model.
 ///
-/// OpenAI's realtime transcription defaults to semantic VAD; Qwen's realtime
-/// protocol has only server VAD, so a semantic request resolves to it. The
-/// live-only OpenAI names that do not take `turn_detection` resolve to off
-/// automatically, and an explicit `off` turns it off for every Model.
+/// OpenAI's realtime transcription defaults to semantic VAD (with an explicit
+/// server preference kept as server VAD). DashScope Qwen3-ASR Realtime and
+/// Deepgram Nova have only server-side VAD, so Automatic and Semantic resolve
+/// to server VAD for them. The live-only OpenAI names that do not take
+/// `turn_detection` resolve to off automatically, and an explicit `off` turns
+/// it off for every Model.
 fn resolve_turn_detection(preference: VadPreference, model_name: &str) -> Option<SttTurnDetection> {
     let kind = streaming_transcribe_kind(model_name)?;
     let dialect = SttDialect::from(kind);
     if preference == VadPreference::Off {
         return None;
     }
-    let lower = model_name.trim().to_ascii_lowercase();
-    if dialect == SttDialect::OpenAi
-        && (lower.contains("live-transcribe") || lower.contains("realtime-whisper"))
-    {
-        return None;
-    }
     match dialect {
-        SttDialect::DashScopeQwen => Some(SttTurnDetection::ServerVad),
-        SttDialect::OpenAi => Some(match preference {
-            VadPreference::Server => SttTurnDetection::ServerVad,
-            VadPreference::Auto | VadPreference::Semantic | VadPreference::Off => {
-                SttTurnDetection::SemanticVad {
-                    eagerness: SttEagerness::Auto,
-                }
+        // Deepgram Nova and Qwen expose server-side VAD only; there is no
+        // semantic VAD request shape for them.
+        SttDialect::DashScopeQwen | SttDialect::DeepgramNova => Some(SttTurnDetection::ServerVad),
+        SttDialect::OpenAi => {
+            let lower = model_name.trim().to_ascii_lowercase();
+            if lower.contains("live-transcribe") || lower.contains("realtime-whisper") {
+                return None;
             }
-        }),
+            Some(match preference {
+                VadPreference::Server => SttTurnDetection::ServerVad,
+                VadPreference::Auto | VadPreference::Semantic | VadPreference::Off => {
+                    SttTurnDetection::SemanticVad {
+                        eagerness: SttEagerness::Auto,
+                    }
+                }
+            })
+        }
     }
 }
 
@@ -1440,6 +1444,37 @@ mod tests {
         assert_eq!(
             resolve_turn_detection(VadPreference::Semantic, "qwen3-asr-flash-realtime"),
             Some(SttTurnDetection::ServerVad)
+        );
+        // Deepgram Nova has no semantic VAD mode, so Automatic, Semantic and
+        // Server all resolve to server VAD; an explicit Off still disables it.
+        for name in [
+            "nova-3",
+            "nova-2",
+            "NOVA-3",
+            "deepgram/nova-3-2026-01-01",
+            "nova-3-general",
+        ] {
+            for preference in [
+                VadPreference::Auto,
+                VadPreference::Semantic,
+                VadPreference::Server,
+            ] {
+                assert_eq!(
+                    resolve_turn_detection(preference, name),
+                    Some(SttTurnDetection::ServerVad),
+                    "{preference:?} on {name:?}"
+                );
+            }
+            assert_eq!(
+                resolve_turn_detection(VadPreference::Off, name),
+                None,
+                "Off on {name:?}"
+            );
+        }
+        assert_eq!(
+            resolve_turn_detection(VadPreference::Auto, "flux-general-en"),
+            None,
+            "Flux uses a different event model and is not a Nova transcriber"
         );
         assert_eq!(
             resolve_turn_detection(VadPreference::Off, "gpt-4o-transcribe"),

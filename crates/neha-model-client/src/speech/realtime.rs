@@ -1,8 +1,9 @@
 //! Realtime speech over WebSockets: transcription in, synthesis out.
 //!
-//! Two transcription dialects turn a live 16 kHz PCM stream into partial and
-//! final transcripts: OpenAI Realtime Transcription and DashScope Qwen3-ASR
-//! Realtime. DashScope CosyVoice turns text into a stream of 24 kHz PCM; a
+//! Three transcription dialects turn a live 16 kHz PCM stream into partial and
+//! final transcripts: OpenAI Realtime Transcription, DashScope Qwen3-ASR
+//! Realtime, and Deepgram Nova (`/v1/listen`). DashScope CosyVoice turns text
+//! into a stream of 24 kHz PCM; a
 //! synthesis session keeps its socket across tasks, so text queued after one
 //! task finished starts the next on the same connection. Each session owns
 //! one socket and a background task that speaks the wire protocol, so a
@@ -43,6 +44,8 @@ const TTS_FINISH_WAIT: Duration = Duration::from_secs(30);
 /// How long a CosyVoice task may take to confirm `task-started` after its
 /// `run-task` request.
 const TASK_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a Deepgram stream may stay idle before a `KeepAlive` is sent.
+const DEEPGRAM_KEEPALIVE: Duration = Duration::from_secs(3);
 
 /// The realtime transcription protocol a Model speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub enum SttDialect {
     OpenAi,
     /// DashScope Qwen3-ASR Realtime, which reads 16 kHz `pcm`.
     DashScopeQwen,
+    /// Deepgram Nova streaming (`/v1/listen`), which reads raw 16 kHz PCM.
+    DeepgramNova,
 }
 
 impl From<neha::model::StreamingTranscribeKind> for SttDialect {
@@ -58,6 +63,7 @@ impl From<neha::model::StreamingTranscribeKind> for SttDialect {
         match kind {
             neha::model::StreamingTranscribeKind::OpenAiRealtime => Self::OpenAi,
             neha::model::StreamingTranscribeKind::DashScopeQwenRealtime => Self::DashScopeQwen,
+            neha::model::StreamingTranscribeKind::DeepgramNova => Self::DeepgramNova,
         }
     }
 }
@@ -408,7 +414,7 @@ impl ModelClient {
         let mut socket = self.open_socket(&endpoint, request.provider_scope).await?;
         let turn_detection = turn_detection_settings(request.dialect, request.turn_detection);
         let session = match request.dialect {
-            SttDialect::OpenAi => json!({
+            SttDialect::OpenAi => Some(json!({
                 "type": "transcription_session.update",
                 "session": {
                     "input_audio_format": "pcm16",
@@ -418,8 +424,8 @@ impl ModelClient {
                     ),
                     "turn_detection": turn_detection,
                 },
-            }),
-            SttDialect::DashScopeQwen => json!({
+            })),
+            SttDialect::DashScopeQwen => Some(json!({
                 "type": "session.update",
                 "session": {
                     "input_audio_format": "pcm",
@@ -427,9 +433,14 @@ impl ModelClient {
                     "input_audio_transcription": transcription_settings(None, request.language),
                     "turn_detection": turn_detection,
                 },
-            }),
+            })),
+            // Deepgram configures the stream in the socket URL and starts
+            // transcribing raw binary audio as soon as the socket opens.
+            SttDialect::DeepgramNova => None,
         };
-        send_json(&mut socket, &with_event_id(request.dialect, session)).await?;
+        if let Some(session) = session {
+            send_json(&mut socket, &with_event_id(request.dialect, session)).await?;
+        }
         tracing::debug!(
             target: "neha::model",
             event = "model.realtime_stt_opened",
@@ -530,7 +541,10 @@ impl ModelClient {
 /// The address and headers of a realtime transcription session.
 fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError> {
     let mut url = parse_base(request.base_url)?;
-    let mut headers = bearer(request.api_key)?;
+    let mut headers = match request.dialect {
+        SttDialect::DeepgramNova => token_auth(request.api_key)?,
+        SttDialect::OpenAi | SttDialect::DashScopeQwen => bearer(request.api_key)?,
+    };
     match request.dialect {
         SttDialect::OpenAi => {
             push_segment(&mut url, "realtime");
@@ -540,6 +554,28 @@ fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError
         SttDialect::DashScopeQwen => {
             dashscope_segment(&mut url, "realtime");
             url.query_pairs_mut().append_pair("model", request.model);
+        }
+        SttDialect::DeepgramNova => {
+            deepgram_segment(&mut url, "listen");
+            let mut query = url.query_pairs_mut();
+            query.append_pair("model", request.model);
+            query.append_pair("encoding", "linear16");
+            query.append_pair("sample_rate", "16000");
+            query.append_pair("channels", "1");
+            query.append_pair("interim_results", "true");
+            query.append_pair("punctuate", "true");
+            query.append_pair("smart_format", "true");
+            if let Some(language) = request.language {
+                query.append_pair("language", language);
+            }
+            if request.turn_detection.is_some() {
+                query.append_pair("vad_events", "true");
+                query.append_pair("utterance_end_ms", "1000");
+                query.append_pair("endpointing", "300");
+            } else {
+                // Manual dictation ends a turn only on Finalize/CloseStream.
+                query.append_pair("endpointing", "false");
+            }
         }
     }
     Ok(Endpoint {
@@ -570,6 +606,35 @@ pub(super) fn dashscope_segment(url: &mut reqwest::Url, segment: &str) {
     url.set_path(&format!("{base}/{segment}"));
 }
 
+/// Points the URL at Deepgram's `/v1/listen` endpoint, keeping an existing
+/// `/v1` path segment and any prefix before it.
+fn deepgram_segment(url: &mut reqwest::Url, segment: &str) {
+    let base = url.path().trim_end_matches('/');
+    let has_v1 = url.path().split('/').any(|part| part == "v1");
+    let path = if has_v1 {
+        format!("{base}/{segment}")
+    } else {
+        format!("{base}/v1/{segment}")
+    };
+    url.set_path(&path);
+}
+
+/// The `Authorization: Token <key>` header Deepgram expects; an empty key
+/// attaches none.
+fn token_auth(api_key: &str) -> Result<Vec<(&'static str, String)>, ModelError> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Ok(Vec::new());
+    }
+    let value = format!("Token {key}");
+    if tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value).is_err() {
+        return Err(request_error(
+            "the Provider credential cannot be sent as an Authorization header",
+        ));
+    }
+    Ok(vec![("authorization", value)])
+}
+
 /// The `input_audio_transcription` object of a realtime session update.
 ///
 /// `language` is carried only when the caller named one; omitting the field
@@ -595,6 +660,9 @@ fn transcription_settings(model: Option<&str>, language: Option<&str>) -> Value 
 fn turn_detection_settings(dialect: SttDialect, detection: Option<SttTurnDetection>) -> Value {
     match (dialect, detection) {
         (_, None) => Value::Null,
+        // Deepgram configures VAD and endpointing in the socket query string
+        // and carries no session update.
+        (SttDialect::DeepgramNova, _) => Value::Null,
         (SttDialect::OpenAi, Some(SttTurnDetection::SemanticVad { eagerness })) => json!({
             "type": "semantic_vad",
             "eagerness": eagerness.as_str(),
@@ -652,8 +720,14 @@ async fn stt_task(
     let mut speech_starts: VecDeque<u64> = VecDeque::new();
     let mut close_after_final = false;
     let mut deadline: Option<tokio::time::Instant> = None;
+    // Deepgram keeps an idle stream alive with a JSON `KeepAlive`; only its
+    // dialect arms this deadline.
+    let mut keepalive_deadline = (dialect == SttDialect::DeepgramNova)
+        .then(|| tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
     // The command that ended a run of queued audio while it was coalesced.
     let mut held: Option<SttCommand> = None;
+    // Deepgram's finalized window segments of the utterance in progress.
+    let mut deepgram_turn = DeepgramTurn::default();
     let _ = events.send(SttEvent::Ready);
     let outcome = loop {
         tokio::select! {
@@ -685,16 +759,42 @@ async fn stt_task(
                     if vad {
                         vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
                     }
-                    let payload = match dialect {
-                        SttDialect::OpenAi => STANDARD.encode(resampler.push(&audio)),
-                        SttDialect::DashScopeQwen => STANDARD.encode(&audio),
+                    let deepgram_empty =
+                        dialect == SttDialect::DeepgramNova && audio.is_empty();
+                    let sent = if deepgram_empty {
+                        // Deepgram receives raw binary audio; never a frame
+                        // with no bytes.
+                        Ok(())
+                    } else {
+                        match dialect {
+                        SttDialect::OpenAi => {
+                            let payload = STANDARD.encode(resampler.push(&audio));
+                            let frame = with_event_id(
+                                dialect,
+                                json!({"type": "input_audio_buffer.append", "audio": payload}),
+                            );
+                            send_json(&mut writer, &frame).await
+                        }
+                        SttDialect::DashScopeQwen => {
+                            let payload = STANDARD.encode(&audio);
+                            let frame = with_event_id(
+                                dialect,
+                                json!({"type": "input_audio_buffer.append", "audio": payload}),
+                            );
+                            send_json(&mut writer, &frame).await
+                        }
+                        // Deepgram reads raw 16 kHz PCM16LE binary frames.
+                        SttDialect::DeepgramNova => {
+                            send_message(&mut writer, Message::binary(audio)).await
+                        }
+                        }
                     };
-                    let frame = with_event_id(
-                        dialect,
-                        json!({"type": "input_audio_buffer.append", "audio": payload}),
-                    );
-                    if let Err(error) = send_json(&mut writer, &frame).await {
+                    if let Err(error) = sent {
                         break Err(error);
+                    }
+                    if dialect == SttDialect::DeepgramNova && !deepgram_empty {
+                        keepalive_deadline =
+                            Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
                     }
                 }
                 Some(SttCommand::Commit { milliseconds }) => {
@@ -702,6 +802,10 @@ async fn stt_task(
                     uncommitted_bytes = 0;
                     if let Err(error) = commit(&mut writer, dialect).await {
                         break Err(error);
+                    }
+                    if dialect == SttDialect::DeepgramNova {
+                        keepalive_deadline =
+                            Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
                     }
                 }
                 Some(SttCommand::Finish) => {
@@ -716,6 +820,11 @@ async fn stt_task(
                                 &with_event_id(dialect, json!({"type": "session.finish"})),
                             )
                             .await
+                        }
+                        // Deepgram ends the stream after flushing its final
+                        // transcripts; the socket closes or sends CloseStream.
+                        SttDialect::DeepgramNova => {
+                            send_json(&mut writer, &json!({"type": "CloseStream"})).await
                         }
                         // With turn detection the Provider ends utterances
                         // itself: Finish must not commit audio it never asked
@@ -736,6 +845,7 @@ async fn stt_task(
                     }
                     close_after_final = true;
                     deadline = Some(tokio::time::Instant::now() + FINAL_WAIT);
+                    keepalive_deadline = None;
                 }
             },
             frame = reader.next() => match frame {
@@ -758,19 +868,44 @@ async fn stt_task(
                             let _ = events.send(SttEvent::Partial(text));
                         }
                         Some(SttFrame::Final(text)) => {
-                            let duration_ms = if vad {
-                                speech_starts
-                                    .pop_front()
-                                    .map(|start| vad_audio_bytes.saturating_sub(start) / 32)
-                            } else {
-                                let duration =
-                                    committed.pop_front().or(Some(since_final_bytes / 32));
-                                since_final_bytes = 0;
-                                duration
-                            };
+                            let duration_ms = final_duration(
+                                vad,
+                                &mut committed,
+                                &mut since_final_bytes,
+                                &mut speech_starts,
+                                vad_audio_bytes,
+                            );
                             let _ = events.send(SttEvent::Final { text, duration_ms });
                             if close_after_final {
                                 break Ok(());
+                            }
+                        }
+                        Some(SttFrame::Deepgram(result)) => {
+                            if result.speech_final || result.from_finalize {
+                                let text = deepgram_turn.finish(&result.text);
+                                let duration_ms = final_duration(
+                                    vad,
+                                    &mut committed,
+                                    &mut since_final_bytes,
+                                    &mut speech_starts,
+                                    vad_audio_bytes,
+                                );
+                                let _ = events.send(SttEvent::Final { text, duration_ms });
+                                if close_after_final {
+                                    break Ok(());
+                                }
+                            } else if result.is_final {
+                                let before = deepgram_turn.text.len();
+                                deepgram_turn.append(&result.text);
+                                if deepgram_turn.text.len() > before {
+                                    let _ = events
+                                        .send(SttEvent::Partial(deepgram_turn.text.clone()));
+                                }
+                            } else {
+                                let partial = deepgram_turn.partial(&result.text);
+                                if !partial.is_empty() {
+                                    let _ = events.send(SttEvent::Partial(partial));
+                                }
                             }
                         }
                         Some(SttFrame::ItemFailed(error)) => {
@@ -791,6 +926,12 @@ async fn stt_task(
                 Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
                 Some(Err(error)) => break Err(ws_error(error)),
             },
+            _ = tokio::time::sleep_until(keepalive_deadline.unwrap_or_else(tokio::time::Instant::now)), if keepalive_deadline.is_some() => {
+                if let Err(error) = send_json(&mut writer, &json!({"type": "KeepAlive"})).await {
+                    break Err(error);
+                }
+                keepalive_deadline = Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
+            },
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => break Ok(()),
         }
     };
@@ -807,11 +948,45 @@ async fn commit<S>(writer: &mut S, dialect: SttDialect) -> Result<(), ModelError
 where
     S: Sink<Message, Error = WsError> + Unpin,
 {
-    send_json(
-        writer,
-        &with_event_id(dialect, json!({"type": "input_audio_buffer.commit"})),
-    )
-    .await
+    match dialect {
+        SttDialect::DeepgramNova => send_json(writer, &json!({"type": "Finalize"})).await,
+        SttDialect::OpenAi | SttDialect::DashScopeQwen => {
+            send_json(
+                writer,
+                &with_event_id(dialect, json!({"type": "input_audio_buffer.commit"})),
+            )
+            .await
+        }
+    }
+}
+
+/// Consumes the duration one finished utterance reports: the audio between
+/// VAD speech markers, or the committed / since-final audio in manual mode.
+fn final_duration(
+    vad: bool,
+    committed: &mut VecDeque<u64>,
+    since_final_bytes: &mut u64,
+    speech_starts: &mut VecDeque<u64>,
+    vad_audio_bytes: u64,
+) -> Option<u64> {
+    if vad {
+        speech_starts
+            .pop_front()
+            .map(|start| vad_audio_bytes.saturating_sub(start) / 32)
+    } else {
+        let duration = committed.pop_front().or(Some(*since_final_bytes / 32));
+        *since_final_bytes = 0;
+        duration
+    }
+}
+
+/// Writes one WebSocket message and flushes it.
+async fn send_message<S>(writer: &mut S, message: Message) -> Result<(), ModelError>
+where
+    S: Sink<Message, Error = WsError> + Unpin,
+{
+    writer.send(message).await.map_err(ws_error)?;
+    writer.flush().await.map_err(ws_error)
 }
 
 /// Waits for the `task-started` event that opens a CosyVoice task.
@@ -965,15 +1140,76 @@ enum SttFrame {
     SpeechStopped,
     Partial(String),
     Final(String),
+    /// One Deepgram `Results` frame, accumulated into the turn by the task.
+    Deepgram(DeepgramResult),
     ItemFailed(ModelError),
     Finished,
     Failed(ModelError),
+}
+
+/// One Deepgram `Results` frame: its transcript and the three flags that say
+/// whether it is a final window, ends the speech turn, or answers Finalize.
+#[derive(Debug, PartialEq, Eq)]
+struct DeepgramResult {
+    text: String,
+    is_final: bool,
+    speech_final: bool,
+    from_finalize: bool,
+}
+
+/// Accumulates Deepgram's finalized window segments into one turn transcript.
+#[derive(Default)]
+struct DeepgramTurn {
+    text: String,
+}
+
+impl DeepgramTurn {
+    /// Joins one finalized segment onto the turn with a single space.
+    fn append(&mut self, segment: &str) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(segment);
+    }
+
+    /// The partial text of the turn in progress: finalized segments plus the
+    /// current interim window.
+    fn partial(&self, interim: &str) -> String {
+        let interim = interim.trim();
+        if interim.is_empty() {
+            return self.text.clone();
+        }
+        if self.text.is_empty() {
+            return interim.to_owned();
+        }
+        format!("{} {interim}", self.text)
+    }
+
+    /// Ends the turn with `segment`, returning the full transcript and
+    /// clearing the accumulator.
+    fn finish(&mut self, segment: &str) -> String {
+        self.append(segment);
+        std::mem::take(&mut self.text)
+    }
 }
 
 /// Maps one transcription frame; `None` is a frame the caller has no event for.
 fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     let kind = value.get("type").and_then(Value::as_str)?;
     let text = |key: &str| value.get(key).and_then(Value::as_str);
+    match kind {
+        "Results" => return deepgram_results(value),
+        "SpeechStarted" => return Some(SttFrame::SpeechStarted),
+        "UtteranceEnd" => return Some(SttFrame::SpeechStopped),
+        "Error" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
+        "CloseStream" => return Some(SttFrame::Finished),
+        "Metadata" => return None,
+        _ => {}
+    }
     if kind == "error" {
         return Some(SttFrame::Failed(stream_error(value, secrets)));
     }
@@ -1014,6 +1250,53 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
             .map(SttFrame::Partial);
     }
     None
+}
+
+/// Maps one Deepgram `Results` frame. `is_final` only closes a window segment;
+/// the task accumulates segments until `speech_final` or `from_finalize` ends
+/// the turn. An empty transcript is kept because a final empty result still
+/// releases the utterance.
+fn deepgram_results(value: &Value) -> Option<SttFrame> {
+    let transcript = value
+        .pointer("/channel/alternatives/0/transcript")
+        .and_then(Value::as_str)?;
+    Some(SttFrame::Deepgram(DeepgramResult {
+        text: transcript.to_owned(),
+        is_final: value
+            .get("is_final")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        speech_final: value
+            .get("speech_final")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        from_finalize: value
+            .get("from_finalize")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }))
+}
+
+/// The failure a Deepgram `Error` frame reported, scrubbed of the credential.
+fn deepgram_error(value: &Value, secrets: &SecretSet) -> ModelError {
+    let message = [
+        "/description",
+        "/message",
+        "/error/description",
+        "/error/message",
+        "/error",
+    ]
+    .into_iter()
+    .filter_map(|pointer| value.pointer(pointer).and_then(Value::as_str))
+    .find(|text| !text.is_empty())
+    .unwrap_or("the Provider reported an error")
+    .to_owned();
+    ModelError::ProviderStream {
+        message: secrets.scrub_text(&crate::truncate_detail(&message)),
+        usage: neha::usage::Usage::default(),
+        reported_cost_micro_usd: None,
+        retryable: false,
+    }
 }
 
 /// One Provider frame of a CosyVoice task, mapped onto the shared vocabulary.
