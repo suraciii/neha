@@ -6,6 +6,7 @@ import type { CompanionAction, CompanionBridge, CompanionState } from "@/shared/
 const recorderState = vi.hoisted(() => ({
   createCalls: 0,
   cancelCalls: 0,
+  startError: null as Error | null,
   nextTake: {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
     durationMs: 1200,
@@ -23,7 +24,9 @@ vi.mock("@/shared/dictation", async (importOriginal) => {
     createDictationRecorder: () => {
       recorderState.createCalls += 1;
       return {
-        start: async () => {},
+        start: async () => {
+          if (recorderState.startError !== null) throw recorderState.startError;
+        },
         stop: async () => recorderState.nextTake,
         cancel: async () => {
           recorderState.cancelCalls += 1;
@@ -76,6 +79,7 @@ afterEach(() => {
   cleanup();
   recorderState.createCalls = 0;
   recorderState.cancelCalls = 0;
+  recorderState.startError = null;
   recorderState.nextTake = {
     blob: new Blob(["opus-bytes"], { type: "audio/webm" }),
     durationMs: 1200,
@@ -236,6 +240,219 @@ describe("CompanionBar in-bar dictation", () => {
     push(baseState({ barVisible: false }));
     await waitFor(() => expect(recorderState.cancelCalls).toBe(2));
     expect(view.queryByText("Recording…")).toBeNull();
+  });
+
+  it("holds Ctrl/Cmd+D in the focused empty bar to record, release to finish, ignore repeat, and cancel on blur", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    let holdStartGate: { promise: Promise<{ ok: boolean }>; resolve: () => void } | null = null;
+    const gateNextHoldStart = () => {
+      let resolve: () => void = () => {};
+      const promise = new Promise<{ ok: boolean }>((done) => {
+        resolve = () => done({ ok: true });
+      });
+      const gate = { promise, resolve };
+      holdStartGate = gate;
+      return gate;
+    };
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        if (action.type === "setBarDictating" && action.active === true && holdStartGate !== null) {
+          const pending = holdStartGate;
+          holdStartGate = null;
+          return pending.promise;
+        }
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+
+    // Holding the shortcut starts in-bar dictation; a repeated keydown while
+    // held is ignored.
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+    expect(actions).toContainEqual({ type: "setBarDictating", active: true });
+    expect(recorderState.createCalls).toBe(1);
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true, repeat: true });
+    expect(recorderState.createCalls).toBe(1);
+
+    // Releasing finishes the take and dispatches transcription.
+    fireEvent.keyUp(window, { key: "d", ctrlKey: true });
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
+    const transcribe = actions.find((a) => a.type === "transcribeDictation") as Extract<
+      CompanionAction,
+      { type: "transcribeDictation" }
+    >;
+    push(
+      baseState({
+        dictation: {
+          requestId: transcribe.requestId,
+          status: "done",
+          text: "held words",
+          error: null,
+          errorKind: null,
+          retryable: false,
+        },
+      }),
+    );
+    await waitFor(() => expect(input.value).toBe("held words"));
+
+    // A non-empty draft does not start a hold recording.
+    const afterDone = view.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.keyDown(afterDone, { key: "d", metaKey: true });
+    await Promise.resolve();
+    expect(recorderState.createCalls).toBe(1);
+    expect(view.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+    view.unmount();
+
+    // A fresh empty bar: holding then blurring the window cancels the
+    // recording cleanly and leaves nothing recording.
+    const second = render(() => <CompanionBar />);
+    const freshInput = (await second.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(freshInput.placeholder).toContain("Grader"));
+    fireEvent.keyDown(freshInput, { key: "d", ctrlKey: true });
+    await second.findByRole("button", { name: "Finish voice input" });
+    const cancelsBeforeBlur = recorderState.cancelCalls;
+    window.dispatchEvent(new Event("blur"));
+    await waitFor(() => expect(recorderState.cancelCalls).toBe(cancelsBeforeBlur + 1));
+    expect(second.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+
+    // A release before the recorder starts cancels the starting phase too.
+    const createsBeforeQuickRelease = recorderState.createCalls;
+    const pendingGate = gateNextHoldStart();
+    freshInput.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "d",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await Promise.resolve();
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "d", ctrlKey: true }));
+    pendingGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(recorderState.createCalls).toBe(createsBeforeQuickRelease);
+    expect(second.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+  });
+
+  it("keeps the permission failure notice when a held shortcut is released", async () => {
+    recorderState.startError = Object.assign(new Error("denied"), {
+      name: "NotAllowedError",
+      kind: "permission",
+    });
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    expect(await view.findByText("Microphone access is needed for voice input.")).toBeTruthy();
+
+    // Releasing the held key only ends the hold; the calm failure notice stays.
+    fireEvent.keyUp(window, { key: "d", ctrlKey: true });
+    await Promise.resolve();
+    expect(view.queryByText("Microphone access is needed for voice input.")).not.toBeNull();
+    expect(view.queryByRole("button", { name: "Finish voice input" })).toBeNull();
+  });
+
+  it("keeps a no-model notice visible through a held shortcut press and release", async () => {
+    const actions: CompanionAction[] = [];
+    const listeners = new Set<(state: CompanionState) => void>();
+    const push = (next: CompanionState) => {
+      for (const fn of listeners) fn(next);
+    };
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    // Finish one held take and let the Space report that no speech Model exists.
+    fireEvent.keyDown(input, { key: "d", ctrlKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+    fireEvent.keyUp(window, { key: "d", ctrlKey: true });
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
+    const transcribe = actions.find((a) => a.type === "transcribeDictation") as Extract<
+      CompanionAction,
+      { type: "transcribeDictation" }
+    >;
+    push(
+      baseState({
+        voice: {
+          active: false,
+          botId: null,
+          phase: "idle",
+          muted: false,
+          canVoice: true,
+          canDictate: false,
+        },
+        dictation: {
+          requestId: transcribe.requestId,
+          status: "error",
+          text: "",
+          error: null,
+          errorKind: "no-model",
+          retryable: false,
+        },
+      }),
+    );
+    expect(
+      await view.findByText("Configure a voice model in Settings to use voice input."),
+    ).toBeTruthy();
+
+    // Pressing and releasing the shortcut while dictation is unavailable
+    // leaves the notice and its settings action in place.
+    const afterError = view.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.keyDown(afterError, { key: "d", ctrlKey: true });
+    fireEvent.keyUp(window, { key: "d", ctrlKey: true });
+    await Promise.resolve();
+    expect(
+      view.queryByText("Configure a voice model in Settings to use voice input."),
+    ).not.toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Open Settings" }));
+    expect(actions).toContainEqual({ type: "openSettings" });
   });
 
   it("cancels active recording or transcription on submit and clears consumed dictation from snapshot", async () => {
