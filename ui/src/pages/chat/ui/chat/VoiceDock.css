@@ -154,6 +154,14 @@
     min-width: 0;
   }
 
+  .voice-dock__engine {
+    margin: 0 0 1px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    letter-spacing: var(--tracking-label);
+  }
+
   .voice-dock__status {
     display: flex;
     flex-direction: column;

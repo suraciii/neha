@@ -290,11 +290,30 @@ describe("the default Model card", () => {
       models: [
         ...models.filter((entry) => entry.id !== "m3"),
         { ...model("m-voice", "Dictation", "p1"), speech: "transcribe" },
+        {
+          ...model("m-realtime", "Live voice", "p1"),
+          realtime: "open_ai_realtime",
+        },
         { ...model("m-private", "Personal", "p1"), scope: "personal" },
       ],
     });
     expect(view.container.querySelector(".model-default")?.textContent).toContain("GPT-4o");
     expect(view.container.querySelector("button.model-default")).toBeNull();
+  });
+
+  it("does not offer a chat configuration page for a realtime voice Model", () => {
+    const view = renderSection({
+      models: [
+        ...models,
+        {
+          ...model("m-realtime", "Live voice", "p1"),
+          realtime: "open_ai_realtime",
+        },
+      ],
+    });
+    expandFirstProvider(view);
+    expect(view.queryByRole("button", { name: "Configure Live voice" })).toBeNull();
+    expect(view.getByRole("button", { name: "Configure GPT-4o" })).toBeTruthy();
   });
 
   it("opens on search and filters Model and Provider names without case or outer space", async () => {

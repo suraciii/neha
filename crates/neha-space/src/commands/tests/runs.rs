@@ -1957,6 +1957,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         pricing: None,
         scope: neha::usage::ProviderScope::Space,
         is_default: false,
+        realtime: None,
     };
     let computer = |kind: &str| ComputerView {
         id: Id::new(),

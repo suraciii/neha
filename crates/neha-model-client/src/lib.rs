@@ -62,9 +62,10 @@ pub use discovery::{
 };
 pub use loop_model::SpaceModel;
 pub use speech::{
-    CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
-    SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest, SynthesizeStream,
-    TranscribeReply, TranscribeRequest, TranscriptSegment, TtsEvent,
+    CosyVoiceRequest, CosyVoiceSession, RealtimeDialogEvent, RealtimeDialogRequest,
+    RealtimeDialogSession, RealtimeSttRequest, RealtimeSttSession, RealtimeUsage,
+    SpeechAudioFormat, SttDialect, SttEagerness, SttEvent, SttTurnDetection, SynthesizeRequest,
+    SynthesizeStream, TranscribeReply, TranscribeRequest, TranscriptSegment, TtsEvent,
 };
 pub use web::{
     NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,

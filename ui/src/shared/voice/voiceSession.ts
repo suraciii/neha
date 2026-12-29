@@ -25,6 +25,15 @@ export type VoiceSessionPhase = "idle" | "connecting" | VoiceSessionState | "fai
 
 export type VoiceSessionWaitKind = "approval" | "question" | "credential" | "control_request";
 
+// The engine driving this conversation. Cascade uses the Space's STT, Run,
+// and TTS pipeline; native talks to a realtime model and never uses TTS.
+export type VoiceSessionEngine = "native" | "cascade";
+
+export interface VoiceSessionEngineChange {
+  engine: VoiceSessionEngine;
+  reason?: string;
+}
+
 export interface VoiceSessionWait {
   kind: VoiceSessionWaitKind;
   summary: string;
@@ -39,6 +48,10 @@ export interface VoiceSessionReady {
   // Whether the Space drives hands-free utterances from upstream voice
   // activity detection, so the client may stream PCM without start/stop.
   serverVad: boolean;
+  // Older Spaces omit the engine; their sessions are always cascade.
+  engine: VoiceSessionEngine;
+  // The realtime dialog Model, when the Space chose native.
+  dialogModel?: string;
 }
 
 export interface VoiceSessionLevel {
@@ -62,6 +75,9 @@ export type VoiceSessionFailureKind =
   | "bad-request"
   | "internal"
   | "no-speech"
+  | "realtime-failed"
+  | "realtime-unavailable"
+  | "voice-delegation-blocked"
   | "permission"
   | "unsupported"
   | "recording"
@@ -93,6 +109,7 @@ export interface VoiceSessionCallbacks {
   onLevel?: (level: VoiceSessionLevel) => void;
   onMode?: (mode: VoiceSessionMode) => void;
   onMute?: (muted: boolean) => void;
+  onEngineChanged?: (change: VoiceSessionEngineChange) => void;
   onReady?: (ready: VoiceSessionReady) => void;
   onAec?: (active: boolean) => void;
   onClose?: (close: VoiceSessionClose) => void;
@@ -181,6 +198,7 @@ export interface VoiceSession {
   phase(): VoiceSessionPhase;
   state(): VoiceSessionState | null;
   mode(): VoiceSessionMode;
+  engine(): VoiceSessionEngine;
   muted(): boolean;
   waiting(): VoiceSessionWait | null;
   failure(): VoiceSessionFailure | null;
@@ -200,6 +218,11 @@ export const VOICE_SESSION_CAPTURE_WORKLET_URL = "/pcm-capture.worklet.js";
 export const VOICE_SESSION_PLAYER_WORKLET_URL = "/pcm-player.worklet.js";
 export const VOICE_SESSION_CAPTURE_RATE = 16000;
 export const VOICE_SESSION_PLAYBACK_RATE = 24000;
+// New clients advertise the playback clock and native engine negotiation. An
+// older Space ignores the query key and stays on cascade.
+export const VOICE_SESSION_PROTOCOL = 2;
+// Native playback progress is reported to the Space at most this often.
+export const VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS = 100;
 export const VOICE_SESSION_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const VOICE_SESSION_PING_INTERVAL_MS = 25_000;
 // The server answers a closed utterance with a final transcript, an empty
@@ -236,10 +259,14 @@ function appendPreference(parts: string[], key: string, value: string | undefine
   parts.push(`${key}=${encodeURIComponent(trimmed)}`);
 }
 
+export interface VoiceSessionUrlOptions extends VoiceSessionPreferences {
+  mode?: VoiceSessionMode;
+}
+
 export function voiceSessionUrl(
   chatId: string,
   location?: VoiceLocation | null,
-  preferences: VoiceSessionPreferences = {},
+  preferences: VoiceSessionUrlOptions = {},
 ): string {
   const loc =
     location ??
@@ -249,7 +276,8 @@ export function voiceSessionUrl(
   const protocol = loc?.protocol ?? "http:";
   const host = loc?.host ?? "localhost";
   const secure = protocol === "https:" || protocol === "wss:";
-  const parts = [`chat=${encodeURIComponent(chatId)}`];
+  const parts = [`chat=${encodeURIComponent(chatId)}`, `voice_protocol=${VOICE_SESSION_PROTOCOL}`];
+  appendPreference(parts, "mode", preferences.mode);
   appendPreference(parts, "stt_provider", preferences.sttProviderId);
   appendPreference(parts, "stt_model", preferences.sttModelId);
   appendPreference(parts, "tts_provider", preferences.ttsProviderId);
@@ -346,6 +374,10 @@ function asMode(value: unknown): VoiceSessionMode | null {
   return value === "hands_free" || value === "push_to_talk" ? value : null;
 }
 
+function asEngine(value: unknown): VoiceSessionEngine | null {
+  return value === "native" || value === "cascade" ? value : null;
+}
+
 function asState(value: unknown): VoiceSessionState | null {
   return value === "listening" ||
     value === "thinking" ||
@@ -412,6 +444,12 @@ function failureFromServerCode(code: string, message?: string): VoiceSessionFail
       return { kind: "no-model", message, recoverable: false };
     case "no_tts":
       return { kind: "no-tts", message, recoverable: false };
+    case "realtime_failed":
+      return { kind: "realtime-failed", message, recoverable: true };
+    case "realtime_unavailable":
+      return { kind: "realtime-unavailable", message, recoverable: true };
+    case "voice_delegation_blocked":
+      return { kind: "voice-delegation-blocked", message, recoverable: true };
     case "stt_failed":
       return { kind: "stt-failed", message, recoverable: true };
     case "tts_failed":
@@ -449,6 +487,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let waiting: VoiceSessionWait | null = null;
   let failure: VoiceSessionFailure | null = null;
   let ready: VoiceSessionReady | null = null;
+  let engine: VoiceSessionEngine = "cascade";
   let level: VoiceSessionLevel = { rms: 0, peak: 0 };
   let aecActive = false;
   // Server-driven turn detection: hands-free PCM streams continuously while
@@ -511,6 +550,15 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let playbackDrainToken: number | null = null;
   let nextPlaybackToken = 0;
   let playbackQueuedMs = 0;
+  // Worklet progress reports cumulative rendered samples per sentence seq;
+  // this map keeps the locally accumulated played_ms for each seq so native
+  // Playback and BargeInAt frames share one clock.
+  const playbackProgress = new Map<number, number>();
+  let lastPlaybackProgress: { seq: number; played_ms: number } | null = null;
+  let playbackReportTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPlaybackReportAt = Number.NEGATIVE_INFINITY;
+  let lastReportedPlayback: { seq: number; played_ms: number } | null = null;
+  let pendingPlaybackReport: { seq: number; played_ms: number } | null = null;
   let deferredListening = false;
   // The Space sends `audio_format` before the first frame of a new format;
   // every sentence is wholly PCM or wholly MP3. A new session starts at PCM.
@@ -587,7 +635,18 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function sendBargeIn(): void {
     if (closed || transport === null || !wsOpen) return;
-    sendFrame({ type: "barge_in" });
+    if (engine === "native") {
+      // Native truncation names the sentence and how much of it actually
+      // played; the Space clamps this to the audio it sent.
+      const seq = lastPlaybackProgress?.seq ?? speakingSeq ?? 0;
+      const played_ms =
+        lastPlaybackProgress?.seq === seq
+          ? lastPlaybackProgress.played_ms
+          : (playbackProgress.get(seq) ?? 0);
+      sendFrame({ type: "barge_in_at", seq, played_ms });
+    } else {
+      sendFrame({ type: "barge_in" });
+    }
     armBargePending();
   }
 
@@ -598,8 +657,72 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
+  function clearPlaybackProgress(): void {
+    if (playbackReportTimer !== null) {
+      clearTimeout(playbackReportTimer);
+      playbackReportTimer = null;
+    }
+    playbackProgress.clear();
+    lastPlaybackProgress = null;
+    lastReportedPlayback = null;
+    pendingPlaybackReport = null;
+    lastPlaybackReportAt = Number.NEGATIVE_INFINITY;
+  }
+
+  function sendPlaybackReport(seq: number, playedMs: number): void {
+    if (closed || bargePending || engine !== "native") return;
+    lastReportedPlayback = { seq, played_ms: playedMs };
+    sendFrame({ type: "playback", seq, played_ms: playedMs });
+  }
+
+  function flushPlaybackReport(): void {
+    if (closed || bargePending || engine !== "native" || pendingPlaybackReport === null) return;
+    const pending = pendingPlaybackReport;
+    pendingPlaybackReport = null;
+    if (
+      lastReportedPlayback !== null &&
+      lastReportedPlayback.seq === pending.seq &&
+      lastReportedPlayback.played_ms === pending.played_ms
+    ) {
+      return;
+    }
+    sendPlaybackReport(pending.seq, pending.played_ms);
+    lastPlaybackReportAt = Date.now();
+  }
+
+  // Native Playback frames are throttled to the report interval, keeping the
+  // latest local accumulation for the trailing report.
+  function queuePlaybackReport(seq: number, playedMs: number): void {
+    if (closed || bargePending || engine !== "native") return;
+    if (
+      lastReportedPlayback !== null &&
+      lastReportedPlayback.seq === seq &&
+      lastReportedPlayback.played_ms === playedMs
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const due = lastPlaybackReportAt + VOICE_SESSION_PLAYBACK_REPORT_INTERVAL_MS;
+    if (playbackReportTimer === null && now >= due) {
+      sendPlaybackReport(seq, playedMs);
+      lastPlaybackReportAt = now;
+      return;
+    }
+    pendingPlaybackReport = { seq, played_ms: playedMs };
+    if (playbackReportTimer !== null) return;
+    playbackReportTimer = setTimeout(
+      () => {
+        playbackReportTimer = null;
+        flushPlaybackReport();
+        lastPlaybackReportAt = Date.now();
+      },
+      Math.max(0, due - now),
+    );
+  }
+
   function clearPlaybackTracking(): void {
     clearPlaybackDrainTimer();
+    clearPlaybackProgress();
     playbackAudio = false;
     playbackDraining = false;
     playbackAudioGeneration = 0;
@@ -645,11 +768,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     return typeof rate === "number" && rate > 0 ? rate : VOICE_SESSION_PLAYBACK_RATE;
   }
 
-  function postPcmSamples(samples: Float32Array, playbackRate: number): void {
+  function postPcmSamples(samples: Float32Array, playbackRate: number, seq: number): void {
     if (playbackNode === null) return;
     const buffer = samples.buffer as ArrayBuffer;
     try {
-      playbackNode.port.postMessage({ type: "pcm", buffer }, [buffer]);
+      playbackNode.port.postMessage({ type: "pcm", buffer, seq }, [buffer]);
       playbackAudio = true;
       playbackAudioGeneration += 1;
       playbackQueuedMs += (samples.length / playbackRate) * 1000;
@@ -692,7 +815,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         ? decoded.samples
         : resampleLinear(decoded.samples, VOICE_SESSION_PLAYBACK_RATE, playbackRate);
     if (samples.length === 0) return;
-    postPcmSamples(samples, playbackRate);
+    postPcmSamples(samples, playbackRate, seq);
   }
 
   // Flushes every held PCM sentence whose MP3 predecessors have already
@@ -739,6 +862,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // The player's queue is empty: clear the local drain tracking and apply any
   // listening transition the Space had queued behind it.
   function settleLocalPlayback(): void {
+    // The worklet's final progress may still be waiting behind the throttle;
+    // send it before the native clock resets for the next turn.
+    flushPlaybackReport();
     clearPlaybackTracking();
     if (deferredListening) applyDeferredListening();
     settlePhaseFromServer();
@@ -786,8 +912,18 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   // Whether hands-free audio is in server-VAD continuous streaming mode.
+  function nativeEngine(): boolean {
+    return engine === "native";
+  }
+
   function serverVadStreaming(): boolean {
-    return mode === "hands_free" && serverVad && ready !== null && wsOpen && transport !== null;
+    return (
+      mode === "hands_free" &&
+      (serverVad || nativeEngine()) &&
+      ready !== null &&
+      wsOpen &&
+      transport !== null
+    );
   }
 
   // While the Bot's reply is rendering through the speakers and no echo
@@ -795,7 +931,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // feed the Bot's own voice back into the upstream VAD. It resumes as soon as
   // the reply state or playback ends, or the echo reference becomes active.
   function continuousPcmPaused(): boolean {
-    if (aecActive) return false;
+    // Native talkers are full-duplex: the provider's VAD watches the mic even
+    // while it speaks so the reader can interrupt. Cascade keeps its existing
+    // no-echo-reference pause so the Bot's tail is not transcribed back.
+    if (nativeEngine() || aecActive) return false;
     return serverState === "speaking" || localPlaybackActive() || deferredListening;
   }
 
@@ -872,7 +1011,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       settleDeferredWhenIdle();
       return;
     }
-    if (samples.length > 0) postPcmSamples(samples, playbackRate);
+    if (samples.length > 0) postPcmSamples(samples, playbackRate, seq);
     postPlaybackDrain();
     flushHeldPcm();
   }
@@ -1080,6 +1219,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
     if (closed || utteranceActive || awaitingFinal) return;
+    // Native talks continuously under the provider's VAD; it has no client
+    // start/stop utterance frames.
+    if (nativeEngine()) return;
     if (!wsOpen || ready === null || transport === null) return;
     const interrupted =
       serverState === "speaking" ||
@@ -1109,6 +1251,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 
   function handleCapturePcm(buffer: ArrayBuffer, rms: number): void {
     if (closed || muted || !captureReady) return;
+    if (nativeEngine()) {
+      // Stream the microphone continuously after native Ready, including
+      // quiet frames, so the provider's semantic VAD can detect turn end and
+      // barge-in. No client utterance gate or noise gate sits here.
+      if (wsOpen && ready !== null && transport !== null) sendPcm(buffer);
+      return;
+    }
     if (serverVadStreaming()) {
       // The Space's upstream VAD drives the utterance; stream the microphone
       // continuously instead of opening a local start/stop segment.
@@ -1136,7 +1285,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       silenceFrames = 0;
       return;
     }
-    if (mode === "hands_free" && serverVad) {
+    if (mode === "hands_free" && (serverVad || nativeEngine())) {
       // Continuous server-VAD streaming: the level meter still moves, but the
       // Space owns utterance start and end, so the local VAD stays idle.
       speechFrames = 0;
@@ -1250,7 +1399,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     // start while the last sentence drains) and a wait (the Space announces a
     // card without stopping playback, then speaks its brief) keep the tail,
     // and a normal turn ends with `done` first, so its tail still renders.
-    const serverInterrupted = serverVad && !replyDone && state === "listening";
+    const serverInterrupted = (serverVad || nativeEngine()) && !replyDone && state === "listening";
     if (serverInterrupted && (localPlaybackActive() || speakingSeq !== null)) {
       clearPlayback();
     }
@@ -1401,10 +1550,41 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     feedPcmChunk(seq, payload);
   }
 
+  function handlePlayerProgress(message: {
+    seq?: unknown;
+    rendered_samples?: unknown;
+    sample_rate?: unknown;
+  }): void {
+    if (closed || bargePending || engine !== "native" || !localPlaybackActive()) return;
+    const seq = numberValue(message.seq);
+    const rendered = numberValue(message.rendered_samples);
+    const rate = numberValue(message.sample_rate);
+    if (seq === null || rendered === null || rate === null || rate <= 0 || rendered < 0) return;
+    const playedMs = Math.floor((rendered * 1000) / rate);
+    const played = Math.max(playbackProgress.get(seq) ?? 0, playedMs);
+    playbackProgress.set(seq, played);
+    lastPlaybackProgress = { seq, played_ms: played };
+    queuePlaybackReport(seq, played);
+  }
+
   function handlePlayerMessage(data: unknown): void {
     if (closed) return;
-    const message = data as { type?: unknown; id?: unknown } | null | undefined;
-    if (!message || typeof message !== "object" || message.type !== "ended") return;
+    const message = data as
+      | {
+          type?: unknown;
+          id?: unknown;
+          seq?: unknown;
+          rendered_samples?: unknown;
+          sample_rate?: unknown;
+        }
+      | null
+      | undefined;
+    if (!message || typeof message !== "object") return;
+    if (message.type === "progress") {
+      handlePlayerProgress(message);
+      return;
+    }
+    if (message.type !== "ended") return;
     if (!localPlaybackActive()) return;
     // Buffered or decoding sentences still owe audio; wait for the drain that
     // follows them instead of settling early on a previous sentence's ended.
@@ -1421,6 +1601,38 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     settleLocalPlayback();
   }
 
+  // Switching engines changes who owns turn detection and playback seq
+  // numbering. Drop local VAD state, queued native audio, and the playback
+  // clock so a cascade turn starts clean and never reuses a native seq mark.
+  function resetForEngineSwitch(): void {
+    serverVad = false;
+    if (ready !== null) ready = { ...ready, serverVad: false };
+    resetNoiseGate();
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    utteranceActive = false;
+    utteranceHadSpeech = false;
+    clearAwaitingFinal();
+    clearBargePending();
+    clearPlayback();
+  }
+
+  function handleEngineChanged(frame: Record<string, unknown>): void {
+    if (closed) return;
+    const next = asEngine(frame.engine);
+    if (next === null) return;
+    const reason = typeof frame.reason === "string" ? frame.reason : undefined;
+    const changed = next !== engine;
+    engine = next;
+    if (ready !== null) ready = { ...ready, engine: next };
+    if (changed) resetForEngineSwitch();
+    callbacks.onEngineChanged?.({
+      engine: next,
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+
   function handleJson(raw: string): void {
     let parsed: unknown;
     try {
@@ -1433,6 +1645,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     switch (frame.type) {
       case "ready":
         handleReady(frame);
+        break;
+      case "engine_changed":
+        handleEngineChanged(frame);
         break;
       case "turn_detection":
         applyServerVad(frame.server_vad === true);
@@ -1503,6 +1718,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (closed || ready !== null) return;
     clearHandshake();
     const readyMode = asMode(frame.mode);
+    const readyEngine = asEngine(frame.engine) ?? "cascade";
+    const dialogModel =
+      typeof frame.dialog_model === "string" && frame.dialog_model.trim() !== ""
+        ? frame.dialog_model
+        : undefined;
     const info: VoiceSessionReady = {
       stt: typeof frame.stt === "string" ? frame.stt : undefined,
       tts: typeof frame.tts === "string" ? frame.tts : undefined,
@@ -1510,7 +1730,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       ttsWire: typeof frame.tts_wire === "string" ? frame.tts_wire : "http",
       mode: readyMode ?? "hands_free",
       serverVad: frame.server_vad === true,
+      engine: readyEngine,
+      ...(dialogModel === undefined ? {} : { dialogModel }),
     };
+    engine = readyEngine;
     serverVad = info.serverVad;
     ready = info;
     if (options.mode === undefined && readyMode !== null) {
@@ -2067,6 +2290,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     phase: () => phase,
     state: () => serverState,
     mode: () => mode,
+    engine: () => engine,
     muted: () => muted,
     waiting: () => waiting,
     failure: () => failure,

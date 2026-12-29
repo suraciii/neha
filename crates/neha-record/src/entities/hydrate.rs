@@ -24,8 +24,8 @@ use crate::state::{
     AccessView, ActionView, ApprovalExceptionView, AutomationView, BoardView, BotView, ChatStatus,
     ChatView, ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView,
     ModelView, PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
-    State, StateCollections as _, StepView, UserView, VaultView, recorded_protocol,
-    speech_role_of_recorded,
+    State, StateCollections as _, StepView, UserView, VaultView, realtime_dialog_of,
+    recorded_protocol, speech_role_of_recorded,
 };
 
 use super::dto::{
@@ -1686,15 +1686,17 @@ fn hydrate_hot_projections(
         // sources and overrides carry any explicit role, with the name and
         // projected protocol as the fallback, so a hydrated State classifies
         // exactly as a replay does.
+        let protocol = state
+            .providers
+            .get(&provider)
+            .and_then(|source| recorded_protocol(&source.protocol));
         let speech = speech_role_of_recorded(
             &row.name,
-            state
-                .providers
-                .get(&provider)
-                .and_then(|source| recorded_protocol(&source.protocol)),
+            protocol,
             overrides.as_ref(),
             field_sources.as_ref(),
         );
+        let realtime = realtime_dialog_of(&row.name, protocol);
         let view = ModelView {
             id,
             provider,
@@ -1703,7 +1705,7 @@ fn hydrate_hot_projections(
             max_output,
             reads_images: parse_bool("models", &row.model_id, "reads_images", row.reads_images)?,
             thinks: parse_bool("models", &row.model_id, "thinks", row.thinks)?,
-            tools: parse_bool("models", &row.model_id, "tools", row.tools)?,
+            tools: parse_bool("models", &row.model_id, "tools", row.tools)? && realtime.is_none(),
             thinking,
             thinking_levels,
             source,
@@ -1712,6 +1714,7 @@ fn hydrate_hot_projections(
             status: row.status.clone(),
             release_date: row.release_date.clone(),
             speech,
+            realtime,
             metadata_unavailable,
             field_sources,
             pricing,
@@ -3319,6 +3322,7 @@ mod tests {
             "custom-voice",
             "sourced-voice",
             "whisper-old",
+            "gpt-realtime",
         ];
         let ids: Vec<Id> = names.iter().map(|_| Id::new()).collect();
         let mut replayed = State::default();
@@ -3438,6 +3442,28 @@ mod tests {
         assert!(
             hydrated.models[&ids[5]].tools,
             "hydration preserves the old record until refresh/edit heals it"
+        );
+        assert_eq!(
+            hydrated.models[&ids[6]].realtime,
+            Some(neha::model::RealtimeDialogKind::OpenAiRealtime),
+            "an old record with a realtime name derives the realtime kind"
+        );
+        assert_eq!(hydrated.models[&ids[6]].speech, None);
+        assert!(
+            !hydrated.models[&ids[6]].tools,
+            "a realtime Model is voice-only in the projected view"
+        );
+        assert_eq!(
+            hydrated.models[&ids[6]].realtime,
+            replayed.models[&ids[6]].realtime
+        );
+        assert_eq!(
+            hydrated.models[&ids[6]].speech,
+            replayed.models[&ids[6]].speech
+        );
+        assert_eq!(
+            hydrated.models[&ids[6]].tools,
+            replayed.models[&ids[6]].tools
         );
         assert_eq!(
             hydrated.models[&ids[5]]

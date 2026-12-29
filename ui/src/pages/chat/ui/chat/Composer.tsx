@@ -37,6 +37,7 @@ import {
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { createMediaQuery } from "@/shared/lib/interaction";
+import { isVoiceOnlyModel } from "@/shared/lib/models";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -53,6 +54,7 @@ import {
   stopSpeak,
   stopVoiceSession,
   type VoiceSession,
+  type VoiceSessionEngine,
   type VoiceSessionFailure,
   type VoiceSessionLevel,
   type VoiceSessionPhase,
@@ -277,6 +279,7 @@ export default function Composer(props: ComposerProps) {
   const [voiceOpen, setVoiceOpen] = createSignal(false);
   const [voiceSession, setVoiceSession] = createSignal<VoiceSession | null>(null);
   const [voicePhase, setVoicePhase] = createSignal<VoiceSessionPhase>("idle");
+  const [voiceEngine, setVoiceEngine] = createSignal<VoiceSessionEngine | null>(null);
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
   const [voiceMuted, setVoiceMuted] = createSignal(false);
   const [voiceWaiting, setVoiceWaiting] = createSignal<VoiceSessionWait | null>(null);
@@ -327,6 +330,13 @@ export default function Composer(props: ComposerProps) {
     voiceSessionSupported() &&
     isFeatureEnabled(props.featureFlags ?? {}, "voice_realtime");
 
+  // The native engine is opt-in behind its own Labs flag. Turning it off keeps
+  // the call alive and only retires the quiet native tag; the Space falls back
+  // to cascade for the next turn. Turning voice_realtime off still hangs up.
+  const voiceLiveTalker = () => isFeatureEnabled(props.featureFlags ?? {}, "voice_live_talker");
+  const voiceDockEngine = (): VoiceSessionEngine =>
+    voiceLiveTalker() && voiceEngine() === "native" ? "native" : "cascade";
+
   // The voice entry takes the disabled send position only while the composer
   // is empty and idle: text, an attachment, a busy Run, or an open Question
   // keeps the ordinary controls.
@@ -361,6 +371,7 @@ export default function Composer(props: ComposerProps) {
 
   function resetVoiceView() {
     setVoicePhase("idle");
+    setVoiceEngine(null);
     setVoiceMuted(false);
     setVoiceWaiting(null);
     setVoiceError(null);
@@ -407,6 +418,7 @@ export default function Composer(props: ComposerProps) {
     stopSpeak();
     const initialMode = voiceSessionMode();
     setVoiceMode(initialMode);
+    setVoiceEngine(null);
     setVoiceMuted(false);
     setVoiceWaiting(null);
     setVoiceError(null);
@@ -474,6 +486,14 @@ export default function Composer(props: ComposerProps) {
         onMode: (mode) => {
           if (gone()) return;
           untrack(() => setVoiceMode(mode));
+        },
+        onReady: (ready) => {
+          if (gone()) return;
+          untrack(() => setVoiceEngine(ready.engine));
+        },
+        onEngineChanged: (change) => {
+          if (gone()) return;
+          untrack(() => setVoiceEngine(change.engine));
         },
         onMute: (muted) => {
           if (gone()) return;
@@ -1116,7 +1136,7 @@ export default function Composer(props: ComposerProps) {
       (props.providers ?? []).map((provider) => [provider.id, provider]),
     );
     return (props.models ?? []).some((model) => {
-      if (model.speech || !model.reads_images) return false;
+      if (isVoiceOnlyModel(model) || !model.reads_images) return false;
       if (model.overrides?.enabled === false) return false;
       if (model.tools === false) return false;
       const provider = providerById.get(model.provider);
@@ -1875,6 +1895,7 @@ export default function Composer(props: ComposerProps) {
                 botName={props.bot?.name ?? props.chat?.bot_name ?? t("chat.title")}
                 phase={voicePhase()}
                 mode={voiceMode()}
+                engine={voiceDockEngine()}
                 muted={voiceMuted()}
                 level={voiceLevel()}
                 waiting={voiceWaiting()}

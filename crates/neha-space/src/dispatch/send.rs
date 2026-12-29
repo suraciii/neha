@@ -18,10 +18,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
+use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, GroupBotSubscription, GroupRole, InFlightMode};
 use neha::routing::{PublicSnapshotKind, classify_public_snapshot_path};
-use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
+use neha::surface::{CommandCall, DispatchTarget, MessageSend, MessageSendResult};
 use reqwest::Url;
 use serde_json::{Value, json};
 
@@ -43,9 +44,77 @@ use neha_record::conversation::access::{
 };
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::conversation::route::{GroupRoute, resolve_group_route};
+use neha_record::state::waits::{ActiveWait, active_waits_for_chat};
 use neha_record::state::{QuestionView, RunStatus, RunView, State, StateAccess};
 use neha_record_sql::store::read::HandoffBudgetRequest;
 use neha_record_sql::store::{CommandRecord, ProjectedStore};
+
+/// The stable wire code a voice delegation is refused with while the target
+/// Chat waits on an Approval, a Credential request, or a screen wait.
+pub(crate) const VOICE_DELEGATION_BLOCKED: &str = "voice_delegation_blocked";
+
+/// The sentence a [`VOICE_DELEGATION_BLOCKED`] refusal carries.
+const VOICE_DELEGATION_BLOCKED_MESSAGE: &str =
+    "the Bot is waiting for an answer on screen; answer it before delegating by voice";
+
+/// Returns whether `error` is the refusal from the voice delegation guard.
+///
+/// A voice caller maps this one refusal to the stable
+/// [`VOICE_DELEGATION_BLOCKED`] voice error; every other failure keeps its own
+/// meaning.
+pub(crate) fn is_voice_delegation_blocked(error: &ApiError) -> bool {
+    error.code() == ErrorCode::Conflict && error.message() == VOICE_DELEGATION_BLOCKED_MESSAGE
+}
+
+/// The authority that a voice delegation records nothing while the target Chat
+/// waits on a person for something voice may not decide.
+///
+/// The guard runs inside the locked send, after [`stable_lock_plan`] holds the
+/// target Bot's admit and gate and after the replay check, and before any
+/// template import, Run plan, or append. Every writer that opens an Approval,
+/// Credential request, or screen wait holds the same Bot gate, so a wait either
+/// already exists when the guard reads State and blocks the send, or is
+/// recorded only after the Message commits. A Question does not block: the
+/// listener answers a sole Question through `QuestionDecide` instead.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VoiceDelegationGuard;
+
+impl VoiceDelegationGuard {
+    /// Refuses the send while the Chat waits on an Approval, Credential
+    /// request, or screen wait.
+    fn check(self, context: &CommandContext<'_>, chat: Id) -> Result<(), ApiError> {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some((run, wait)) = active_waits_for_chat(&*state, chat)
+            .into_iter()
+            .find(|(_, wait)| !matches!(wait, ActiveWait::Question(_)))
+        else {
+            return Ok(());
+        };
+        Err(voice_delegation_blocked(run, wait))
+    }
+}
+
+fn voice_delegation_blocked(run: Id, wait: ActiveWait) -> ApiError {
+    tracing::info!(
+        target: "neha::voice",
+        event = "voice.delegation.blocked",
+        run_id = %run,
+        wait = wait.kind(),
+        "a voice delegation was refused while the Chat waits on screen"
+    );
+    ApiError::conflict(VOICE_DELEGATION_BLOCKED_MESSAGE).with_wire_code(VOICE_DELEGATION_BLOCKED)
+}
+
+/// Everything about a send besides its content and authority: where it came
+/// from and which guard its record must pass.
+#[derive(Clone, Copy, Default)]
+struct SendMode {
+    source_channel: Option<neha::record::MessageSourceChannel>,
+    voice_guard: Option<VoiceDelegationGuard>,
+}
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
@@ -57,6 +126,65 @@ pub(crate) async fn message_send(
     arguments: MessageSend,
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
+    message_send_inner(
+        context,
+        account,
+        session,
+        command_id,
+        fingerprint,
+        arguments,
+        SendMode {
+            source_channel,
+            voice_guard: None,
+        },
+    )
+    .await
+}
+
+/// Sends one Message a native voice Talker delegates to its Bot.
+///
+/// The transaction is the ordinary Message send, with one authority added: no
+/// Message or Run is recorded while the target 1:1 Chat waits on an Approval,
+/// a Credential request, or a screen wait. The fingerprint covers the same
+/// `MessageSend` command an ordinary send records, so a retry replays and a
+/// changed retry conflicts. The caller wakes the Bots in [`Outcome::queued`];
+/// a replay returns none.
+pub(crate) async fn message_send_voice(
+    context: &CommandContext<'_>,
+    account: &Account,
+    session: Id,
+    command_id: Id,
+    arguments: MessageSend,
+) -> Result<Outcome, ApiError> {
+    let fingerprint = crate::commands::fingerprint(&CommandCall::MessageSend(arguments.clone()))?;
+    message_send_inner(
+        context,
+        account,
+        session,
+        command_id,
+        fingerprint,
+        arguments,
+        SendMode {
+            source_channel: None,
+            voice_guard: Some(VoiceDelegationGuard),
+        },
+    )
+    .await
+}
+
+async fn message_send_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    session: Id,
+    command_id: Id,
+    fingerprint: String,
+    arguments: MessageSend,
+    mode: SendMode,
+) -> Result<Outcome, ApiError> {
+    let SendMode {
+        source_channel,
+        voice_guard,
+    } = mode;
     if arguments.files.len() > neha::record::MAX_MESSAGE_FILES {
         return Err(ApiError::invalid_argument(format!(
             "a Message carries at most {} Files",
@@ -91,6 +219,14 @@ pub(crate) async fn message_send(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .is_threaded_container(arguments.chat);
+    if voice_guard.is_some() && is_group {
+        // The Chat is the unit a voice session opens, and a Chat's Runs all
+        // share its one Bot: that is what makes the held Bot gate cover every
+        // wait the guard reads. A Group can carry Runs of other Bots.
+        return Err(ApiError::invalid_argument(
+            "a voice delegation is recorded only in a 1:1 Chat",
+        ));
+    }
     let lookups = load_send_lookups(context.store(), &arguments, is_group).await?;
     let intended_thread = if is_group {
         lookups
@@ -161,6 +297,9 @@ pub(crate) async fn message_send(
         // queued waits for them, and they wait for these locks.
         plan.release();
         return answered_send(context, command_id, account, arguments.chat, record).await;
+    }
+    if let Some(guard) = voice_guard {
+        guard.check(context, arguments.chat)?;
     }
     // The admit lock makes this the Bot's final Computer for the start event.
     // A queued run checks the same capability again when it actually starts.

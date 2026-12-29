@@ -3801,6 +3801,9 @@ const app: Record<AppKey, string> = {
   "settings.labs.voiceRealtime.title": "实时语音对话",
   "settings.labs.voiceRealtime.description":
     "在聊天中与 Bot 连续语音对话。不同设备下的音频与回声处理效果可能不同。",
+  "settings.labs.voiceLiveTalker.title": "实时语音",
+  "settings.labs.voiceLiveTalker.description":
+    "在可用时为免提语音对话提供更快的语音模式。请同时开启实时语音对话。",
   "settings.labs.botTempChatLink.title": "24 小时限时 Bot 对话链接",
   "settings.labs.botTempChatLink.description":
     "允许 Bot 拥有者创建 24 小时有效、随时可撤销的免登录文字对话外链。",

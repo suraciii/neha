@@ -25,9 +25,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
+use neha::flags::FeatureFlag;
 use neha::id::Id;
 use neha::model::{
-    CARTESIA_DEFAULT_VOICE, SpeechApi, SpeechRole, streaming_only_transcribe,
+    CARTESIA_DEFAULT_VOICE, RealtimeDialogKind, SpeechApi, SpeechRole, streaming_only_transcribe,
     streaming_transcribe_kind, tts_api_for,
 };
 use neha::surface::ProviderProtocol;
@@ -40,8 +41,8 @@ use neha_record::billing::{DeploymentModelCatalog, RunUsageMeter, provider_label
 use neha_record::state::{ModelView, ProviderView, State as RecordState, StateAccess as _};
 use neha_record::store::read::MessagePageQuery;
 use neha_space_api::voice::{
-    VoiceConfig, VoiceModelOption, VoiceRoleConfig, VoiceSpeechApi, VoiceSpeechRequest,
-    VoiceTranscribeResult,
+    VoiceConfig, VoiceModelOption, VoiceRealtimeConfig, VoiceRealtimeModelOption, VoiceRoleConfig,
+    VoiceSpeechApi, VoiceSpeechRequest, VoiceTranscribeResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,6 +51,7 @@ use crate::assist_llm::{
     AssistKind, AssistPrompt, VOICE_POLISH_MAX_OUTPUT, VOICE_SPEECH_MAX_OUTPUT,
 };
 use crate::error::ApiError;
+use crate::identity::Account;
 
 use super::{Authed, SpaceServer};
 
@@ -366,6 +368,56 @@ impl Candidate {
     }
 }
 
+/// One realtime dialog Model the acting Account may open a native Talker with.
+///
+/// Realtime dialog Models are derived from their names (see
+/// [`RealtimeDialogKind`]) and never appear in the transcription or synthesis
+/// candidate lists; they serve only the native Talker.
+#[derive(Clone)]
+pub(super) struct RealtimeCandidate {
+    model: ModelView,
+    provider: ProviderView,
+    protocol: ProviderProtocol,
+    scope: ProviderScope,
+    deployment: bool,
+}
+
+impl RealtimeCandidate {
+    /// The Model name at the Provider.
+    pub(super) fn model_name(&self) -> &str {
+        &self.model.name
+    }
+
+    /// Projects the candidate into the wire shape of the realtime summary.
+    fn option(&self) -> VoiceRealtimeModelOption {
+        VoiceRealtimeModelOption {
+            provider_id: self.provider.id,
+            provider_name: provider_display_name(&self.provider),
+            provider_scope: self.scope,
+            model_id: self.model.id,
+            model: self.model.name.clone(),
+            display_name: self
+                .model
+                .display_name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| self.model.name.clone()),
+        }
+    }
+
+    /// The speech candidate view used to resolve the Model's key and target.
+    fn speech_candidate(&self) -> Candidate {
+        Candidate {
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            protocol: self.protocol,
+            scope: self.scope,
+            deployment: self.deployment,
+            role: SpeechRole::Synthesize,
+        }
+    }
+}
+
 /// One resolved voice target and its billing identity.
 ///
 /// Shared with the voice conversation socket, whose transcription and
@@ -508,11 +560,13 @@ pub(super) async fn config(
 ) -> Result<Json<VoiceConfig>, ApiError> {
     let (transcribe, synthesize) = all_candidates(&server, account.id).await?;
     let transcribe = role_config(transcribe);
+    let realtime = realtime_config(&server, &account).await?;
     Ok(Json(VoiceConfig {
         available: transcribe.available,
         auto: transcribe.auto,
         models: transcribe.models,
         tts: Some(role_config(synthesize)),
+        realtime: Some(realtime),
     }))
 }
 
@@ -1250,6 +1304,229 @@ pub(super) async fn http_transcription_target(
     }
 }
 
+/// Builds the native realtime summary of `GET /api/voice/config`.
+///
+/// The summary is `available` only when both voice Labs flags are on for this
+/// Account and a complete realtime candidate exists; listing the Models still
+/// lets a reader see what the Space could offer once the flags are enabled.
+/// Reading the configuration never reserves quota.
+pub(super) async fn realtime_config(
+    server: &SpaceServer,
+    account: &Account,
+) -> Result<VoiceRealtimeConfig, ApiError> {
+    let context = server.command_context();
+    let realtime_on =
+        crate::commands::authority::evaluate_flag(&context, FeatureFlag::VoiceRealtime, account)
+            .enabled;
+    let talker_on =
+        crate::commands::authority::evaluate_flag(&context, FeatureFlag::VoiceLiveTalker, account)
+            .enabled;
+    let candidates = realtime_candidates(server, account.id).await?;
+    let models: Vec<VoiceRealtimeModelOption> =
+        candidates.iter().map(RealtimeCandidate::option).collect();
+    let available = realtime_on && talker_on && !models.is_empty();
+    let auto = available.then(|| models[0].clone());
+    Ok(VoiceRealtimeConfig {
+        available,
+        auto,
+        models,
+    })
+}
+
+/// Lists the realtime dialog Models one Account may use for the native Talker.
+///
+/// A candidate must be an OpenAI realtime dialog Model on a Provider that
+/// serves speech, be enabled and reachable by the Account, carry complete
+/// realtime pricing, and permit the Space to open a tenant WebSocket (a
+/// configured tenant outbound proxy disables tenant WS). Deployment Models run
+/// on Operator egress and are ordered after Personal and Space Models.
+pub(super) async fn realtime_candidates(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<Vec<RealtimeCandidate>, ApiError> {
+    let catalog = crate::model::deployment::load_deployment_catalog(
+        server.plane.delegated_models(),
+        Some((&server.plane.identity, account)),
+    )
+    .await;
+    let state = server
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let allow_personal = state.allow_personal_providers();
+    let tenant_ws_allowed = server
+        .command_context()
+        .config()
+        .policy
+        .security
+        .outbound_proxy
+        .is_none();
+    let mut candidates = Vec::new();
+    for model in state.models.values() {
+        if model.realtime != Some(RealtimeDialogKind::OpenAiRealtime) {
+            continue;
+        }
+        if model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+        {
+            continue;
+        }
+        let Some(provider) = state.providers.get(&model.provider) else {
+            continue;
+        };
+        if provider.enabled == Some(false) {
+            continue;
+        }
+        let personal = provider.owner.is_some()
+            || provider.scope == ProviderScope::Personal
+            || model.scope == ProviderScope::Personal;
+        let scope = if personal {
+            if !allow_personal || provider.owner != Some(account) {
+                continue;
+            }
+            ProviderScope::Personal
+        } else {
+            if provider.scope != ProviderScope::Space || model.scope == ProviderScope::Deployment {
+                continue;
+            }
+            ProviderScope::Space
+        };
+        if !tenant_ws_allowed {
+            continue;
+        }
+        let Some(protocol) = parse_protocol(provider) else {
+            continue;
+        };
+        if !protocol.serves_speech()
+            || !model
+                .pricing
+                .as_ref()
+                .is_some_and(ModelPricing::has_complete_realtime_pricing)
+        {
+            continue;
+        }
+        candidates.push(RealtimeCandidate {
+            model: model.clone(),
+            provider: provider.clone(),
+            protocol,
+            scope,
+            deployment: false,
+        });
+    }
+    if let Some(catalog) = catalog.as_ref() {
+        for model in &catalog.models {
+            if model.realtime != Some(RealtimeDialogKind::OpenAiRealtime) {
+                continue;
+            }
+            if model
+                .overrides
+                .as_ref()
+                .and_then(|overrides| overrides.enabled)
+                == Some(false)
+            {
+                continue;
+            }
+            let Some(provider) = catalog
+                .providers
+                .iter()
+                .find(|provider| provider.id == model.provider)
+            else {
+                continue;
+            };
+            if provider.enabled == Some(false) {
+                continue;
+            }
+            if provider.owner.is_some() || model.scope == ProviderScope::Personal {
+                continue;
+            }
+            let Some(protocol) = parse_protocol(provider) else {
+                continue;
+            };
+            if !protocol.serves_speech()
+                || !model
+                    .pricing
+                    .as_ref()
+                    .is_some_and(ModelPricing::has_complete_realtime_pricing)
+            {
+                continue;
+            }
+            candidates.push(RealtimeCandidate {
+                model: model.clone(),
+                provider: provider.clone(),
+                protocol,
+                scope: ProviderScope::Deployment,
+                deployment: true,
+            });
+        }
+    }
+    sort_realtime_candidates(&mut candidates);
+    Ok(candidates)
+}
+
+/// Orders realtime candidates by scope, preferred dialog Model, and stable
+/// tie-breakers.
+fn sort_realtime_candidates(candidates: &mut [RealtimeCandidate]) {
+    candidates.sort_by(|left, right| {
+        scope_rank(left.scope)
+            .cmp(&scope_rank(right.scope))
+            .then_with(|| {
+                realtime_preference_rank(&left.model.name)
+                    .cmp(&realtime_preference_rank(&right.model.name))
+            })
+            .then_with(|| {
+                left.model
+                    .name
+                    .trim()
+                    .to_ascii_lowercase()
+                    .cmp(&right.model.name.trim().to_ascii_lowercase())
+            })
+            .then_with(|| {
+                provider_display_name(&left.provider)
+                    .to_ascii_lowercase()
+                    .cmp(&provider_display_name(&right.provider).to_ascii_lowercase())
+            })
+            .then_with(|| left.provider.id.cmp(&right.provider.id))
+            .then_with(|| left.model.id.cmp(&right.model.id))
+    });
+}
+
+/// Preferred native dialog Model names, in order, for the automatic choice.
+fn realtime_preference_rank(name: &str) -> usize {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.contains("gpt-realtime-mini") {
+        1
+    } else if lower.contains("gpt-realtime") {
+        0
+    } else {
+        2
+    }
+}
+
+/// Resolves the Provider key or Deployment runtime of one realtime candidate.
+pub(super) async fn resolve_realtime_target(
+    server: &SpaceServer,
+    candidate: &RealtimeCandidate,
+) -> Result<Target, ApiError> {
+    resolve_target(
+        server,
+        &candidate.speech_candidate(),
+        SpeechRole::Synthesize,
+    )
+    .await
+}
+
+/// The native realtime voice for one session's explicit voice preference.
+///
+/// Only OpenAI's built-in voice names are passed to the realtime session; a
+/// TTS voice of another Provider (such as a Cartesia id) never reaches it and
+/// the dial defaults to `alloy`.
+pub(super) fn realtime_voice(preference: Option<&str>) -> Option<&str> {
+    preference.filter(|voice| OPENAI_BUILTIN_VOICES.contains(voice))
+}
+
 /// One transcription target selected for a streaming dictation, together
 /// with the HTTP-capable target that serves its final recording when it does
 /// not stream (or its live session fails).
@@ -1758,6 +2035,50 @@ pub(super) fn usage_meter(
             target.pricing.clone(),
         ),
     };
+    meter = meter
+        .with_reservations(Arc::clone(&server.plane.quota_reservations))
+        .with_subject_resolver(server.plane.identity.subject_resolver());
+    if let Some(worker) = server.plane.worker_runtime.as_ref() {
+        meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
+    }
+    meter
+}
+
+/// Builds the usage meter of one native realtime session.
+///
+/// The ledger rows reuse `UsageCallKind::Speech`, attribute the Acting User
+/// and the Bot, carry no `run_id`, and price each response with the realtime
+/// audio/text rates.
+pub(super) fn realtime_usage_meter(
+    server: &SpaceServer,
+    acting: Id,
+    target: &Target,
+    bot: Id,
+    bot_name: String,
+) -> RunUsageMeter {
+    let delegated = server
+        .plane
+        .delegated_models()
+        .map(|(space_id, delegated)| (space_id, Arc::clone(delegated)));
+    let space_id = delegated
+        .as_ref()
+        .map(|(space_id, _)| *space_id)
+        .or_else(|| server.plane.space_id.parse::<Id>().ok());
+    let delegated_models = delegated.map(|(_, delegated)| delegated);
+    let mut meter = RunUsageMeter::realtime(
+        server.store.record(),
+        server.expiry.clock(),
+        delegated_models,
+        space_id,
+        acting,
+        target.scope,
+        target.provider_id,
+        target.provider_label.clone(),
+        target.model_id,
+        target.model_name.clone(),
+        target.pricing.clone(),
+    )
+    .with_bot(bot, bot_name);
     meter = meter
         .with_reservations(Arc::clone(&server.plane.quota_reservations))
         .with_subject_resolver(server.plane.identity.subject_resolver());

@@ -671,6 +671,41 @@ describe("the composer's voice conversation entry", () => {
     expect(query(screen.container, ".composer__mic")).not.toBeNull();
   });
 
+  it("shows the live voice tag for native and keeps the call when voice_live_talker turns off", async () => {
+    const screen = mount({ featureFlags: { voice_realtime: true, voice_live_talker: true } });
+    const { session, options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    expect(screen.view.queryByText("Live voice")).toBeNull();
+
+    flush(() =>
+      callbacks.onReady?.({
+        streamingStt: false,
+        ttsWire: "http",
+        mode: "hands_free",
+        serverVad: false,
+        engine: "native",
+        dialogModel: "gpt-realtime",
+      }),
+    );
+    expect(screen.view.getByText("Live voice")).toBeTruthy();
+
+    flush(() => callbacks.onEngineChanged?.({ engine: "cascade", reason: "flag_off" }));
+    expect(screen.view.queryByText("Live voice")).toBeNull();
+    flush(() => callbacks.onEngineChanged?.({ engine: "native" }));
+    expect(screen.view.getByText("Live voice")).toBeTruthy();
+
+    // Retiring the native flag keeps the call alive and removes only the tag.
+    flush(() => screen.setFeatureFlags({ voice_realtime: true, voice_live_talker: false }));
+    expect(screen.view.queryByText("Live voice")).toBeNull();
+    expect(session.hangUp).not.toHaveBeenCalled();
+    expect(screen.view.queryByRole("button", { name: "Hang up" })).not.toBeNull();
+
+    // Turning voice_realtime off still hangs up immediately.
+    flush(() => screen.setFeatureFlags({ voice_realtime: false }));
+    expect(session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(screen.view.queryByRole("button", { name: "Hang up" })).toBeNull());
+  });
+
   it("hangs up an active voice conversation when voice_realtime turns off", async () => {
     const screen = mount({ featureFlags: { voice_realtime: true } });
     const { session } = await openDock(screen.container);

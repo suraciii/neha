@@ -5,7 +5,7 @@
 //! reads the recorded payload and replays it into a fresh `State`.
 
 use neha::id::Id;
-use neha::model::SpeechRole;
+use neha::model::{RealtimeDialogKind, SpeechRole};
 use neha::seq::Seq;
 use neha::surface::{
     ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled, ProviderAdd,
@@ -3732,4 +3732,154 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
         provider_of(&space, protocol_provider).protocol,
         "openai_responses"
     );
+}
+
+#[tokio::test]
+async fn realtime_models_are_voice_only_and_never_the_space_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let add = |declarations: Vec<ModelDeclaration>, default_model: Option<&str>| -> ProviderAdd {
+        ProviderAdd {
+            name: None,
+            declarations,
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            default_model: default_model.map(str::to_owned),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }
+    };
+    let realtime_declaration = |name: &str, tools: Option<bool>| ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides {
+            tools,
+            ..ModelOverrides::default()
+        },
+    };
+    let chat_declaration = || ModelDeclaration {
+        name: "chat".to_owned(),
+        overrides: ModelOverrides::default(),
+    };
+
+    let mixed = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:realtime-mixed".to_owned(),
+        add(
+            vec![
+                realtime_declaration("gpt-realtime", Some(true)),
+                chat_declaration(),
+            ],
+            None,
+        ),
+    )
+    .await
+    .expect("a mixed Provider resolves a chat default");
+    let mixed_models = mixed.result["models"].as_array().unwrap();
+    let realtime_id: Id = serde_json::from_value(
+        mixed_models
+            .iter()
+            .find(|model| model["name"] == "gpt-realtime")
+            .unwrap()["id"]
+            .clone(),
+    )
+    .unwrap();
+    let realtime = model_of(&space, realtime_id);
+    assert_eq!(realtime.realtime, Some(RealtimeDialogKind::OpenAiRealtime));
+    assert_eq!(realtime.speech, None, "a realtime Model is not STT/TTS");
+    assert!(!realtime.tools, "a realtime Model cannot call chat tools");
+    assert!(!realtime.is_default);
+    assert_eq!(
+        realtime
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.tools),
+        None,
+        "the stale tools override is cleared"
+    );
+    let replayed = replay(&space).await;
+    assert_eq!(
+        replayed.models[&realtime_id].realtime,
+        Some(RealtimeDialogKind::OpenAiRealtime)
+    );
+    assert_eq!(replayed.models[&realtime_id].speech, None);
+    assert!(!replayed.models[&realtime_id].tools);
+    assert_eq!(
+        mixed.result["default_model"],
+        json!("chat"),
+        "the chat Model is the default"
+    );
+
+    let refused = error_of(
+        model_default(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "model-default:realtime".to_owned(),
+            realtime_id,
+        )
+        .await,
+    );
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert!(refused.message().contains("realtime"), "{refused:?}");
+
+    let voice_only = provider_add(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-add:realtime-only".to_owned(),
+        add(vec![realtime_declaration("gpt-realtime-mini", None)], None),
+    )
+    .await
+    .expect("a realtime-only Provider connects without a default");
+    assert_eq!(voice_only.result["default_model"], Value::Null);
+    let realtime_mini: Id =
+        serde_json::from_value(voice_only.result["models"][0]["id"].clone()).unwrap();
+    let mini = model_of(&space, realtime_mini);
+    assert_eq!(mini.realtime, Some(RealtimeDialogKind::OpenAiRealtime));
+    assert_eq!(mini.speech, None);
+    assert!(!mini.tools);
+    let realtime_provider: Id =
+        serde_json::from_value(voice_only.result["provider"].clone()).unwrap();
+    let refreshed = provider_refresh(
+        &space.context(),
+        &admin,
+        Id::new(),
+        "provider-refresh:realtime-only".to_owned(),
+        realtime_provider,
+    )
+    .await
+    .expect("a realtime-only Provider refreshes without a default");
+    assert_eq!(refreshed.result["default_model"], Value::Null);
+    let refreshed_model = model_of(&space, realtime_mini);
+    assert_eq!(
+        refreshed_model.realtime,
+        Some(RealtimeDialogKind::OpenAiRealtime)
+    );
+    assert_eq!(refreshed_model.speech, None);
+    assert!(!refreshed_model.tools);
+    assert!(!refreshed_model.is_default);
+
+    let refused = error_of(
+        provider_add(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "provider-add:realtime-default".to_owned(),
+            add(
+                vec![realtime_declaration("gpt-realtime", None)],
+                Some("gpt-realtime"),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert!(refused.message().contains("realtime"), "{refused:?}");
 }

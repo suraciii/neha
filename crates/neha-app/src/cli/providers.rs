@@ -787,6 +787,58 @@ fn catalog_search_row(entry: &CatalogModelMatch) -> String {
     parts.join("  ")
 }
 
+/// Builds a Model pricing override from the explicit price flags, preserving
+/// the existing non-token rates (including native realtime pricing) the CLI
+/// cannot edit.
+fn price_override(
+    input_price: Option<&str>,
+    output_price: Option<&str>,
+    cache_read_price: Option<&str>,
+    cache_write_price: Option<&str>,
+    existing: Option<&ModelPricing>,
+) -> Result<ModelPricing> {
+    let input = match input_price {
+        Some(raw) => parse_usd_to_micro_usd(raw)
+            .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?,
+        None => existing
+            .map(|p| p.input)
+            .context("provide --input-price when setting pricing on an unpriced Model")?,
+    };
+    let output = match output_price {
+        Some(raw) => parse_usd_to_micro_usd(raw)
+            .map_err(|e| anyhow::anyhow!("invalid --output-price: {e}"))?,
+        None => existing
+            .map(|p| p.output)
+            .context("provide --output-price when setting pricing on an unpriced Model")?,
+    };
+    let cache_read = match cache_read_price {
+        Some(raw) => Some(
+            parse_usd_to_micro_usd(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --cache-read-price: {e}"))?,
+        ),
+        None => existing.and_then(|p| p.cache_read),
+    };
+    let cache_write = match cache_write_price {
+        Some(raw) => Some(
+            parse_usd_to_micro_usd(raw)
+                .map_err(|e| anyhow::anyhow!("invalid --cache-write-price: {e}"))?,
+        ),
+        None => existing.and_then(|p| p.cache_write),
+    };
+    Ok(ModelPricing {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        reasoning: existing.and_then(|p| p.reasoning),
+        context_over_200k: existing.and_then(|p| p.context_over_200k.clone()),
+        audio_input_per_minute: existing.and_then(|p| p.audio_input_per_minute),
+        tts_per_million_chars: existing.and_then(|p| p.tts_per_million_chars),
+        web_search_per_1k: existing.and_then(|p| p.web_search_per_1k),
+        realtime: existing.and_then(|p| p.realtime.clone()),
+    })
+}
+
 pub(super) async fn model(command: ModelCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
@@ -887,47 +939,13 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                     .into_iter()
                     .find(|view| view.id == model)
                     .and_then(|view| view.pricing);
-                let input = match input_price.as_deref() {
-                    Some(raw) => parse_usd_to_micro_usd(raw)
-                        .map_err(|e| anyhow::anyhow!("invalid --input-price: {e}"))?,
-                    None => existing.as_ref().map(|p| p.input).context(
-                        "provide --input-price when setting pricing on an unpriced Model",
-                    )?,
-                };
-                let output = match output_price.as_deref() {
-                    Some(raw) => parse_usd_to_micro_usd(raw)
-                        .map_err(|e| anyhow::anyhow!("invalid --output-price: {e}"))?,
-                    None => existing.as_ref().map(|p| p.output).context(
-                        "provide --output-price when setting pricing on an unpriced Model",
-                    )?,
-                };
-                let cache_read = match cache_read_price.as_deref() {
-                    Some(raw) => Some(
-                        parse_usd_to_micro_usd(raw)
-                            .map_err(|e| anyhow::anyhow!("invalid --cache-read-price: {e}"))?,
-                    ),
-                    None => existing.as_ref().and_then(|p| p.cache_read),
-                };
-                let cache_write = match cache_write_price.as_deref() {
-                    Some(raw) => Some(
-                        parse_usd_to_micro_usd(raw)
-                            .map_err(|e| anyhow::anyhow!("invalid --cache-write-price: {e}"))?,
-                    ),
-                    None => existing.as_ref().and_then(|p| p.cache_write),
-                };
-                Some(ModelPricing {
-                    input,
-                    output,
-                    cache_read,
-                    cache_write,
-                    reasoning: existing.as_ref().and_then(|p| p.reasoning),
-                    context_over_200k: existing.as_ref().and_then(|p| p.context_over_200k.clone()),
-                    audio_input_per_minute: existing
-                        .as_ref()
-                        .and_then(|p| p.audio_input_per_minute),
-                    tts_per_million_chars: existing.as_ref().and_then(|p| p.tts_per_million_chars),
-                    web_search_per_1k: existing.as_ref().and_then(|p| p.web_search_per_1k),
-                })
+                Some(price_override(
+                    input_price.as_deref(),
+                    output_price.as_deref(),
+                    cache_read_price.as_deref(),
+                    cache_write_price.as_deref(),
+                    existing.as_ref(),
+                )?)
             } else {
                 None
             };
@@ -1733,11 +1751,12 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::{
-        model_default_line, model_markers, provider_edit, provider_row, provider_state_edit,
+        model_default_line, model_markers, price_override, provider_edit, provider_row,
+        provider_state_edit,
     };
     use neha::id::Id;
     use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol};
-    use neha::usage::ProviderScope;
+    use neha::usage::{ModelPricing, ProviderScope, RealtimePricing};
     use neha_record::state::{ModelView, ProviderView};
     use neha_space_api::responses::{ModelDefaultResult, RecordedModel};
 
@@ -1802,6 +1821,33 @@ mod tests {
             assert_eq!(parse_override_field(name).unwrap(), field);
         }
         assert!(parse_override_field("context-limit").is_err());
+    }
+
+    #[test]
+    fn model_price_override_preserves_existing_realtime_rates() {
+        let existing = ModelPricing {
+            input: 1_000_000,
+            output: 2_000_000,
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        };
+        let updated = price_override(Some("3"), Some("4"), None, None, Some(&existing))
+            .expect("price override");
+        assert_eq!(updated.input, 3_000_000);
+        assert_eq!(updated.output, 4_000_000);
+        assert_eq!(
+            updated.realtime, existing.realtime,
+            "editing token prices must not erase native realtime rates"
+        );
+        assert_eq!(updated.cache_read, existing.cache_read);
+        assert_eq!(updated.cache_write, existing.cache_write);
+        assert_eq!(updated.web_search_per_1k, existing.web_search_per_1k);
     }
 
     /// One recorded Model as a Provider write answer lists it.
@@ -1954,6 +2000,7 @@ mod tests {
             display_name: None,
             status: None,
             release_date: None,
+            realtime: None,
             speech: None,
             metadata_unavailable: None,
             field_sources: None,

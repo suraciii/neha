@@ -247,6 +247,27 @@ Preferences → Experimental features** (or run `neha feature enable
 voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
 the Space advertises it. It is not offered in Groups or Board Task threads.
 
+The optional native engine (`voice_live_talker`, also off by default) uses an
+OpenAI `gpt-realtime` Model over the OpenAI Realtime WebSocket, with the Space
+relaying audio and tools. Turn on **Live voice** under the same Experimental
+features list to allow it. The Space picks the native engine only when both
+features are on, a usable Realtime Model and its key and pricing exist, and the
+deployment allows a WebSocket to that Provider; otherwise, or if the Provider
+fails during setup, the conversation continues on the cascade engine without
+asking you to start again. Turning **Live voice** off during a call keeps the
+call and switches to cascade; turning **Real-time voice conversation** off
+still ends the call. The native engine is Hands-free only and does not support
+Screen tools or Companion-bar control yet. It records ordinary small talk as
+your Message plus the Bot's completed reply, and delegates work to the Bot's
+normal Run through the `delegate_to_bot` tool; a reply that you interrupt is not
+written with words you did not hear, so a completely interrupted small-talk
+turn records only your Message. Approvals, credential requests, and Control
+requests are still answered only on their card. The Dock shows a quiet **Live
+voice** label while the native engine is active. Native usage is recorded as
+speech usage with the Bot attribution and is priced from the Realtime Model's
+audio/text rates; this release does not yet distinguish native live usage from
+read-aloud in the usage report.
+
 1. Open a Chat, leave the composer empty, and select the dark **Talk** button at
    the right of the composer (accessible name **Talk · Start a voice
    conversation, sends when you finish speaking**). The composer is replaced by

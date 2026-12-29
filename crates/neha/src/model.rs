@@ -57,6 +57,61 @@ pub enum SpeechRole {
     Synthesize,
 }
 
+/// The native full-duplex realtime dialog dialect a Model speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RealtimeDialogKind {
+    /// OpenAI's GA Realtime API (`gpt-realtime` family).
+    OpenAiRealtime,
+}
+
+/// Classifies a Model identifier by the native realtime dialog family it
+/// belongs to.
+///
+/// The first slice recognizes `gpt-realtime`, `gpt-realtime-mini`, and their
+/// dated snapshot variants, with an optional vendor prefix. Preview, Qwen,
+/// Gemini, and transcription Models stay unclassified; the transcription
+/// classifier runs first in [`speech_role_for_name`] and realtime names never
+/// gain a STT/TTS role there.
+#[must_use]
+pub fn realtime_dialog_kind_for_name(name: &str) -> Option<RealtimeDialogKind> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let rest = model.strip_prefix("gpt-realtime")?;
+    let dated = |suffix: &str| {
+        let bytes = suffix.as_bytes();
+        bytes.len() == 10
+            && bytes[4] == b'-'
+            && bytes[7] == b'-'
+            && bytes[..4].iter().all(u8::is_ascii_digit)
+            && bytes[5..7].iter().all(u8::is_ascii_digit)
+            && bytes[8..].iter().all(u8::is_ascii_digit)
+    };
+    if rest.is_empty() || rest == "-mini" || dated(rest.strip_prefix('-').unwrap_or_default()) {
+        Some(RealtimeDialogKind::OpenAiRealtime)
+    } else if let Some(suffix) = rest.strip_prefix("-mini-")
+        && dated(suffix)
+    {
+        Some(RealtimeDialogKind::OpenAiRealtime)
+    } else {
+        None
+    }
+}
+
+/// Whether a Model with these derived voice capabilities is voice-only and
+/// must stay out of chat defaults, tool pickers, and STT/TTS candidate lists.
+#[must_use]
+pub fn is_voice_only_model(
+    speech: Option<SpeechRole>,
+    realtime: Option<RealtimeDialogKind>,
+) -> bool {
+    speech.is_some() || realtime.is_some()
+}
+
 /// The catalog vendor id for Cartesia.
 pub const CARTESIA_VENDOR: &str = "cartesia";
 /// The fixed Cartesia Sonic snapshot this Space ships.
@@ -685,8 +740,9 @@ pub trait Model {
 #[cfg(test)]
 mod tests {
     use super::{
-        NON_VISION_PICTURE_NOTE, SpeechApi, SpeechRole, StreamingTranscribeKind, StreamingTtsKind,
-        non_vision_content, speech_role_for_name, streaming_only_transcribe,
+        NON_VISION_PICTURE_NOTE, RealtimeDialogKind, SpeechApi, SpeechRole,
+        StreamingTranscribeKind, StreamingTtsKind, is_voice_only_model, non_vision_content,
+        realtime_dialog_kind_for_name, speech_role_for_name, streaming_only_transcribe,
         streaming_transcribe_kind, streaming_tts_kind, tts_api_for,
     };
 
@@ -808,6 +864,46 @@ mod tests {
             tts_api_for("custom-voice", Some("other"), Some("openai")),
             SpeechApi::OpenAi
         );
+    }
+
+    #[test]
+    fn gpt_realtime_family_selects_the_openai_realtime_dialog_kind() {
+        for name in [
+            "gpt-realtime",
+            "gpt-realtime-mini",
+            "gpt-realtime-2025-08-28",
+            "gpt-realtime-mini-2025-12-15",
+            "openai/gpt-realtime",
+            "openai/gpt-realtime-mini-2025-12-15",
+            "  GPT-Realtime  ",
+        ] {
+            assert_eq!(
+                realtime_dialog_kind_for_name(name),
+                Some(RealtimeDialogKind::OpenAiRealtime),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "",
+            "gpt-realtime-preview",
+            "gpt-4o-realtime-preview",
+            "gpt-realtime-transcribe",
+            "qwen3-omni-flash-realtime",
+            "gemini-2.5-flash-native-audio-dialog",
+            "gpt-4o-mini-tts",
+        ] {
+            assert_eq!(realtime_dialog_kind_for_name(name), None, "{name:?}");
+        }
+        assert_eq!(speech_role_for_name("gpt-realtime"), None);
+        assert!(is_voice_only_model(
+            None,
+            Some(RealtimeDialogKind::OpenAiRealtime)
+        ));
+        assert!(is_voice_only_model(Some(SpeechRole::Synthesize), None));
+        assert!(is_voice_only_model(
+            Some(SpeechRole::Synthesize),
+            Some(RealtimeDialogKind::OpenAiRealtime)
+        ));
     }
 
     #[test]

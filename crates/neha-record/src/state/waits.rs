@@ -37,6 +37,22 @@ pub enum ActiveWait {
     Screen(RunWaitView),
 }
 
+impl ActiveWait {
+    /// Returns the stable category name of this wait, for logs and guards.
+    ///
+    /// Both a control request and an accepted wait for control are `control`:
+    /// voice may not decide either on the listener's behalf.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Approval(_) => "approval",
+            Self::Question(_) => "question",
+            Self::VaultRequest(_) => "credential",
+            Self::Screen(_) => "control",
+        }
+    }
+}
+
 /// A saved Credential request whose Run has resumed (`Running`) and whose
 /// `neha.vault.answered` tool result has not yet been recorded.
 ///
@@ -151,6 +167,29 @@ impl WaitSlots for RunView {
         self.question = None;
         self.waiting = None;
     }
+}
+
+/// Returns every active wait of a Conversation's Runs, in record order.
+///
+/// Each Run waits on at most one request at a time, so the list names one
+/// `(run, wait)` per waiting Run. Only active Runs count: a terminal Run's
+/// wait slots are cleared when it finishes, and a stale slot on an inactive
+/// Run is not a wait anyone can answer. Subagent Runs carry the same Chat and
+/// are included, matching the Chat's all-active-Runs read.
+///
+/// This is the one authority for voice safety: the delegation guard blocks on
+/// a non-Question wait, smalltalk records nothing while any wait is open, and
+/// the voice wait projection renders every wait it returns.
+#[must_use]
+pub fn active_waits_for_chat<S: StateCollections>(state: &S, chat: Id) -> Vec<(Id, ActiveWait)> {
+    let mut runs: Vec<&RunView> = state
+        .runs()
+        .filter(|run| run.chat == chat && run.status.is_active())
+        .collect();
+    runs.sort_by_key(|run| run.seq);
+    runs.into_iter()
+        .filter_map(|run| run.active_wait().map(|wait| (run.id, wait)))
+        .collect()
 }
 
 /// Every wait-lifecycle transition applied to a Run's wait slots.
@@ -1418,6 +1457,276 @@ mod tests {
                 computer: None,
             },
         }
+    }
+
+    #[test]
+    fn active_waits_for_chat_lists_each_wait_in_run_order_and_only_that_chat() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let other_computer = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let chat = Id::new();
+        let other_chat = Id::new();
+        let approval = Id::new();
+        let question = Id::new();
+        let question_message = Id::new();
+        let vault = Id::new();
+        let control = Id::new();
+        let other_approval = Id::new();
+        let run_approval = Id::new();
+        let run_question = Id::new();
+        let run_vault = Id::new();
+        let run_control = Id::new();
+        let run_other = Id::new();
+        let run_working = Id::new();
+        let mut state = super::super::ReplayState::default();
+        let mut seq = 1_i64;
+        let mut next = |kind: EventKind, author: Author, acting: Option<Id>, data| {
+            let event = Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: 1,
+                at: Timestamp::from_microseconds(seq * 1_000_000).unwrap(),
+                author,
+                acting,
+                command: None,
+                data,
+            };
+            seq += 1;
+            event
+        };
+
+        let mut events = vec![
+            next(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            next(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+            ),
+            next(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"bot": bot, "owner": owner, "name": "B", "computer": computer, "chat": chat}),
+            ),
+            next(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            next(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"computer": other_computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/other"}),
+            ),
+            next(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"bot": other_bot, "owner": owner, "name": "Other", "computer": other_computer, "chat": other_chat}),
+            ),
+            next(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"chat": other_chat, "owner": owner, "bot": other_bot}),
+            ),
+        ];
+        for (run, run_chat, run_bot) in [
+            (run_approval, chat, bot),
+            (run_question, chat, bot),
+            (run_vault, chat, bot),
+            (run_control, chat, bot),
+            (run_other, other_chat, other_bot),
+            (run_working, chat, bot),
+        ] {
+            let command = Id::new();
+            let message = Id::new();
+            events.push(next(
+                EventKind::RunQueued,
+                Author::Bot(run_bot),
+                Some(owner),
+                serde_json::json!({"run": run, "chat": run_chat, "bot": run_bot, "command": command, "message": message}),
+            ));
+            events.push(next(
+                EventKind::RunStarted,
+                Author::Bot(run_bot),
+                Some(owner),
+                serde_json::json!({"run": run, "chat": run_chat, "bot": run_bot, "command": command, "message": message}),
+            ));
+        }
+        // The waits are recorded out of Run order so the result must sort by
+        // each Run's own sequence rather than by the request event.
+        events.extend([
+            next(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "request": vault,
+                    "run": run_vault,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-vault",
+                    "kind": "secret",
+                    "name": "api-key",
+                    "label": "API key",
+                    "purpose": "call API",
+                }),
+            ),
+            next(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "approval": approval,
+                    "run": run_approval,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": chat,
+                    "acting": owner,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-approval",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "run a shell command",
+                    "reason": "rule",
+                    "cautions": [],
+                }),
+            ),
+            next(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "run": run_control,
+                    "reason": "control_request",
+                    "text": "Sign in, then tell me.",
+                    "request": control,
+                }),
+            ),
+            next(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "message": question_message,
+                    "chat": chat,
+                    "text": "Continue?",
+                    "run": run_question,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            ),
+            next(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "question": question,
+                    "message": question_message,
+                    "run": run_question,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-question",
+                    "input": {"text": "Continue?"},
+                }),
+            ),
+            next(
+                EventKind::ApprovalRequested,
+                Author::Bot(other_bot),
+                Some(owner),
+                serde_json::json!({
+                    "approval": other_approval,
+                    "run": run_other,
+                    "bot": other_bot,
+                    "computer": other_computer,
+                    "chat": other_chat,
+                    "acting": owner,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-other",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "run a shell command",
+                    "reason": "rule",
+                    "cautions": [],
+                }),
+            ),
+        ]);
+        for event in events {
+            state.apply(&event).unwrap();
+        }
+
+        assert_eq!(
+            active_waits_for_chat(state.hot(), chat),
+            vec![
+                (run_approval, ActiveWait::Approval(approval)),
+                (run_question, ActiveWait::Question(question)),
+                (run_vault, ActiveWait::VaultRequest(vault)),
+                (
+                    run_control,
+                    ActiveWait::Screen(RunWaitView {
+                        reason: RunWaitReason::ControlRequest,
+                        text: Some("Sign in, then tell me.".to_owned()),
+                        answer: None,
+                        request: Some(control),
+                        computer: Some(computer),
+                    }),
+                ),
+            ],
+            "only this Chat's waiting Runs, each in Run order"
+        );
+        assert_eq!(
+            active_waits_for_chat(state.hot(), other_chat),
+            vec![(run_other, ActiveWait::Approval(other_approval))],
+            "another Chat keeps its own waits"
+        );
+
+        let decided = Event {
+            seq: Seq::from_i64(seq).unwrap(),
+            kind: EventKind::ApprovalDecided,
+            version: 1,
+            at: Timestamp::from_microseconds(seq * 1_000_000).unwrap(),
+            author: Author::User(owner),
+            acting: Some(owner),
+            command: None,
+            data: serde_json::json!({
+                "approval": approval,
+                "run": run_approval,
+                "user": owner,
+                "allow": true,
+                "lasting": false,
+            }),
+        };
+        state.apply(&decided).unwrap();
+        assert!(
+            active_waits_for_chat(state.hot(), chat)
+                .iter()
+                .all(|(run, _)| *run != run_approval),
+            "a decided Approval is no longer an active wait"
+        );
     }
 
     #[test]

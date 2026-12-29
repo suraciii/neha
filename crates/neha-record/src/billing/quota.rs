@@ -295,13 +295,44 @@ pub async fn check_and_reserve_quota(
     evaluate_quota(ctx, Some(reserve_micro_usd), true).await
 }
 
-async fn evaluate_quota(
-    ctx: QuotaCheckContext<'_>,
+/// Budget snapshots and routing information read for one Model call, before
+/// any in-flight reservation is acquired.
+pub(crate) struct QuotaBudgetSnapshot {
+    /// Deployment Account credit budget (Deployment scope only).
+    pub(crate) deployment: Option<DeploymentBudget>,
+    /// Space Member monthly budget (Space scope only; `None` when unlimited).
+    pub(crate) member: Option<MemberBudget>,
+    /// Resolved delegated subject used by the Control Plane credit seam.
+    pub(crate) deployment_subject: Option<String>,
+    /// Whether admission should skip creating a reservation (Personal, or a
+    /// priced-free Deployment call).
+    pub(crate) skip_reservation: bool,
+}
+
+impl QuotaBudgetSnapshot {
+    fn skipped() -> Self {
+        Self {
+            deployment: None,
+            member: None,
+            deployment_subject: None,
+            skip_reservation: true,
+        }
+    }
+}
+
+/// Reads the current Team/Member/Deployment budgets for one call without
+/// acquiring any reservation guard.
+///
+/// Admission ([`evaluate_quota`]) and reservation renewal share this read so
+/// both enforce the exact same policy, paused/suspended rules, unpriced-model
+/// blocking, low-budget behavior, and fail-closed store error handling.
+async fn read_quota_budgets(
+    ctx: &QuotaCheckContext<'_>,
     reserve_micro_usd: Option<u64>,
     allow_free: bool,
-) -> Result<Option<ReservationGuard>, QuotaRefusal> {
+) -> Result<QuotaBudgetSnapshot, QuotaRefusal> {
     if ctx.scope == ProviderScope::Personal {
-        return Ok(None);
+        return Ok(QuotaBudgetSnapshot::skipped());
     }
     if ctx.scope == ProviderScope::Deployment {
         let free_call = allow_free && reserve_micro_usd == Some(0) && ctx.model_priced;
@@ -365,7 +396,7 @@ async fn evaluate_quota(
         };
         let credit = match delegated.account_credit(space_id, subject.clone()).await {
             Ok(Some(credit)) => credit,
-            Ok(None) if free_call => return Ok(None),
+            Ok(None) if free_call => return Ok(QuotaBudgetSnapshot::skipped()),
             Ok(None) => {
                 return Err(QuotaRefusal::AccountCreditExhausted {
                     granted_micro_usd: 0,
@@ -391,7 +422,7 @@ async fn evaluate_quota(
             return Err(QuotaRefusal::AccountCreditSuspended { for_owner: true });
         }
         if free_call {
-            return Ok(None);
+            return Ok(QuotaBudgetSnapshot::skipped());
         }
         let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
         let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);
@@ -413,18 +444,12 @@ async fn evaluate_quota(
             effective_spent_micro_usd: effective_spent,
             effective_remaining_micro_usd: effective_remaining,
         };
-        // Deployment Models draw exclusively from the Acting User's Account
-        // credit and never consume the Space's per-Member limit on Space keys.
-        if let Some(outcome) = delegated
-            .check_or_reserve_credit(space_id, subject, deployment_budget, reserve_micro_usd)
-            .await
-        {
-            return outcome;
-        }
-        if let Some(tracker) = ctx.reservations {
-            return tracker.check_or_reserve(Some(deployment_budget), None, reserve_micro_usd);
-        }
-        return Ok(None);
+        return Ok(QuotaBudgetSnapshot {
+            deployment: Some(deployment_budget),
+            member: None,
+            deployment_subject: subject,
+            skip_reservation: false,
+        });
     }
     let policy = ctx.store.quota_policy().await.map_err(|error| {
         tracing::warn!(
@@ -493,10 +518,69 @@ async fn evaluate_quota(
         remaining_micro_usd: limit.saturating_sub(status.spent_micro_usd),
         resets_at: status.resets_at,
     });
-    if let Some(tracker) = ctx.reservations {
-        return tracker.check_or_reserve(None, member_budget, reserve_micro_usd);
+    Ok(QuotaBudgetSnapshot {
+        deployment: None,
+        member: member_budget,
+        deployment_subject: None,
+        skip_reservation: false,
+    })
+}
+
+/// Reads fresh current budgets for renewing an existing reservation.
+///
+/// This never acquires a reservation: it only reuses the admission budget
+/// reads so a long-running call's renewal sees settled spend, updated policy,
+/// and current Deployment credit. Failures propagate as refusals (fail closed)
+/// and leave the existing guard untouched for the caller to release.
+pub(crate) async fn read_quota_budgets_for_renewal(
+    ctx: &QuotaCheckContext<'_>,
+    reserve_micro_usd: u64,
+) -> Result<QuotaBudgetSnapshot, QuotaRefusal> {
+    read_quota_budgets(ctx, Some(reserve_micro_usd), false).await
+}
+
+async fn evaluate_quota(
+    ctx: QuotaCheckContext<'_>,
+    reserve_micro_usd: Option<u64>,
+    allow_free: bool,
+) -> Result<Option<ReservationGuard>, QuotaRefusal> {
+    let snapshot = read_quota_budgets(&ctx, reserve_micro_usd, allow_free).await?;
+    if snapshot.skip_reservation {
+        return Ok(None);
     }
-    Ok(None)
+    match ctx.scope {
+        ProviderScope::Personal => Ok(None),
+        ProviderScope::Deployment => {
+            let (Some(deployment_budget), Some(delegated), Some(space_id)) =
+                (snapshot.deployment, ctx.delegated_models, ctx.space_id)
+            else {
+                return Ok(None);
+            };
+            // Deployment Models draw exclusively from the Acting User's Account
+            // credit and never consume the Space's per-Member limit on Space keys.
+            if let Some(outcome) = delegated
+                .check_or_reserve_credit(
+                    space_id,
+                    snapshot.deployment_subject,
+                    deployment_budget,
+                    reserve_micro_usd,
+                )
+                .await
+            {
+                return outcome;
+            }
+            if let Some(tracker) = ctx.reservations {
+                return tracker.check_or_reserve(Some(deployment_budget), None, reserve_micro_usd);
+            }
+            Ok(None)
+        }
+        ProviderScope::Space => {
+            if let Some(tracker) = ctx.reservations {
+                return tracker.check_or_reserve(None, snapshot.member, reserve_micro_usd);
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// Inputs required to admit one worker-backed Hosted Computer operation.

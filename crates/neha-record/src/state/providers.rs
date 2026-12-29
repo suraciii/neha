@@ -107,6 +107,7 @@ fn recorded_model(
         model.overrides.as_ref(),
         model.field_sources.as_ref(),
     );
+    let realtime = realtime_dialog_of(&model.name, protocol);
     ModelView {
         id: model.id,
         provider,
@@ -118,7 +119,7 @@ fn recorded_model(
             Some(mapping) => mapping.is_thinking(),
             None => model.thinks,
         },
-        tools: model.tools,
+        tools: model.tools && realtime.is_none(),
         thinking,
         thinking_levels,
         source: Some(model.source.unwrap_or(source)),
@@ -127,6 +128,7 @@ fn recorded_model(
         status: model.status,
         release_date: model.release_date,
         speech,
+        realtime,
         metadata_unavailable: model.metadata_unavailable,
         field_sources: model.field_sources,
         pricing: model.pricing,
@@ -236,6 +238,10 @@ pub(super) fn apply_updated<S: StateAccess>(
                     model.overrides.as_ref(),
                     model.field_sources.as_ref(),
                 );
+                model.realtime = realtime_dialog_of(&model.name, protocol);
+                if model.realtime.is_some() {
+                    model.tools = false;
+                }
             },
         );
     }

@@ -314,11 +314,17 @@ async fn record_provider(
     if let Some(default_name) = &plan.default_model
         && entries
             .iter()
-            .any(|(view, _)| &view.name == default_name && view.speech.is_some())
+            .any(|(view, _)| &view.name == default_name && view.is_voice_only())
     {
-        return Err(ApiError::invalid_argument(
-            "a speech Model cannot be the default Model",
-        ));
+        let realtime = entries
+            .iter()
+            .find(|(view, _)| &view.name == default_name)
+            .is_some_and(|(view, _)| view.realtime.is_some());
+        return Err(ApiError::invalid_argument(if realtime {
+            "a realtime Model cannot be the default Model"
+        } else {
+            "a speech Model cannot be the default Model"
+        }));
     }
     let (default_model, default_model_name, thinking) = if owner.is_some() || has_default {
         (None, None, None)
@@ -338,9 +344,13 @@ async fn record_provider(
                 "the default Model cannot be paused",
             ));
         }
-        if default_view.speech.is_some() {
+        if default_view.is_voice_only() {
             return Err(ApiError::invalid_argument(
-                "a speech Model cannot be the default Model",
+                if default_view.realtime.is_some() {
+                    "a realtime Model cannot be the default Model"
+                } else {
+                    "a speech Model cannot be the default Model"
+                },
             ));
         }
         if !default_view.tools {
@@ -354,8 +364,9 @@ async fn record_provider(
             thinking.or(Some(ThinkingLevel::Medium)),
         )
     } else {
-        // Every enabled Model is a speech Model: the Provider may connect
-        // without a chat/default Model, and the Space default stays untouched.
+        // Every enabled Model is voice-only (speech or native realtime): the
+        // Provider may connect without a chat/default Model, and the Space
+        // default stays untouched.
         (None, None, None)
     };
     let models: Vec<RecordedModel> = entries.into_iter().map(|(_, data)| data).collect();

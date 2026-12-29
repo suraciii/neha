@@ -2112,6 +2112,7 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                     audio_input_per_minute: None,
                     tts_per_million_chars: None,
                     web_search_per_1k: None,
+                    realtime: None,
                 }
             };
             let updated =
@@ -2149,6 +2150,7 @@ async fn operator_model(credential: HostCredential, command: OperatorModelComman
                 audio_input_per_minute: None,
                 tts_per_million_chars: None,
                 web_search_per_1k: None,
+                realtime: None,
             });
             let added = host::admin_add_model(
                 &credential,

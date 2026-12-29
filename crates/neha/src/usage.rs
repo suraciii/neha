@@ -313,6 +313,135 @@ pub struct TierPricing {
     pub cache_write: Option<u64>,
 }
 
+/// Token counts reported by a native realtime dialog Provider for one
+/// response.
+///
+/// The detailed text/audio split is retained because realtime Providers price
+/// text and audio tokens differently; [`Self::to_usage`] folds it into the
+/// shared [`Usage`] vocabulary for ledger rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "usage.ts")]
+pub struct RealtimeUsage {
+    /// Total input tokens, including cached input and both text and audio.
+    #[serde(default)]
+    pub input_tokens: u64,
+    /// Total output tokens, including both text and audio.
+    #[serde(default)]
+    pub output_tokens: u64,
+    /// Input text tokens.
+    #[serde(default)]
+    pub input_text_tokens: u64,
+    /// Input audio tokens.
+    #[serde(default)]
+    pub input_audio_tokens: u64,
+    /// Output text tokens.
+    #[serde(default)]
+    pub output_text_tokens: u64,
+    /// Output audio tokens.
+    #[serde(default)]
+    pub output_audio_tokens: u64,
+    /// Cached input tokens.
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+}
+
+impl RealtimeUsage {
+    /// Folds the detailed realtime counters into the shared [`Usage`] shape.
+    ///
+    /// Cached input is reported separately; output and reasoning stay zero
+    /// here because realtime tokens are priced by [`RealtimePricing`].
+    #[must_use]
+    pub fn to_usage(self) -> Usage {
+        Usage {
+            uncached_input: self.input_tokens.saturating_sub(self.cached_input_tokens),
+            cache_read: self.cached_input_tokens,
+            cache_write: 0,
+            output: self.output_tokens,
+            reasoning: 0,
+            web_search_requests: 0,
+        }
+    }
+}
+
+impl From<RealtimeUsage> for Usage {
+    fn from(usage: RealtimeUsage) -> Self {
+        usage.to_usage()
+    }
+}
+
+/// Per-million-token pricing for a native realtime dialog Model.
+///
+/// The rates are separate because the same response can contain text and
+/// audio input and output tokens, each with its own Provider price.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "usage.ts")]
+pub struct RealtimePricing {
+    /// Text input rate in micro-USD per 1,000,000 tokens.
+    pub text_input_per_million: u64,
+    /// Text output rate in micro-USD per 1,000,000 tokens.
+    pub text_output_per_million: u64,
+    /// Audio input rate in micro-USD per 1,000,000 tokens.
+    pub audio_input_per_million: u64,
+    /// Audio output rate in micro-USD per 1,000,000 tokens.
+    pub audio_output_per_million: u64,
+    /// Cached text input rate in micro-USD per 1,000,000 tokens.
+    ///
+    /// Absent means cached text input bills at the ordinary text input rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cached_text_input_per_million: Option<u64>,
+}
+
+impl RealtimePricing {
+    /// Returns whether every configured realtime rate is zero.
+    #[must_use]
+    pub fn is_free(&self) -> bool {
+        self.text_input_per_million == 0
+            && self.text_output_per_million == 0
+            && self.audio_input_per_million == 0
+            && self.audio_output_per_million == 0
+            && self.cached_text_input_per_million.unwrap_or(0) == 0
+    }
+
+    /// Calculates one realtime response's cost from its detailed tokens.
+    #[must_use]
+    pub fn calculate(&self, usage: RealtimeUsage) -> CostCalculation {
+        let cached_text = usage.cached_input_tokens.min(usage.input_text_tokens);
+        let uncached_text = usage.input_text_tokens.saturating_sub(cached_text);
+        let cached_rate = self
+            .cached_text_input_per_million
+            .unwrap_or(self.text_input_per_million);
+        let numerator = u128::from(uncached_text)
+            .saturating_mul(u128::from(self.text_input_per_million))
+            .saturating_add(u128::from(cached_text).saturating_mul(u128::from(cached_rate)))
+            .saturating_add(
+                u128::from(usage.input_audio_tokens)
+                    .saturating_mul(u128::from(self.audio_input_per_million)),
+            )
+            .saturating_add(
+                u128::from(usage.output_text_tokens)
+                    .saturating_mul(u128::from(self.text_output_per_million)),
+            )
+            .saturating_add(
+                u128::from(usage.output_audio_tokens)
+                    .saturating_mul(u128::from(self.audio_output_per_million)),
+            );
+        let cache_savings_micro_usd =
+            if cached_text > 0 && cached_rate < self.text_input_per_million {
+                round_div_million(
+                    u128::from(cached_text)
+                        .saturating_mul(u128::from(self.text_input_per_million - cached_rate)),
+                )
+            } else {
+                0
+            };
+        CostCalculation {
+            cost_micro_usd: round_div_million(numerator),
+            cache_savings_micro_usd,
+        }
+    }
+}
+
 /// Model pricing in integer micro-USD (`$1.00/1M = 1_000_000`): rates per
 /// million tokens, plus the per-minute transcription and per-character
 /// synthesis rates of speech Models that do not bill by token.
@@ -361,6 +490,11 @@ pub struct ModelPricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub web_search_per_1k: Option<u64>,
+    /// Native realtime dialog rates, when the Model serves full-duplex
+    /// speech-to-speech over a realtime socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub realtime: Option<Box<RealtimePricing>>,
 }
 
 /// The calculated cost and cache savings of one Model call in micro-USD.
@@ -387,6 +521,7 @@ impl ModelPricing {
             audio_input_per_minute: None,
             tts_per_million_chars: None,
             web_search_per_1k: Some(0),
+            realtime: None,
         }
     }
 
@@ -401,6 +536,10 @@ impl ModelPricing {
             && self.audio_input_per_minute.unwrap_or(0) == 0
             && self.tts_per_million_chars.unwrap_or(0) == 0
             && self.web_search_per_1k.unwrap_or(0) == 0
+            && self
+                .realtime
+                .as_deref()
+                .is_none_or(RealtimePricing::is_free)
             && self.context_over_200k.as_ref().is_none_or(|tier| {
                 tier.input == 0
                     && tier.output == 0
@@ -524,6 +663,34 @@ impl ModelPricing {
             .saturating_mul(u128::from(rate))
             .saturating_add(500);
         u64::try_from(numerator / 1_000).unwrap_or(u64::MAX)
+    }
+
+    /// Calculates one native realtime response's cost in integer micro-USD
+    /// with half-up rounding.
+    ///
+    /// A Model without realtime pricing has no billable realtime cost here.
+    #[must_use]
+    pub fn calculate_realtime(&self, usage: RealtimeUsage) -> CostCalculation {
+        self.realtime
+            .as_deref()
+            .map_or_else(CostCalculation::default, |pricing| pricing.calculate(usage))
+    }
+
+    /// Returns the native realtime rate table, when this Model declares one.
+    #[must_use]
+    pub fn realtime_pricing(&self) -> Option<&RealtimePricing> {
+        self.realtime.as_deref()
+    }
+
+    /// Whether this Model declares a complete native realtime rate table.
+    ///
+    /// Every required realtime rate is a plain `u64` in [`RealtimePricing`],
+    /// so the presence of the table is completeness; an explicit all-zero
+    /// table is a valid free rate table, while `None` means native realtime is
+    /// unavailable for the Model.
+    #[must_use]
+    pub fn has_complete_realtime_pricing(&self) -> bool {
+        self.realtime.is_some()
     }
 }
 
@@ -778,6 +945,15 @@ pub fn scale_catalog_pricing_to_credits(
         audio_input_per_minute: pricing.audio_input_per_minute.map(scale),
         tts_per_million_chars: pricing.tts_per_million_chars.map(scale),
         web_search_per_1k: pricing.web_search_per_1k.map(scale),
+        realtime: pricing.realtime.as_deref().map(|realtime| {
+            Box::new(RealtimePricing {
+                text_input_per_million: scale(realtime.text_input_per_million),
+                text_output_per_million: scale(realtime.text_output_per_million),
+                audio_input_per_million: scale(realtime.audio_input_per_million),
+                audio_output_per_million: scale(realtime.audio_output_per_million),
+                cached_text_input_per_million: realtime.cached_text_input_per_million.map(scale),
+            })
+        }),
     }
 }
 
@@ -981,6 +1157,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let usage = Usage {
             uncached_input: 100_000, // $0.30
@@ -1009,6 +1186,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let usage = Usage {
             uncached_input: 1_000_000, // $1.00
@@ -1042,6 +1220,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let usage = Usage {
             uncached_input: 250_000, // >200k -> $6/1M = $1.50
@@ -1363,6 +1542,7 @@ mod tests {
             audio_input_per_minute: Some(6_000),
             tts_per_million_chars: Some(15_000_000),
             web_search_per_1k: Some(750_000),
+            realtime: None,
         };
         let scaled = scale_catalog_pricing_to_credits(&raw, 720);
         assert_eq!(scaled.input, 2_160_000);
@@ -1389,8 +1569,9 @@ mod proptests {
     use proptest::test_runner::RngSeed;
 
     use super::{
-        LONG_CONTEXT_THRESHOLD_TOKENS, MICRO_USD_PER_USD, ModelPricing, TierPricing, Usage,
-        calculate_compute_cost_micro_usd, parse_usd_to_micro_usd,
+        CostCalculation, LONG_CONTEXT_THRESHOLD_TOKENS, MICRO_USD_PER_USD, ModelPricing,
+        RealtimePricing, RealtimeUsage, TierPricing, Usage, calculate_compute_cost_micro_usd,
+        parse_usd_to_micro_usd, scale_catalog_pricing_to_credits,
     };
 
     fn config() -> ProptestConfig {
@@ -1488,6 +1669,7 @@ mod proptests {
                 tts_per_million_chars: None,
 
                 web_search_per_1k: None,
+                realtime: None,
             };
             let usage = Usage {
                 uncached_input,
@@ -1574,6 +1756,7 @@ mod proptests {
                 tts_per_million_chars: None,
 
                 web_search_per_1k: None,
+                realtime: None,
             };
             // Partition exactly 200k across uncached_input + cache_read + cache_write
             // so cached input tokens are proven to count toward the 200k threshold.
@@ -1618,5 +1801,90 @@ mod proptests {
             let trimmed = formatted.trim_end_matches('0');
             prop_assert_eq!(parse_usd_to_micro_usd(trimmed), Ok(expected));
         }
+    }
+
+    #[test]
+    fn realtime_pricing_uses_text_audio_and_cached_rates_separately() {
+        let pricing = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        };
+        let usage = RealtimeUsage {
+            input_tokens: 1_500_000,
+            output_tokens: 300_000,
+            input_text_tokens: 1_000_000,
+            input_audio_tokens: 500_000,
+            output_text_tokens: 200_000,
+            output_audio_tokens: 100_000,
+            cached_input_tokens: 250_000,
+        };
+        let calculated = pricing.calculate_realtime(usage);
+        assert_eq!(calculated.cost_micro_usd, 28_700_000);
+        assert_eq!(calculated.cache_savings_micro_usd, 900_000);
+        assert!(pricing.has_complete_realtime_pricing());
+        assert_eq!(pricing.realtime_pricing(), pricing.realtime.as_deref());
+        assert!(!pricing.is_free());
+        assert_eq!(
+            usage.to_usage(),
+            Usage {
+                uncached_input: 1_250_000,
+                cache_read: 250_000,
+                output: 300_000,
+                ..Usage::default()
+            }
+        );
+        let free = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 0,
+                text_output_per_million: 0,
+                audio_input_per_million: 0,
+                audio_output_per_million: 0,
+                cached_text_input_per_million: None,
+            })),
+            ..ModelPricing::free()
+        };
+        assert!(free.is_free());
+        assert!(free.has_complete_realtime_pricing());
+    }
+
+    #[test]
+    fn realtime_pricing_is_additive_on_the_wire() {
+        let without_realtime: ModelPricing =
+            serde_json::from_value(serde_json::json!({"input": 1, "output": 2})).unwrap();
+        assert_eq!(without_realtime.realtime, None);
+        assert!(!without_realtime.has_complete_realtime_pricing());
+        let text = serde_json::to_value(&without_realtime).unwrap();
+        assert!(text.get("realtime").is_none());
+
+        let with_realtime: ModelPricing = serde_json::from_value(serde_json::json!({
+            "input": 0,
+            "output": 0,
+            "realtime": {
+                "text_input_per_million": 4_000_000,
+                "text_output_per_million": 16_000_000,
+                "audio_input_per_million": 32_000_000,
+                "audio_output_per_million": 64_000_000
+            }
+        }))
+        .unwrap();
+        let realtime = with_realtime
+            .realtime
+            .as_deref()
+            .expect("complete realtime rates");
+        assert_eq!(realtime.cached_text_input_per_million, None);
+        assert_eq!(
+            with_realtime.calculate_realtime(RealtimeUsage::default()),
+            CostCalculation::default()
+        );
+        let scaled = scale_catalog_pricing_to_credits(&with_realtime, 720);
+        let scaled_realtime = scaled.realtime.expect("scaled realtime rates");
+        assert_eq!(scaled_realtime.audio_input_per_million, 23_040_000);
+        assert_eq!(scaled_realtime.audio_output_per_million, 46_080_000);
     }
 }

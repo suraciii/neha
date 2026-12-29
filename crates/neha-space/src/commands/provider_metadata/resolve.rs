@@ -25,6 +25,8 @@ pub(super) struct ResolvedModel {
     /// named like a transcriber under a protocol with no speech endpoint
     /// carries no role, so Settings never offers voice the routes refuse.
     pub(super) speech: Option<neha::model::SpeechRole>,
+    /// The native realtime dialog dialect, when this is a realtime Model.
+    pub(super) realtime: Option<neha::model::RealtimeDialogKind>,
     pub(super) display_name: Option<String>,
     pub(super) status: Option<String>,
     pub(super) release_date: Option<String>,
@@ -38,6 +40,10 @@ pub(super) struct ResolvedModel {
 impl ResolvedModel {
     pub(super) fn thinks(&self) -> bool {
         self.thinking.as_ref().is_some_and(Thinking::is_thinking)
+    }
+
+    pub(super) fn is_voice_only(&self) -> bool {
+        neha::model::is_voice_only_model(self.speech, self.realtime)
     }
 }
 
@@ -147,8 +153,19 @@ pub(super) fn resolve_model(
     // shared name classifier; the Provider protocol always gates it. An
     // explicit role on a protocol without speech endpoints is a caller error
     // rather than a silently ignored override.
-    let explicit_speech = overrides.speech.is_some();
-    let (speech, speech_source) = if let Some(role) = overrides.speech {
+    let realtime = protocol
+        .serves_speech()
+        .then(|| neha::model::realtime_dialog_kind_for_name(name))
+        .flatten();
+    let mut effective_overrides = overrides.clone();
+    if realtime.is_some() {
+        effective_overrides.speech = None;
+        effective_overrides.tools = None;
+    }
+    let explicit_speech = overrides.speech.is_some() && realtime.is_none();
+    let (speech, speech_source) = if realtime.is_some() {
+        (None, "name")
+    } else if let Some(role) = overrides.speech {
         if !protocol.serves_speech() {
             return Err(ApiError::invalid_argument(
                 "the Provider protocol does not support speech Models",
@@ -169,11 +186,12 @@ pub(super) fn resolve_model(
     // role (catalog, discovery, or name) predating speech metadata may still
     // carry a stale tools=true override; resolving it to false and dropping
     // that override lets refresh/edit heal the old record.
-    let mut effective_overrides = overrides.clone();
     if speech.is_some() && !explicit_speech && effective_overrides.tools == Some(true) {
         effective_overrides.tools = None;
     }
-    let tools = if speech.is_some() {
+    let tools = if realtime.is_some() {
+        false
+    } else if speech.is_some() {
         if explicit_speech && overrides.tools == Some(true) {
             return Err(ApiError::invalid_argument(
                 "a speech Model cannot call tools",
@@ -250,7 +268,7 @@ pub(super) fn resolve_model(
         reads_images: field(overrides.reads_images.is_some(), catalog_capabilities),
         tools: field(
             effective_overrides.tools.is_some(),
-            if speech.is_some() {
+            if speech.is_some() || realtime.is_some() {
                 None
             } else {
                 catalog_capabilities
@@ -272,6 +290,7 @@ pub(super) fn resolve_model(
         tools,
         thinking,
         speech,
+        realtime,
         display_name,
         status,
         release_date,
@@ -309,6 +328,8 @@ pub(super) fn filter_discovered_chat_models(
                     .is_some_and(|metadata| metadata.tools);
             catalog_supports_tools
                 || (model.speech.is_some() && protocol.serves_speech())
+                || (neha::model::realtime_dialog_kind_for_name(&model.name).is_some()
+                    && protocol.serves_speech())
                 || is_likely_chat_model(&model.name)
                 || neha::model::speech_role_for_name(&model.name).is_some()
         })
@@ -317,7 +338,11 @@ pub(super) fn filter_discovered_chat_models(
     if filtered.is_empty() {
         discovered
             .into_iter()
-            .filter(|model| model.speech.is_none() || protocol.serves_speech())
+            .filter(|model| {
+                (model.speech.is_none() || protocol.serves_speech())
+                    && !(neha::model::realtime_dialog_kind_for_name(&model.name).is_some()
+                        && !protocol.serves_speech())
+            })
             .collect()
     } else {
         filtered
@@ -415,6 +440,11 @@ fn resolve_default_model(
                         "a speech Model cannot be the default Model",
                     ));
                 }
+                if model.realtime.is_some() {
+                    return Err(ApiError::invalid_argument(
+                        "a realtime Model cannot be the default Model",
+                    ));
+                }
                 if !model.tools {
                     return Err(ApiError::invalid_argument(
                         "the default Model cannot call tools, so a Bot cannot use it",
@@ -432,7 +462,7 @@ fn resolve_default_model(
                 .iter()
                 .filter(|model| model.overrides.enabled != Some(false))
                 .collect();
-            if !enabled.is_empty() && enabled.iter().all(|model| model.speech.is_some()) {
+            if !enabled.is_empty() && enabled.iter().all(|model| model.is_voice_only()) {
                 return Ok(None);
             }
             Ok(Some(choose_default(models, vendor)?))
@@ -569,7 +599,7 @@ pub(super) async fn vendor_plan(
     {
         if let Some(chosen) = provider.default_model_name() {
             Some(chosen)
-        } else if models.iter().all(|model| model.speech.is_some()) {
+        } else if models.iter().all(|model| model.is_voice_only()) {
             // A speech-only catalog vendor (Cartesia) connects without a chat
             // or tool default; read-aloud uses its explicit speech Models.
             None
@@ -745,7 +775,7 @@ pub(super) fn choose_default(
     let usable: Vec<&ResolvedModel> = models
         .iter()
         .filter(|model| {
-            model.speech.is_none() && model.tools && model.overrides.enabled != Some(false)
+            !model.is_voice_only() && model.tools && model.overrides.enabled != Some(false)
         })
         .collect();
     if usable.is_empty() {
@@ -814,6 +844,7 @@ pub(super) fn resolved_view(
         status: model.status.clone(),
         release_date: model.release_date.clone(),
         speech: model.speech,
+        realtime: model.realtime,
         metadata_unavailable: Some(model.metadata_unavailable),
         field_sources: Some(model.field_sources.clone()),
         pricing: model.pricing.clone(),
@@ -1216,6 +1247,98 @@ mod tests {
     }
 
     #[test]
+    fn realtime_models_are_voice_only_and_never_the_default() {
+        let realtime = resolve_model(
+            "gpt-realtime",
+            None,
+            None,
+            &ModelOverrides {
+                speech: Some(neha::model::SpeechRole::Synthesize),
+                tools: Some(true),
+                ..ModelOverrides::default()
+            },
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            realtime.realtime,
+            Some(neha::model::RealtimeDialogKind::OpenAiRealtime)
+        );
+        assert_eq!(realtime.speech, None, "realtime is not STT/TTS");
+        assert!(!realtime.tools, "realtime cannot call chat tools");
+        assert_eq!(realtime.overrides.speech, None);
+        assert_eq!(realtime.overrides.tools, None);
+
+        let gated = resolve_model(
+            "gpt-realtime",
+            None,
+            None,
+            &ModelOverrides::default(),
+            ProviderProtocol::AnthropicMessages,
+        )
+        .unwrap();
+        assert_eq!(
+            gated.realtime, None,
+            "a protocol with no speech endpoints carries no realtime kind"
+        );
+
+        let chat = resolve_model(
+            "custom-chat",
+            None,
+            None,
+            &ModelOverrides::default(),
+            ProviderProtocol::ChatCompletions,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_default_model(&[chat.clone(), realtime.clone()], None, None).unwrap(),
+            Some("custom-chat".to_owned()),
+            "a mixed Provider chooses its chat Model"
+        );
+        assert_eq!(
+            resolve_default_model(std::slice::from_ref(&realtime), None, None).unwrap(),
+            None,
+            "a realtime-only Provider connects without a default"
+        );
+        let error = resolve_default_model(
+            std::slice::from_ref(&realtime),
+            Some("gpt-realtime".to_owned()),
+            None,
+        )
+        .expect_err("a realtime Model cannot be named the default");
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(error.message().contains("realtime"), "{error:?}");
+
+        let discovered = vec![DiscoveredModel {
+            name: "gpt-realtime".to_owned(),
+            display_name: None,
+            context_limit: None,
+            max_output: None,
+            speech: None,
+        }];
+        let kept: Vec<String> = filter_discovered_chat_models(
+            discovered.clone(),
+            None,
+            None,
+            ProviderProtocol::ChatCompletions,
+        )
+        .into_iter()
+        .map(|model| model.name)
+        .collect();
+        assert_eq!(kept, ["gpt-realtime"]);
+        assert!(
+            filter_discovered_chat_models(
+                discovered,
+                None,
+                None,
+                ProviderProtocol::AnthropicMessages
+            )
+            .is_empty(),
+            "a non-speech protocol drops the realtime Model"
+        );
+    }
+
+    #[test]
     fn normalized_model_ids_fold_dots_dashes_and_dates() {
         assert_eq!(
             normalized_model_id("DeepSeek-V4.1_Flash"),
@@ -1405,6 +1528,7 @@ mod tests {
             tools: true,
             thinking: None,
             speech: None,
+            realtime: None,
             display_name: None,
             status: None,
             release_date: release_date.map(str::to_owned),

@@ -90,6 +90,11 @@ pub struct PreviewModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub speech: Option<neha::model::SpeechRole>,
+    /// The native realtime dialog dialect the Model serves under the
+    /// Provider's protocol, when it is a realtime Model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub realtime: Option<neha::model::RealtimeDialogKind>,
 }
 
 /// One recorded Model as a Provider command answers it.

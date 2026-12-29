@@ -16,9 +16,10 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
+use super::super::ws::Resampler16To24;
 use super::{
-    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEagerness, SttEvent,
-    SttTurnDetection, TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
+    CosyVoiceRequest, RealtimeSttRequest, SttDialect, SttEagerness, SttEvent, SttTurnDetection,
+    TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 

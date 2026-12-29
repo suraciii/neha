@@ -111,6 +111,10 @@ impl Conversation {
                     .as_deref()
                     .is_some_and(|formats| formats.iter().any(|format| format == "mp3"));
             }
+            VoiceClientFrame::Playback { .. } | VoiceClientFrame::BargeInAt { .. } => {
+                // A Cascade conversation never selected the native engine, so a
+                // playback clock or precise barge carries no meaning here.
+            }
             VoiceClientFrame::Ping => {
                 self.send(text_frame(VoiceServerFrame::Pong)).await;
             }

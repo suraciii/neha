@@ -34,6 +34,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let usage = Usage {
             uncached_input: 500_000,
@@ -128,6 +129,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let call_usage = Usage {
             uncached_input: 1_000, // $0.01 = 10_000 micro-USD
@@ -231,6 +233,7 @@ mod tests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
@@ -471,6 +474,7 @@ mod tests {
                 pricing: Some(ModelPricing::free()),
                 scope: ProviderScope::Deployment,
                 is_default: true,
+                realtime: None,
             }],
             default_model_id: Some(model_id),
             funded: true,
@@ -1220,6 +1224,7 @@ mod tests {
                 pricing: None,
                 scope,
                 is_default: false,
+                realtime: None,
             }
         };
         let runnable = Id::new();
@@ -1896,8 +1901,11 @@ mod proptests {
 
     use neha::id::Id;
     use neha::time::Timestamp;
-    use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage, UsageCallKind};
-    use neha_record::billing::RunUsageMeter;
+    use neha::usage::{
+        ModelPricing, PricingStatus, ProviderScope, RealtimePricing, RealtimeUsage, Usage,
+        UsageCallKind,
+    };
+    use neha_record::billing::{CallEstimate, QuotaReservations, RunUsageMeter};
     use neha_space::home::Home;
     use neha_space::seam::DelegatedModels;
     use proptest::prelude::*;
@@ -2041,6 +2049,7 @@ mod proptests {
             tts_per_million_chars: Some(15_000_000),
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let metered = RunUsageMeter::speech(
             store.backend(),
@@ -2248,6 +2257,7 @@ mod proptests {
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         };
         let metered = RunUsageMeter::transcribe(
             store.backend(),
@@ -2515,6 +2525,7 @@ mod proptests {
                 audio_input_per_minute: None,
                 tts_per_million_chars: None,
                 web_search_per_1k: None,
+                realtime: None,
             }),
         )
         .with_subject_resolver(resolver_dyn.clone());
@@ -2615,5 +2626,285 @@ mod proptests {
             assert_eq!(compute_debits[0].subject.as_deref(), Some("subj-member-a"));
         }
         assert!(store.unsynced_compute_usage().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn realtime_meter_records_every_response_at_realtime_rates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let bot_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let pricing = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 4_000_000,
+                text_output_per_million: 16_000_000,
+                audio_input_per_million: 32_000_000,
+                audio_output_per_million: 64_000_000,
+                cached_text_input_per_million: Some(400_000),
+            })),
+            ..ModelPricing::free()
+        };
+        let usage = RealtimeUsage {
+            input_tokens: 1_500_000,
+            output_tokens: 300_000,
+            input_text_tokens: 1_000_000,
+            input_audio_tokens: 500_000,
+            output_text_tokens: 200_000,
+            output_audio_tokens: 100_000,
+            cached_input_tokens: 250_000,
+        };
+        let meter = RunUsageMeter::realtime(
+            store.backend(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-realtime".to_owned(),
+            Some(pricing),
+        )
+        .with_bot(bot_id, "Ada".to_owned());
+        meter.record_realtime_attempt(0, usage, None).await;
+        meter.record_realtime_attempt(1, usage, Some(42_000)).await;
+        meter
+            .record_realtime_attempt(2, RealtimeUsage::default(), None)
+            .await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(rows.len(), 3, "each response writes its own row");
+        assert!(rows.iter().all(|row| row.call_kind == UsageCallKind::Speech
+            && row.run_id.is_none()
+            && row.bot_id == Some(bot_id)
+            && row.bot_name.as_deref() == Some("Ada")
+            && row.model_name == "gpt-realtime"));
+        assert_eq!(rows[0].usage, usage.to_usage());
+        assert_eq!(rows[0].cost_micro_usd, 28_700_000);
+        assert_eq!(rows[0].pricing_status, PricingStatus::Priced);
+        assert_eq!(rows[1].cost_micro_usd, 42_000);
+        assert_eq!(rows[1].pricing_status, PricingStatus::Reported);
+        assert_eq!(rows[2].usage, Usage::default());
+        assert_eq!(rows[2].cost_micro_usd, 0);
+    }
+
+    #[tokio::test]
+    async fn realtime_renewal_rereads_settled_spend_and_keeps_the_old_hold_on_refusal() {
+        use neha::billing::UsageMeter as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let reservations = Arc::new(QuotaReservations::default());
+        let user_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(200_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        let pricing = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 0,
+                text_output_per_million: 0,
+                audio_input_per_million: 1_000_000,
+                audio_output_per_million: 2_000_000,
+                cached_text_input_per_million: None,
+            })),
+            ..ModelPricing::free()
+        };
+        let meter = RunUsageMeter::realtime(
+            store.backend(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "gpt-realtime".to_owned(),
+            Some(pricing),
+        )
+        .with_reservations(Arc::clone(&reservations));
+        let mut guard = meter
+            .begin_attempt(CallEstimate {
+                audio_milliseconds: 6_000,
+                max_output_tokens: 1_000,
+                ..CallEstimate::default()
+            })
+            .await
+            .expect("quota admission")
+            .expect("realtime reservation guard");
+        assert_eq!(guard.reserved_micro_usd(), 60 + 2_000);
+        assert_eq!(reservations.member_snapshot(user_id), (60 + 2_000, 1));
+
+        // One settled response costs $0.10 (input audio 20k * $1/M + output
+        // audio 40k * $2/M), leaving only $0.10 of the $0.20 monthly limit.
+        meter
+            .record_realtime_attempt(
+                0,
+                RealtimeUsage {
+                    input_tokens: 20_000,
+                    output_tokens: 40_000,
+                    input_audio_tokens: 20_000,
+                    output_audio_tokens: 40_000,
+                    ..RealtimeUsage::default()
+                },
+                None,
+            )
+            .await;
+
+        // The old admission snapshot ($0.20 remaining) would admit this
+        // renewal; the fresh read sees only $0.10 left and refuses it.
+        let refused = meter
+            .renew_attempt(
+                &mut guard,
+                CallEstimate {
+                    audio_milliseconds: 60_000,
+                    max_output_tokens: 80_000,
+                    ..CallEstimate::default()
+                },
+            )
+            .await
+            .expect_err("fresh settled spend must refuse the renewal");
+        assert!(
+            refused.contains("monthly Space Model spending limit"),
+            "{refused}"
+        );
+        assert_eq!(guard.reserved_micro_usd(), 60 + 2_000);
+        assert_eq!(
+            reservations.member_snapshot(user_id),
+            (60 + 2_000, 1),
+            "a refused renewal keeps the old hold and active count"
+        );
+
+        // Raising the fresh limit lets a smaller renewal replace the hold
+        // without dropping or reacquiring the reservation.
+        store
+            .set_quota_policy(&StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(400_000),
+                ..StoredQuotaPolicy::default()
+            })
+            .await
+            .unwrap();
+        meter
+            .renew_attempt(
+                &mut guard,
+                CallEstimate {
+                    max_output_tokens: 5_000,
+                    ..CallEstimate::default()
+                },
+            )
+            .await
+            .expect("renewal within the fresh limit");
+        assert_eq!(guard.reserved_micro_usd(), 10_000);
+        assert_eq!(reservations.member_snapshot(user_id), (10_000, 1));
+        drop(guard);
+        assert_eq!(reservations.member_snapshot(user_id), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn realtime_renewal_fails_closed_when_the_budget_read_fails() {
+        use neha::billing::UsageMeter as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let reservations = Arc::new(QuotaReservations::default());
+        let space_id = Id::new();
+        let user_id = Id::new();
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(1_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let pricing = ModelPricing {
+            realtime: Some(Box::new(RealtimePricing {
+                text_input_per_million: 0,
+                text_output_per_million: 0,
+                audio_input_per_million: 1_000_000,
+                audio_output_per_million: 2_000_000,
+                cached_text_input_per_million: None,
+            })),
+            ..ModelPricing::free()
+        };
+        let meter = RunUsageMeter::realtime(
+            store.backend(),
+            Arc::clone(&clock),
+            Some(delegated),
+            Some(space_id),
+            user_id,
+            ProviderScope::Deployment,
+            Id::new(),
+            "Hosted".to_owned(),
+            Id::new(),
+            "gpt-realtime".to_owned(),
+            Some(pricing),
+        )
+        .with_reservations(Arc::clone(&reservations));
+        let mut guard = meter
+            .begin_attempt(CallEstimate {
+                audio_milliseconds: 60_000,
+                max_output_tokens: 4_096,
+                ..CallEstimate::default()
+            })
+            .await
+            .expect("Deployment admission")
+            .expect("Deployment reservation guard");
+        let held = guard.reserved_micro_usd();
+        assert_eq!(reservations.deployment_snapshot(user_id), (held, 1));
+
+        *stub.credit.lock().unwrap() = Err("credit service unavailable".to_owned());
+        let refused = meter
+            .renew_attempt(
+                &mut guard,
+                CallEstimate {
+                    audio_milliseconds: 120_000,
+                    max_output_tokens: 4_096,
+                    ..CallEstimate::default()
+                },
+            )
+            .await
+            .expect_err("a failed budget read must refuse the renewal");
+        assert!(refused.contains("cannot verify"), "{refused}");
+        assert_eq!(guard.reserved_micro_usd(), held);
+        assert_eq!(
+            reservations.deployment_snapshot(user_id),
+            (held, 1),
+            "a failed read leaves the previous hold and active count untouched"
+        );
+        drop(guard);
+        assert_eq!(reservations.deployment_snapshot(user_id), (0, 0));
     }
 }

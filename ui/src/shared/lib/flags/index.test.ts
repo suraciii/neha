@@ -54,6 +54,45 @@ describe("feature flag helpers", () => {
     expect(matched[0]?.copy.title).toBe("Known Lab");
   });
 
+  it("registers localized copy for the live voice lab alongside voice_realtime", () => {
+    const labs: LabFlagView[] = [
+      {
+        key: "voice_live_talker",
+        scope: "user",
+        enabled: false,
+        base_enabled: false,
+        can_edit: true,
+        locked_off: false,
+        reason: "default",
+      },
+      {
+        key: "voice_realtime",
+        scope: "user",
+        enabled: true,
+        base_enabled: false,
+        can_edit: true,
+        locked_off: false,
+        reason: "labs_opt_in",
+      },
+    ];
+    expect(knownLabs(labs, LAB_COPY).map(({ lab, copy }) => [lab.key, copy])).toEqual([
+      [
+        "voice_live_talker",
+        {
+          title: "settings.labs.voiceLiveTalker.title",
+          description: "settings.labs.voiceLiveTalker.description",
+        },
+      ],
+      [
+        "voice_realtime",
+        {
+          title: "settings.labs.voiceRealtime.title",
+          description: "settings.labs.voiceRealtime.description",
+        },
+      ],
+    ]);
+  });
+
   it("registers localized copy for the interactive_widgets user lab", () => {
     const matched = knownLabs(
       [

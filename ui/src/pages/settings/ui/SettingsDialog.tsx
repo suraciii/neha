@@ -58,7 +58,7 @@ import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { LabCopyEntry } from "@/shared/lib/flags";
 import { closeShortcutLayer, openShortcutLayer } from "@/shared/lib/interaction";
-import { modelProviderSource } from "@/shared/lib/models";
+import { isVoiceOnlyModel, modelProviderSource } from "@/shared/lib/models";
 import type { UsageKind } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -1088,7 +1088,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         m.name === target.modelName &&
         (m.scope ?? provider.scope ?? "space") === target.scope,
     );
-    if (!model || model.speech) return null;
+    if (!model || isVoiceOnlyModel(model)) return null;
     const editable =
       target.scope === "personal" ? allowPersonal() : target.scope === "space" && administers();
     return { provider, model, editable };

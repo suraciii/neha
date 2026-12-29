@@ -1,5 +1,6 @@
 import type { PreviewModel } from "@/shared/api";
 import { deprecated } from "@/shared/lib/domain";
+import { isVoiceOnlyModel } from "@/shared/lib/models";
 
 /** A large discovered directory is curated to a short starter set. */
 export const CURATED_MODEL_THRESHOLD = 6;
@@ -103,7 +104,7 @@ function isSpecialized(model: PreviewModel): boolean {
 }
 
 function isDefaultCandidate(model: PreviewModel): boolean {
-  return model.speech == null && model.tools && !deprecated(model) && !isSpecialized(model);
+  return !isVoiceOnlyModel(model) && model.tools && !deprecated(model) && !isSpecialized(model);
 }
 
 function modelTier(model: PreviewModel): number {

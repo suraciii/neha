@@ -20,6 +20,10 @@ export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
     title: "settings.labs.voiceRealtime.title",
     description: "settings.labs.voiceRealtime.description",
   },
+  voice_live_talker: {
+    title: "settings.labs.voiceLiveTalker.title",
+    description: "settings.labs.voiceLiveTalker.description",
+  },
   local_app_control: {
     title: "settings.labs.localAppControl.title",
     description: "settings.labs.localAppControl.description",

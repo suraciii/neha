@@ -21,6 +21,11 @@ pub use realtime::{
     CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SttDialect,
     SttEagerness, SttEvent, SttTurnDetection, TtsEvent, default_cosyvoice_voice,
 };
+pub mod realtime_dialog;
+pub use realtime_dialog::{
+    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeUsage,
+};
+mod ws;
 
 /// The largest transcription reply body accepted from a Provider.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;

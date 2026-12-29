@@ -8,9 +8,11 @@ import {
   deploymentCreditGateOf,
   isDeploymentModelBlocked,
   isFreeDeploymentModel,
+  isVoiceOnlyModel,
   modelLabel,
   modelNeedsSource,
   modelSourceLabel,
+  modelUsable,
   providerDisplayName,
   providerHost,
   providerSourceName,
@@ -479,5 +481,24 @@ describe("Bot model readiness", () => {
       paidBlocked: false,
     });
     expect(isDeploymentModelBlocked(freeModel, suspendedGate)).toBe(true);
+  });
+});
+
+describe("voice-only Models", () => {
+  it("keeps speech and realtime Models out of chat usability", () => {
+    expect(isVoiceOnlyModel(null)).toBe(false);
+    expect(isVoiceOnlyModel({ speech: null, realtime: null })).toBe(false);
+    expect(isVoiceOnlyModel({ speech: "transcribe" })).toBe(true);
+    expect(isVoiceOnlyModel({ realtime: "open_ai_realtime" })).toBe(true);
+    const chat = model({ id: "m-chat", provider: "p1" });
+    const speech = model({ id: "m-tts", provider: "p1", speech: "synthesize" });
+    const realtime = {
+      ...model({ id: "m-live", provider: "p1", tools: true }),
+      realtime: "open_ai_realtime" as const,
+    };
+    expect(modelUsable(chat, [])).toBe(true);
+    expect(modelUsable(speech, [])).toBe(false);
+    expect(modelUsable(realtime, [])).toBe(false);
+    expect(botModelReadiness({ model: "m-live" }, [realtime], [])).toBe("model_unavailable");
   });
 });

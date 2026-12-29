@@ -400,6 +400,7 @@ EVENT_READ_ALLOWLIST: frozenset[str] = frozenset({
     "crates/neha-space/src/push.rs",
     "crates/neha-space/src/server/channel_outbound/outbound.rs",
     "crates/neha-space/src/server/socket/subscription.rs",
+    "crates/neha-space/src/server/voice_session/record_tail.rs",
 })
 
 EVENT_READ_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

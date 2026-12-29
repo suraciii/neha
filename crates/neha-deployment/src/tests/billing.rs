@@ -287,6 +287,7 @@ async fn deployment_providers_account_credits_metering_and_initial_credit_anti_a
             tts_per_million_chars: None,
 
             web_search_per_1k: None,
+            realtime: None,
         })
     );
 

@@ -17,11 +17,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use neha::catalog::CatalogConfig;
 use neha::model::{
-    CARTESIA_DEFAULT_MODEL, CARTESIA_VENDOR, SpeechRole, speech_role_for_listing_type,
-    speech_role_for_name,
+    CARTESIA_DEFAULT_MODEL, CARTESIA_VENDOR, SpeechRole, realtime_dialog_kind_for_name,
+    speech_role_for_listing_type, speech_role_for_name,
 };
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
-use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
+use neha::usage::{ModelPricing, RealtimePricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
@@ -746,6 +746,7 @@ impl Catalog {
                             audio_input_per_minute: Some(6_000),
                             tts_per_million_chars: None,
                             web_search_per_1k: None,
+                            realtime: None,
                         }),
                         None,
                     )
@@ -778,6 +779,45 @@ impl Catalog {
                         Some(release),
                     )
                 });
+            }
+            // Neha-owned OpenAI realtime overlay: these fixed rates are from
+            // OpenAI's published gpt-realtime pricing checked 2026-12-29
+            // (text/audio input and output, cached text input). They live in
+            // the overlay instead of the models.dev seed and price native
+            // full-duplex dialog exactly like the rest of the catalog.
+            for (id, name, release) in [
+                ("gpt-realtime", "GPT-Realtime", "2025-08-28"),
+                ("gpt-realtime-mini", "GPT-Realtime mini", "2025-12-15"),
+            ] {
+                openai.models.insert(
+                    id.to_owned(),
+                    CatalogModel::realtime_entry(id, name, realtime_pricing(id), Some(release)),
+                );
+            }
+            // Also pin the fixed realtime rates (and voice-only shape) onto
+            // any dated or aliased gpt-realtime family entries a seed/cache
+            // already carries.
+            for (model_id, model) in &mut openai.models {
+                if realtime_dialog_kind_for_name(model_id).is_none() {
+                    continue;
+                }
+                model.tool_call = false;
+                model.speech = None;
+                model.pricing.get_or_insert(ModelPricing {
+                    input: 0,
+                    output: 0,
+                    cache_read: None,
+                    cache_write: None,
+                    reasoning: None,
+                    context_over_200k: None,
+                    audio_input_per_minute: None,
+                    tts_per_million_chars: None,
+                    web_search_per_1k: None,
+                    realtime: None,
+                });
+                if let Some(pricing) = model.pricing.as_mut() {
+                    pricing.realtime = Some(Box::new(realtime_rates(model_id)));
+                }
             }
         }
         if let Some(siliconflow) = self.providers.get_mut("siliconflow") {
@@ -840,6 +880,7 @@ fn token_pricing(input: u64, output: u64) -> ModelPricing {
         audio_input_per_minute: None,
         tts_per_million_chars: None,
         web_search_per_1k: None,
+        realtime: None,
     }
 }
 
@@ -855,6 +896,46 @@ fn character_pricing(tts_per_million_chars: u64) -> ModelPricing {
         audio_input_per_minute: None,
         tts_per_million_chars: Some(tts_per_million_chars),
         web_search_per_1k: None,
+        realtime: None,
+    }
+}
+
+/// Fixed realtime dialog rates in micro-USD per million tokens, from
+/// OpenAI's published gpt-realtime pricing checked 2026-12-29.
+fn realtime_rates(model_id: &str) -> RealtimePricing {
+    let mini = model_id.to_ascii_lowercase().contains("mini");
+    if mini {
+        RealtimePricing {
+            text_input_per_million: 600_000,
+            text_output_per_million: 2_400_000,
+            audio_input_per_million: 10_000_000,
+            audio_output_per_million: 20_000_000,
+            cached_text_input_per_million: Some(60_000),
+        }
+    } else {
+        RealtimePricing {
+            text_input_per_million: 4_000_000,
+            text_output_per_million: 16_000_000,
+            audio_input_per_million: 32_000_000,
+            audio_output_per_million: 64_000_000,
+            cached_text_input_per_million: Some(400_000),
+        }
+    }
+}
+
+/// Builds the fixed realtime [`ModelPricing`] entry for one family model.
+fn realtime_pricing(model_id: &str) -> ModelPricing {
+    ModelPricing {
+        input: 0,
+        output: 0,
+        cache_read: None,
+        cache_write: None,
+        reasoning: None,
+        context_over_200k: None,
+        audio_input_per_minute: None,
+        tts_per_million_chars: None,
+        web_search_per_1k: None,
+        realtime: Some(Box::new(realtime_rates(model_id))),
     }
 }
 
@@ -954,13 +1035,22 @@ impl CatalogProvider {
         let mut candidates: Vec<&CatalogModel> = self
             .models
             .values()
-            .filter(|model| model.tool_call && model.speech.is_none() && active(model))
+            .filter(|model| {
+                model.tool_call
+                    && model.speech.is_none()
+                    && realtime_dialog_kind_for_name(&model.id).is_none()
+                    && active(model)
+            })
             .collect();
         if candidates.is_empty() {
             candidates = self
                 .models
                 .values()
-                .filter(|model| model.tool_call && model.speech.is_none())
+                .filter(|model| {
+                    model.tool_call
+                        && model.speech.is_none()
+                        && realtime_dialog_kind_for_name(&model.id).is_none()
+                })
                 .collect();
         }
         let vendor = Some(self.id.as_str());
@@ -1380,6 +1470,31 @@ impl CatalogModel {
             speech: Some(role),
         }
     }
+
+    /// Builds a native realtime dialog catalog entry with the shipped rates.
+    fn realtime_entry(
+        id: &str,
+        name: &str,
+        pricing: ModelPricing,
+        release_date: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            reasoning: false,
+            tool_call: false,
+            reads_images: false,
+            context_limit: 32_768,
+            context_limit_stated: true,
+            max_output: 4_096,
+            max_output_stated: true,
+            reasoning_options: Vec::new(),
+            release_date: release_date.map(str::to_owned),
+            status: None,
+            pricing: Some(pricing),
+            speech: None,
+        }
+    }
 }
 
 pub use neha::catalog::{CatalogRefresh, CatalogStatus};
@@ -1766,6 +1881,7 @@ impl WireCost {
             audio_input_per_minute: None,
             tts_per_million_chars: None,
             web_search_per_1k: None,
+            realtime: None,
         })
     }
 }

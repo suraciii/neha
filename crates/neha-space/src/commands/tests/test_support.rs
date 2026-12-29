@@ -248,6 +248,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             pricing: None,
             scope: neha::usage::ProviderScope::Space,
             is_default: false,
+            realtime: None,
         },
         provider: ProviderView {
             id: Id::new(),

@@ -950,6 +950,42 @@ describe("ProviderConnectForm", () => {
     expect(args.declarations).toBeUndefined();
   });
 
+  it("connects a realtime-only discovery without a chat default or tools Model", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        {
+          ...previewModel("gpt-realtime", { tools: false }),
+          realtime: "open_ai_realtime",
+        },
+      ],
+      "gpt-realtime",
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "These are speech Models. They connect without a default chat Model.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain(
+      "Keep at least one tool-capable Model enabled.",
+    );
+    expect(view.container.textContent).not.toContain("Default: gpt-realtime");
+    submit(view.container);
+    await waitFor(() => expect(view.onProvider).toHaveBeenCalledTimes(1));
+    const sent = view.submitted();
+    if (!sent) throw new Error("no custom provider input");
+    expect(sent.model).toBe("gpt-realtime");
+    expect(sent.defaultModel).toBeUndefined();
+    expect(customProviderArguments(sent).default_model).toBeUndefined();
+  });
+
   it("connects a large all-speech discovery with its curated speech subset and no default", async () => {
     const preview = providerPreview(
       "acme",
