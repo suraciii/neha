@@ -30,7 +30,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::presence::ReadStateChange;
 
-use super::{CommandContext, Outcome, store_error};
+use super::{Outcome, PreferencesEnv, store_error};
 
 /// Maximum recently active Threads inspected per Group or Board during one
 /// `read_state_list` call.
@@ -115,7 +115,7 @@ fn collect_readable_containers(state: &State, user: Id) -> ContainerSnapshot {
 /// Ensures `user` has an initialized cold-start read baseline row in
 /// `read_watermarks`, appending it to `rows` if lazily created.
 async fn ensure_user_baseline(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     user: Id,
     rows: &mut Vec<ReadWatermark>,
 ) -> Result<Seq, ApiError> {
@@ -125,10 +125,11 @@ async fn ensure_user_baseline(
     {
         return Ok(row.read_seq);
     }
-    let current_last_seq = context.store().last_seq().await.map_err(store_error)?;
+    let current_last_seq = context.core.store.last_seq().await.map_err(store_error)?;
     let now = Timestamp::now();
     let baseline = context
-        .store()
+        .core
+        .store
         .ensure_read_baseline(user, current_last_seq, now)
         .await
         .map_err(store_error)?;
@@ -145,12 +146,13 @@ async fn ensure_user_baseline(
 /// Lists the caller's persisted read watermarks and authoritative L2 direct
 /// unread states across all readable Chats, Groups, and Boards.
 pub(super) async fn read_state_list(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let user = account.id;
     let mut rows = context
-        .store()
+        .core
+        .store
         .reader()
         .read_watermarks(user)
         .await
@@ -179,7 +181,8 @@ pub(super) async fn read_state_list(
 
     let snapshot = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         collect_readable_containers(&state, user)
@@ -196,7 +199,7 @@ pub(super) async fn read_state_list(
         .chain(snapshot.boards.iter().map(|(id, _)| *id))
         .collect::<Vec<_>>();
 
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let latest_chat_msgs = reader
         .latest_non_self_messages(user, snapshot.chats.clone(), false)
         .await
@@ -588,11 +591,11 @@ fn ensure_readable_conversation(
 }
 
 async fn ensure_thread_exists(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     conversation: Id,
     thread: Id,
 ) -> Result<(), ApiError> {
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let message = reader.message_by_id(thread).await.map_err(store_error)?;
     if message.is_some_and(|msg| msg.chat == conversation) {
         return Ok(());
@@ -612,7 +615,7 @@ async fn ensure_thread_exists(
 /// Advances the caller's read watermark for one Conversation or Thread and
 /// notifies other active connections of the same Account.
 pub(super) async fn read_mark(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     conversation: Id,
     thread: Option<Id>,
@@ -620,7 +623,8 @@ pub(super) async fn read_mark(
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_readable_conversation(&state, account.id, conversation, thread.is_some())?;
@@ -630,15 +634,17 @@ pub(super) async fn read_mark(
     }
     let now = Timestamp::now();
     let stored = context
-        .store()
+        .core
+        .store
         .set_read_watermark(account.id, conversation, thread, seq, now)
         .await
         .map_err(store_error)?;
     context
-        .presence()
+        .delivery
+        .presence
         .notify_read_state_changed(ReadStateChange {
             user: account.id,
-            source_connection: context.connection(),
+            source_connection: context.connection,
             conversation,
             thread,
             read_seq: stored.read_seq,
@@ -655,7 +661,7 @@ pub(super) async fn read_mark(
 
 /// Sets or clears a manual-unread marker on one Conversation or Thread.
 pub(super) async fn read_mark_unread(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     conversation: Id,
     thread: Option<Id>,
@@ -663,7 +669,8 @@ pub(super) async fn read_mark_unread(
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_readable_conversation(&state, account.id, conversation, thread.is_some())?;
@@ -673,15 +680,17 @@ pub(super) async fn read_mark_unread(
     }
     let now = Timestamp::now();
     let stored = context
-        .store()
+        .core
+        .store
         .set_manual_unread(account.id, conversation, thread, unread, now)
         .await
         .map_err(store_error)?;
     context
-        .presence()
+        .delivery
+        .presence
         .notify_read_state_changed(ReadStateChange {
             user: account.id,
-            source_connection: context.connection(),
+            source_connection: context.connection,
             conversation,
             thread,
             read_seq: stored.read_seq,
@@ -699,18 +708,19 @@ pub(super) async fn read_mark_unread(
 /// Marks every active Thread inside one Group or Board read up to its latest
 /// activity cursor.
 pub(super) async fn read_mark_all_threads(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     conversation: Id,
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_readable_conversation(&state, account.id, conversation, true)?;
     }
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let mut existing_rows = reader
         .read_watermarks_for(account.id, Some(conversation))
         .await
@@ -751,17 +761,19 @@ pub(super) async fn read_mark_all_threads(
     }
     let now = Timestamp::now();
     let stored = context
-        .store()
+        .core
+        .store
         .set_read_watermarks_batch(account.id, conversation, updates, now)
         .await
         .map_err(store_error)?;
     let mut marked = Vec::with_capacity(stored.len());
     for row in stored {
         context
-            .presence()
+            .delivery
+            .presence
             .notify_read_state_changed(ReadStateChange {
                 user: account.id,
-                source_connection: context.connection(),
+                source_connection: context.connection,
                 conversation,
                 thread: row.thread,
                 read_seq: row.read_seq,
@@ -934,8 +946,13 @@ mod tests {
             .unwrap();
 
         let ctx = space.context();
-        let listed: ReadStateListResult =
-            serde_json::from_value(read_state_list(&ctx, &owner).await.unwrap().result).unwrap();
+        let listed: ReadStateListResult = serde_json::from_value(
+            read_state_list(&ctx.preferences_env(), &owner)
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
         let group_state = listed
             .conversations
             .iter()
@@ -974,7 +991,7 @@ mod tests {
             .unwrap();
 
         let marked: ReadMarkAllThreadsResult = serde_json::from_value(
-            read_mark_all_threads(&ctx, &owner, group)
+            read_mark_all_threads(&ctx.preferences_env(), &owner, group)
                 .await
                 .unwrap()
                 .result,

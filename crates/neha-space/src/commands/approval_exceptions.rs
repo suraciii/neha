@@ -17,7 +17,7 @@ use crate::identity::Account;
 use neha_record::state::ApprovalExceptionView;
 use neha_space_api::responses::ApprovalExceptionsResult;
 
-use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
+use super::{ApprovalsEnv, Outcome, append, json_error, recorded_outcome, replay_owned};
 
 /// Builds the result a command answers and records: the caller's effective
 /// exceptions as the declared result shape, ordered for display.
@@ -66,14 +66,16 @@ fn builtin_view(enabled: bool) -> ApprovalExceptionView {
 
 /// Adds a custom approval exception for the caller.
 pub(super) async fn add(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     effect: RuleEffect,
     text: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     let text = text.trim().to_owned();
@@ -90,15 +92,18 @@ pub(super) async fn add(
     }
     // Exception changes serialize together so two clients cannot exceed the
     // custom limit or race the same stored row.
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     let id = Id::new().to_string();
     let created_at = Timestamp::now().as_microseconds();
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.custom_approval_exception_count(account.id) >= MAX_APPROVAL_EXCEPTIONS {
@@ -129,7 +134,7 @@ pub(super) async fn add(
         }),
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -140,7 +145,7 @@ pub(super) async fn add(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -153,19 +158,22 @@ pub(super) async fn add(
 
 /// Removes one of the caller's approval exceptions.
 pub(super) async fn remove(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     id: String,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // Only a stored row may be removed. The built-in payments row exists
@@ -198,7 +206,7 @@ pub(super) async fn remove(
         json!({"user": account.id, "id": id}),
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -209,7 +217,7 @@ pub(super) async fn remove(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
     Ok(Outcome {
@@ -222,20 +230,23 @@ pub(super) async fn remove(
 
 /// Turns one approval exception on or off.
 pub(super) async fn toggle(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     id: String,
     enabled: bool,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.core.locks.approvals().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(public_outcome(outcome));
     }
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         // The built-in payments rule always exists, whether stored on or off.
@@ -266,7 +277,7 @@ pub(super) async fn toggle(
         }),
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -277,7 +288,7 @@ pub(super) async fn toggle(
     .await?;
     if appended.existing {
         return Ok(public_outcome(
-            recorded_outcome(context.store(), command_id).await?,
+            recorded_outcome(context.core.store, command_id).await?,
         ));
     }
     Ok(Outcome {

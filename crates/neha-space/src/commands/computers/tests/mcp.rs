@@ -479,7 +479,7 @@ async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failur
     // Seed a Vault secret previously exposed to this Computer and verify a failed test scrubs it.
     let secret_value = "ghp_super_secret_vault_token_9876543210";
     let vault_outcome = crate::commands::vault::vault_set(
-        &context,
+        &context.vault_env(),
         &account,
         Id::new(),
         "test-vault-set".to_owned(),

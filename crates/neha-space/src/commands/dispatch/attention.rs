@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one attention command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &AttentionEnv<'_>,
     account: &Account,
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {

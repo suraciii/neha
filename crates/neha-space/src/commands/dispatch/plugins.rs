@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one plugins command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

@@ -22,8 +22,8 @@ use super::remote_mcp_url::{
     discovery_error, preview_url_tools, verify_directory_provenance,
 };
 use super::{
-    CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
-    replay_owned, store_error,
+    McpEnv, Outcome, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// Whether the Space reaches one server with an optional credential.
@@ -78,7 +78,7 @@ fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
 /// A historical stdio server is never started: the Space no longer runs one,
 /// so it is not reachable. An HTTP server is asked over the network.
 async fn mcp_view_reachable(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     server: &McpServerView,
     credential: &str,
 ) -> bool {
@@ -88,7 +88,7 @@ async fn mcp_view_reachable(
                 url,
                 Some(credential),
                 &server.headers,
-                context.config().policy.security.clone(),
+                context.core.config.policy.security.clone(),
                 true,
             )
             .await
@@ -102,28 +102,33 @@ async fn mcp_view_reachable(
 /// Disconnects an MCP server its account added and deletes its stored
 /// credentials in the same transaction.
 pub(super) async fn mcp_remove(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     server: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // A removal changes what the Space holds, so it takes the same lock a
     // library change takes: its read and its append are one decision.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // A removal deletes approval rules naming the server in the same append, so
     // serialize with rule changes using the same `library` -> `approvals` order
     // as package and Bot deletion.
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -146,7 +151,8 @@ pub(super) async fn mcp_remove(
         ));
     }
     let secret_write = context
-        .secrets()
+        .secrets
+        .provider_keys
         .delete_mcp_server_write(server)
         .map_err(|_| ApiError::internal("cannot remove the MCP credential"))?;
     // Rules that name the removed server, or one of its tools, can never match
@@ -154,7 +160,8 @@ pub(super) async fn mcp_remove(
     // above, so this is a legacy direct server.
     let rule_drafts = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -190,7 +197,7 @@ pub(super) async fn mcp_remove(
     })
     .map_err(json_error)?;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -200,9 +207,9 @@ pub(super) async fn mcp_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -214,7 +221,7 @@ pub(super) async fn mcp_remove(
 
 /// Lets a Bot call an MCP server's tools, or stops it.
 pub(super) async fn bot_mcp(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -222,18 +229,23 @@ pub(super) async fn bot_mcp(
     server: Id,
     enabled: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // Changing which servers a Bot may call is a registry change: its read and
     // its append are one decision under the same lock a library change takes.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let (server_view, unchanged) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
@@ -265,12 +277,13 @@ pub(super) async fn bot_mcp(
         })
         .map_err(json_error)?;
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store(), command_id, &fingerprint, account).await?
+            replay_owned(context.core.store, command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -298,7 +311,7 @@ pub(super) async fn bot_mcp(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -308,7 +321,7 @@ pub(super) async fn bot_mcp(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -329,11 +342,11 @@ const EMPTY_MCP_ADDRESS: &str =
 /// when the URL is verified against the enabled public directory), so personal
 /// MCP setup sees the server's name, tools, and sign-in need before adding it.
 pub(super) async fn mcp_preview_url(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     request: neha::plugin::McpUrlPreviewRequest,
 ) -> Result<Outcome, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     check_url_policy(&deployment.plugins, request.from_public_directory)?;
     let url = request.url.trim().to_owned();
     let requested_name = match request
@@ -361,7 +374,7 @@ pub(super) async fn mcp_preview_url(
     check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
-            context,
+            context.core.config,
             &deployment.plugins,
             &url,
             &request.headers,
@@ -373,7 +386,7 @@ pub(super) async fn mcp_preview_url(
     let _ = account;
     let details = crate::discovery::read_remote_mcp_details(
         &url,
-        &context.config().policy.security,
+        &context.core.config.policy.security,
         crate::discovery::DiscoveryOptions {
             allowed_domains: &deployment.allowed_mcp_domains,
             fetch_icon: false,
@@ -412,18 +425,20 @@ pub(super) async fn mcp_preview_url(
 
 /// Connects an MCP server for the Space or one User.
 pub(super) async fn mcp_add(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: neha::surface::McpAdd,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // One Deployment snapshot per command: the custom-URL policy below applies
     // to every remote URL add, whichever account or scope asks.
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let name = arguments.name.trim().to_owned();
     if !neha::record::McpServerAdded::valid_name(&name) {
         return Err(ApiError::invalid_argument(format!(
@@ -488,7 +503,8 @@ pub(super) async fn mcp_add(
         // request and answers the same refusal as any unknown address.
         let known_for_probe = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             state.mcp_named(&name).is_some_and(|server| {
@@ -509,7 +525,7 @@ pub(super) async fn mcp_add(
             &url,
             arguments.credential.as_deref(),
             &std::collections::BTreeMap::new(),
-            context.config().policy.security.clone(),
+            context.core.config.policy.security.clone(),
             arguments.credential.is_some(),
         )
         .await;
@@ -531,13 +547,16 @@ pub(super) async fn mcp_add(
     // same lock a library change takes. A retry may have finished while this
     // command waited, so ask again under the lock. The read-only probe above
     // never takes it and cannot block a library write while it waits on HTTP.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let existing = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp_named(&name).cloned()
@@ -602,7 +621,8 @@ pub(super) async fn mcp_add(
             ));
         }
         let secret_writes = context
-            .secrets()
+            .secrets
+            .provider_keys
             .seal_static_mcp_credential_writes(existing.server, user, &credential)
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
         let connected = mcp_view_reachable(context, &existing, &credential).await;
@@ -641,7 +661,7 @@ pub(super) async fn mcp_add(
         })
         .map_err(json_error)?;
         let appended = append_with_secrets(
-            context.store(),
+            context.core.store,
             account.id,
             command_id,
             fingerprint,
@@ -651,10 +671,10 @@ pub(super) async fn mcp_add(
         )
         .await?;
         if appended.existing {
-            return recorded_outcome(context.store(), command_id).await;
+            return recorded_outcome(context.core.store, command_id).await;
         }
 
-        context.mcp_tools().invalidate();
+        context.plugins.mcp_tools.invalidate();
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
             result,
@@ -669,7 +689,8 @@ pub(super) async fn mcp_add(
     }
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.mcps.len() >= neha_record::state::MAX_MCP_SERVERS {
@@ -686,7 +707,8 @@ pub(super) async fn mcp_add(
     };
     let secret_writes = match &arguments.credential {
         Some(credential) => context
-            .secrets()
+            .secrets
+            .provider_keys
             .seal_static_mcp_credential_writes(server, user, credential)
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
         None => Vec::new(),
@@ -695,7 +717,7 @@ pub(super) async fn mcp_add(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
-        context.config().policy.security.clone(),
+        context.core.config.policy.security.clone(),
         arguments.credential.is_some(),
     )
     .await;
@@ -730,7 +752,7 @@ pub(super) async fn mcp_add(
     })
     .map_err(json_error)?;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -740,10 +762,10 @@ pub(super) async fn mcp_add(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -795,12 +817,13 @@ fn credential_reason(error: McpCredentialError) -> &'static str {
 /// Checks the credential and reachability of one server against one Deployment
 /// snapshot.
 async fn mcp_reader_connection_with(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     server: &McpServerView,
     reader: Id,
     deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<(Option<String>, &'static str, bool, Option<String>), ApiError> {
-    let kind = mcp_reader_credential_kind(context.secrets(), server.server, reader).await?;
+    let kind =
+        mcp_reader_credential_kind(context.secrets.provider_keys, server.server, reader).await?;
     let restricted = matches!(
         (server.scope, server.user),
         (neha::record::McpScope::User, Some(user)) if user != reader
@@ -809,10 +832,10 @@ async fn mcp_reader_connection_with(
         ResolvedMcpCredential::anonymous()
     } else {
         match selected_mcp_credential(
-            context.secrets(),
-            context.oauth(),
+            context.secrets.provider_keys,
+            context.secrets.oauth,
             deployment,
-            context.config().policy.security.clone(),
+            context.core.config.policy.security.clone(),
             server.server,
             reader,
         )
@@ -841,7 +864,7 @@ async fn mcp_reader_connection_with(
                     url,
                     resolved.token(),
                     &server.headers,
-                    context.config().policy.security.clone(),
+                    context.core.config.policy.security.clone(),
                     resolved.token().is_some(),
                 )
                 .await;
@@ -853,11 +876,11 @@ async fn mcp_reader_connection_with(
                         if resolved.is_oauth() =>
                     {
                         match refresh_after_rejection(
-                            context.secrets(),
-                            context.oauth(),
+                            context.secrets.provider_keys,
+                            context.secrets.oauth,
                             server.server,
                             reader,
-                            context.config().policy.security.clone(),
+                            context.core.config.policy.security.clone(),
                             deployment,
                             &resolved,
                         )
@@ -867,7 +890,7 @@ async fn mcp_reader_connection_with(
                                 url,
                                 refreshed.token(),
                                 &server.headers,
-                                context.config().policy.security.clone(),
+                                context.core.config.policy.security.clone(),
                                 refreshed.token().is_some(),
                             )
                             .await
@@ -892,13 +915,14 @@ async fn mcp_reader_connection_with(
 
 /// Whether a call by `reader` would reach one server the Space holds.
 pub(super) async fn mcp_reader_reachable(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     server: Id,
     reader: Id,
 ) -> Result<bool, ApiError> {
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -907,7 +931,7 @@ pub(super) async fn mcp_reader_reachable(
         return Ok(false);
     };
 
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     Ok(
         mcp_reader_connection_with(context, &view, reader, &deployment.oauth_clients)
             .await?
@@ -923,27 +947,31 @@ pub(super) async fn mcp_reader_reachable(
 /// handshake succeeded. The check sends no credential and reduces every failure
 /// to `false`.
 async fn advertises_authorization(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     url: &str,
     headers: &std::collections::BTreeMap<String, String>,
 ) -> bool {
-    context.oauth().advertises_authorization(url, headers).await
+    context
+        .secrets
+        .oauth
+        .advertises_authorization(url, headers)
+        .await
 }
 
 /// One MCP server as a reader sees it.
 #[cfg(test)]
 pub(super) async fn mcp_view(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     server: McpServerView,
     reader: Id,
 ) -> Result<Value, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     mcp_view_with(context, server, reader, &deployment.oauth_clients).await
 }
 
 /// [`mcp_view`] against one Deployment snapshot.
 async fn mcp_view_with(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     server: McpServerView,
     reader: Id,
     deployment: &[crate::config::OAuthClientConfig],
@@ -951,7 +979,8 @@ async fn mcp_view_with(
     let (_found, kind, connected, reason) =
         mcp_reader_connection_with(context, &server, reader, deployment).await?;
     let by_name = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .users
@@ -1028,22 +1057,26 @@ pub(crate) fn effective_oauth_client(
 /// beyond their own. The credential and its Event commit in one transaction, so
 /// a failed append leaves the previous credential untouched.
 pub(super) async fn mcp_connect(
-    context: &CommandContext<'_>,
+    context: &McpEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     server: Id,
     credential: Option<String>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // A connection changes what the Space holds, so it takes the same lock a
     // library change takes: the checks below and the append are one decision.
     // A retry of this same command may have finished while this one waited, so
     // ask again under the lock.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // An empty token connects nothing: a call must send a bearer or no request.
@@ -1061,7 +1094,8 @@ pub(super) async fn mcp_connect(
     }
     let existing = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp(server).cloned()
@@ -1081,7 +1115,8 @@ pub(super) async fn mcp_connect(
     }
     let user = Some(account.id);
     let secret_writes = context
-        .secrets()
+        .secrets
+        .provider_keys
         .seal_static_mcp_credential_writes(server, user, &credential)
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     // A credential that is present but refused is not connected; the answer
@@ -1119,7 +1154,7 @@ pub(super) async fn mcp_connect(
     })
     .map_err(json_error)?;
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1129,10 +1164,10 @@ pub(super) async fn mcp_connect(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -1143,13 +1178,11 @@ pub(super) async fn mcp_connect(
 
 /// Lists the MCP servers one account can see, with the reachability a call
 /// would find.
-pub(super) async fn mcp_list(
-    context: &CommandContext<'_>,
-    account: &Account,
-) -> Result<Outcome, ApiError> {
+pub(super) async fn mcp_list(context: &McpEnv<'_>, account: &Account) -> Result<Outcome, ApiError> {
     let servers: Vec<neha_record::state::McpServerView> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1162,7 +1195,7 @@ pub(super) async fn mcp_list(
             .cloned()
             .collect()
     };
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let views = futures_util::future::join_all(
         servers
             .into_iter()

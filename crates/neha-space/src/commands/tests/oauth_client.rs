@@ -107,7 +107,7 @@ async fn set_with(
     let context = space.context();
     super::super::oauth_client::mcp_oauth_client_set(
         CommandEnvelope {
-            context: &context,
+            context: &context.mcp_env(),
             account,
             command_id: command,
             fingerprint: fingerprint.to_owned(),
@@ -133,7 +133,7 @@ async fn clear(
     let context = space.context();
     super::super::oauth_client::mcp_oauth_client_clear(
         CommandEnvelope {
-            context: &context,
+            context: &context.mcp_env(),
             account,
             command_id: command,
             fingerprint: fingerprint.to_owned(),
@@ -150,6 +150,7 @@ async fn info(
     server: Id,
 ) -> Result<McpOAuthInfoResult, ApiError> {
     let context = space.context();
+    let context = context.mcp_env();
     let outcome = super::super::oauth_client::mcp_oauth_info(&context, account, server).await?;
 
     serde_json::from_value(outcome.result)
@@ -452,7 +453,7 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
     // client rather than forcing the MCP standard's defaults.
     let context = space.context();
     let choice = super::super::oauth_sign_in::sign_in_client(
-        &context,
+        &context.mcp_env(),
         Some(server),
         &discovery.url,
         Some(&view),
@@ -1315,7 +1316,8 @@ async fn info_with(
     account: &crate::identity::Account,
     server: Id,
 ) -> Result<McpOAuthInfoResult, ApiError> {
-    let outcome = super::super::oauth_client::mcp_oauth_info(context, account, server).await?;
+    let outcome =
+        super::super::oauth_client::mcp_oauth_info(&context.mcp_env(), account, server).await?;
     serde_json::from_value(outcome.result)
         .map_err(|_| ApiError::internal("the info answer does not fit its type"))
 }
@@ -1331,7 +1333,14 @@ async fn start_sign_in(
     let neha::surface::CommandCall::McpSignInStart(arguments) = call else {
         unreachable!()
     };
-    super::super::mcp_sign_in_start(context, account, Id::new(), fingerprint, arguments).await
+    super::super::mcp_sign_in_start(
+        &context.mcp_env(),
+        account,
+        Id::new(),
+        fingerprint,
+        arguments,
+    )
+    .await
 }
 
 #[tokio::test]

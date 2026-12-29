@@ -349,7 +349,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Preferences(command) => {
             Box::pin(preferences::dispatch(
-                context,
+                &context.preferences_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -359,7 +359,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Approvals(command) => {
             Box::pin(approvals::dispatch(
-                context,
+                &context.approvals_env(),
                 account,
                 source_channel,
                 command_id,
@@ -402,7 +402,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Page(command) => {
             Box::pin(page::dispatch(
-                context,
+                &context.page_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -432,7 +432,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Mcp(command) => {
             Box::pin(mcp::dispatch(
-                context,
+                &context.mcp_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -442,7 +442,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Skill(command) => {
             Box::pin(skill::dispatch(
-                context,
+                &context.skill_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -452,7 +452,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Plugins(command) => {
             Box::pin(plugins::dispatch(
-                context,
+                &context.plugins_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -461,7 +461,12 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
             .await
         }
         Routed::Attention(command) => {
-            Box::pin(attention::dispatch(context, account, command)).await
+            Box::pin(attention::dispatch(
+                &context.attention_env(),
+                account,
+                command,
+            ))
+            .await
         }
         Routed::Runs(command) => {
             Box::pin(runs::dispatch(
@@ -475,7 +480,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Automation(command) => {
             Box::pin(automation::dispatch(
-                context,
+                &context.automation_env(),
                 account,
                 command_id,
                 fingerprint,
@@ -485,7 +490,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Memory(command) => {
             Box::pin(memory::dispatch(
-                context,
+                context.core(),
                 account,
                 command_id,
                 fingerprint,
@@ -495,7 +500,7 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
         }
         Routed::Vault(command) => {
             Box::pin(vault::dispatch(
-                context,
+                &context.vault_env(),
                 account,
                 command_id,
                 fingerprint,

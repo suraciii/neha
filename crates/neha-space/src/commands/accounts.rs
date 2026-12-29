@@ -276,7 +276,7 @@ pub(super) async fn space_update(
     // while the lock was taken refuses here rather than records an event the
     // projection would reject on the next start.
     require_still_administers(
-        context,
+        context.state(),
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;
@@ -345,7 +345,7 @@ pub(super) async fn space_quotas_update(
         return Ok(outcome);
     }
     require_still_administers(
-        context,
+        context.state(),
         account,
         "only the Space Owner or an Admin changes the Space's settings",
     )?;

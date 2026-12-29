@@ -296,7 +296,7 @@ async fn prepare_plugins(
     let mut prepared = Vec::with_capacity(selected.len());
     for plugin_id in selected {
         let package = if account.is_admin && neha::builtin_plugins::find(&plugin_id).is_some() {
-            match read_official_install(context, account, &plugin_id).await {
+            match read_official_install(&context.plugins_env(), account, &plugin_id).await {
                 Ok(install) => Some(install),
                 Err(error)
                     if matches!(
@@ -398,7 +398,7 @@ async fn apply_plugin_actions(
             PluginAction::Install {
                 plugin_id,
                 prepared,
-            } => match install_official(context, account, &prepared).await {
+            } => match install_official(&context.plugins_env(), account, &prepared).await {
                 Ok(installed) => {
                     planned.installed_any = true;
                     planned.drafts.extend(installed.drafts);

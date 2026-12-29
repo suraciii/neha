@@ -33,14 +33,8 @@ pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &State) -> bool {
 }
 
 /// Returns whether the account still administers the Space now.
-pub(crate) fn still_administers(
-    context: &CommandContext<'_>,
-    account: &Account,
-) -> Result<bool, ApiError> {
-    let state = context
-        .state()
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
+pub(crate) fn still_administers(state: StateRef<'_>, account: &Account) -> Result<bool, ApiError> {
+    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
 
     Ok(state
         .users
@@ -53,11 +47,11 @@ pub(crate) fn still_administers(
 
 /// Refuses an answer to an account that no longer administers the Space.
 pub(crate) fn require_still_administers(
-    context: &CommandContext<'_>,
+    state: StateRef<'_>,
     account: &Account,
     message: &str,
 ) -> Result<(), ApiError> {
-    if !still_administers(context, account)? {
+    if !still_administers(state, account)? {
         return Err(ApiError::forbidden(message));
     }
 

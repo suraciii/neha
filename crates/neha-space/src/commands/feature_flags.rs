@@ -198,7 +198,7 @@ pub(super) async fn labs_set_command(
                 return Ok(public_outcome(outcome));
             }
             require_still_administers(
-                context,
+                context.state(),
                 account,
                 "only the Space Owner or an Admin changes Space experimental features",
             )?;

@@ -1473,7 +1473,13 @@ async fn serve_bot_capabilities(
             if !approved {
                 // No card is only valid for a read-only repeat. Never upgrade
                 // a stale no-op to a write if the binding changed in between.
-                return conversation::already_bound(&context, &account, bot, &args.url).await;
+                return conversation::already_bound(
+                    &context.plugins_env(),
+                    &account,
+                    bot,
+                    &args.url,
+                )
+                .await;
             }
             let outcome = crate::commands::bots::bot_update_with_capabilities(
                 &context,
@@ -2508,7 +2514,7 @@ async fn validate_action_target(
     }
     match target {
         ActionTarget::PluginAddUrl { add_url, name } => {
-            conversation::policy(&plane.context(Id::new()), add_url).await?;
+            conversation::policy(&plane.context(Id::new()).plugins_env(), add_url).await?;
             let tainted = neha_record::state::taint::run_external_tainted_reader(
                 &log.store().reader(),
                 log.state(),
@@ -2759,7 +2765,9 @@ async fn read(
             }
             let account = plane.acting_account(log.acting)?;
             let context = plane.context(action);
-            let summary = crate::commands::attention::attention_summary(&context, &account).await?;
+            let summary =
+                crate::commands::attention::attention_summary(&context.attention_env(), &account)
+                    .await?;
             // A capability revoked while the reads ran ends the answer: the
             // check and the returned data are the same authority.
             check_authority(log)?;
@@ -2991,7 +2999,13 @@ async fn read_board(
     let account = plane.acting_account(log.acting)?;
     let context = plane.context(action);
     let library = crate::commands::page::container_library(
-        &context, &account, container, None, None, None, true,
+        context.core(),
+        &account,
+        container,
+        None,
+        None,
+        None,
+        true,
     )
     .await?
     .result;
@@ -3770,7 +3784,7 @@ async fn render_capabilities(
         for server in &plugin.mcps {
             mcps.push(json!({
                 "name": server.name,
-                "connected": mcp_connected(context, server, acting, oauth_clients).await?,
+                "connected": mcp_connected(context.secrets(), server, acting, oauth_clients).await?,
             }));
         }
         installed_plugins.push(json!({

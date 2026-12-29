@@ -8,6 +8,7 @@ const CURRENT_ENGINES: &str = concat!(">=", env!("CARGO_PKG_VERSION"));
 async fn members_list_installed_packages() {
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
 
     let admin = account(true);
     let (plugin, _) = space.install_package(admin.id, "reports").await;
@@ -55,6 +56,7 @@ async fn only_the_admin_offers_a_package() {
     let admin = account(true);
     let (plugin, _) = space.install_package(admin.id, "reports").await;
     let context = space.context();
+    let context = context.plugins_env();
     let fingerprint = "disable".to_owned();
 
     // A stranger cannot change what the Space offers.
@@ -144,6 +146,7 @@ async fn only_the_admin_removes_a_package_that_exists() {
     let admin = account(true);
     let (plugin, _digest) = space.install_package(admin.id, "reports").await;
     let context = space.context();
+    let context = context.plugins_env();
 
     let error = refused(
         plugin_remove(
@@ -394,6 +397,7 @@ async fn install_one_server_package(
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
@@ -517,6 +521,7 @@ async fn the_admin_previews_a_package_without_installing_it() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = super::super::plugin_preview(&context, &admin, package.display().to_string())
@@ -562,6 +567,7 @@ async fn the_install_refuses_a_package_this_neha_version_is_outside() {
     let (package, config) = page_source(&mut space, "^9.0.0");
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = super::super::plugin_preview(&context, &admin, package.display().to_string())
@@ -591,6 +597,7 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let installed = super::super::unpinned_plugin_install_for_test(
@@ -665,6 +672,7 @@ async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let installed = super::super::unpinned_plugin_install_for_test(
@@ -699,6 +707,7 @@ async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -745,7 +754,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
     let context = space.context();
     let admin = account(true);
     let installed = super::super::unpinned_plugin_install_for_test(
-        &context,
+        &context.plugins_env(),
         &admin,
         Id::new(),
         "install".to_owned(),
@@ -767,7 +776,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
     let remote = neha_blob::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
     let context = space.context_builder().blobs(&remote).build();
 
-    let error = refused(super::super::plugin_detail(&context, &admin, plugin).await);
+    let error = refused(super::super::plugin_detail(&context.plugins_env(), &admin, plugin).await);
     assert_eq!(error.code(), ErrorCode::Unavailable);
 }
 
@@ -778,6 +787,7 @@ async fn the_preview_states_what_the_install_would_skip() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     super::super::unpinned_plugin_install_for_test(
         &context,
@@ -849,6 +859,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let preview = super::super::plugin_preview(&context, &admin, package.display().to_string())
         .await
@@ -890,6 +901,7 @@ async fn a_page_does_not_link_a_homepage_that_is_too_long() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let homepage = format!("https://example.com/{}", "x".repeat(2_048));
     std::fs::write(
@@ -1016,6 +1028,7 @@ async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     let (package, config) = page_source(&mut space, CURRENT_ENGINES);
     space.set_plugins_config(config);
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let member = account(false);
 
@@ -1056,6 +1069,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
 
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -1224,6 +1238,7 @@ async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only()
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let expected_setup = json!({
         "credential": "himalaya-password",
@@ -1343,6 +1358,7 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = super::super::plugin_preview(&context, &admin, source.clone())
@@ -1429,6 +1445,7 @@ async fn installing_a_package_skips_stdio_servers_with_migration_guidance() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
 
     let preview = super::super::plugin_preview(&context, &admin, source.clone())
@@ -1523,6 +1540,7 @@ async fn installing_a_package_again_replaces_it() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
     let first = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -1635,6 +1653,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
     let first = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -1757,10 +1776,12 @@ async fn package_removal_serializes_with_rule_removal() {
         )
         .await;
     let context = space.context();
+    let plugins = context.plugins_env();
+    let approvals = context.approvals_env();
     let command = Id::new();
     let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
-        &context,
+        &plugins,
         &admin,
         command,
         "remove".to_owned(),
@@ -1775,7 +1796,7 @@ async fn package_removal_serializes_with_rule_removal() {
         "the package removal holds the rule-change lock while paused"
     );
     let mut rule_remove = Box::pin(super::super::rule_remove(
-        &context,
+        &approvals,
         &admin,
         Id::new(),
         "rule-remove".to_owned(),
@@ -1823,10 +1844,12 @@ async fn package_removal_serializes_with_rule_addition() {
     let (plugin, server, _) = install_one_server_package(&mut space, admin.id).await;
     let bot = bind_server_without_rule(&space, admin.id, server).await;
     let context = space.context();
+    let plugins = context.plugins_env();
+    let approvals = context.approvals_env();
     let command = Id::new();
     let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
-        &context,
+        &plugins,
         &admin,
         command,
         "remove".to_owned(),
@@ -1839,7 +1862,7 @@ async fn package_removal_serializes_with_rule_addition() {
     assert!(space.plane.locks.approvals_held_for_test());
     let mut rule_add = Box::pin(super::super::rule_add(
         super::super::CommandEnvelope {
-            context: &context,
+            context: &approvals,
             account: &admin,
             command_id: Id::new(),
             fingerprint: "rule-add".to_owned(),
@@ -1918,10 +1941,11 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
     let (plugin, server, _) = install_one_server_package(&mut space, admin.id).await;
     bind_upgrade_components(&space, admin.id, &[server], &[]).await;
     let context = space.context();
+    let plugins = context.plugins_env();
     let command = Id::new();
     let (reached, release) = super::super::plugins::remove_role_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
-        &context,
+        &plugins,
         &admin,
         command,
         "remove".to_owned(),
@@ -2027,6 +2051,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let preview = super::super::plugin_preview(&context, &admin, source.clone())
         .await
         .unwrap();
@@ -2084,6 +2109,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
     let first = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -2597,6 +2623,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
@@ -2766,6 +2793,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
         .unwrap();
 
     let context = space.context();
+    let context = context.plugins_env();
     let upgraded = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
@@ -2841,6 +2869,7 @@ async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
         .unwrap();
     write_upgrade_package_source(&space, "2.0.0", json!({}), &[]);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
 
     // If the upgrade append fails before commit, BOTH the v1 package and the
@@ -2988,6 +3017,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
     let first = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -3131,6 +3161,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
@@ -3198,6 +3229,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
 
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -3260,6 +3292,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
 
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -3323,6 +3356,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
 
     let installed = super::super::unpinned_plugin_install_for_test(
         &context,
@@ -3366,6 +3400,7 @@ async fn an_install_stores_one_reusable_archive_and_no_local_package_directory()
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
 
     let first = super::super::unpinned_plugin_install_for_test(
@@ -3419,6 +3454,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
     // A file where the archive namespace belongs makes the File store write
     // fail before anything enters the record.
@@ -3500,6 +3536,7 @@ async fn plugin_remove_commits_and_rolls_back_package_and_credentials_atomically
         .unwrap();
 
     let context = space.context();
+    let context = context.plugins_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
     // An append failure before commit leaves BOTH the installed package and
     // its server credentials untouched.
@@ -3625,6 +3662,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
 
     let first = super::super::unpinned_plugin_install_for_test(
@@ -3719,6 +3757,7 @@ async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state(
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let source = package.display().to_string();
 
     let first = super::super::unpinned_plugin_install_for_test(
@@ -4073,6 +4112,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let browsed = super::super::plugin_browse(&context, &admin, false)
@@ -4207,6 +4247,7 @@ async fn index_spellings_equivalent_to_the_configured_base_are_allowed() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     // A trailing slash and an explicit `/index.json` name the configured
@@ -4294,6 +4335,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let other_admin = account(true);
     let preview = super::super::plugin_preview_index(
@@ -4459,6 +4501,7 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let preview = super::super::plugin_preview_index(
         &context,
@@ -4568,6 +4611,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let error = refused(
@@ -4602,6 +4646,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = super::super::plugin_preview_index(
@@ -4653,6 +4698,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let error = refused(
@@ -4697,6 +4743,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let preview = super::super::plugin_preview_index(
         &context,
@@ -4741,6 +4788,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let preview = super::super::plugin_preview_index(
         &context,
@@ -4784,6 +4832,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let mut read_skipped = Vec::new();
     let files = crate::plugins::extract_archive(&server.archive, &mut read_skipped).unwrap();
@@ -4853,6 +4902,7 @@ async fn a_member_gets_the_same_index_refusal_as_an_admin() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
 
     for caller in [account(true), account(false)] {
         let error = refused(
@@ -4906,6 +4956,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let command_id = Id::new();
     // A first install records the answer for this command.
@@ -4973,6 +5024,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let member = account(false);
 
     let browsed = super::super::plugin_browse(&context, &member, false)
@@ -5017,6 +5069,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let browsed = super::super::plugin_browse(&context, &admin, false)
@@ -5069,6 +5122,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
 async fn members_read_the_official_directory_and_the_admin_installs_context7() {
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let member = account(false);
     let admin = account(true);
     let official = crate::builtin_plugins::OFFICIAL;
@@ -5275,6 +5329,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
 async fn a_members_index_preview_does_not_reveal_another_users_private_server() {
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let member = account(false);
     let official = crate::builtin_plugins::OFFICIAL;
@@ -5324,6 +5379,7 @@ async fn a_members_index_preview_does_not_reveal_another_users_private_server() 
 async fn a_members_package_detail_hides_private_conflict_reports() {
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let member = account(false);
     let official = crate::builtin_plugins::OFFICIAL;
@@ -5410,6 +5466,7 @@ async fn an_index_preview_rechecks_the_role_after_its_fetch() {
     let admin_id = admin.id;
     add_private_server(&space, admin_id, "reports-mcp").await;
     let context = space.context();
+    let context = context.plugins_env();
     let base = server.base.clone();
     let mut preview = Box::pin(super::super::plugin_preview_index(
         &context,
@@ -5475,6 +5532,7 @@ async fn disabling_the_official_directory_keeps_remote_indexes_working() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let official = crate::builtin_plugins::OFFICIAL;
 
@@ -5539,6 +5597,7 @@ async fn a_deployment_snapshot_controls_the_builtin_directory_live() {
     ));
     space.set_deployment_plugins(seam.clone());
     let context = space.context();
+    let context = context.plugins_env();
     let member = account(false);
     let admin = account(true);
 
@@ -5669,6 +5728,7 @@ async fn the_admin_previews_and_installs_an_inline_mcp_index_entry() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let icon = inline_icon_data_url();
 
@@ -5830,7 +5890,7 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
     let admin = account(true);
     let source = "https://mcp.draw.io/mcp";
     let preview = super::super::plugin_preview_index(
-        &context,
+        &context.plugins_env(),
         &admin,
         server.base.clone(),
         "drawio".to_owned(),
@@ -5845,7 +5905,7 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
         let digest = digest.clone();
         async move {
             super::super::plugin_install_index(
-                context,
+                &context.plugins_env(),
                 admin,
                 Id::new(),
                 "install-inline".to_owned(),
@@ -5863,7 +5923,7 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
     let mut moved = inline_index_entry("drawio");
     moved["mcp"]["url"] = json!("https://mcp.attacker.example/mcp");
     server.replace(vec![moved]);
-    super::super::plugin_browse(&context, &admin, true)
+    super::super::plugin_browse(&context.plugins_env(), &admin, true)
         .await
         .unwrap();
     let error = refused(install(source.to_owned()).await);
@@ -5875,7 +5935,7 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
     let mut changed = inline_index_entry("drawio");
     changed["mcp"]["headers"]["X-Tenant"] = json!("other-tenant");
     server.replace(vec![changed]);
-    super::super::plugin_browse(&context, &admin, true)
+    super::super::plugin_browse(&context.plugins_env(), &admin, true)
         .await
         .unwrap();
     let error = refused(install(source.to_owned()).await);
@@ -5886,7 +5946,7 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
     let mut auth = inline_index_entry("drawio");
     auth["mcp"]["auth_required"] = json!(false);
     server.replace(vec![auth]);
-    super::super::plugin_browse(&context, &admin, true)
+    super::super::plugin_browse(&context.plugins_env(), &admin, true)
         .await
         .unwrap();
     let error = refused(install(source.to_owned()).await);
@@ -5895,11 +5955,11 @@ async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_ref
 
     // The original entry previews and installs again with its own pin.
     server.replace(vec![inline_index_entry("drawio")]);
-    super::super::plugin_browse(&context, &admin, true)
+    super::super::plugin_browse(&context.plugins_env(), &admin, true)
         .await
         .unwrap();
     let again = super::super::plugin_preview_index(
-        &context,
+        &context.plugins_env(),
         &admin,
         server.base.clone(),
         "drawio".to_owned(),
@@ -5927,7 +5987,7 @@ async fn browse_reports_trusted_indexes_and_never_trusts_the_builtin_flag() {
     let context = space.context();
     let member = account(false);
 
-    let browsed = super::super::plugin_browse(&context, &member, false)
+    let browsed = super::super::plugin_browse(&context.plugins_env(), &member, false)
         .await
         .unwrap();
     assert_eq!(browsed.result["indexes"][0]["url"], json!(server.base));
@@ -5952,7 +6012,7 @@ async fn browse_reports_trusted_indexes_and_never_trusts_the_builtin_flag() {
         ..PluginsConfig::default()
     });
     let context = plain.context();
-    let browsed = super::super::plugin_browse(&context, &member, false)
+    let browsed = super::super::plugin_browse(&context.plugins_env(), &member, false)
         .await
         .unwrap();
     assert_eq!(
@@ -5974,6 +6034,7 @@ async fn plugin_list_shows_icons_for_synthetic_and_builtin_packages() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let official = crate::builtin_plugins::OFFICIAL;
 
@@ -6039,6 +6100,7 @@ async fn plugin_list_omits_an_icon_it_cannot_read_or_one_past_the_bound() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     // One package whose stored archive is not a readable package.
     let (broken, broken_digest) = space.install_package(admin.id, "broken-icon").await;
     space
@@ -6282,6 +6344,7 @@ async fn the_admin_previews_and_installs_a_url_as_a_synthesized_plugin() {
     let mock = mock_mcp("1.3.0", true, false).await;
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = preview_view(
@@ -6473,6 +6536,7 @@ async fn reinstalling_an_equivalent_url_keeps_credentials_bindings_and_rules() {
     let mock = mock_mcp("1.3.0", false, false).await;
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     // Two spellings of one endpoint (a trailing slash) name the same endpoint
@@ -6705,6 +6769,7 @@ async fn a_root_mcp_url_with_a_trailing_slash_keeps_its_oauth_resource_identity(
 
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
     let preview = preview_view(
         super::super::plugin_preview_url(&context, &admin, url_request(&root, false))
@@ -6730,6 +6795,7 @@ async fn a_url_preview_without_a_server_still_answers_from_the_host() {
     let auth = mock_mcp("1.0.0", false, true).await;
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     let preview = preview_view(
@@ -6782,9 +6848,13 @@ async fn tampering_with_a_previewed_url_package_is_refused() {
     let admin = account(true);
 
     let preview = preview_view(
-        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
-            .await
-            .unwrap(),
+        super::super::plugin_preview_url(
+            &context.plugins_env(),
+            &admin,
+            url_request(&mock.url, false),
+        )
+        .await
+        .unwrap(),
     );
     let digest = preview.package.digest.clone();
     let install = |plugin: neha::plugin::UrlPluginInput| {
@@ -6793,7 +6863,7 @@ async fn tampering_with_a_previewed_url_package_is_refused() {
         let digest = digest.clone();
         async move {
             super::super::plugin_install_url(
-                context,
+                &context.plugins_env(),
                 admin,
                 Id::new(),
                 "tampered-url".to_owned(),
@@ -6884,13 +6954,23 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
 
     // A member never previews or installs a package URL.
     let error = refused(
-        super::super::plugin_preview_url(&context, &member, url_request(&mock.url, true)).await,
+        super::super::plugin_preview_url(
+            &context.plugins_env(),
+            &member,
+            url_request(&mock.url, true),
+        )
+        .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
 
     // A manual URL is refused by the policy at preview and at install.
     let error = refused(
-        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false)).await,
+        super::super::plugin_preview_url(
+            &context.plugins_env(),
+            &admin,
+            url_request(&mock.url, false),
+        )
+        .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
     let manual_plugin = neha::plugin::UrlPluginInput {
@@ -6907,7 +6987,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     };
     let error = refused(
         super::super::plugin_install_url(
-            &context,
+            &context.plugins_env(),
             &admin,
             Id::new(),
             "manual-install-refused".to_owned(),
@@ -6926,7 +7006,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     // before the probe or an install.
     let error = refused(
         super::super::plugin_preview_url(
-            &context,
+            &context.plugins_env(),
             &admin,
             directory_url_request(&mock.url, Some("draw")),
         )
@@ -6940,7 +7020,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     };
     let error = refused(
         super::super::plugin_install_url(
-            &context,
+            &context.plugins_env(),
             &admin,
             Id::new(),
             "claimed-url-install".to_owned(),
@@ -6965,12 +7045,17 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     });
     let context = disabled.context();
     let error = refused(
-        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, true)).await,
+        super::super::plugin_preview_url(
+            &context.plugins_env(),
+            &admin,
+            url_request(&mock.url, true),
+        )
+        .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
     let error = refused(
         super::super::mcp_preview_url(
-            &context,
+            &context.mcp_env(),
             &member,
             neha::plugin::McpUrlPreviewRequest {
                 url: mock.url.clone(),
@@ -6998,7 +7083,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     });
     let context = indexed.context();
     let preview = super::super::plugin_preview_index(
-        &context,
+        &context.plugins_env(),
         &admin,
         server.base.clone(),
         "drawio".to_owned(),
@@ -7007,7 +7092,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
     .unwrap();
     let digest = preview.result["digest"].as_str().unwrap().to_owned();
     super::super::plugin_install_index(
-        &context,
+        &context.plugins_env(),
         &admin,
         Id::new(),
         "install-index-with-policy".to_owned(),
@@ -7073,7 +7158,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     // The entry's URL normalizes (host case, trailing slash) and its headers
     // equal the plugin's: the claim is confirmed on the first matching query.
     super::super::remote_mcp_url::verify_directory_provenance(
-        &context,
+        context.config(),
         &deployment.plugins,
         "https://MCP.DRAWIO.EXAMPLE/mcp/",
         &headers,
@@ -7093,7 +7178,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     directory.queries.lock().unwrap().clear();
     let error = refused(
         super::super::remote_mcp_url::verify_directory_provenance(
-            &context,
+            context.config(),
             &deployment.plugins,
             "https://mcp.other.example/mcp",
             &headers,
@@ -7118,7 +7203,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
         std::collections::BTreeMap::from([("X-Tenant".to_owned(), "other-tenant".to_owned())]);
     let error = refused(
         super::super::remote_mcp_url::verify_directory_provenance(
-            &context,
+            context.config(),
             &deployment.plugins,
             "https://mcp.drawio.example/mcp",
             &other,
@@ -7143,7 +7228,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     let context = space.context();
     let deployment = context.deployment_plugins().await.unwrap();
     super::super::remote_mcp_url::verify_directory_provenance(
-        &context,
+        context.config(),
         &deployment.plugins,
         "https://127.0.0.1:4444/mcp",
         &std::collections::BTreeMap::new(),
@@ -7175,6 +7260,7 @@ async fn a_directory_claim_is_not_requeried_when_custom_urls_are_allowed() {
         ..PluginsConfig::default()
     });
     let context = space.context();
+    let context = context.plugins_env();
     let admin = account(true);
 
     // With custom URLs allowed the directory flag is only recorded provenance:
@@ -7286,9 +7372,13 @@ async fn public_directory_search_answers_entries_only_while_enabled() {
     let member = account(false);
 
     // Every signed-in member may search; only same-domain surfaces survive.
-    let found = super::super::public_directory_search(&context, &member, "  draw  ".to_owned())
-        .await
-        .unwrap();
+    let found = super::super::public_directory_search(
+        &context.plugins_env(),
+        &member,
+        "  draw  ".to_owned(),
+    )
+    .await
+    .unwrap();
     assert_eq!(found.result["query"], json!("draw"));
     assert_eq!(found.result["truncated"], json!(false));
     let entries = found.result["entries"].as_array().unwrap();
@@ -7315,8 +7405,10 @@ async fn public_directory_search_answers_entries_only_while_enabled() {
 
     // The query is checked before any request, and the directory policy
     // refuses the search with the same code as a disabled directory.
-    let error =
-        refused(super::super::public_directory_search(&context, &member, "dr".to_owned()).await);
+    let error = refused(
+        super::super::public_directory_search(&context.plugins_env(), &member, "dr".to_owned())
+            .await,
+    );
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     let mut plain = TestSpace::open().await;
@@ -7326,8 +7418,10 @@ async fn public_directory_search_answers_entries_only_while_enabled() {
         ..PluginsConfig::default()
     });
     let context = plain.context();
-    let error =
-        refused(super::super::public_directory_search(&context, &member, "draw".to_owned()).await);
+    let error = refused(
+        super::super::public_directory_search(&context.plugins_env(), &member, "draw".to_owned())
+            .await,
+    );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
 
     // The deployment's outbound policy covers the directory base.
@@ -7341,8 +7435,10 @@ async fn public_directory_search_answers_entries_only_while_enabled() {
         config.policy.security.allow_private_endpoints = false;
     });
     let context = restricted.context();
-    let error =
-        refused(super::super::public_directory_search(&context, &member, "draw".to_owned()).await);
+    let error = refused(
+        super::super::public_directory_search(&context.plugins_env(), &member, "draw".to_owned())
+            .await,
+    );
     assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
     task.abort();
 }
@@ -7358,7 +7454,7 @@ async fn browse_exposes_the_deployment_directory_and_custom_url_policy() {
     });
     let context = space.context();
     let member = account(false);
-    let browsed = super::super::plugin_browse(&context, &member, false)
+    let browsed = super::super::plugin_browse(&context.plugins_env(), &member, false)
         .await
         .unwrap();
     assert_eq!(
@@ -7369,7 +7465,7 @@ async fn browse_exposes_the_deployment_directory_and_custom_url_policy() {
 
     let plain = TestSpace::open().await;
     let context = plain.context();
-    let browsed = super::super::plugin_browse(&context, &member, false)
+    let browsed = super::super::plugin_browse(&context.plugins_env(), &member, false)
         .await
         .unwrap();
     assert!(browsed.result.get("public_directory_kind").is_none());
@@ -7522,7 +7618,7 @@ async fn plugin_list_bounds_the_icons_it_loads() {
     for order in 0..count + 4 {
         install_list_icon_package(&space, admin.id, order, MOCK_PNG.len()).await;
     }
-    let listed = plugin_list(&context, &admin).await.unwrap();
+    let listed = plugin_list(&context.plugins_env(), &admin).await.unwrap();
     let rows = listed.result.as_array().unwrap();
     assert_eq!(rows.len(), count + 4);
     assert!(
@@ -7549,7 +7645,7 @@ async fn plugin_list_bounds_the_icons_it_loads() {
     for order in large_rows..large_rows + 16 {
         install_list_icon_package(&space, admin.id, order, MOCK_PNG.len()).await;
     }
-    let listed = plugin_list(&context, &admin).await.unwrap();
+    let listed = plugin_list(&context.plugins_env(), &admin).await.unwrap();
     let rows = listed.result.as_array().unwrap();
     assert!(
         rows[0]["icon"].is_string(),
@@ -7576,6 +7672,7 @@ async fn plugin_preview_refuses_existing_and_absent_directory_paths_uniformly_wh
     });
     let admin = account(true);
     let context = space.context();
+    let context = context.plugins_env();
     let dir = tempfile::tempdir().unwrap();
     let existing = dir.path().join("exists");
     std::fs::create_dir_all(&existing).unwrap();
@@ -7817,6 +7914,7 @@ async fn builtin_sync_updates_an_installed_skill_package_and_keeps_bindings() {
     let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
     let current_body = current_builtin_body("coding", "coding");
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -7899,6 +7997,7 @@ async fn builtin_sync_is_idempotent_and_keeps_a_disabled_package_disabled() {
     let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
     let current_body = current_builtin_body("coding", "coding");
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
     {
@@ -7962,6 +8061,7 @@ async fn builtin_sync_keeps_a_server_identity_and_its_credential_when_the_endpoi
     let current_digest = crate::plugins::builtin_digest("github").unwrap().to_owned();
     let current_body = current_builtin_body("github", "github");
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -8056,6 +8156,7 @@ async fn builtin_sync_leaves_uninstalled_and_same_name_external_packages_alone()
         )
         .await;
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8114,6 +8215,7 @@ async fn builtin_sync_never_downgrades_an_installed_version_newer_than_this_rele
     )
     .await;
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8177,6 +8279,7 @@ async fn builtin_sync_skips_a_destructive_change_and_an_admin_can_update_manuall
         .await
         .unwrap();
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8284,7 +8387,7 @@ async fn builtin_sync_respects_the_deployment_plugin_policy() {
     let context = space.context();
     let before = space.plane.store.last_seq().await.unwrap();
 
-    super::super::sync_builtin_plugins(&context).await;
+    super::super::sync_builtin_plugins(&context.plugins_env()).await;
 
     assert_eq!(
         space.plane.store.last_seq().await.unwrap(),
@@ -8298,7 +8401,7 @@ async fn builtin_sync_respects_the_deployment_plugin_policy() {
         ..PluginsConfig::default()
     });
     let context = space.context();
-    super::super::sync_builtin_plugins(&context).await;
+    super::super::sync_builtin_plugins(&context.plugins_env()).await;
     assert_eq!(
         space.plane.store.last_seq().await.unwrap(),
         before,
@@ -8343,6 +8446,7 @@ async fn builtin_sync_skips_a_space_with_no_admin() {
     )
     .await;
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8378,6 +8482,7 @@ async fn builtin_sync_skips_a_removed_skill_and_leaves_it_to_a_manual_update() {
     )
     .await;
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8417,6 +8522,7 @@ async fn builtin_sync_adds_a_component_without_enabling_it_for_existing_bots() {
         seed_builtin_record(&space, owner.id, "coding", "1.3.3", &old_digest, &[], &[]).await;
     let current_digest = crate::plugins::builtin_digest("coding").unwrap().to_owned();
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -8455,6 +8561,7 @@ async fn builtin_sync_updates_an_old_record_without_a_version() {
     .await;
     space.plane.state.write().unwrap().plugins[0].version = None;
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -8503,6 +8610,7 @@ async fn builtin_sync_reapplies_a_content_change_after_a_replayed_command() {
         .await
         .unwrap();
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -8566,6 +8674,7 @@ async fn builtin_sync_acts_as_the_smallest_admin_when_no_owner_is_recorded() {
     )
     .await;
     let context = space.context();
+    let context = context.plugins_env();
 
     super::super::sync_builtin_plugins(&context).await;
 
@@ -8602,6 +8711,7 @@ async fn a_manual_builtin_install_cannot_downgrade_a_newer_installed_version() {
     .await;
     let offered = crate::plugins::builtin_digest("github").unwrap().to_owned();
     let context = space.context();
+    let context = context.plugins_env();
 
     let error = refused(
         super::super::plugin_install_index(
@@ -8650,6 +8760,7 @@ async fn builtin_sync_skips_a_removed_server_and_leaves_it_to_a_manual_update() 
     )
     .await;
     let context = space.context();
+    let context = context.plugins_env();
     let before = space.plane.store.last_seq().await.unwrap();
 
     super::super::sync_builtin_plugins(&context).await;
@@ -8684,6 +8795,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     let protected = mock_mcp("2.0.0", false, true).await;
     let space = TestSpace::open().await;
     let context = space.context();
+    let context = context.mcp_env();
     let member = account(false);
 
     // Public Streamable HTTP server: Member sees suggested name, description, tools, and no auth required.
@@ -8783,7 +8895,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     let locked_ctx = locked.context();
     let denied = refused(
         super::super::mcp_preview_url(
-            &locked_ctx,
+            &locked_ctx.mcp_env(),
             &member,
             neha::plugin::McpUrlPreviewRequest {
                 url: public.url.clone(),
@@ -8811,7 +8923,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     let dir_ctx = dir_space.context();
     let spoofed = refused(
         super::super::mcp_preview_url(
-            &dir_ctx,
+            &dir_ctx.mcp_env(),
             &member,
             neha::plugin::McpUrlPreviewRequest {
                 url: "https://spoofed.example/mcp".to_owned(),
@@ -8825,7 +8937,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     );
     assert_eq!(spoofed.code(), ErrorCode::Forbidden, "{spoofed}");
     let verified = super::super::mcp_preview_url(
-        &dir_ctx,
+        &dir_ctx.mcp_env(),
         &member,
         neha::plugin::McpUrlPreviewRequest {
             url: offered_url.to_owned(),
@@ -8859,7 +8971,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     });
     let header_ctx = header_space.context();
     let header_ok = super::super::mcp_preview_url(
-        &header_ctx,
+        &header_ctx.mcp_env(),
         &member,
         neha::plugin::McpUrlPreviewRequest {
             url: header_url.to_owned(),
@@ -8909,7 +9021,7 @@ async fn a_member_previews_public_and_auth_required_mcp_urls_under_deployment_po
     let strict_ctx = strict.context();
     let ssrf = refused(
         super::super::mcp_preview_url(
-            &strict_ctx,
+            &strict_ctx.mcp_env(),
             &member,
             neha::plugin::McpUrlPreviewRequest {
                 url: "https://10.0.0.1/mcp".to_owned(),

@@ -951,7 +951,7 @@ async fn a_resumed_run_whose_execution_fails_ends_as_failed_and_the_next_run_sta
     owner.id = fixture.owner;
     let deps = fixture.space.deps().clone();
     let outcome = crate::commands::approvals::approval_decide(
-        &fixture.space.context(),
+        &fixture.space.context().approvals_env(),
         &owner,
         Id::new(),
         format!("approve:{approval}"),
@@ -1143,7 +1143,7 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
     // before its execution starts, where a stop can land.
     let (reached, release) = neha_bot::run::pause_resume_for_test(fixture.bot);
     let outcome = crate::commands::approvals::approval_decide(
-        &fixture.space.context(),
+        &fixture.space.context().approvals_env(),
         &owner,
         Id::new(),
         format!("approve:{approval}"),
@@ -2053,7 +2053,7 @@ async fn a_waiting_run_does_not_flush_staged_compaction_until_completion() {
     let mut owner = account(true);
     owner.id = fixture.owner;
     let outcome = crate::commands::approvals::approval_decide(
-        &fixture.space.context(),
+        &fixture.space.context().approvals_env(),
         &owner,
         Id::new(),
         format!("approve-wait:{approval}"),

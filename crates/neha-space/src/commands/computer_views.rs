@@ -11,7 +11,7 @@ use neha::id::Id;
 use neha_record::state::{ComputerView, State};
 use neha_ssh::{SshPool, SshStatus};
 
-use crate::commands::CommandContext;
+use super::context::Computers;
 use crate::compute_meter::ComputeMeter;
 use crate::computer_link::{AccessCapabilities, ComputerLinks};
 use crate::state::SharedRuntime;
@@ -288,7 +288,7 @@ pub(crate) fn viewed_computer(
 /// update, or one running a newer Neha than this Space, appears once. The
 /// order is deterministic by name and identifier.
 pub(crate) fn computer_update_notices(
-    context: &CommandContext<'_>,
+    computers: &Computers<'_>,
     state: &State,
     owner: Id,
 ) -> Option<Vec<neha::computer::ComputerUpdateNotice>> {
@@ -299,11 +299,11 @@ pub(crate) fn computer_update_notices(
         .filter_map(|computer| {
             let view = viewed_computer(
                 computer,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
+                computers.runtime,
+                computers.links,
+                computers.ssh,
+                computers.worker.map(AsRef::as_ref),
+                computers.compute_meter,
             );
             let status = view.update_status?;
             if !matches!(

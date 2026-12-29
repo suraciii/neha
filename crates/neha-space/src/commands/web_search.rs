@@ -284,7 +284,7 @@ pub(super) async fn space_web_search_set(
         return Ok(outcome);
     }
     require_still_administers(
-        context,
+        context.state(),
         account,
         "only the Space Owner or an Admin changes the Space's web search configuration",
     )?;
@@ -452,7 +452,7 @@ pub(super) async fn web_search_test(
         }
     } else {
         require_still_administers(
-            context,
+            context.state(),
             account,
             "only the Space Owner or an Admin tests the Space's web search configuration",
         )?;

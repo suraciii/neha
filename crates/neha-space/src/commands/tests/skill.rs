@@ -121,6 +121,7 @@ async fn skill_detail_reads_scripts_and_keeps_bot_skills_private() {
     )
     .await;
     let context = space.context();
+    let context = context.skill_env();
 
     let shown = super::super::skill_detail(&context, &owner, skill, None)
         .await
@@ -189,7 +190,9 @@ async fn skill_detail_refuses_bytes_that_do_not_match_the_record() {
         )
         .await;
 
-    let error = refused(super::super::skill_detail(&space.context(), &owner, skill, None).await);
+    let error = refused(
+        super::super::skill_detail(&space.context().skill_env(), &owner, skill, None).await,
+    );
 
     assert_eq!(error.code(), ErrorCode::Internal);
     assert!(!error.to_string().contains("tampered"), "{error}");
@@ -233,8 +236,9 @@ async fn skill_detail_rejects_an_oversized_script_in_summary_and_by_name() {
     // The digest and UTF-8 are valid, so only the 64 KiB script bound refuses
     // these reads.
     for script in [None, Some("run.sh".to_owned())] {
-        let error =
-            refused(super::super::skill_detail(&space.context(), &owner, skill, script).await);
+        let error = refused(
+            super::super::skill_detail(&space.context().skill_env(), &owner, skill, script).await,
+        );
         assert_eq!(error.code(), ErrorCode::Internal);
     }
 }
@@ -274,7 +278,7 @@ async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
         )
         .await;
 
-    let shown = super::super::skill_detail(&space.context(), &owner, skill, None)
+    let shown = super::super::skill_detail(&space.context().skill_env(), &owner, skill, None)
         .await
         .unwrap();
     assert_eq!(shown.result["body"], json!("Body."));
@@ -290,7 +294,7 @@ async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     );
 
     let last = super::super::skill_detail(
-        &space.context(),
+        &space.context().skill_env(),
         &owner,
         skill,
         Some("run-19.sh".to_owned()),
@@ -305,7 +309,7 @@ async fn skill_detail_keeps_metadata_and_reads_large_scripts_on_demand() {
     assert_eq!(
         refused(
             super::super::skill_detail(
-                &space.context(),
+                &space.context().skill_env(),
                 &owner,
                 skill,
                 Some("../run-19.sh".to_owned()),
@@ -354,6 +358,7 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
             .insert((bot, owner.id, skill, "collect.sh".to_owned()));
     }
     let context = space.context();
+    let context = context.skill_env();
 
     let kept = super::super::skill_update(
         &context,
@@ -513,6 +518,7 @@ async fn skill_update_keeps_recorded_safety_metadata_in_a_v3_event() {
         .await;
 
     let context = space.context();
+    let context = context.skill_env();
     super::super::skill_update(
         &context,
         &owner,
@@ -551,6 +557,7 @@ async fn skill_update_enforces_custom_space_and_bot_authority() {
     let member = account(false);
     let stranger = account(false);
     let context = space.context();
+    let context = context.skill_env();
     let shared = recorded_skill(
         &space,
         owner.id,
@@ -621,7 +628,7 @@ async fn skill_update_enforces_custom_space_and_bot_authority() {
     assert_eq!(
         refused(
             super::super::skill_update(
-                &package_space.context(),
+                &package_space.context().skill_env(),
                 &owner,
                 Id::new(),
                 "package".to_owned(),
@@ -647,6 +654,7 @@ async fn skill_remove_refuses_a_package_owned_skill() {
     )
     .await;
     let context = space.context();
+    let context = context.skill_env();
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     let error = refused(
@@ -721,6 +729,7 @@ async fn removing_a_standalone_skill_removes_the_rules_that_name_it() {
         )
         .await;
     let context = space.context();
+    let context = context.skill_env();
 
     let removed = super::super::skill_remove(
         &context,
@@ -836,7 +845,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
         .script_safety_history
         .len();
     super::super::skill_update(
-        &space.context(),
+        &space.context().skill_env(),
         &owner,
         Id::new(),
         "meta-only".to_owned(),
@@ -892,7 +901,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
 
     write_pkg("1.0.0", "First.", "#!/bin/sh\necho v1\n");
     let installed = super::super::unpinned_plugin_install_for_test(
-        &space.context(),
+        &space.context().plugins_env(),
         &owner,
         Id::new(),
         "install-v1".to_owned(),
@@ -935,7 +944,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
     // Metadata-only package update (same script bytes) succeeds and preserves all 256 entries.
     write_pkg("1.0.1", "Updated metadata.", "#!/bin/sh\necho v1\n");
     super::super::unpinned_plugin_install_for_test(
-        &space.context(),
+        &space.context().plugins_env(),
         &owner,
         Id::new(),
         "install-v1-meta".to_owned(),
@@ -962,7 +971,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
     write_pkg("1.0.2", "New protected hash.", "#!/bin/sh\necho v2\n");
     let error = refused(
         super::super::unpinned_plugin_install_for_test(
-            &space.context(),
+            &space.context().plugins_env(),
             &owner,
             Id::new(),
             "install-v2-overflow".to_owned(),

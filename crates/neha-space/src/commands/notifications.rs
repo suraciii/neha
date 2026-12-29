@@ -11,14 +11,15 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::State;
 
-use super::{CommandContext, Outcome, append, json_error, replay_owned};
+use super::{Outcome, PreferencesEnv, append, json_error, replay_owned};
 
 pub(super) fn notification_list(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut mutes = state
@@ -37,19 +38,22 @@ pub(super) fn notification_list(
 }
 
 pub(super) async fn notification_mute(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     scope: NotificationScope,
     muted: bool,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_scope(&state, account.id, scope)?;
@@ -57,7 +61,7 @@ pub(super) async fn notification_mute(
     let result =
         serde_json::to_value(NotificationMuteResult { scope, muted }).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -71,7 +75,7 @@ pub(super) async fn notification_mute(
     )
     .await?;
     if appended.existing {
-        return super::recorded_outcome(context.store(), command_id).await;
+        return super::recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -104,7 +108,7 @@ fn validate_scope(state: &State, user: Id, scope: NotificationScope) -> Result<(
 }
 
 pub(super) fn presence_report(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     active: bool,
     conversation: Option<Id>,
@@ -113,7 +117,8 @@ pub(super) fn presence_report(
     if active
         && conversation.is_some_and(|conversation| {
             !context
-                .state()
+                .core
+                .state
                 .read()
                 .map(|state| state.reads_conversation(conversation, account.id))
                 .unwrap_or(false)
@@ -121,9 +126,9 @@ pub(super) fn presence_report(
     {
         return Err(ApiError::not_found("no such Conversation"));
     }
-    context.presence().report_thread(
+    context.delivery.presence.report_thread(
         account.id,
-        context.connection(),
+        context.connection,
         active,
         conversation,
         thread,

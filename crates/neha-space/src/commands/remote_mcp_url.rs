@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 
 use neha::plugin::UrlToolView;
 
-use crate::commands::CommandContext;
 use crate::error::ApiError;
 
 /// The most tool summaries a URL preview states.
@@ -137,7 +136,7 @@ pub(super) fn provenance_queries(hint: Option<&str>, url: &str, name: Option<&st
 /// does not return, other headers, or a directory that cannot be read are all
 /// refused: the Space does not trust a client's provenance claim.
 pub(super) async fn verify_directory_provenance(
-    context: &CommandContext<'_>,
+    config: &crate::config::SpaceConfig,
     plugins: &crate::config::PluginsConfig,
     url: &str,
     headers: &BTreeMap<String, String>,
@@ -151,10 +150,9 @@ pub(super) async fn verify_directory_provenance(
     };
     let base = plugins.public_directory_url.as_deref().unwrap_or_default();
     for query in provenance_queries(hint, url, name) {
-        let entries =
-            crate::public_directory::search(kind, base, &query, &context.config().policy.security)
-                .await
-                .map_err(|error| ApiError::forbidden(error.to_string()))?;
+        let entries = crate::public_directory::search(kind, base, &query, &config.policy.security)
+            .await
+            .map_err(|error| ApiError::forbidden(error.to_string()))?;
         if crate::public_directory::offers(&entries, url, headers) {
             return Ok(());
         }

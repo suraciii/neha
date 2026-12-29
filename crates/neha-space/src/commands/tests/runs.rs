@@ -2161,7 +2161,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     let mut user = account(false);
     user.id = owner;
     crate::commands::approvals::approval_decide(
-        &space.context(),
+        &space.context().approvals_env(),
         &user,
         Id::new(),
         "local-first-use-answer".into(),

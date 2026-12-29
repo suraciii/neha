@@ -39,17 +39,18 @@ pub(crate) fn approval_cards_in(
 /// Answers `approval_list`: the caller's pending Approval cards, in the Chat
 /// or threaded container asked for or across every one the caller reads.
 pub(crate) async fn approval_list_command(
-    context: &CommandContext<'_>,
+    context: &ApprovalsEnv<'_>,
     account: &Account,
     chat: Option<Id>,
 ) -> Result<Outcome, ApiError> {
     let pending_approvals = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_approvals(chat, false)
         .await
         .map_err(store_error)?;
-    read(context.state(), |state| {
+    read(context.core.state, |state| {
         let mut shown = Vec::new();
         if chat.is_none_or(|id| state.chats.contains_key(&id)) {
             shown.extend(

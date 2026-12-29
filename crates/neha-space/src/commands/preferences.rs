@@ -17,16 +17,17 @@ use neha_space_api::responses::{
 };
 
 use super::authority::require_still_administers;
-use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
+use super::{Outcome, PreferencesEnv, append, json_error, recorded_outcome, replay_owned};
 
 /// Reads the caller's sending preferences.
 pub(super) async fn preference_list(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     let (mode, approval_mode, approval_exceptions) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
@@ -36,12 +37,12 @@ pub(super) async fn preference_list(
         )
     };
     let resolution = crate::commands::bot_ports::ReviewSource {
-        state: context.state(),
-        approvals: &context.config().approvals,
-        secrets: context.secrets(),
-        store: context.store(),
-        identity: context.identity(),
-        deployment: context.delegated_models(),
+        state: context.core.state,
+        approvals: &context.core.config.approvals,
+        secrets: context.secrets.provider_keys,
+        store: context.core.store,
+        identity: context.core.identity,
+        deployment: context.billing.delegated_models(context.core.space_id),
     }
     .resolve(account.id)
     .await;
@@ -105,10 +106,11 @@ fn check_review_model(model: &ModelView, provider: &ProviderView) -> Result<(), 
 }
 
 /// Checks that `model` names a usable Space or Deployment Model.
-async fn validate_review_model(context: &CommandContext<'_>, model: Id) -> Result<(), ApiError> {
+async fn validate_review_model(context: &PreferencesEnv<'_>, model: Id) -> Result<(), ApiError> {
     let known = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(selected) = state.models.get(&model) {
@@ -125,9 +127,11 @@ async fn validate_review_model(context: &CommandContext<'_>, model: Id) -> Resul
     if known {
         return Ok(());
     }
-    let deployment =
-        crate::model::deployment::try_load_deployment_catalog(context.delegated_models(), None)
-            .await?;
+    let deployment = crate::model::deployment::try_load_deployment_catalog(
+        context.billing.delegated_models(context.core.space_id),
+        None,
+    )
+    .await?;
     let Some(catalog) = deployment else {
         return Err(ApiError::not_found("no such Model"));
     };
@@ -146,24 +150,28 @@ async fn validate_review_model(context: &CommandContext<'_>, model: Id) -> Resul
 
 /// Chooses the Model Auto review calls for the Space, or clears the choice.
 pub(super) async fn space_review_model_set(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     model: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // Role changes take this lock too, so an Admin's demotion cannot land
     // between the check and the append: the projection must accept what the
     // command writes.
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     require_still_administers(
-        context,
+        context.core.state,
         account,
         "only the Space Owner or an Admin chooses the Space's review Model",
     )?;
@@ -172,7 +180,7 @@ pub(super) async fn space_review_model_set(
     }
     let result = serde_json::to_value(SpaceReviewModelSetResult { model }).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -186,7 +194,7 @@ pub(super) async fn space_review_model_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -198,13 +206,15 @@ pub(super) async fn space_review_model_set(
 
 /// Changes how the caller's next Message behaves while its Bot's Run works.
 pub(super) async fn preference_set(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     in_flight_mode: InFlightMode,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let result = serde_json::to_value(PreferenceSetResult {
@@ -213,7 +223,7 @@ pub(super) async fn preference_set(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -227,7 +237,7 @@ pub(super) async fn preference_set(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -239,13 +249,15 @@ pub(super) async fn preference_set(
 
 /// Changes how often the caller's Bots ask before acting.
 pub(super) async fn preference_set_approval_mode(
-    context: &CommandContext<'_>,
+    context: &PreferencesEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     approval_mode: ApprovalMode,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let result = serde_json::to_value(PreferenceApprovalModeSetResult {
@@ -254,7 +266,7 @@ pub(super) async fn preference_set_approval_mode(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -268,7 +280,7 @@ pub(super) async fn preference_set_approval_mode(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

@@ -3,7 +3,6 @@
 use neha::id::Id;
 use sha2::{Digest, Sha256};
 
-use super::CommandContext;
 use crate::error::ApiError;
 
 /// The auxiliary-secret name that seals one Page's public-link token.
@@ -25,13 +24,13 @@ pub(crate) fn public_link_token_hash(raw: &[u8]) -> String {
 ///
 /// The snapshot is removed first so a failure leaves the link fail-closed.
 pub(super) async fn delete_public_link_assets(
-    context: &CommandContext<'_>,
+    blobs: &neha_blob::blobs::Blobs,
+    secrets: &crate::secrets::Secrets,
     page: Id,
     token_hash: &str,
 ) -> Result<(), ApiError> {
-    context.blobs().delete_public_page(token_hash).await?;
-    context
-        .secrets()
+    blobs.delete_public_page(token_hash).await?;
+    secrets
         .delete_named_secret(&public_link_secret_name(page))
         .await
         .map_err(|_| ApiError::internal("the Page public link could not be revoked"))?;

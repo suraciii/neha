@@ -226,7 +226,17 @@ pub(super) async fn dispatch(
             pages_cursor,
             files_cursor,
             limit,
-        } => page::board_library(context, account, board, pages_cursor, files_cursor, limit).await,
+        } => {
+            page::board_library(
+                context.core(),
+                account,
+                board,
+                pages_cursor,
+                files_cursor,
+                limit,
+            )
+            .await
+        }
         CommandCall::BoardFileDelete { board, file } => {
             board::board_file_delete(
                 CommandEnvelope {

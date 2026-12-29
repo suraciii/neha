@@ -35,8 +35,8 @@ use neha_record_sql::store::SecretWrite;
 use neha_space_api::responses::PageDeleteResult;
 
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
-    recorded_outcome, replay_owned, store_error,
+    CommandEnvelope, Outcome, PageEnv, append, append_with_secrets, json_error, recorded_outcome,
+    replay_owned, store_error,
 };
 
 #[cfg(test)]
@@ -78,24 +78,29 @@ async fn pause_public_link_enable(command: Id) {
     }
 }
 
-fn public_pages_origin(context: &CommandContext<'_>) -> Option<String> {
-    if !context.config().public_pages_enabled(context.deployment()) {
+fn public_pages_origin(context: &PageEnv<'_>) -> Option<String> {
+    if !context
+        .core
+        .config
+        .public_pages_enabled(context.core.deployment)
+    {
         return None;
     }
-    context.config().public_pages.origin.clone()
+    context.core.config.public_pages.origin.clone()
 }
 
 /// Builds the owner-visible link view when one exists and the deployment can
 /// serve it. The raw token is read only from the sealed auxiliary secret.
 async fn owner_public_link(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     page: Id,
 ) -> Result<Option<PagePublicLinkView>, ApiError> {
     if public_pages_origin(context).is_none() {
         return Ok(None);
     }
     let Some(record) = context
-        .store()
+        .core
+        .store
         .reader()
         .page_public_link(page)
         .await
@@ -104,18 +109,19 @@ async fn owner_public_link(
         return Ok(None);
     };
     let token = context
-        .secrets()
+        .secrets
+        .provider_keys
         .get_named_secret(&public_link_secret_name(page))
         .await
         .map_err(|_| ApiError::internal("the Page public link could not be read"))?;
     let Some(token) = token else {
         return Ok(None);
     };
-    let Some(url) =
-        context
-            .config()
-            .public_pages_link(context.deployment(), context.space_id(), &token)
-    else {
+    let Some(url) = context.core.config.public_pages_link(
+        context.core.deployment,
+        context.core.space_id,
+        &token,
+    ) else {
         return Ok(None);
     };
     Ok(Some(PagePublicLinkView {
@@ -126,12 +132,13 @@ async fn owner_public_link(
 
 /// Checks that `account` owns `page` and returns its projected view.
 async fn owned_page(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     page: Id,
     account: Id,
 ) -> Result<neha::surface::PageView, ApiError> {
     let projected = context
-        .store()
+        .core
+        .store
         .reader()
         .page_by_id(page)
         .await
@@ -166,20 +173,24 @@ fn checked_page_access(
 }
 
 pub(super) async fn page_rename(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     page: Id,
     title: String,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let title = title.trim().to_owned();
     check_page_title(&title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let (result, changed) = {
@@ -192,7 +203,8 @@ pub(super) async fn page_rename(
     };
     if !changed {
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
@@ -210,7 +222,7 @@ pub(super) async fn page_rename(
         serde_json::to_value(data).map_err(json_error)?,
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -220,7 +232,7 @@ pub(super) async fn page_rename(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -232,24 +244,29 @@ pub(super) async fn page_rename(
 }
 
 pub(super) async fn page_sharing(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     page: Id,
     access: PageAccess,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let mut view = owned_page(context, page, account.id).await?;
     let (result, previous, changed) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let (owner, previous) = (view.owner, view.access.clone());
@@ -276,7 +293,8 @@ pub(super) async fn page_sharing(
     };
     if !changed {
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
@@ -298,7 +316,7 @@ pub(super) async fn page_sharing(
         serde_json::to_value(data).map_err(json_error)?,
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -308,7 +326,7 @@ pub(super) async fn page_sharing(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -320,28 +338,39 @@ pub(super) async fn page_sharing(
 }
 
 pub(super) async fn page_delete(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     page: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = owned_page(context, page, account.id).await?;
     if let Some(link) = context
-        .store()
+        .core
+        .store
         .reader()
         .page_public_link(page)
         .await
         .map_err(store_error)?
     {
-        delete_public_link_assets(context, page, &link.token_hash).await?;
+        delete_public_link_assets(
+            context.files.blobs,
+            context.secrets.provider_keys,
+            page,
+            &link.token_hash,
+        )
+        .await?;
     }
     let (access, source_chat) = (view.access, Some(view.chat));
     let result = serde_json::to_value(PageDeleteResult {
@@ -360,7 +389,7 @@ pub(super) async fn page_delete(
         serde_json::to_value(data).map_err(json_error)?,
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -370,7 +399,7 @@ pub(super) async fn page_delete(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -389,31 +418,37 @@ pub(super) async fn page_delete(
 /// decrypts it only for the owner, so the raw bearer token never enters the
 /// command-result table or the event log.
 pub(super) async fn page_public_link_enable(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     page: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     public_pages_origin(context)
         .ok_or_else(|| ApiError::forbidden("public Page links are not enabled for this Space"))?;
     let view = owned_page(context, page, account.id).await?;
     let existing = context
-        .store()
+        .core
+        .store
         .reader()
         .page_public_link(page)
         .await
         .map_err(store_error)?;
     if let Some(link) = &existing {
         if context
-            .secrets()
+            .secrets
+            .provider_keys
             .get_named_secret(&public_link_secret_name(page))
             .await
             .ok()
@@ -422,13 +457,18 @@ pub(super) async fn page_public_link_enable(
         {
             // Re-enabling an already readable link keeps its token but
             // refreshes (or heals) the snapshot for the current version.
-            let bytes = context.blobs().get(&view.sha256).await?;
+            let bytes = context.files.blobs.get(&view.sha256).await?;
             if let Err(error) = context
-                .blobs()
+                .files
+                .blobs
                 .put_public_page(&link.token_hash, bytes.into())
                 .await
             {
-                let _ = context.blobs().delete_public_page(&link.token_hash).await;
+                let _ = context
+                    .files
+                    .blobs
+                    .delete_public_page(&link.token_hash)
+                    .await;
                 return Err(error.into());
             }
             let result = serde_json::to_value(neha_space_api::responses::PageWriteResult {
@@ -440,7 +480,8 @@ pub(super) async fn page_public_link_enable(
             })
             .map_err(json_error)?;
             context
-                .store()
+                .core
+                .store
                 .record_command_result(command_id, fingerprint, account.id, result.clone())
                 .await
                 .map_err(store_error)?;
@@ -453,25 +494,31 @@ pub(super) async fn page_public_link_enable(
         }
         // The record still names a link whose sealed token is gone; remove
         // that snapshot before replacing it so an old URL cannot linger.
-        context.blobs().delete_public_page(&link.token_hash).await?;
+        context
+            .files
+            .blobs
+            .delete_public_page(&link.token_hash)
+            .await?;
     }
     let mut raw = [0_u8; 32];
     rand::rng().fill_bytes(&mut raw);
     let token_hash = public_link_token_hash(&raw);
     let token = URL_SAFE_NO_PAD.encode(raw);
-    let bytes = context.blobs().get(&view.sha256).await?;
+    let bytes = context.files.blobs.get(&view.sha256).await?;
     context
-        .blobs()
+        .files
+        .blobs
         .put_public_page(&token_hash, bytes.into())
         .await?;
     let secret_name = public_link_secret_name(page);
     let ciphertext = match context
-        .secrets()
+        .secrets
+        .provider_keys
         .seal_named_secret(&secret_name, token.as_bytes())
     {
         Ok(ciphertext) => ciphertext,
         Err(_) => {
-            let _ = context.blobs().delete_public_page(&token_hash).await;
+            let _ = context.files.blobs.delete_public_page(&token_hash).await;
             return Err(ApiError::internal(
                 "the Page public link could not be stored",
             ));
@@ -501,7 +548,7 @@ pub(super) async fn page_public_link_enable(
     #[cfg(test)]
     pause_public_link_enable(command_id).await;
     let appended = match append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -519,17 +566,17 @@ pub(super) async fn page_public_link_enable(
             // A committed command keeps its snapshot. If the commit is
             // unknown, keep the candidate too: deleting it could close a
             // link whose event and secret actually committed.
-            if let Ok(None) = context.store().command(command_id).await {
-                let _ = context.blobs().delete_public_page(&token_hash).await;
+            if let Ok(None) = context.core.store.command(command_id).await {
+                let _ = context.files.blobs.delete_public_page(&token_hash).await;
             }
             return Err(error);
         }
     };
     if appended.existing {
-        let _ = context.blobs().delete_public_page(&token_hash).await;
+        let _ = context.files.blobs.delete_public_page(&token_hash).await;
         // The winning append already sealed its token. This call only wrote
         // a candidate snapshot under a different hash, never that secret.
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -541,22 +588,27 @@ pub(super) async fn page_public_link_enable(
 
 /// Revokes a Page's public read-only link, closing its snapshot first.
 pub(super) async fn page_public_link_revoke(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     page: Id,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = owned_page(context, page, account.id).await?;
     let existing = context
-        .store()
+        .core
+        .store
         .reader()
         .page_public_link(page)
         .await
@@ -571,7 +623,8 @@ pub(super) async fn page_public_link_revoke(
     .map_err(json_error)?;
     let Some(link) = existing else {
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
@@ -582,7 +635,13 @@ pub(super) async fn page_public_link_revoke(
             events: Vec::new(),
         });
     };
-    delete_public_link_assets(context, page, &link.token_hash).await?;
+    delete_public_link_assets(
+        context.files.blobs,
+        context.secrets.provider_keys,
+        page,
+        &link.token_hash,
+    )
+    .await?;
     let draft = EventDraft::new(
         EventKind::PagePublicLinkRevoked,
         Author::User(account.id),
@@ -593,7 +652,7 @@ pub(super) async fn page_public_link_revoke(
         .map_err(json_error)?,
     );
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -603,7 +662,7 @@ pub(super) async fn page_public_link_revoke(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -614,12 +673,13 @@ pub(super) async fn page_public_link_revoke(
 }
 /// Reads one Page the caller may see.
 pub(super) async fn page_show(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     page: Id,
 ) -> Result<Outcome, ApiError> {
     let mut page = context
-        .store()
+        .core
+        .store
         .reader()
         .page_by_id(page)
         .await
@@ -627,7 +687,8 @@ pub(super) async fn page_show(
         .ok_or_else(|| ApiError::not_found("no such Page"))?;
     let readable = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state.can_read_page(&page.access, page.owner, page.chat, account.id)
@@ -788,7 +849,7 @@ async fn read_board_library_file_window(
 /// `files_cursor`; a reader that names neither keeps the old bounded first
 /// page.
 pub(crate) async fn board_library(
-    context: &CommandContext<'_>,
+    core: &super::Core<'_>,
     account: &Account,
     board: Id,
     pages_cursor: Option<LibraryPageCursor>,
@@ -796,7 +857,7 @@ pub(crate) async fn board_library(
     limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
     container_library(
-        context,
+        core,
         account,
         board,
         pages_cursor,
@@ -809,7 +870,7 @@ pub(crate) async fn board_library(
 
 /// Reads a Board or Group Library (when `allow_group` is true) with pin support.
 pub(crate) async fn container_library(
-    context: &CommandContext<'_>,
+    core: &super::Core<'_>,
     account: &Account,
     board: Id,
     pages_cursor: Option<LibraryPageCursor>,
@@ -818,8 +879,8 @@ pub(crate) async fn container_library(
     allow_group: bool,
 ) -> Result<Outcome, ApiError> {
     {
-        let state = context
-            .state()
+        let state = core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let readable = state.reads_board(board, account.id).is_some()
@@ -835,7 +896,7 @@ pub(crate) async fn container_library(
     let limit = limit
         .unwrap_or(neha::surface::MAX_LIBRARY_ITEMS)
         .clamp(1, neha::surface::MAX_LIBRARY_ITEMS);
-    let reader = context.store().reader();
+    let reader = core.store.reader();
     let pin_rows = reader
         .library_pins(account.id, board)
         .await
@@ -867,8 +928,8 @@ pub(crate) async fn container_library(
         .map(|file| (file.id, file))
         .collect();
     let (pinned_pages, pinned_files, pinned_keys, pinned_page_set, pinned_file_set) = {
-        let state = context
-            .state()
+        let state = core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut pinned_pages = Vec::new();
@@ -909,7 +970,7 @@ pub(crate) async fn container_library(
     };
     let (regular_pages, next_pages_cursor) = read_board_library_page_window(
         &reader,
-        context.state(),
+        core.state,
         board,
         account.id,
         pages_cursor,
@@ -922,7 +983,7 @@ pub(crate) async fn container_library(
         read_board_library_file_window(&reader, board, files_cursor, &pinned_file_set, limit)
             .await
             .map_err(store_error)?;
-    super::read(context.state(), |state| {
+    super::read(core.state, |state| {
         let readable = state.reads_board(board, account.id).is_some()
             || (allow_group && state.reads_group(board, account.id).is_some());
         if !readable {
@@ -1010,24 +1071,27 @@ fn pins_among(
 
 /// Lists a Bot's Pages and the Files the caller may read.
 pub(super) async fn page_library(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     let library = context
-        .store()
+        .core
+        .store
         .reader()
         .page_library(bot)
         .await
         .map_err(store_error)?;
     let pins = context
-        .store()
+        .core
+        .store
         .reader()
         .library_pins(account.id, bot)
         .await
         .map_err(store_error)?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     if !bot_library_usable(&state, bot, account.id) {
@@ -1069,7 +1133,7 @@ enum LibraryItem {
 /// learns neither whether an item exists nor anything about a scope or item
 /// it cannot read.
 async fn check_pinnable(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     user: Id,
     scope: Id,
     item_kind: LibraryPinKind,
@@ -1077,7 +1141,8 @@ async fn check_pinnable(
 ) -> Result<(), ApiError> {
     let board_scope = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.boards.contains_key(&scope) {
@@ -1091,7 +1156,7 @@ async fn check_pinnable(
             return Err(ApiError::not_found("no such Bot"));
         }
     };
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     let item = match item_kind {
         LibraryPinKind::Page => reader
             .page_by_id(item_id)
@@ -1109,7 +1174,8 @@ async fn check_pinnable(
         return Err(ApiError::not_found("no such Library item"));
     };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let in_scope = match &item {
@@ -1146,7 +1212,7 @@ async fn check_pinnable(
 /// away. Pinning checks the scope and the item first. The store refuses a
 /// new pin past [`MAX_LIBRARY_PINS_PER_SCOPE`] for the caller and scope.
 pub(super) async fn library_pin_set(
-    envelope: CommandEnvelope<'_>,
+    envelope: CommandEnvelope<'_, &PageEnv<'_>>,
     scope: Id,
     item_kind: LibraryPinKind,
     item_id: Id,
@@ -1158,14 +1224,17 @@ pub(super) async fn library_pin_set(
         command_id,
         fingerprint,
     } = envelope;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     if pinned {
         check_pinnable(context, account.id, scope, item_kind, item_id).await?;
     }
     let stored = context
-        .store()
+        .core
+        .store
         .set_library_pin(
             account.id,
             scope,
@@ -1190,7 +1259,8 @@ pub(super) async fn library_pin_set(
     })
     .map_err(json_error)?;
     context
-        .store()
+        .core
+        .store
         .record_command_result(command_id, fingerprint, envelope.account.id, result.clone())
         .await
         .map_err(store_error)?;

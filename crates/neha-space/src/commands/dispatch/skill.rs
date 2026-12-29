@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one skill command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &SkillEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -20,9 +20,9 @@ pub(super) async fn dispatch(
         CommandCall::SkillAdd(arguments) => {
             skill_add(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::SkillList { bot } => {
-            read(context.state(), |state| skills_list(state, account.id, bot))
-        }
+        CommandCall::SkillList { bot } => read(context.core.state, |state| {
+            skills_list(state, account.id, bot)
+        }),
         CommandCall::SkillDetail { skill, script } => {
             skill_detail(context, account, skill, script).await
         }

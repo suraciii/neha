@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one memory command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &Core<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

@@ -3379,7 +3379,7 @@ mod approval {
         let mut owner = account(true);
         owner.id = panel.acting;
         let outcome = crate::commands::approvals::approval_decide(
-            &panel.space.context(),
+            &panel.space.context().approvals_env(),
             &owner,
             Id::new(),
             "owner-wake-first-use".into(),

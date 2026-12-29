@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one page command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &PageEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

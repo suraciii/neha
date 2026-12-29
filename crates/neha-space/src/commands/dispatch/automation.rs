@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one automation command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &AutomationEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

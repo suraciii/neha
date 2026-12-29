@@ -34,8 +34,8 @@ use neha_space_api::responses::{
 
 use super::skill::{store_scripts, validate_scripts};
 use super::{
-    CommandContext, Outcome, append, ensure_result_size, json_error, recorded_outcome,
-    replay_owned, store_error,
+    Outcome, SkillEnv, append, ensure_result_size, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 /// The one version of the draft and snapshot blob documents.
@@ -1224,15 +1224,16 @@ fn target_exists(state: &State, draft: &SkillSaveDraft) -> bool {
 
 /// Reads one pending draft's full content for its owner to review.
 pub(crate) async fn skill_draft_show(
-    context: &CommandContext<'_>,
+    context: &SkillEnv<'_>,
     account: &Account,
     draft_digest: String,
 ) -> Result<Outcome, ApiError> {
-    let draft = read_draft(context.blobs(), &draft_digest).await?;
+    let draft = read_draft(context.files.blobs, &draft_digest).await?;
     validate_draft(&draft)?;
     let updated = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
@@ -1272,29 +1273,34 @@ pub(crate) async fn skill_draft_show(
 
 /// Confirms one pending draft, applying any edited title and description.
 pub(crate) async fn skill_draft_confirm(
-    context: &CommandContext<'_>,
+    context: &SkillEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: SkillDraftConfirm,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let draft = read_draft(context.blobs(), &arguments.draft).await?;
+    let draft = read_draft(context.files.blobs, &arguments.draft).await?;
     validate_draft(&draft)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
     }
-    if !latest_card_is_pending(context.store(), draft.chat, &arguments.draft).await? {
+    if !latest_card_is_pending(context.core.store, draft.chat, &arguments.draft).await? {
         return Err(ApiError::conflict("the Skill draft is no longer pending"));
     }
     let title = arguments.title.as_deref().unwrap_or(&draft.title);
@@ -1303,7 +1309,7 @@ pub(crate) async fn skill_draft_confirm(
         .as_deref()
         .unwrap_or(&draft.description);
     let validated = validate_skill_fields(
-        context.config().skills.instructions_only,
+        context.core.config.skills.instructions_only,
         &draft.name,
         title,
         description,
@@ -1313,13 +1319,14 @@ pub(crate) async fn skill_draft_confirm(
     )?;
     let target = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         target_for_save(&state, account.id, draft.bot, draft.scope, &validated.name)?
     };
     let plan = build_plan(
-        context.blobs(),
+        context.files.blobs,
         target,
         validated,
         account.id,
@@ -1345,7 +1352,7 @@ pub(crate) async fn skill_draft_confirm(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1355,7 +1362,7 @@ pub(crate) async fn skill_draft_confirm(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1367,29 +1374,34 @@ pub(crate) async fn skill_draft_confirm(
 
 /// Dismisses one pending draft without writing any Skill event.
 pub(crate) async fn skill_draft_dismiss(
-    context: &CommandContext<'_>,
+    context: &SkillEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: SkillDraftDismiss,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let draft = read_draft(context.blobs(), &arguments.draft).await?;
+    let draft = read_draft(context.files.blobs, &arguments.draft).await?;
     validate_draft(&draft)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         ensure_draft_caller(&state, account.id, &draft)?;
     }
-    if !latest_card_is_pending(context.store(), draft.chat, &arguments.draft).await? {
+    if !latest_card_is_pending(context.core.store, draft.chat, &arguments.draft).await? {
         return Err(ApiError::conflict("the Skill draft is no longer pending"));
     }
     let dismissed = dismissed_card(&draft, &arguments.draft)?;
@@ -1400,7 +1412,7 @@ pub(crate) async fn skill_draft_dismiss(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1410,7 +1422,7 @@ pub(crate) async fn skill_draft_dismiss(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1423,25 +1435,29 @@ pub(crate) async fn skill_draft_dismiss(
 /// Undoes one saved Skill from its snapshot: a creation is removed and an
 /// update is restored to the previous contents.
 pub(crate) async fn skill_save_undo(
-    context: &CommandContext<'_>,
+    context: &SkillEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: SkillSaveUndo,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
-    let snapshot = read_snapshot(context.blobs(), &arguments.snapshot).await?;
+    let snapshot = read_snapshot(context.files.blobs, &arguments.snapshot).await?;
     validate_snapshot(&snapshot)?;
     // Removing a created Skill also clears the rules that name it, which takes
     // the approvals lock in the same `library` -> `approvals` order as removal.
     let _decisions = if snapshot.created {
-        Some(context.locks().approvals().await)
+        Some(context.core.locks.approvals().await)
     } else {
         None
     };
@@ -1452,7 +1468,8 @@ pub(crate) async fn skill_save_undo(
     }
     let (mut drafts, result, bot) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let Some(user) = state.users.get(&account.id) else {
@@ -1539,7 +1556,7 @@ pub(crate) async fn skill_save_undo(
             })?;
             // Restoring a version with scripts is still saving scripts: a Space
             // that now treats Skills as instructions only must refuse it.
-            if context.config().skills.instructions_only && !previous.scripts.is_empty() {
+            if context.core.config.skills.instructions_only && !previous.scripts.is_empty() {
                 return Err(ApiError::invalid_argument(
                     "this Space treats skills as instructions only, so a Skill cannot carry scripts",
                 ));
@@ -1554,7 +1571,7 @@ pub(crate) async fn skill_save_undo(
         };
         (drafts, result, bot)
     };
-    let saved = latest_card_by_draft(context.store(), snapshot.chat, &snapshot.draft).await?;
+    let saved = latest_card_by_draft(context.core.store, snapshot.chat, &snapshot.draft).await?;
     let saved = saved.filter(|reference| reference.state == SkillSaveCardState::Saved);
     let undone = undone_card(&snapshot, saved.as_ref())?;
     drafts.push(card_message_draft(
@@ -1566,7 +1583,7 @@ pub(crate) async fn skill_save_undo(
     )?);
     let result = serde_json::to_value(result).map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1576,7 +1593,7 @@ pub(crate) async fn skill_save_undo(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

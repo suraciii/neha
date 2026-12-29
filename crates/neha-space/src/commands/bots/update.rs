@@ -371,14 +371,14 @@ async fn bot_update_inner(
     // append. An update that names a Model waits for it so the two cannot
     // interleave, unless the management tool lent its hold to the context.
     let _management = if update.model.is_some() {
-        Some(context.management().await)
+        Some(context.lent_locks().management().await)
     } else {
         None
     };
     // Serialize Model changes with temporary chat link creation/revocation so
     // switching to a Personal Model cannot interleave with minting a new link.
     let _library = if update.model.is_some() || update.reset_model {
-        Some(context.library().await)
+        Some(context.lent_locks().library().await)
     } else {
         None
     };

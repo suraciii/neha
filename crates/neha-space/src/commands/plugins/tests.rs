@@ -228,7 +228,7 @@ async fn an_invalid_upgrade_keeps_the_installed_package() {
     };
 
     let first = install_read(
-        &context,
+        &context.plugins_env(),
         &admin,
         Id::new(),
         "first".to_owned(),
@@ -240,7 +240,7 @@ async fn an_invalid_upgrade_keeps_the_installed_package() {
     .unwrap();
     let cursor = space.plane.store.last_seq().await.unwrap();
     let Err(error) = install_read(
-        &context,
+        &context.plugins_env(),
         &admin,
         Id::new(),
         "invalid-upgrade".to_owned(),

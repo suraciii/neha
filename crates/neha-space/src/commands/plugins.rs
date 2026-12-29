@@ -48,8 +48,8 @@ use super::remote_mcp_url::{
     verify_directory_provenance,
 };
 use super::{
-    CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
-    replay_owned, store_error,
+    Outcome, PluginsEnv, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
+    store_error,
 };
 
 pub(super) mod conversation;
@@ -319,7 +319,7 @@ impl ReadPackage {
 /// so a preview shows what an install would bring. It reads or fetches outside
 /// the library lock, so a stalled archive body does not hold the Space's
 /// libraries for the request's whole timeout.
-async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<ReadPackage, ApiError> {
+async fn read_package(context: &PluginsEnv<'_>, source: &str) -> Result<ReadPackage, ApiError> {
     let source = source.trim().to_owned();
     // The record names the source, so it must be one the record holds. The
     // allow list is a prefix rule, so a source may carry trailing bytes the
@@ -330,7 +330,7 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         ));
     }
     let parsed = parse_source(&source).map_err(plugin_error)?;
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let sources = &deployment.plugins.sources;
     let mut skipped = Vec::new();
     let files = match &parsed {
@@ -344,7 +344,7 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
             // it is checked before anything is fetched: a refused source costs
             // no request.
             crate::plugins::authorize_source(&parsed, sources).map_err(plugin_error)?;
-            let bytes = fetch_archive(&parsed, sources, &context.config().policy.security)
+            let bytes = fetch_archive(&parsed, sources, &context.core.config.policy.security)
                 .await
                 .map_err(plugin_error)?;
             // A `#subdir` source selects the package under that directory of
@@ -406,12 +406,12 @@ pub(super) struct PackagePin<'a> {
 /// precondition: a changed entry, a changed archive, or an index that was
 /// refreshed in between is refused rather than installed.
 pub(super) async fn read_index_package(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     index: &str,
     name: &str,
     pin: Option<PackagePin<'_>>,
 ) -> Result<ReadPackage, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let plugins = &deployment.plugins;
     let builtin = index == crate::builtin_plugins::OFFICIAL;
     let index = if builtin {
@@ -475,8 +475,9 @@ pub(super) async fn read_index_package(
     // The same read a browse would show, from the cache when it is fresh: an
     // index that answered a moment ago is the index an install reads.
     let (document, _) = context
-        .plugin_indexes()
-        .document(index, false, context.config().policy.security.clone())
+        .plugins
+        .indexes
+        .document(index, false, context.core.config.policy.security.clone())
         .await
         .map_err(ApiError::invalid_argument)?;
     let Some(entry) = document
@@ -511,7 +512,7 @@ pub(super) async fn read_index_package(
     let bytes = crate::package_index::fetch_index_archive(
         &archive,
         sha256,
-        context.config().policy.security.clone(),
+        context.core.config.policy.security.clone(),
     )
     .await
     .map_err(ApiError::invalid_argument)?;
@@ -889,13 +890,14 @@ fn plan_package(
 
 /// Reads one installed package and what it brought.
 pub(super) async fn plugin_detail(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     plugin: Id,
 ) -> Result<Outcome, ApiError> {
     let (recorded, servers, skills) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let recorded = state
@@ -938,7 +940,7 @@ pub(super) async fn plugin_detail(
 
     // The page reads the stored archive and checks the Package digest before
     // it renders anything from the file map.
-    let files = read_installed_archive(context.blobs(), &recorded.digest).await?;
+    let files = read_installed_archive(context.files.blobs, &recorded.digest).await?;
     let digest = recorded.digest.clone();
     let package = validate(&files).map_err(plugin_error)?;
     if package.manifest.name != recorded.name {
@@ -983,7 +985,7 @@ pub(super) async fn plugin_detail(
 /// would bring now, so a caller can show that before the Admin installs the
 /// package; the install plans again against the state it writes to.
 pub(super) async fn plugin_preview(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     source: String,
 ) -> Result<Outcome, ApiError> {
@@ -993,7 +995,11 @@ pub(super) async fn plugin_preview(
     let read = read_package(context, &source).await;
     // The read's answer, refused or not, is the Admins' data. Ask again before
     // forwarding it: another Admin may have changed the role while it read.
-    require_still_administers(context, account, "only the Admin previews a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin previews a package",
+    )?;
     preview_read(context, read?).await
 }
 
@@ -1004,7 +1010,7 @@ pub(super) async fn plugin_preview(
 /// package declares, without conflicts inferred from other users' private
 /// servers or skills. Nothing is recorded and no package is written.
 pub(super) async fn plugin_preview_index(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     index: String,
     name: String,
@@ -1012,7 +1018,7 @@ pub(super) async fn plugin_preview_index(
     let read = read_index_package(context, &index, &name, None).await?;
     // The fetch can outlive the role that admitted it. Only the current Admin
     // sees conflicts derived from the Space's private libraries.
-    if still_administers(context, account)? {
+    if still_administers(context.core.state, account)? {
         preview_read(context, read).await
     } else {
         preview_declared(read)
@@ -1023,15 +1029,13 @@ pub(super) async fn plugin_preview_index(
 ///
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
-async fn preview_read(
-    context: &CommandContext<'_>,
-    read: ReadPackage,
-) -> Result<Outcome, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+async fn preview_read(context: &PluginsEnv<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let name = read.package.manifest.name.clone();
     let (plan, old_servers, align_components) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
@@ -1071,11 +1075,12 @@ async fn preview_read(
 ///
 /// The plan is made against the state the preview reads; the install plans
 /// again against the state it writes to.
-fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<PluginView, ApiError> {
+fn planned_view(context: &PluginsEnv<'_>, read: ReadPackage) -> Result<PluginView, ApiError> {
     let name = read.package.manifest.name.clone();
     let plan = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
@@ -1339,14 +1344,14 @@ fn url_preview_outcome(mut view: UrlPreviewView) -> Result<Outcome, ApiError> {
 /// holds nothing while it answers; the synthesis and the plan then take the
 /// same path an install does. Nothing is recorded and no package is written.
 pub(super) async fn plugin_preview_url(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     request: UrlPreviewRequest,
 ) -> Result<Outcome, ApiError> {
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin previews a package"));
     }
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     check_url_policy(&deployment.plugins, request.from_public_directory)?;
     let url = request.url.trim().to_owned();
     if !neha::record::McpServerAdded::valid_url(&url) {
@@ -1357,7 +1362,7 @@ pub(super) async fn plugin_preview_url(
     check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
-            context,
+            context.core.config,
             &deployment.plugins,
             &request.url,
             &request.headers,
@@ -1371,7 +1376,7 @@ pub(super) async fn plugin_preview_url(
     // identifier (for example `https://host/` vs `https://host`).
     let details = crate::discovery::read_remote_mcp_details(
         &url,
-        &context.config().policy.security,
+        &context.core.config.policy.security,
         crate::discovery::DiscoveryOptions {
             allowed_domains: &deployment.allowed_mcp_domains,
             fetch_icon: true,
@@ -1381,7 +1386,11 @@ pub(super) async fn plugin_preview_url(
     .map_err(discovery_error)?;
     // The probe can outlive the role that admitted it. Ask again before
     // forwarding anything it found.
-    require_still_administers(context, account, "only the Admin previews a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin previews a package",
+    )?;
     let plugin = resolve_url_plugin(&request, &details)?;
     let read = read_url_plugin(&plugin)?;
     let package = planned_view(context, read)?;
@@ -1411,7 +1420,7 @@ pub(super) async fn plugin_preview_url(
 /// the Space records `PluginInstalled` and the package's server in the same
 /// append, with no new event and no schema change.
 pub(super) async fn plugin_install_url(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1421,10 +1430,14 @@ pub(super) async fn plugin_install_url(
         return Err(ApiError::forbidden("only the Admin installs a package"));
     }
     if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
-        require_still_administers(context, account, "only the Admin installs a package")?;
+        require_still_administers(
+            context.core.state,
+            account,
+            "only the Admin installs a package",
+        )?;
         return Ok(outcome);
     }
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     check_url_policy(&deployment.plugins, request.plugin.from_public_directory)?;
     if !neha::record::McpServerAdded::valid_url(request.plugin.url.trim()) {
         return Err(ApiError::invalid_argument(
@@ -1434,7 +1447,7 @@ pub(super) async fn plugin_install_url(
     check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &request.plugin.url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
         verify_directory_provenance(
-            context,
+            context.core.config,
             &deployment.plugins,
             &request.plugin.url,
             &request.plugin.headers,
@@ -1443,7 +1456,11 @@ pub(super) async fn plugin_install_url(
         )
         .await?;
     }
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let read = read_url_plugin(&request.plugin)?;
     if read.digest != request.expected_digest {
         return Err(ApiError::invalid_argument(
@@ -1470,11 +1487,11 @@ pub(super) async fn plugin_install_url(
 /// triggers. A Deployment without an enabled directory refuses before any
 /// request. Every signed-in member may search, as every member may browse.
 pub(super) async fn public_directory_search(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     _account: &Account,
     query: String,
 ) -> Result<Outcome, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let Some(kind) = deployment.plugins.public_directory_kind else {
         return Err(ApiError::forbidden(
             "this Deployment does not enable a public MCP directory",
@@ -1493,7 +1510,7 @@ pub(super) async fn public_directory_search(
         .as_deref()
         .unwrap_or_default();
     let entries =
-        crate::public_directory::search(kind, base, query, &context.config().policy.security)
+        crate::public_directory::search(kind, base, query, &context.core.config.policy.security)
             .await
             .map_err(directory_search_error)?;
     let mut view = DirectorySearchView {
@@ -1683,7 +1700,7 @@ pub(crate) mod remove_role_pause {
 /// read that showed it and this command, and the bytes the Space records must
 /// be the bytes the caller showed.
 pub(super) async fn plugin_install(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1707,7 +1724,7 @@ pub(super) async fn plugin_install(
 /// so a package the Admin saw is the package the Space records.
 #[cfg(test)]
 pub(super) async fn unpinned_plugin_install_for_test(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1727,7 +1744,7 @@ pub(super) async fn unpinned_plugin_install_for_test(
 
 /// Installs a package from an allowed source, pinning its digest when stated.
 async fn install_from_source(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1738,11 +1755,19 @@ async fn install_from_source(
         return Err(ApiError::forbidden("only the Admin installs a package"));
     }
     if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
-        require_still_administers(context, account, "only the Admin installs a package")?;
+        require_still_administers(
+            context.core.state,
+            account,
+            "only the Admin installs a package",
+        )?;
         return Ok(outcome);
     }
     let read = read_package(context, &source).await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let read = read?;
 
     install_read(
@@ -1764,7 +1789,7 @@ async fn install_from_source(
 /// replays first, so a retry costs the index no request.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn plugin_install_index(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1778,7 +1803,11 @@ pub(super) async fn plugin_install_index(
         return Err(ApiError::forbidden("only the Admin installs a package"));
     }
     if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
-        require_still_administers(context, account, "only the Admin installs a package")?;
+        require_still_administers(
+            context.core.state,
+            account,
+            "only the Admin installs a package",
+        )?;
         return Ok(outcome);
     }
     let read = read_index_package(
@@ -1791,7 +1820,11 @@ pub(super) async fn plugin_install_index(
         }),
     )
     .await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let read = read?;
 
     install_read(
@@ -1811,12 +1844,12 @@ pub(super) async fn plugin_install_index(
 /// The bytes the answer names are not recreated: a package's source bytes are
 /// not on the record, so the replay answers what was recorded and claims nothing.
 async fn replay_install(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<Outcome>, ApiError> {
-    replay_owned(context.store(), command_id, fingerprint, account).await
+    replay_owned(context.core.store, command_id, fingerprint, account).await
 }
 
 /// Installs one package that was already read.
@@ -1838,7 +1871,7 @@ async fn replay_install(
 /// removed. A server or skill the new package would collide with otherwise is
 /// reported in `skipped`, not refused.
 pub(super) async fn install_read(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -1854,21 +1887,27 @@ pub(super) async fn install_read(
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
     // The plan, the File store writes, and the append below all run under
     // these three locks; none of them takes a lock of its own.
-    let _roles = context.locks().roles().await;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    let _roles = context.core.locks.roles().await;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     // The install adds to the Space's library, so it takes the same lock a
     // skill add or remove takes: its checks and its append are one decision. A
     // retry of this same command may have finished while this one read, so ask
     // again under the lock.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // Rule additions, removals, and approval answers serialize on `approvals`.
     // Keep that lock through the rule snapshot and append so a package update
     // cannot delete a rule twice or miss one added while it was deciding.
     // `approvals` is innermost: its holders never acquire `library` or `roles`.
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
 
     let planned = plan_package_install(
         context,
@@ -1881,7 +1920,7 @@ pub(super) async fn install_read(
     rule_cleanup_pause::before_append(command_id).await;
 
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1891,9 +1930,9 @@ pub(super) async fn install_read(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1956,15 +1995,16 @@ fn check_package_allowed_mcp_domains(
 }
 
 async fn plan_package_install(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     prepared: &PreparedInstall,
     expected_installed_digest: Option<&str>,
 ) -> Result<PlannedInstall, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let plan = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_install(&state, prepared, expected_installed_digest)?
@@ -1986,7 +2026,7 @@ async fn plan_package_install(
 /// stored. The returned drafts, credential removals, and answer are the exact
 /// events the interactive install appends.
 async fn finish_package_install(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     prepared: &PreparedInstall,
     plan: &InstallPlan,
@@ -2000,14 +2040,16 @@ async fn finish_package_install(
         .iter()
         .map(|server| {
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .delete_mcp_server_write(*server)
                 .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let rule_drafts = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         rule_removals(&state, &components, account.id)
@@ -2068,13 +2110,21 @@ pub(super) struct OfficialInstall {
 /// the caller must still administer the Space. A package that already passed
 /// these checks is installed under the import's locks by [`install_official`].
 pub(super) async fn read_official_install(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     name: &str,
 ) -> Result<OfficialInstall, ApiError> {
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let read = read_index_package(context, crate::builtin_plugins::OFFICIAL, name, None).await?;
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let prepared = prepare_install(read, None)?;
     Ok(OfficialInstall { prepared })
 }
@@ -2106,11 +2156,15 @@ pub(super) struct InstalledOfficial {
 /// the MCP tool cache. A caller that became a non-Admin while waiting is
 /// refused before any byte is written.
 pub(super) async fn install_official(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     install: &OfficialInstall,
 ) -> Result<InstalledOfficial, ApiError> {
-    require_still_administers(context, account, "only the Admin installs a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin installs a package",
+    )?;
     let planned = plan_package_install(context, account, &install.prepared, None).await?;
     Ok(InstalledOfficial {
         servers: planned.servers,
@@ -2212,8 +2266,8 @@ fn warn_builtin_sync_failed(name: &str, error: impl std::fmt::Display) {
 /// policy that hides the package, or a failure leaves the record as it is and
 /// logs a structured warning, so the Space still opens and an Admin can apply
 /// the update manually. With nothing stale the call does no I/O.
-pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
-    let candidates = match context.state().read() {
+pub(crate) async fn sync_builtin_plugins(context: &PluginsEnv<'_>) {
+    let candidates = match context.core.state.read() {
         Ok(state) => stale_builtin_packages(&state),
         Err(_) => {
             tracing::warn!(
@@ -2227,7 +2281,7 @@ pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
     if candidates.is_empty() {
         return;
     }
-    let deployment = match context.deployment_plugins().await {
+    let deployment = match context.plugins.snapshot(context.core.config).await {
         Ok(deployment) => deployment,
         Err(_) => {
             tracing::warn!(
@@ -2259,7 +2313,7 @@ pub(crate) async fn sync_builtin_plugins(context: &CommandContext<'_>) {
 /// A failure is this package's own: it is logged and never blocks the Space
 /// from opening or the other packages from syncing.
 async fn sync_builtin_plugin(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     name: &'static str,
     allowed_mcp_domains: &[String],
 ) {
@@ -2271,7 +2325,8 @@ async fn sync_builtin_plugin(
         }
     };
     let Some(account) = context
-        .state()
+        .core
+        .state
         .read()
         .ok()
         .and_then(|state| space_admin(&state))
@@ -2282,12 +2337,12 @@ async fn sync_builtin_plugin(
     // The global order is `roles` -> `library` -> `approvals`, matching an
     // interactive install; the plan, the File store writes, and the append run
     // under all three so the sync sees one library state.
-    let _roles = context.locks().roles().await;
-    let _library = context.locks().library().await;
-    let _approvals = context.locks().approvals().await;
+    let _roles = context.core.locks.roles().await;
+    let _library = context.core.locks.library().await;
+    let _approvals = context.core.locks.approvals().await;
 
     let (plugin, installed_digest) = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = context.core.state.read() else {
             warn_builtin_sync_failed(name, "state lock");
             return;
         };
@@ -2332,12 +2387,12 @@ async fn sync_builtin_plugin(
     // differs from the target; that answer is not this sync's result, so
     // record the new transition under a fresh id. The under-lock recheck
     // above already proved the installed content is not the target.
-    match replay_owned(context.store(), command_id, &fingerprint, &account).await {
+    match replay_owned(context.core.store, command_id, &fingerprint, &account).await {
         Ok(None) => {}
         Ok(Some(_)) | Err(_) => command_id = Id::new(),
     }
     let plan = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = context.core.state.read() else {
             warn_builtin_sync_failed(name, "state lock");
             return;
         };
@@ -2375,7 +2430,7 @@ async fn sync_builtin_plugin(
         }
     };
     let appended = match append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -2394,7 +2449,7 @@ async fn sync_builtin_plugin(
     if appended.existing {
         return;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
     tracing::info!(
         target: "neha::space",
         event = "plugins.builtin_sync.updated",
@@ -2638,19 +2693,24 @@ struct PublishedPackage {
 /// content digest is the package file map's identity, so this named write
 /// deliberately does not use the content-addressed File `put` path.
 async fn publish_package(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     prepared: &PreparedInstall,
     plan: &InstallPlan,
 ) -> Result<PublishedPackage, ApiError> {
     context
-        .blobs()
+        .files
+        .blobs
         .put_plugin_archive(&prepared.digest, &prepared.archive)
         .await?;
     let mut stored: Vec<StoredSkillFiles> = Vec::with_capacity(plan.skills.len());
     for skill in &plan.skills {
         let mut scripts = Vec::with_capacity(skill.scripts.len());
         for script in &skill.scripts {
-            let sha256 = context.blobs().put_slice(script.content.as_bytes()).await?;
+            let sha256 = context
+                .files
+                .blobs
+                .put_slice(script.content.as_bytes())
+                .await?;
             scripts.push(SkillScript {
                 name: script.name.clone(),
                 sha256,
@@ -2664,14 +2724,14 @@ async fn publish_package(
         for reference in &skill.references {
             references.push(SkillFile {
                 name: reference.name.clone(),
-                sha256: context.blobs().put_slice(&reference.content).await?,
+                sha256: context.files.blobs.put_slice(&reference.content).await?,
             });
         }
         let mut assets = Vec::with_capacity(skill.assets.len());
         for asset in &skill.assets {
             assets.push(SkillFile {
                 name: asset.name.clone(),
-                sha256: context.blobs().put_slice(&asset.content).await?,
+                sha256: context.files.blobs.put_slice(&asset.content).await?,
             });
         }
         stored.push(StoredSkillFiles {
@@ -3033,15 +3093,16 @@ fn install_record(
 /// Space already holds is marked installed. Browsing reads only: no index entry
 /// and no package is recorded, so every Member may browse.
 pub(super) async fn plugin_browse(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     _account: &Account,
     refresh: bool,
 ) -> Result<Outcome, ApiError> {
-    let deployment = context.deployment_plugins().await?;
+    let deployment = context.plugins.snapshot(context.core.config).await?;
     let plugins = &deployment.plugins;
     let installed: Vec<InstalledPlugin> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3059,12 +3120,12 @@ pub(super) async fn plugin_browse(
     let mut view = crate::package_index::browse(
         &plugins.indexes,
         &plugins.trusted_indexes,
-        context.plugin_indexes(),
+        context.plugins.indexes,
         &installed,
         plugins.builtin_index,
         &plugins.hidden_builtins,
         refresh,
-        context.config().policy.security.clone(),
+        context.core.config.policy.security.clone(),
     )
     .await;
     // The page learns the Deployment's directory and custom-URL policy from the
@@ -3107,7 +3168,7 @@ pub(super) async fn plugin_browse(
 /// cannot be read or validated, or an icon past the package asset bound, leaves
 /// that row without an icon instead of failing the list.
 pub(super) async fn plugin_list(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     _account: &Account,
 ) -> Result<Outcome, ApiError> {
     // Read the projection first and not across an await: the File store is
@@ -3115,7 +3176,8 @@ pub(super) async fn plugin_list(
     // libraries.
     let mut rows: Vec<(String, Value)> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut packages = Vec::with_capacity(state.plugins.len());
@@ -3174,7 +3236,7 @@ pub(super) async fn plugin_list(
         if icon_bytes >= MAX_LIST_ICON_BYTES {
             break;
         }
-        let Some((icon, bytes)) = installed_plugin_icon(context.blobs(), digest).await else {
+        let Some((icon, bytes)) = installed_plugin_icon(context.files.blobs, digest).await else {
             continue;
         };
         if icon_bytes.saturating_add(bytes) > MAX_LIST_ICON_BYTES {
@@ -3240,7 +3302,7 @@ async fn installed_plugin_icon(blobs: &Blobs, digest: &str) -> Option<(String, u
 /// names the package; that path writes no event. A directory a later command
 /// reinstalled under the same name and digest is the active package and stays.
 pub(super) async fn plugin_remove(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -3255,25 +3317,42 @@ pub(super) async fn plugin_remove(
     // append makes the role that admitted the command the role that writes it.
     // The global order is `roles` -> `library` -> `approvals`, matching member
     // disposal and Bot deletion; no holder of `approvals` takes the other two.
-    let _roles = context.locks().roles().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
-        require_still_administers(context, account, "only the Admin removes a package")?;
+    let _roles = context.core.locks.roles().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        require_still_administers(
+            context.core.state,
+            account,
+            "only the Admin removes a package",
+        )?;
         return Ok(outcome);
     }
     // A removal takes skills away, so it takes the same lock a skill change
     // takes: its read and its append are one decision.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
-        require_still_administers(context, account, "only the Admin removes a package")?;
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        require_still_administers(
+            context.core.state,
+            account,
+            "only the Admin removes a package",
+        )?;
         return Ok(outcome);
     }
-    require_still_administers(context, account, "only the Admin removes a package")?;
+    require_still_administers(
+        context.core.state,
+        account,
+        "only the Admin removes a package",
+    )?;
     // Package removal deletes rules in the same append. Serialize with rule
     // changes using the same `library` -> `approvals` order as Bot deletion.
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3290,7 +3369,8 @@ pub(super) async fn plugin_remove(
         .iter()
         .map(|server| {
             context
-                .secrets()
+                .secrets
+                .provider_keys
                 .delete_mcp_server_write(*server)
                 .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
         })
@@ -3304,7 +3384,8 @@ pub(super) async fn plugin_remove(
     .map_err(json_error)?;
     let rule_drafts = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3335,7 +3416,7 @@ pub(super) async fn plugin_remove(
         json!({"plugin": plugin}),
     ));
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -3345,9 +3426,9 @@ pub(super) async fn plugin_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -3362,7 +3443,7 @@ pub(super) async fn plugin_remove(
 /// The package stays installed either way: a disabled package's servers and
 /// skills stay in the record, and no run is offered them.
 pub(super) async fn plugin_set_enabled(
-    context: &CommandContext<'_>,
+    context: &PluginsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -3372,18 +3453,23 @@ pub(super) async fn plugin_set_enabled(
     if !account.is_admin {
         return Err(ApiError::forbidden("only the Admin offers a package"));
     }
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     // What a package offers changes with this switch, so its read and its
     // append are one decision under the same lock a library change takes.
-    let _library = context.locks().library().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
         return Ok(outcome);
     }
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -3403,12 +3489,13 @@ pub(super) async fn plugin_set_enabled(
         // The package already stands as asked; the answer is recorded so a
         // retry cannot turn into a second change.
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
-            replay_owned(context.store(), command_id, &fingerprint, account).await?
+            replay_owned(context.core.store, command_id, &fingerprint, account).await?
         {
             return Ok(outcome);
         }
@@ -3426,7 +3513,7 @@ pub(super) async fn plugin_set_enabled(
     };
     let draft = EventDraft::new(kind, Author::User(account.id), json!({"plugin": plugin}));
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -3435,9 +3522,9 @@ pub(super) async fn plugin_set_enabled(
         None,
     )
     .await?;
-    context.mcp_tools().invalidate();
+    context.plugins.mcp_tools.invalidate();
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
 
     Ok(Outcome {

@@ -20,7 +20,7 @@ use neha_record::state::{BotView, State};
 use neha_space_api::responses::MemoryRemoveResult;
 
 use crate::commands::{
-    CommandContext, Outcome, append, json_error, memory_entry_json, memory_limits_json, read,
+    Core, Outcome, append, json_error, memory_entry_json, memory_limits_json, read,
     recorded_outcome, replay_owned, store_error,
 };
 
@@ -57,7 +57,7 @@ pub(crate) fn memory_list_with(
 /// Saves one memory entry from the client.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn memory_save(
-    context: &CommandContext<'_>,
+    context: &Core<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -73,13 +73,13 @@ pub(crate) async fn memory_save(
         return Err(ApiError::invalid_argument("memory text is empty"));
     }
     let replaces: Vec<Id> = replaces.into_iter().collect();
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.locks.approvals().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let (bot_view, scope, scope_id) = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let bot_view = state
@@ -149,13 +149,13 @@ pub(crate) async fn memory_save(
             }
         }
     };
-    let reader = context.store().reader();
+    let reader = context.store.reader();
     let entries = memory_entries_for_call(&reader, bot, &replaces)
         .await
         .map_err(store_error)?;
     let write = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         plan_memory_save_with_entries(
@@ -179,7 +179,7 @@ pub(crate) async fn memory_save(
                 .map_err(|_| ApiError::internal("a memory result is not JSON"))?;
             result["user"] = json!(account.id);
             context
-                .store()
+                .store
                 .record_command_result(command_id, fingerprint.clone(), account.id, result.clone())
                 .await
                 .map_err(store_error)?;
@@ -205,7 +205,7 @@ pub(crate) async fn memory_save(
         .map_err(|_| ApiError::internal("a memory entry is not JSON"))?;
     let draft = EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(account.id);
     let appended = append(
-        context.store(),
+        context.store,
         account.id,
         command_id,
         fingerprint,
@@ -215,7 +215,7 @@ pub(crate) async fn memory_save(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -228,19 +228,19 @@ pub(crate) async fn memory_save(
 
 /// Removes one memory entry the caller may clear.
 pub(crate) async fn memory_remove(
-    context: &CommandContext<'_>,
+    context: &Core<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     bot: Id,
     memory: Id,
 ) -> Result<Outcome, ApiError> {
-    let _decisions = context.locks().approvals().await;
-    if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
+    let _decisions = context.locks.approvals().await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
     let loaded = context
-        .store()
+        .store
         .reader()
         .memory(memory)
         .await
@@ -248,7 +248,7 @@ pub(crate) async fn memory_remove(
         .ok_or_else(|| ApiError::not_found("no such memory entry"))?;
     let entry = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if loaded.superseded || state.memory_orphaned(&loaded) {
@@ -290,7 +290,7 @@ pub(crate) async fn memory_remove(
     })
     .map_err(json_error)?;
     let appended = append(
-        context.store(),
+        context.store,
         account.id,
         command_id,
         fingerprint,
@@ -300,7 +300,7 @@ pub(crate) async fn memory_remove(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.store, command_id).await;
     }
 
     Ok(Outcome {
@@ -313,13 +313,13 @@ pub(crate) async fn memory_remove(
 
 /// Answers `memory_list`: one Bot's Memory entries as its owner reads them.
 pub(crate) async fn memory_list_command(
-    context: &CommandContext<'_>,
+    context: &Core<'_>,
     account: &Account,
     bot: Id,
 ) -> Result<Outcome, ApiError> {
     {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if state.can_use_bot(bot, account.id).is_none() {
@@ -327,12 +327,12 @@ pub(crate) async fn memory_list_command(
         }
     }
     let active_memories = context
-        .store()
+        .store
         .reader()
         .bot_memories(bot, true)
         .await
         .map_err(store_error)?;
-    read(context.state(), |state| {
+    read(context.state, |state| {
         let bot = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
