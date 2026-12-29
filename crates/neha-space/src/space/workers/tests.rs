@@ -2372,9 +2372,21 @@ mod archive_tests {
         assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
         assert_eq!(fixture.calls("delete"), 0);
         assert_eq!(
+            fixture.calls("archive_cancel"),
+            1,
+            "an older Supervisor is asked to cancel once"
+        );
+        assert_eq!(
             fixture.calls("start"),
             0,
             "the archive Job still owns the volume"
+        );
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(
+            fixture.calls("archive_cancel"),
+            1,
+            "an unsupported cancel is not retried every tick"
         );
         fixture.supervisor.fail_archive(fixture.computer);
         fixture.tick(&mut state).await;
@@ -2404,8 +2416,14 @@ mod archive_tests {
             .supervisor
             .complete_archive(fixture.computer, b"demanded-archive-0123456789abcdef")
             .await;
+        fixture.supervisor.set_archive_cancel_supported(true);
         fixture.tick(&mut state).await;
         assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        assert_eq!(
+            fixture.calls("archive_cancel"),
+            1,
+            "a completed archive refuses cancellation"
+        );
         assert_eq!(fixture.calls("delete"), 1);
         assert_eq!(
             fixture.calls("start"),
@@ -2425,6 +2443,124 @@ mod archive_tests {
                 .restored_object(fixture.computer)
                 .as_deref(),
             Some(&b"demanded-archive-0123456789abcdef"[..])
+        );
+        fixture.close().await;
+    }
+
+    /// A wake that arrives while an uncommitted archive is still running asks
+    /// the Supervisor to cancel it. Only the confirmed `204` rolls the ledger
+    /// back to active, keeps the wake demand, queues the cancelled attempt's
+    /// key, and lets the next tick start the Worker on the original PVC.
+    #[tokio::test]
+    async fn waking_during_an_uncommitted_archive_cancels_and_reuses_the_pvc() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.supervisor.set_archive_cancel_supported(true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        let key = fixture.object_key(1);
+
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        assert_eq!(
+            row.archive_generation, 1,
+            "cancellation does not advance the archive generation"
+        );
+        assert_eq!(fixture.calls("archive_cancel"), 1);
+        assert_eq!(fixture.calls("delete"), 0, "the original PVC is kept");
+        assert_eq!(
+            fixture.calls("start"),
+            0,
+            "the Worker starts on the next manager pass"
+        );
+        assert!(
+            fixture.runtime.held(fixture.computer),
+            "the wake demand is kept"
+        );
+        assert!(!fixture.runtime.has_start_failure(fixture.computer));
+        {
+            let memory = fixture.runtime.archive_memory();
+            let run = memory.runs.get(&fixture.computer).expect("transfer run");
+            assert_eq!(run.failures, 0, "a cancellation is not an archive failure");
+            assert!(run.retry_after.is_none());
+            assert!(
+                memory.orphan_objects.iter().any(|entry| entry.key == key),
+                "the confirmed rollback queues the cancelled attempt's key"
+            );
+        }
+        assert_eq!(
+            fixture.supervisor.archive_state(fixture.computer),
+            ("none", 1)
+        );
+
+        fixture.tick(&mut state).await;
+        assert!(
+            fixture.calls("start") >= 1,
+            "the Worker reuses the kept PVC"
+        );
+        assert_eq!(fixture.calls("delete"), 0);
+        fixture.close().await;
+    }
+
+    /// A cancellation the Supervisor does not confirm keeps the original
+    /// polling path: the PVC is never released early, the failed request is
+    /// not charged as an archive failure, and it is asked once per generation.
+    #[tokio::test]
+    async fn an_unconfirmed_archive_cancellation_stays_on_the_polling_path() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.supervisor.set_archive_cancel_supported(true);
+        fixture.supervisor.set_archive_cancel_failure(Some(500));
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(fixture.calls("archive_cancel"), 1);
+        assert_eq!(fixture.calls("delete"), 0, "no early release");
+        assert_eq!(fixture.calls("start"), 0);
+        {
+            let memory = fixture.runtime.archive_memory();
+            let run = memory.runs.get(&fixture.computer).expect("transfer run");
+            assert_eq!(
+                run.failures, 0,
+                "a cancel failure is not an archive failure"
+            );
+            assert!(run.retry_after.is_none());
+            assert!(
+                memory.orphan_objects.is_empty(),
+                "no key is queued before the rollback is confirmed"
+            );
+        }
+        fixture.tick(&mut state).await;
+        assert_eq!(
+            fixture.calls("archive_cancel"),
+            1,
+            "each archive generation asks to cancel at most once"
+        );
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+
+        // The completed Job is still verified and released through the
+        // original path.
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, b"slow-cancel-archive-0123456789abcdef")
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(
+            fixture.calls("archive_cancel"),
+            1,
+            "the cancelled request is not reissued for the same generation"
         );
         fixture.close().await;
     }

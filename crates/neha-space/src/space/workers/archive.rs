@@ -30,8 +30,8 @@ use neha::time::Timestamp;
 use crate::server::SpaceServer;
 use crate::workers::archive::{record_workspace_awake, record_workspace_stop};
 use crate::workers::{
-    RestoreStart, TransferPostOutcome, TransferState, TransferStatusOutcome, WorkerPhase,
-    WorkerRuntime,
+    CancelArchiveOutcome, RestoreStart, TransferPostOutcome, TransferState, TransferStatusOutcome,
+    WorkerPhase, WorkerRuntime,
 };
 use neha_blob::blobs::{
     WORKSPACE_ARCHIVE_PRESIGN_TTL, worker_archive_key_generation, workspace_archive_key,
@@ -320,6 +320,22 @@ fn mark_polled(
         }
     }
     run.clone()
+}
+
+/// Claims the one cancellation attempt for this archive generation.
+///
+/// The claim is recorded before the request is sent, so a generation is asked
+/// at most once. An older Supervisor (`404`/`405`), a completed or moved
+/// archive (`409`), or any other failure therefore keeps the original wait
+/// path without reissuing the request on every tick.
+fn claim_cancel_attempt(runtime: &WorkerRuntime, computer: Id, generation: i64) -> bool {
+    let mut memory = runtime.archive_memory();
+    let run = memory.runs.entry(computer).or_default();
+    if run.cancel_attempted_generation == Some(generation) {
+        return false;
+    }
+    run.cancel_attempted_generation = Some(generation);
+    true
 }
 
 /// The mirror row currently stored for one Computer.
@@ -767,13 +783,46 @@ async fn advance_archive(
         )
         .await;
     }
+    // Only a confirmed cancellation can short-circuit the existing poll path.
+    // A wake racing verification must leave the verified object intact.
+    let verified = row.object_key.is_some() && row.sha256.is_some() && row.bytes.is_some();
+    if !verified
+        && demanded(server, runtime, computer)
+        && claim_cancel_attempt(runtime, computer, generation)
+    {
+        match runtime.workspace_archive_cancel(computer, generation).await {
+            CancelArchiveOutcome::Cancelled => {
+                let result =
+                    roll_back_archive_attempt(server, runtime, computer, &row, now_micros()).await;
+                if matches!(result, Ok(true)) {
+                    tracing::info!(
+                        target: "neha::worker",
+                        event = "worker.archive.cancelled",
+                        computer_id = %computer,
+                        "cancelled an archive for a wake; keeping the original PVC"
+                    );
+                }
+                return waiting(result.err());
+            }
+            CancelArchiveOutcome::Unsupported => (),
+            CancelArchiveOutcome::Refused(error) | CancelArchiveOutcome::Failed(error) => {
+                tracing::debug!(
+                    target: "neha::worker",
+                    event = "worker.archive.cancel_failed",
+                    computer_id = %computer,
+                    error_message = scrub_error(&error).as_str(),
+                    "the archive cancellation was not confirmed; waiting for the archive's terminal state"
+                );
+            }
+        }
+    }
     if !poll_due(&run, timing.poll) {
         return waiting(None);
     }
     mark_polled(runtime, computer, Some(generation), false);
     match runtime.workspace_archive_status(computer).await {
         TransferStatusOutcome::Missing => {
-            if row.object_key.is_some() && row.sha256.is_some() && row.bytes.is_some() {
+            if verified {
                 return complete_verified_archive(server, runtime, tick, row, stopped).await;
             }
             fail_archive(
@@ -991,6 +1040,60 @@ async fn advance_archive(
     }
 }
 
+/// Rolls one `archiving` row back to `active` through the generation CAS.
+///
+/// Only an explicit successful CAS proves the ledger no longer references this
+/// generation's object, so only then is the attempt's nonce key queued for
+/// cleanup and the mirror's archive metadata cleared. When the CAS loses (the
+/// row already moved to `archived`) the authoritative row is refreshed and the
+/// object is kept: deleting it would strand an archived row with no bytes. The
+/// orphan sweep decides from authoritative references in that case. A store
+/// error leaves both the ledger and the queued object untouched.
+async fn roll_back_archive_attempt(
+    server: &SpaceServer,
+    runtime: &WorkerRuntime,
+    computer: Id,
+    row: &WorkspaceArchiveRow,
+    now: i64,
+) -> Result<bool, String> {
+    let ledger_cleared = match server
+        .store
+        .archives()
+        .fail_workspace_archive(computer, row.archive_generation, now)
+        .await
+    {
+        Ok(true) => {
+            let mut active = row.clone();
+            active.state = WorkspaceArchiveState::Active;
+            active.last_awake_at = now;
+            active.unassigned_since = None;
+            active.object_key = None;
+            active.sha256 = None;
+            active.bytes = None;
+            active.updated_at = now;
+            runtime.set_workspace_archive_row(active);
+            true
+        }
+        Ok(false) => {
+            refresh_row(server, runtime, computer).await;
+            false
+        }
+        Err(error) => return Err(scrub_error(&error.to_string())),
+    };
+    {
+        let mut memory = runtime.archive_memory();
+        let run = memory.runs.entry(computer).or_default();
+        run.archive_generation = None;
+        run.last_poll = None;
+        run.failures = 0;
+        run.retry_after = None;
+    }
+    if ledger_cleared && let Some(key) = row.object_key.as_deref() {
+        cleanup_archive_object(runtime, key);
+    }
+    Ok(ledger_cleared)
+}
+
 /// Records one verified archive, releases the Worker PVC, and reports the
 /// outcome.
 async fn complete_verified_archive(
@@ -1122,55 +1225,18 @@ async fn fail_archive(
     reason: String,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
-    let now = now_micros();
-    let mut active = row.clone();
-    // Only an explicit successful CAS proves the ledger no longer references
-    // this generation's object. If the CAS reports false (the commit already
-    // moved the row to archived, e.g. after an ambiguous earlier commit error)
-    // or fails, the object must be kept: deleting it would strand an archived
-    // ledger row with no bytes. The orphan sweep decides from authoritative
-    // references in that case.
-    let ledger_cleared = match server
-        .store
-        .archives()
-        .fail_workspace_archive(computer, row.archive_generation, now)
-        .await
+    if let Err(message) =
+        roll_back_archive_attempt(server, runtime, computer, row, now_micros()).await
     {
-        Ok(true) => {
-            active.state = WorkspaceArchiveState::Active;
-            active.last_awake_at = now;
-            active.unassigned_since = None;
-            active.object_key = None;
-            active.sha256 = None;
-            active.bytes = None;
-            active.updated_at = now;
-            runtime.set_workspace_archive_row(active.clone());
-            true
-        }
-        Ok(false) => {
-            refresh_row(server, runtime, computer).await;
-            false
-        }
-        Err(error) => {
-            let message = scrub_error(&error.to_string());
-            return outcome(
-                computer,
-                WorkerPhase::Asleep,
-                tick.provisioned,
-                false,
-                stopped,
-                tick.last_work_active,
-                Some(message),
-            );
-        }
-    };
-    {
-        let mut memory = runtime.archive_memory();
-        let run = memory.runs.entry(computer).or_default();
-        run.archive_generation = None;
-        run.last_poll = None;
-        run.failures = 0;
-        run.retry_after = None;
+        return outcome(
+            computer,
+            WorkerPhase::Asleep,
+            tick.provisioned,
+            false,
+            stopped,
+            tick.last_work_active,
+            Some(message),
+        );
     }
     let scrubbed = scrub_error(&reason);
     tracing::warn!(
@@ -1180,14 +1246,6 @@ async fn fail_archive(
         error_message = scrubbed.as_str(),
         "a Workspace archive failed; the PVC is kept and the next attempt waits for the next idle window"
     );
-    // The failed generation's object may exist (an upload that failed HEAD,
-    // or a Job that completed after a Space-side timeout). Queue only the
-    // persisted nonce key, and only when the ledger CAS above confirmed the
-    // row moved back to active; otherwise it may still back an archived row
-    // and is left to the authoritative orphan sweep.
-    if ledger_cleared && let Some(failed_key) = row.object_key.clone() {
-        cleanup_archive_object(runtime, &failed_key);
-    }
     outcome(
         computer,
         if demanded(server, runtime, computer) {

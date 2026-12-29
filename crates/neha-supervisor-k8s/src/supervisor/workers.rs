@@ -33,7 +33,7 @@ use super::observed::{
     pvc_has_transfer_label, pvc_reset_generation, pvc_space, terminal_job_uids,
     validate_managed_job_identity, validate_optional_owner, validate_pod_owner, validate_pvc_owner,
     validate_secret_owner, validate_secret_role, validate_space_config_map,
-    validate_worker_metadata, worker_computer, worker_space,
+    validate_worker_metadata, worker_computer, worker_releases_hold, worker_space,
 };
 use super::{
     IMAGE_ANNOTATION, ManagedRole, PUBLIC_HOST_ANNOTATION, PURGED_DATA_KEY,
@@ -292,6 +292,12 @@ impl Supervisor {
                         });
                     }
                     log_pod_takeover(&pod, computer, &image);
+                    if self.config.local_storage_hold()
+                        && worker_releases_hold(&pod, computer, actual_space.as_deref())
+                    {
+                        self.release_hold(computer, actual_space.as_deref(), epoch, &pvc)
+                            .await?;
+                    }
                     return Ok(StartWorkerOutcome::Started);
                 }
                 replace_pod = Some(pod);
@@ -350,14 +356,15 @@ impl Supervisor {
             .set_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION, None)
             .await?;
         self.assert_live()?;
-        match self.pods.create(&PostParams::default(), &pod).await {
-            Ok(_) => {
+        let started = match self.pods.create(&PostParams::default(), &pod).await {
+            Ok(created) => {
                 // The watch has not delivered this Pod yet: count it from the
                 // pending record before the in-flight slot is released so a
                 // queued Worker cannot be promoted from a view that misses it.
                 self.record_pending_active(key.clone());
                 self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                     .await?;
+                created
             }
             Err(error) if is_conflict(&error) => {
                 let existing = self
@@ -385,6 +392,7 @@ impl Supervisor {
                     log_pod_takeover(&existing, computer, &image);
                     self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                         .await?;
+                    existing
                 } else {
                     return Err(Error::Conflict(
                         "the Worker Pod changed during startup".to_owned(),
@@ -392,6 +400,12 @@ impl Supervisor {
                 }
             }
             Err(error) => return Err(backend_error(error)),
+        };
+        if self.config.local_storage_hold()
+            && worker_releases_hold(&started, computer, actual_space.as_deref())
+        {
+            self.release_hold(computer, actual_space.as_deref(), epoch, &pvc)
+                .await?;
         }
         Ok(StartWorkerOutcome::Started)
     }
@@ -459,6 +473,16 @@ impl Supervisor {
             .await?;
         if let Some(pod) = pod {
             validate_pod_owner(&pod, computer, actual_space.as_deref())?;
+            if self.config.local_storage_hold()
+                && let Some(node) = pod
+                    .spec
+                    .as_ref()
+                    .and_then(|spec| spec.node_name.as_deref())
+                    .filter(|node| !node.is_empty())
+            {
+                self.ensure_hold_before_stop(computer, actual_space.as_deref(), epoch, &pvc, node)
+                    .await?;
+            }
             let supervisor = self.clone();
             let pvc_for_delete = pvc.clone();
             let space = actual_space.clone();
@@ -777,6 +801,10 @@ impl Supervisor {
                 },
             )
             .await?;
+        }
+        if let Some(pvc) = &pvc {
+            self.release_hold(computer, actual_space.as_deref(), epoch, pvc)
+                .await?;
         }
         self.release_worker_capacity(actual_space.as_deref(), computer);
         Ok(())

@@ -28,6 +28,6 @@ pub use reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
 };
 pub use transfer::{
-    ArchiveStatus, RestoreStart, RestoreStatus, TransferPostOutcome, TransferState,
-    TransferStatusOutcome,
+    ArchiveStatus, CancelArchiveOutcome, RestoreStart, RestoreStatus, TransferPostOutcome,
+    TransferState, TransferStatusOutcome,
 };

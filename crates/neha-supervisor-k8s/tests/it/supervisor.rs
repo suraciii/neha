@@ -4528,9 +4528,9 @@ async fn periodic_reconciliation_cleans_a_purged_tombstone_and_stops_scanning_it
     let requests = app.mock.requests();
     assert_eq!(
         requests.len(),
-        10,
-        "a cleaned tombstone and a healthy PVC must cost only five label queries per pass \
-         (tombstones, intents, transfer Jobs, transfer Secrets, transfer-indexed PVCs): {requests:?}"
+        12,
+        "a cleaned tombstone and a healthy PVC must cost only six label queries per pass \
+         (tombstones, intents, transfer Jobs, transfer Secrets, transfer-indexed PVCs, hold Pods): {requests:?}"
     );
     assert!(requests.iter().all(|request| {
         request.method == "GET"
@@ -5287,6 +5287,71 @@ async fn archive_and_restore_reject_a_purged_space_and_a_stale_epoch() {
 }
 
 #[tokio::test]
+async fn cancel_archive_fences_a_wake_and_preserves_its_volume() {
+    let app = TestApp::new();
+    create_worker(&app).await;
+    let archive = worker_uri(COMPUTER, "archive");
+    let request = archive_body(COMPUTER, 7);
+    let claim = || {
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()
+    };
+    let original = claim();
+    assert_eq!(
+        app.call("POST", &archive, Some(request.clone()), Some(3), true)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    let job = transfer_job_name("archive", COMPUTER, 7);
+    let secret = transfer_secret_name(COMPUTER, 7);
+    let cancel = format!("{archive}&generation=7");
+    for (url, epoch, expected) in [
+        (archive.clone(), 3, StatusCode::BAD_REQUEST),
+        (
+            format!("{archive}&generation=0"),
+            3,
+            StatusCode::BAD_REQUEST,
+        ),
+        (format!("{archive}&generation=6"), 3, StatusCode::CONFLICT),
+        (cancel.clone(), 2, StatusCode::CONFLICT),
+    ] {
+        assert_eq!(
+            app.call("DELETE", &url, None, Some(epoch), true).await.0,
+            expected
+        );
+    }
+    assert!(app.mock.get("jobs", &job).is_some());
+    assert!(app.mock.get("secrets", &secret).is_some());
+    for _ in 0..2 {
+        assert_eq!(
+            app.call("DELETE", &cancel, None, Some(3), true).await.0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert!(app.mock.get("jobs", &job).is_none());
+    assert!(app.mock.get("secrets", &secret).is_none());
+    let after = claim();
+    assert_eq!(after["metadata"]["uid"], original["metadata"]["uid"]);
+    assert!(after["metadata"]["labels"].get("neha.transfer").is_none());
+    assert_eq!(
+        app.call("POST", &archive, Some(request), Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT,
+        "a delayed retry cannot revive the cancelled upload"
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(claim()["metadata"]["uid"], original["metadata"]["uid"]);
+}
+
+#[tokio::test]
 async fn archive_creates_a_fenced_transfer_job_and_secret_without_exposing_credentials() {
     let app = TestApp::new();
     app.call(
@@ -5682,6 +5747,12 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
         "jobs",
         &job_name,
         json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    let cancel = format!("{archive_uri}&generation=1");
+    assert_eq!(
+        app.call("DELETE", &cancel, None, Some(2), true).await.0,
+        StatusCode::CONFLICT,
+        "a late wake must leave the completed archive available for verification"
     );
     let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
     assert_eq!(
@@ -8280,9 +8351,9 @@ async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests
         .collect();
     assert_eq!(
         gets.len(),
-        7,
-        "two base lists plus transfer Jobs, Secrets, indexed PVCs, Pods, and one fresh Jobs \
-         LIST before deleting an old orphan Secret: {requests:?}"
+        8,
+        "two base lists plus transfer Jobs, Secrets, indexed PVCs, Pods, Hold Pods, and one fresh \
+         Jobs LIST before deleting an old orphan Secret: {requests:?}"
     );
     assert!(
         gets.iter().all(|request| request
@@ -9499,6 +9570,19 @@ async fn capacity_counts_only_nonterminal_managed_worker_pods() {
         Some(json!({ "phase": "Running" })),
         false,
     );
+    let hold = computer_id(906);
+    seed_worker_pod(
+        &app.mock,
+        &hold,
+        &hold_pod_name(&hold),
+        json!({
+            "neha.role": "hold",
+            "neha.computer": hold,
+            "neha.space_id": space,
+        }),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
     seed_worker_pod(
         &app.mock,
         &computer_id(904),
@@ -9524,7 +9608,7 @@ async fn capacity_counts_only_nonterminal_managed_worker_pods() {
     assert_eq!(
         snapshot,
         json!({ "active": 4, "limit": 5, "queued": 0, "pressure": "high" }),
-        "only non-terminal canonical Worker Pods count; terminal, reset-child, transfer, and foreign Pods do not"
+        "only non-terminal canonical Worker Pods count; terminal, reset-child, transfer, hold, and foreign Pods do not"
     );
 
     let fifth = computer_id(905);
@@ -10172,4 +10256,413 @@ fn startup_rejects_invalid_capacity_environment_values() {
             "{name}={value}: {stderr}"
         );
     }
+}
+
+fn hold_pod_name(computer: &str) -> String {
+    format!("neha-hold-{computer}")
+}
+
+fn hold_labels(computer: &str) -> Value {
+    json!({
+        "neha.role": "hold",
+        "neha.computer": computer,
+        "neha.space_id": SPACE,
+    })
+}
+
+fn hold_app(local_storage_hold: bool, karpenter_protect: bool) -> TestApp {
+    let config = Config::new("neha-workers", TOKEN)
+        .with_worker_image("worker:test")
+        .with_runtime_class("kata")
+        .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+        .with_public_host("neha.test")
+        .with_local_storage_hold(local_storage_hold)
+        .with_karpenter_protect(karpenter_protect);
+    TestApp::from_config(config, REQUEST_BUDGET, 64)
+}
+
+fn bind_pod(mock: &MockK8s, name: &str, node: &str) {
+    let pod = mock.get("pods", name).expect("the Pod exists");
+    let mut spec = pod["spec"].clone();
+    spec["nodeName"] = json!(node);
+    mock.update_spec("pods", name, spec);
+}
+
+fn seed_hold(
+    mock: &MockK8s,
+    computer: &str,
+    space: &str,
+    pvc_uid: Option<&str>,
+    node: Option<&str>,
+) {
+    let mut metadata = json!({
+        "name": hold_pod_name(computer),
+        "labels": {
+            "neha.role": "hold",
+            "neha.computer": computer,
+            "neha.space_id": space,
+        },
+        "annotations": { "neha.epoch": "0" },
+    });
+    if let Some(uid) = pvc_uid {
+        metadata["ownerReferences"] = json!([{
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "name": pvc_name(computer),
+            "uid": uid,
+        }]);
+    }
+    let mut spec = json!({
+        "containers": [{
+            "name": "hold",
+            "image": "registry.k8s.io/pause:3.10",
+        }],
+        "restartPolicy": "Always",
+    });
+    if let Some(node) = node {
+        spec["nodeName"] = json!(node);
+    }
+    mock.seed(
+        "pods",
+        json!({
+            "metadata": metadata,
+            "spec": spec,
+            "status": { "phase": "Running" },
+        }),
+    );
+}
+
+fn pvc_uid(mock: &MockK8s, computer: &str) -> String {
+    mock.get("persistentvolumeclaims", &pvc_name(computer))
+        .expect("the Worker PVC exists")["metadata"]["uid"]
+        .as_str()
+        .expect("the PVC has a uid")
+        .to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_a_bound_worker_creates_a_restricted_hold_pod() {
+    let app = hold_app(true, false);
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let uid = pvc_uid(&app.mock, COMPUTER);
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    let hold = app
+        .mock
+        .get("pods", &hold_pod_name(COMPUTER))
+        .expect("the Hold Pod exists");
+    assert_eq!(hold["metadata"]["labels"], hold_labels(COMPUTER));
+    assert!(hold["metadata"]["labels"].get("neha.worker").is_none());
+    assert_eq!(
+        hold["metadata"]["ownerReferences"],
+        json!([{
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "name": pvc_name(COMPUTER),
+            "uid": uid,
+        }])
+    );
+    assert_eq!(hold["metadata"]["annotations"]["neha.epoch"], "3");
+    let spec = &hold["spec"];
+    assert_eq!(spec["automountServiceAccountToken"], false);
+    assert_eq!(spec["terminationGracePeriodSeconds"], 0);
+    assert_eq!(spec["restartPolicy"], "Always");
+    assert!(spec.get("volumes").is_none());
+    let container = &spec["containers"][0];
+    assert_eq!(container["image"], "registry.k8s.io/pause:3.10");
+    assert!(container.get("env").is_none());
+    assert!(container.get("volumeMounts").is_none());
+    assert_eq!(
+        container["resources"]["requests"],
+        json!({ "cpu": "10m", "memory": "16Mi", "ephemeral-storage": "16Mi" })
+    );
+    assert_eq!(
+        container["resources"]["limits"],
+        json!({ "cpu": "50m", "memory": "32Mi", "ephemeral-storage": "32Mi" })
+    );
+    assert_eq!(container["securityContext"]["runAsUser"], 65535);
+    assert_eq!(container["securityContext"]["runAsGroup"], 65535);
+    assert_eq!(container["securityContext"]["runAsNonRoot"], true);
+    assert_eq!(
+        container["securityContext"]["allowPrivilegeEscalation"],
+        false
+    );
+    assert_eq!(container["securityContext"]["readOnlyRootFilesystem"], true);
+    assert_eq!(
+        container["securityContext"]["capabilities"]["drop"],
+        json!(["ALL"])
+    );
+    let pod_security = &spec["securityContext"];
+    assert_eq!(pod_security["runAsUser"], 65535);
+    assert_eq!(pod_security["runAsGroup"], 65535);
+    assert_eq!(pod_security["runAsNonRoot"], true);
+    assert_eq!(pod_security["seccompProfile"]["type"], "RuntimeDefault");
+    let affinity = &spec["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        ["nodeSelectorTerms"][0]["matchExpressions"][0];
+    assert_eq!(affinity["key"], "kubernetes.io/hostname");
+    assert_eq!(affinity["operator"], "In");
+    assert_eq!(affinity["values"], json!(["node-a"]));
+    assert!(spec.get("nodeName").is_none());
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER)).is_some(),
+        "a new, unbound Worker keeps the hold"
+    );
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-b");
+    app.reconcile().await;
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER)).is_none(),
+        "the hold is released after the Worker is scheduled"
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn karpenter_protection_marks_workers_archive_jobs_and_holds() {
+    let tolerations = json!([
+        {
+            "key": "node.kubernetes.io/unschedulable",
+            "operator": "Exists",
+            "effect": "NoSchedule",
+        },
+        {
+            "key": "karpenter.sh/disrupted",
+            "operator": "Exists",
+            "effect": "NoSchedule",
+        },
+    ]);
+    let app = hold_app(true, true);
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let worker = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        worker["metadata"]["annotations"]["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
+    assert!(
+        worker["metadata"]["labels"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.contains("karpenter")),
+        "Karpenter protection must not be stored as a label"
+    );
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let hold = app.mock.get("pods", &hold_pod_name(COMPUTER)).unwrap();
+    assert_eq!(hold["spec"]["tolerations"], tolerations);
+
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER, "archive"),
+            Some(archive_body(COMPUTER, 1)),
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let archive = app
+        .mock
+        .get("jobs", &transfer_job_name("archive", COMPUTER, 1))
+        .unwrap();
+    assert_eq!(
+        archive["metadata"]["annotations"]["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
+    assert_eq!(
+        archive["spec"]["template"]["metadata"]["annotations"]["karpenter.sh/do-not-disrupt"],
+        "true"
+    );
+    assert_eq!(
+        archive["spec"]["template"]["spec"]["tolerations"],
+        tolerations
+    );
+
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "restore"),
+            Some(restore_body(COMPUTER_2, 1)),
+            Some(5),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let restore = app
+        .mock
+        .get("jobs", &transfer_job_name("restore", COMPUTER_2, 1))
+        .unwrap();
+    assert!(
+        restore["metadata"]
+            .get("annotations")
+            .and_then(|annotations| annotations.get("karpenter.sh/do-not-disrupt"))
+            .is_none()
+    );
+    assert!(
+        restore["spec"]["template"]["metadata"]
+            .get("annotations")
+            .and_then(|annotations| annotations.get("karpenter.sh/do-not-disrupt"))
+            .is_none()
+    );
+    assert!(
+        restore["spec"]["template"]["spec"]
+            .get("tolerations")
+            .is_none(),
+        "restore Jobs deliberately keep normal scheduling"
+    );
+}
+
+#[tokio::test]
+async fn holds_are_cleaned_with_the_switch_off_and_after_deleting_a_worker() {
+    let app = TestApp::new();
+    seed_pvc(&app.mock, COMPUTER, SPACE);
+    let uid = pvc_uid(&app.mock, COMPUTER);
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER,
+        &pod_name(COMPUTER),
+        labels(COMPUTER),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
+    seed_hold(&app.mock, COMPUTER, SPACE, Some(&uid), None);
+    app.reconcile().await;
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER)).is_none(),
+        "a scheduled Worker's hold is removed while the switch is off"
+    );
+
+    seed_hold(&app.mock, COMPUTER_2, SPACE, None, None);
+    app.reconcile().await;
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER_2)).is_none(),
+        "an orphan hold with no PVC is removed"
+    );
+
+    seed_pvc(&app.mock, COMPUTER_3, SPACE);
+    let uid = pvc_uid(&app.mock, COMPUTER_3);
+    seed_worker_pod(
+        &app.mock,
+        COMPUTER_3,
+        &pod_name(COMPUTER_3),
+        labels(COMPUTER_3),
+        Some(json!({ "phase": "Running" })),
+        false,
+    );
+    seed_hold(&app.mock, COMPUTER_3, SPACE, Some(&uid), None);
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/workers/{COMPUTER_3}?space_id={SPACE}"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER_3))
+            .is_none()
+    );
+    assert!(app.mock.get("pods", &hold_pod_name(COMPUTER_3)).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn purging_a_space_reconciles_its_work_holds() {
+    let app = hold_app(true, false);
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    bind_pod(&app.mock, &pod_name(COMPUTER), "node-a");
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.get("pods", &hold_pod_name(COMPUTER)).is_some());
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(4),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_none()
+    );
+    app.reconcile().await;
+    assert!(
+        app.mock.get("pods", &hold_pod_name(COMPUTER)).is_none(),
+        "the purged Space's hold is reconciled away"
+    );
 }

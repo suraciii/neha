@@ -105,6 +105,17 @@ impl Supervisor {
                 "cannot reconcile transfer resources"
             );
         }
+        if let Err(error) = self.reconcile_hold_pods().await {
+            if matches!(error, Error::NotLeader) {
+                return Err(error);
+            }
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.hold_reconcile_failed",
+                %error,
+                "cannot reconcile Hold Pods"
+            );
+        }
         Ok(())
     }
 
@@ -798,7 +809,11 @@ impl Supervisor {
     /// delete carries the listed `uid` and `resourceVersion` as preconditions,
     /// so a concurrent replacement or update fails closed and is retried by
     /// the next reconciliation pass. NotFound is treated as already gone.
-    async fn delete_listed_object<K>(&self, api: &Api<K>, observed: &K) -> Result<(), Error>
+    pub(super) async fn delete_listed_object<K>(
+        &self,
+        api: &Api<K>,
+        observed: &K,
+    ) -> Result<(), Error>
     where
         K: Clone + Debug + DeserializeOwned + Serialize + Resource<DynamicType = ()> + ResourceExt,
     {

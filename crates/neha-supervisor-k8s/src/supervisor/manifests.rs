@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
-    Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
-    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
-    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret,
-    SecretKeySelector, SecretVolumeSource, SecurityContext, Volume, VolumeMount,
+    Affinity, Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
+    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod, PodSecurityContext, PodSpec,
+    PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret, SecretKeySelector,
+    SecretVolumeSource, SecurityContext, Toleration, Volume, VolumeMount,
     VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 
 use crate::config::{Config, WORKER_ORPHAN_DISCONNECT_ENV};
 use crate::transfer::{
@@ -24,14 +25,21 @@ use crate::transfer::{
 };
 
 use super::naming::{
-    config_map_name, pod_name, pvc_name, reset_job_labels, reset_job_name, secret_name,
-    transfer_job_labels, worker_labels, worker_role_labels,
+    config_map_name, hold_labels, hold_pod_name, pod_name, pvc_name, reset_job_labels,
+    reset_job_name, secret_name, transfer_job_labels, worker_labels, worker_role_labels,
 };
 use super::{
     EPOCH_ANNOTATION, IMAGE_ANNOTATION, PUBLIC_HOST_ANNOTATION, SPACE_LABEL, Supervisor,
     TRANSFER_CPU_LIMIT, TRANSFER_CPU_REQUEST, TRANSFER_EPHEMERAL_STORAGE_LIMIT,
     TRANSFER_EPHEMERAL_STORAGE_REQUEST, TRANSFER_MEMORY_LIMIT, TRANSFER_MEMORY_REQUEST,
 };
+
+/// Karpenter's opt-out for voluntary disruption of a Pod.
+const KARPENTER_DO_NOT_DISRUPT_ANNOTATION: &str = "karpenter.sh/do-not-disrupt";
+/// Taint on nodes that are cordoned or draining.
+const KARPENTER_UNSCHEDULABLE_TAINT: &str = "node.kubernetes.io/unschedulable";
+/// Taint Karpenter places on nodes it is disrupting.
+const KARPENTER_DISRUPTED_TAINT: &str = "karpenter.sh/disrupted";
 
 impl Supervisor {
     pub(super) fn config_map_object(&self, space_id: &str, epoch: u64) -> ConfigMap {
@@ -186,6 +194,7 @@ impl Supervisor {
                 name: Some(pod_name(computer)),
                 namespace: Some(self.config.namespace().to_owned()),
                 labels: Some(worker_role_labels(computer, space_id, WORKER_ROLE)),
+                annotations: karpenter_annotations(self.config.karpenter_protect()),
                 ..ObjectMeta::default()
             },
             spec: Some(PodSpec {
@@ -360,6 +369,7 @@ impl Supervisor {
         sha256: Option<&str>,
     ) -> Job {
         let labels = transfer_job_labels(kind, computer, space_id, generation);
+        let protected = self.config.karpenter_protect() && kind == TransferKind::Archive;
         let workspace_read_only = kind == TransferKind::Archive;
         let mut environment = vec![EnvVar {
             name: XFER_DIR_ENV.to_owned(),
@@ -378,6 +388,7 @@ impl Supervisor {
                 name: Some(transfer::transfer_job_name(kind, computer, generation)),
                 namespace: Some(self.config.namespace().to_owned()),
                 labels: Some(labels.clone()),
+                annotations: karpenter_annotations(protected),
                 ..ObjectMeta::default()
             },
             spec: Some(k8s_openapi::api::batch::v1::JobSpec {
@@ -387,6 +398,7 @@ impl Supervisor {
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta {
                         labels: Some(labels),
+                        annotations: karpenter_annotations(protected),
                         ..ObjectMeta::default()
                     }),
                     spec: Some(PodSpec {
@@ -443,10 +455,85 @@ impl Supervisor {
                         restart_policy: Some("Never".to_owned()),
                         runtime_class_name: self.config.runtime_class().map(str::to_owned),
                         security_context: Some(pod_security_context()),
+                        tolerations: protected.then(karpenter_tolerations),
                         ..PodSpec::default()
                     }),
                 },
                 ..k8s_openapi::api::batch::v1::JobSpec::default()
+            }),
+            status: None,
+        }
+    }
+
+    /// Keep the node occupied without mounting the PVC. Required affinity,
+    /// unlike setting `nodeName`, leaves admission to the scheduler.
+    pub(super) fn hold_pod(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        node_name: &str,
+        epoch: u64,
+        pvc_uid: &str,
+    ) -> Pod {
+        Pod {
+            metadata: ObjectMeta {
+                name: Some(hold_pod_name(computer)),
+                namespace: Some(self.config.namespace().to_owned()),
+                labels: Some(hold_labels(computer, space_id)),
+                annotations: Some(BTreeMap::from([(
+                    EPOCH_ANNOTATION.to_owned(),
+                    epoch.to_string(),
+                )])),
+                owner_references: Some(vec![OwnerReference {
+                    api_version: "v1".to_owned(),
+                    kind: "PersistentVolumeClaim".to_owned(),
+                    name: pvc_name(computer),
+                    uid: pvc_uid.to_owned(),
+                    ..OwnerReference::default()
+                }]),
+                ..ObjectMeta::default()
+            },
+            spec: Some(PodSpec {
+                affinity: Some(Affinity {
+                    node_affinity: Some(NodeAffinity {
+                        required_during_scheduling_ignored_during_execution: Some(NodeSelector {
+                            node_selector_terms: vec![NodeSelectorTerm {
+                                match_expressions: Some(vec![NodeSelectorRequirement {
+                                    key: "kubernetes.io/hostname".to_owned(),
+                                    operator: "In".to_owned(),
+                                    values: Some(vec![node_name.to_owned()]),
+                                }]),
+                                ..NodeSelectorTerm::default()
+                            }],
+                        }),
+                        ..NodeAffinity::default()
+                    }),
+                    ..Affinity::default()
+                }),
+                automount_service_account_token: Some(false),
+                containers: vec![Container {
+                    name: "hold".to_owned(),
+                    image: Some(self.config.hold_image().to_owned()),
+                    image_pull_policy: Some("IfNotPresent".to_owned()),
+                    resources: Some(hold_resource_requirements()),
+                    security_context: Some(SecurityContext {
+                        run_as_user: Some(65535),
+                        run_as_group: Some(65535),
+                        ..container_security_context()
+                    }),
+                    ..Container::default()
+                }],
+                restart_policy: Some("Always".to_owned()),
+                security_context: Some(PodSecurityContext {
+                    fs_group: None,
+                    fs_group_change_policy: None,
+                    run_as_user: Some(65535),
+                    run_as_group: Some(65535),
+                    ..pod_security_context()
+                }),
+                termination_grace_period_seconds: Some(0),
+                tolerations: self.config.karpenter_protect().then(karpenter_tolerations),
+                ..PodSpec::default()
             }),
             status: None,
         }
@@ -550,6 +637,50 @@ pub(super) fn transfer_resource_requirements() -> ResourceRequirements {
             ),
         ])),
     }
+}
+
+/// The Hold Pod resource boundary.
+///
+/// Both requests and limits are explicit: the namespace LimitRange defaults
+/// (2 CPU / 2Gi memory) would otherwise be injected into a Pod that only needs
+/// to occupy a node slot.
+fn hold_resource_requirements() -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("10m".to_owned())),
+            ("memory".to_owned(), Quantity("16Mi".to_owned())),
+            ("ephemeral-storage".to_owned(), Quantity("16Mi".to_owned())),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("50m".to_owned())),
+            ("memory".to_owned(), Quantity("32Mi".to_owned())),
+            ("ephemeral-storage".to_owned(), Quantity("32Mi".to_owned())),
+        ])),
+    }
+}
+
+/// Karpenter's opt-out annotation for a protected Pod or Job template.
+fn karpenter_annotations(enabled: bool) -> Option<BTreeMap<String, String>> {
+    enabled.then(|| {
+        BTreeMap::from([(
+            KARPENTER_DO_NOT_DISRUPT_ANNOTATION.to_owned(),
+            "true".to_owned(),
+        )])
+    })
+}
+
+/// Tolerations that let protected Pods run on a cordoned or disrupting node.
+fn karpenter_tolerations() -> Vec<Toleration> {
+    [KARPENTER_UNSCHEDULABLE_TAINT, KARPENTER_DISRUPTED_TAINT]
+        .into_iter()
+        .map(|key| Toleration {
+            key: Some(key.to_owned()),
+            operator: Some("Exists".to_owned()),
+            effect: Some("NoSchedule".to_owned()),
+            ..Toleration::default()
+        })
+        .collect()
 }
 
 pub(super) fn worker_environment(

@@ -201,6 +201,7 @@ impl Supervisor {
 mod api;
 mod capacity;
 mod fencing;
+mod hold;
 mod intents;
 mod lifecycle;
 mod manifests;

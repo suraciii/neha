@@ -76,6 +76,23 @@ pub enum TransferPostOutcome {
     Unavailable(String),
 }
 
+/// What one Supervisor archive cancellation answered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CancelArchiveOutcome {
+    /// The Supervisor confirmed no uncommitted archive upload remains, so the
+    /// Space may roll its ledger back to `active` and reuse the PVC.
+    Cancelled,
+    /// The Supervisor refused cancellation (the archive completed or its
+    /// generation changed); the Space must keep its original polling path and
+    /// must not release the volume.
+    Refused(String),
+    /// An older Supervisor does not implement archive cancellation
+    /// (`404`/`405`); the Space keeps its original polling path.
+    Unsupported,
+    /// Any other answer; the Space keeps its original polling path.
+    Failed(String),
+}
+
 /// The values one restore request carries besides the client's own Space,
 /// public host, and image settings.
 pub struct RestoreStart<'a> {

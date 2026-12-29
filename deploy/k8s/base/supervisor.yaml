@@ -60,6 +60,12 @@ spec:
               value: neha-rwo
             - name: NEHA_WORKER_RUNTIME_CLASS
               value: kata
+            - name: NEHA_WORKER_KARPENTER_PROTECT
+              value: "false"
+            - name: NEHA_WORKER_LOCAL_STORAGE_HOLD
+              value: "false"
+            - name: NEHA_WORKER_HOLD_IMAGE
+              value: registry.k8s.io/pause:3.10
             - name: NEHA_WORKER_STORAGE_SIZE
               value: 5Gi
             - name: NEHA_WORKER_CPU_REQUEST

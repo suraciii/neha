@@ -98,6 +98,24 @@ pub(super) fn pod_is_terminal(pod: &Pod) -> bool {
     )
 }
 
+/// Whether the scheduler has bound this Pod to a node.
+pub(super) fn pod_is_bound(pod: &Pod) -> bool {
+    pod.spec
+        .as_ref()
+        .and_then(|spec| spec.node_name.as_deref())
+        .is_some_and(|node| !node.is_empty())
+}
+
+/// Whether a Worker Pod is bound to a node and therefore needs no Hold Pod.
+pub(super) fn worker_releases_hold(pod: &Pod, computer: &str, space_id: Option<&str>) -> bool {
+    pod.name_any() == pod_name(computer)
+        && validate_pod_owner(pod, computer, space_id).is_ok()
+        && pod.metadata.deletion_timestamp.is_none()
+        && !pod_is_terminal(pod)
+        && pod_is_bound(pod)
+        && pod_uses_pvc(pod, &pvc_name(computer))
+}
+
 /// Whether Kubernetes reported this Pending Pod as unschedulable.
 pub(super) fn pod_is_unschedulable(pod: &Pod) -> bool {
     let Some(status) = pod.status.as_ref() else {
@@ -900,6 +918,31 @@ pub(super) fn worker_computer(metadata: &ObjectMeta) -> Result<String, Error> {
         .and_then(|labels| labels.get(COMPUTER_LABEL))
         .cloned()
         .ok_or_else(|| Error::Conflict("Worker ownership labels are missing".to_owned()))
+}
+
+/// The UID of the Worker PVC named as a Hold Pod's owner, when one is recorded.
+pub(super) fn hold_pvc_uid(pod: &Pod) -> Option<&str> {
+    pod.metadata
+        .owner_references
+        .as_ref()?
+        .iter()
+        .find_map(|owner| {
+            (owner.api_version == "v1" && owner.kind == "PersistentVolumeClaim")
+                .then_some(owner.uid.as_str())
+        })
+}
+
+/// Reads the epoch recorded on a Hold Pod.
+pub(super) fn hold_epoch(pod: &Pod) -> Result<u64, Error> {
+    pod.metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(EPOCH_ANNOTATION))
+        .map_or(Ok(0), |value| {
+            value
+                .parse()
+                .map_err(|_| Error::Internal("the Hold Pod epoch is invalid".to_owned()))
+        })
 }
 
 pub(super) fn validate_space_config_map(

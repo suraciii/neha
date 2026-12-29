@@ -117,6 +117,7 @@ struct Handlers {
     on_reset_get: Option<WorkerHandler>,
     on_archive_post: Option<TransferPostHandler>,
     on_archive_get: Option<WorkerHandler>,
+    on_archive_delete: Option<WorkerHandler>,
     on_restore_post: Option<TransferPostHandler>,
     on_restore_get: Option<WorkerHandler>,
 }
@@ -254,6 +255,20 @@ impl FakeSupervisorBuilder {
         self
     }
 
+    /// Overrides `DELETE /v1/workers/{computer}/archive`.
+    ///
+    /// The default answer is `405 Method Not Allowed`, the reply of a
+    /// Supervisor that predates archive cancellation.
+    #[must_use]
+    pub fn on_archive_delete<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(WorkerCall) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Response> + Send + 'static,
+    {
+        self.handlers.on_archive_delete = Some(Arc::new(move |call| Box::pin(handler(call))));
+        self
+    }
+
     /// Overrides `POST /v1/workers/{computer}/restore`.
     #[must_use]
     pub fn on_restore_post<F, Fut>(mut self, handler: F) -> Self
@@ -292,7 +307,9 @@ impl FakeSupervisorBuilder {
             )
             .route(
                 "/v1/workers/{computer}/archive",
-                post(handle_archive_post).get(handle_archive_get),
+                post(handle_archive_post)
+                    .get(handle_archive_get)
+                    .delete(handle_archive_delete),
             )
             .route(
                 "/v1/workers/{computer}/restore",
@@ -519,6 +536,31 @@ async fn handle_archive_get(
         .await;
     }
     StatusCode::NOT_FOUND.into_response()
+}
+
+async fn handle_archive_delete(
+    State(state): State<SupervisorState>,
+    Path(computer): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let query = uri.query().unwrap_or_default().to_owned();
+    state.record(
+        "DELETE",
+        format!("/v1/workers/{computer}/archive"),
+        &headers,
+        query.clone(),
+        None,
+    );
+    if let Some(handler) = &state.handlers.on_archive_delete {
+        return handler(WorkerCall {
+            computer,
+            headers,
+            query,
+        })
+        .await;
+    }
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
 }
 
 async fn handle_restore_post(

@@ -385,7 +385,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/v1/workers/{computer}/archive",
-            get(archive_status).post(archive_worker),
+            get(archive_status)
+                .post(archive_worker)
+                .delete(cancel_archive),
         )
         .route(
             "/v1/workers/{computer}/restore",
@@ -996,6 +998,39 @@ async fn archive_worker(
         )
             .into_response())
     })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelArchiveQuery {
+    space_id: Option<String>,
+    generation: std::num::NonZeroU64,
+}
+
+async fn cancel_archive(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<CancelArchiveQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let space_id = resolved_space_id(None, query.space_id.as_deref())?;
+    let generation = query.generation.get();
+    let supervisor = Arc::clone(&state.supervisor);
+    spawn_operation(
+        &state,
+        "cancel_archive",
+        format!("computer={computer} generation={generation}"),
+        async move {
+            supervisor
+                .cancel_archive_worker(&computer, space_id.as_deref(), epoch, generation)
+                .await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        },
+    )
     .await
 }
 
