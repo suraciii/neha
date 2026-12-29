@@ -36,16 +36,18 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
-    PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
-    Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredVaultValue, append, auxiliary, billing, channel,
-    projection_metadata, reads,
+    AppendPlanner, AppendRequest, AppendResult, ArchiveStore, ChannelStore, CommandRecord,
+    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
+    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
+    StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
+    StoredVaultValue, UsageLedger, append, auxiliary, billing, channel, projection_metadata, reads,
 };
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::shared::{
-    StoreTx, common_record_backend_methods, common_store_inherent_methods, corrupt, replay_events,
+    StoreTx, common_archive_methods, common_channel_methods, common_process_methods,
+    common_record_backend_methods, common_store_inherent_methods, common_usage_methods, corrupt,
+    replay_events,
 };
 use super::sql_error::{SqlError, sql_error};
 
@@ -290,6 +292,37 @@ impl ReadBackend for SqliteReader {
         request: ColdReadRequest,
     ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
         Box::pin(read_cold(&self.pool, request))
+    }
+}
+
+impl SqliteStore {
+    /// Returns the database file the metrics gauge measures.
+    pub fn database_file(&self) -> Option<&Path> {
+        Some(&self.database_path)
+    }
+
+    /// Makes the next append matching `prefix` fail before the transaction starts.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_next_append_matching_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
+    }
+
+    /// Makes the next append matching `prefix` fail just before commit.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_next_append_before_commit_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends_before_commit
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
+    }
+
+    /// Makes the next Push subscription save fail before commit.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_push_subscription_save_for_test(&self) {
+        self.refused_push_saves.store(true, Ordering::SeqCst);
     }
 }
 
@@ -581,40 +614,8 @@ impl StoreTx for SqliteStore {
     }
 }
 
-impl RecordBackend for SqliteStore {
-    common_record_backend_methods!();
-
-    fn replay<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(async move {
-            (async move {
-                let mut connection = self.reader.acquire().await?;
-                let mut transaction = connection.begin().await?;
-                let cursor =
-                    replay_events(&mut DbExec::Sqlite(&mut transaction), projection).await?;
-                transaction.commit().await?;
-                Ok(cursor)
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    fn reader(&self) -> StoreReader {
-        StoreReader::from_backend(Arc::new(SqliteReader {
-            pool: self.reader.clone(),
-            read_batch_rows: Arc::clone(&self.read_batch_rows),
-        }))
-    }
-
-    fn space_scope(&self) -> &str {
-        &self.space_scope
-    }
-    fn database_file(&self) -> Option<&Path> {
-        Some(&self.database_path)
-    }
+impl ArchiveStore for SqliteStore {
+    common_archive_methods!();
 
     fn upsert_workspace_archive(
         &self,
@@ -669,9 +670,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -694,9 +694,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -719,9 +718,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -744,9 +742,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(false);
                 }
                 self.writer
@@ -792,9 +789,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(false);
                 }
                 self.writer
@@ -979,13 +975,58 @@ impl RecordBackend for SqliteStore {
     fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
         Box::pin(async move {
             (async move {
-                let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+                let policy = <Self as ArchiveStore>::workspace_archive_policy(self);
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
             })
             .await
             .map_err(StoreError::from)
         })
+    }
+}
+
+impl ProcessStore for SqliteStore {
+    common_process_methods!();
+}
+
+impl ChannelStore for SqliteStore {
+    common_channel_methods!();
+}
+
+impl UsageLedger for SqliteStore {
+    common_usage_methods!();
+}
+
+impl RecordBackend for SqliteStore {
+    common_record_backend_methods!();
+
+    fn replay<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let mut connection = self.reader.acquire().await?;
+                let mut transaction = connection.begin().await?;
+                let cursor =
+                    replay_events(&mut DbExec::Sqlite(&mut transaction), projection).await?;
+                transaction.commit().await?;
+                Ok(cursor)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn reader(&self) -> StoreReader {
+        StoreReader::from_backend(Arc::new(SqliteReader {
+            pool: self.reader.clone(),
+            read_batch_rows: Arc::clone(&self.read_batch_rows),
+        }))
+    }
+
+    fn space_scope(&self) -> &str {
+        &self.space_scope
     }
 
     fn save_push_subscriptions(
@@ -1016,11 +1057,6 @@ impl RecordBackend for SqliteStore {
             .await
             .map_err(StoreError::from)
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn fail_next_push_subscription_save_for_test(&self) {
-        self.refused_push_saves.store(true, Ordering::SeqCst);
     }
 
     fn prune_events(
@@ -4497,7 +4533,7 @@ mod archive_tests {
 
     use super::SqliteStore;
     use crate::store::archive::WorkspaceArchiveState;
-    use crate::store::{RecordBackend, StoreError};
+    use crate::store::{ArchiveStore, RecordBackend, StoreError};
 
     async fn open_store() -> (tempfile::TempDir, SqliteStore) {
         let directory = tempfile::TempDir::new().unwrap();

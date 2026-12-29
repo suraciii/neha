@@ -135,7 +135,7 @@ mod tests {
         };
 
         let meter_before_pause = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -160,7 +160,7 @@ mod tests {
 
         // Fresh meter created on Run resume (after Approval/Question/recovery) for the same run_id.
         let meter_after_resume = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             clock,
             None,
             None,
@@ -234,7 +234,7 @@ mod tests {
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
-                store.clone(),
+                store.backend(),
                 Arc::clone(&clock),
                 None,
                 None,
@@ -303,7 +303,7 @@ mod tests {
             ..ModelPricing::free()
         };
         let meter = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -522,7 +522,7 @@ mod tests {
         // Even though Host DB still reports $1.00 remaining, check_quota_allowed subtracts
         // the unsynced local $1.00 spend and refuses with AccountCreditExhausted.
         let refusal = check_quota_allowed(QuotaCheckContext {
-            store: store.as_ref(),
+            store: store.backend().as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             subject_resolver: None,
@@ -549,7 +549,7 @@ mod tests {
         // Transient Control Plane credit read error maps to StoreUnavailable, NOT DeploymentPaused.
         *stub.credit.lock().unwrap() = Err("postgres connection reset".to_owned());
         let transient = check_quota_allowed(QuotaCheckContext {
-            store: store.as_ref(),
+            store: store.backend().as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             subject_resolver: None,
@@ -569,7 +569,14 @@ mod tests {
         // Once Host DB recovers, reconciliation replays the debit with model_id resolved
         // from the catalog and clears unsynced local spend to zero.
         *stub.debit_ok.lock().unwrap() = true;
-        reconcile_unsynced_deployment_usage(store.as_ref(), &delegated, space_id, None, None).await;
+        reconcile_unsynced_deployment_usage(
+            store.backend().as_ref(),
+            &delegated,
+            space_id,
+            None,
+            None,
+        )
+        .await;
         assert_eq!(
             store
                 .unsynced_deployment_spend_micro_usd(None)
@@ -633,8 +640,9 @@ mod tests {
             recorded_compute_debits: Mutex::new(Vec::new()),
         });
         let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let backend: &dyn neha_record_sql::store::RecordBackend = &**store;
         let compute_ctx = || ComputeCheckContext {
-            store: store.as_ref(),
+            store: backend,
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             subject_resolver: None,
@@ -670,7 +678,7 @@ mod tests {
             .await
             .unwrap();
         check_quota_allowed(QuotaCheckContext {
-            store: store.as_ref(),
+            store: store.backend().as_ref(),
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             subject_resolver: None,
@@ -792,8 +800,9 @@ mod tests {
             .await
             .unwrap();
 
+        let backend: &dyn neha_record_sql::store::RecordBackend = &**store;
         let make_ctx = || QuotaCheckContext {
-            store: store.as_ref(),
+            store: backend,
             delegated_models: None,
             space_id: None,
             subject_resolver: None,
@@ -849,8 +858,9 @@ mod tests {
             .set_quota_policy(&StoredQuotaPolicy::default())
             .await
             .unwrap();
+        let backend: &dyn neha_record_sql::store::RecordBackend = &**store;
         let dep_ctx = |uid| QuotaCheckContext {
-            store: store.as_ref(),
+            store: backend,
             delegated_models: Some(&delegated),
             space_id: Some(space_id),
             subject_resolver: None,
@@ -915,7 +925,7 @@ mod tests {
             let store = Arc::clone(&store);
             async move {
                 check_quota_allowed(QuotaCheckContext {
-                    store: store.as_ref(),
+                    store: store.backend().as_ref(),
                     delegated_models: None,
                     space_id: None,
                     subject_resolver: None,
@@ -1036,7 +1046,7 @@ mod tests {
             let store = Arc::clone(&store);
             async move {
                 check_quota_allowed(QuotaCheckContext {
-                    store: store.as_ref(),
+                    store: store.backend().as_ref(),
                     delegated_models: Some(&delegated),
                     space_id: Some(space_id),
                     subject_resolver: None,
@@ -1098,9 +1108,10 @@ mod tests {
         let user_id = Id::new();
         let now = Timestamp::now();
 
+        let backend: &dyn neha_record_sql::store::RecordBackend = &**store;
         let check = |model_priced| {
             check_quota_allowed(QuotaCheckContext {
-                store: store.as_ref(),
+                store: backend,
                 delegated_models: None,
                 space_id: None,
                 subject_resolver: None,
@@ -1663,7 +1674,7 @@ mod tests {
 
         // Space-scoped Model calls wake only the acting owner on the attached WorkerRuntime.
         let space_meter = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -1722,7 +1733,7 @@ mod tests {
         });
         let delegated: Arc<dyn DelegatedModels> = stub.clone();
         let deployment_meter = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             clock,
             Some(Arc::clone(&delegated)),
             Some(space_id),
@@ -1757,7 +1768,7 @@ mod tests {
         {
             let notifier: Arc<dyn neha_record::billing::BillingNotifier> = worker.clone();
             reconcile_unsynced_deployment_usage(
-                store.as_ref(),
+                store.backend().as_ref(),
                 &delegated,
                 space_id,
                 None,
@@ -1826,7 +1837,7 @@ mod tests {
                                 recorded_compute_debits: Mutex::new(Vec::new()),
                             });
                             let res = check_compute_allowed(ComputeCheckContext {
-                                store: store.as_ref(),
+                                store: store.backend().as_ref(),
                                 delegated_models: Some(&stub),
                                 space_id: Some(space_id),
                                 subject_resolver: None,
@@ -2002,7 +2013,7 @@ mod proptests {
 
         // A zero-usage, unpriced attempt still writes a Speech ledger row.
         RunUsageMeter::speech(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -2032,7 +2043,7 @@ mod proptests {
             web_search_per_1k: None,
         };
         let metered = RunUsageMeter::speech(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -2073,7 +2084,7 @@ mod proptests {
         });
         let delegated: Arc<dyn DelegatedModels> = stub.clone();
         let deployment = RunUsageMeter::speech(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             Some(delegated),
             Some(space_id),
@@ -2208,7 +2219,7 @@ mod proptests {
 
         // A zero-usage, unpriced attempt still writes a Transcribe ledger row.
         let unpriced = RunUsageMeter::transcribe(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -2239,7 +2250,7 @@ mod proptests {
             web_search_per_1k: None,
         };
         let metered = RunUsageMeter::transcribe(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -2282,7 +2293,7 @@ mod proptests {
         });
         let delegated: Arc<dyn DelegatedModels> = stub.clone();
         let deployment = RunUsageMeter::transcribe(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             Some(delegated),
             Some(space_id),
@@ -2439,7 +2450,7 @@ mod proptests {
         //    rather than swallowing the subject error and bypassing suspension checks.
         let model_err = check_and_reserve_quota(
             QuotaCheckContext {
-                store: store.as_ref(),
+                store: store.backend().as_ref(),
                 delegated_models: Some(&delegated),
                 space_id: Some(space_id),
                 subject_resolver: Some(resolver_dyn.as_ref()),
@@ -2462,7 +2473,7 @@ mod proptests {
         //    with StoreUnavailable (no free-compute suspension bypass and safe
         //    non-drain for live Computers).
         let compute_err = check_compute_allowed(ComputeCheckContext {
-            store: store.as_ref(),
+            store: store.backend().as_ref(),
             delegated_models: Some(&delegated),
             subject_resolver: Some(resolver_dyn.as_ref()),
             space_id: Some(space_id),
@@ -2480,7 +2491,7 @@ mod proptests {
         // 3. Model debit via RunUsageMeter defers on subject lookup error instead of
         //    calling record_debit with `subject: None` (which would misbill Space Owner).
         let meter = RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             Arc::new(SystemClock),
             Some(delegated.clone()),
             Some(space_id),
@@ -2524,7 +2535,7 @@ mod proptests {
         //    does NOT cache `None` (so both rows re-query the resolver).
         let calls_before = resolver.calls.load(Ordering::SeqCst);
         reconcile_unsynced_deployment_usage(
-            store.as_ref(),
+            store.backend().as_ref(),
             &delegated,
             space_id,
             Some(resolver_dyn.as_ref()),
@@ -2560,7 +2571,7 @@ mod proptests {
         };
         store.record_compute_usage(compute_row).await.unwrap();
         reconcile_unsynced_compute_usage(
-            store.as_ref(),
+            store.backend().as_ref(),
             &delegated,
             space_id,
             Some(resolver_dyn.as_ref()),
@@ -2573,7 +2584,7 @@ mod proptests {
         //    every row with the real delegated subject and mark them synced.
         resolver.fail.store(false, Ordering::SeqCst);
         reconcile_unsynced_deployment_usage(
-            store.as_ref(),
+            store.backend().as_ref(),
             &delegated,
             space_id,
             Some(resolver_dyn.as_ref()),
@@ -2581,7 +2592,7 @@ mod proptests {
         )
         .await;
         reconcile_unsynced_compute_usage(
-            store.as_ref(),
+            store.backend().as_ref(),
             &delegated,
             space_id,
             Some(resolver_dyn.as_ref()),

@@ -146,13 +146,12 @@ async fn only_the_owner_of_a_local_computer_sets_its_update_policy() {
             "another User's machine is untouched"
         );
     }
-    let reopened = neha_record_sql::store::ProjectedStore::open(Arc::new(
-        neha_record_sql::store::Store::open(&space.home)
-            .await
-            .unwrap(),
-    ))
-    .await
-    .unwrap();
+    let reopened = neha_record_sql::store::Store::open(&space.home)
+        .await
+        .unwrap()
+        .open_projected()
+        .await
+        .unwrap();
     assert_eq!(
         reopened
             .shared_state()

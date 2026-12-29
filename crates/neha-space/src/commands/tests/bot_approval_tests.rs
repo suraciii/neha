@@ -20,7 +20,7 @@ use neha_bot::run::{
     chat_group_refusal_for_test, group_refusal_for_test,
 };
 use neha_record::state::{SharedState, State};
-use neha_record_sql::store::{AppendRequest, ProjectedStore, RecordBackend as _, Store};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 fn history_scope() -> HistoryScope {
     HistoryScope {
@@ -48,7 +48,7 @@ async fn a_lost_group_reads_no_recorded_result() {
     });
     let mcp = McpCatalog::build(Vec::new());
 
-    let answer = answer(&store, &state, &scope, &mcp, &request)
+    let answer = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
         .await
         .unwrap();
 
@@ -61,7 +61,7 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(store.clone()).await.unwrap();
+    let projected = store.open_projected().await.unwrap();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -166,7 +166,7 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
     });
     let mcp = McpCatalog::build(Vec::new());
 
-    let reply = answer(store.as_ref(), &state, &scope, &mcp, &request)
+    let reply = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
         .await
         .unwrap();
     assert_eq!(reply, chat_closed_refusal_for_test());
@@ -197,8 +197,12 @@ fn draft(kind: EventKind, author: Author, data: Value) -> EventDraft {
 async fn group_space() -> GroupSpace {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
-    let projected = ProjectedStore::open(Arc::new(store)).await.unwrap();
+    let projected = Store::open(&home)
+        .await
+        .unwrap()
+        .open_projected()
+        .await
+        .unwrap();
     let owner = Id::new();
     let member = Id::new();
     let computer = Id::new();
@@ -386,7 +390,7 @@ async fn ask(space: &GroupSpace, request: MemoryCall) -> Value {
 async fn ask_at(space: &GroupSpace, scope: HistoryScope, request: MemoryCall) -> Value {
     let mcp = McpCatalog::build(Vec::new());
     let answer = answer(
-        &space.projected.record(),
+        space.projected.backend(),
         &space.state,
         &scope,
         &mcp,
@@ -683,7 +687,7 @@ async fn the_group_tools_refuse_a_chat() {
         }),
     ] {
         let answer = answer(
-            &space.projected.record(),
+            space.projected.backend(),
             &space.state,
             &chat_scope,
             &mcp,

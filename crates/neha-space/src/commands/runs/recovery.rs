@@ -551,7 +551,7 @@ async fn resume_run_inner(
             .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
         let mut offered = offered_tools(
             state,
-            store,
+            store.backend(),
             plane.config.policy.security.clone(),
             &plane.oauth,
             &deployment_oauth_clients,
@@ -617,7 +617,7 @@ async fn resume_run_inner(
                 }
             };
         let mut resume = Some(resume);
-        load_resume_continuation(store, run.id, &mut resume).await?;
+        load_resume_continuation(store.backend(), run.id, &mut resume).await?;
         let Some(resume) = resume else {
             return Err(ApiError::internal("the resumed step is missing"));
         };
@@ -684,7 +684,7 @@ async fn resume_run_inner(
         .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
     let mut recovered_offered = offered_tools(
         state,
-        store,
+        store.backend(),
         plane.config.policy.security.clone(),
         &plane.oauth,
         &deployment_oauth_clients,
@@ -954,7 +954,7 @@ pub(crate) async fn prepare_resume(
     ApiError,
 > {
     let prerequisite_evidence =
-        neha_bot::run::load_prerequisite_evidence(store, state, run.id).await;
+        neha_bot::run::load_prerequisite_evidence(store.backend(), state, run.id).await;
     let run_approvals = store
         .reader()
         .approvals_for_run(run.id)
@@ -983,7 +983,7 @@ pub(crate) async fn prepare_resume(
     };
     if run.subagent.is_none() {
         let interrupted_context = Box::pin(neha_bot::run::load_interrupted_context(
-            store,
+            store.backend(),
             &input.snapshot,
             yielded_run,
         ))
@@ -994,7 +994,11 @@ pub(crate) async fn prepare_resume(
             memory_window,
             &interrupted_context,
         );
-        let task_context = Box::pin(neha_bot::run::load_task_context(store, &input.snapshot)).await;
+        let task_context = Box::pin(neha_bot::run::load_task_context(
+            store.backend(),
+            &input.snapshot,
+        ))
+        .await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
     }
     let state_guard = state

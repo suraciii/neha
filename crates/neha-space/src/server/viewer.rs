@@ -1311,7 +1311,7 @@ impl ViewerSession {
             return;
         }
         let resolved = match crate::vault::resolve_owner_vault_field(
-            self.server.store.as_ref(),
+            self.server.store.backend(),
             &self.server.state,
             self.server.secrets.as_ref(),
             account,

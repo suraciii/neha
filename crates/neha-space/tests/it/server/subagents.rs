@@ -330,8 +330,12 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(running.test_fields().store, &replayed, tainted,)
-            .await,
+        neha_space::test_support::run_tainted(
+            running.test_fields().store.backend().as_ref(),
+            &replayed,
+            tainted,
+        )
+        .await,
         "a record replay keeps the Subagent-detail taint after a restart"
     );
 
@@ -498,7 +502,12 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(restarted.test_fields().store, &replayed, run).await,
+        neha_space::test_support::run_tainted(
+            restarted.test_fields().store.backend().as_ref(),
+            &replayed,
+            run,
+        )
+        .await,
         "the replayed record alone marks the Run tainted"
     );
 
@@ -889,7 +898,12 @@ async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
         assert!(replayed.terminal_run(first).is_some());
         assert_eq!(replayed.run_record(continuation).unwrap().tainted, None);
         assert_eq!(
-            neha_space::test_support::run_tainted(store, &replayed, continuation).await,
+            neha_space::test_support::run_tainted(
+                store.backend().as_ref(),
+                &replayed,
+                continuation
+            )
+            .await,
             tainted_prior,
             "the cold earlier turn decides (tainted turn: {tainted_prior})"
         );

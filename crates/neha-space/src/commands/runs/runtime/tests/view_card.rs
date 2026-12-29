@@ -350,7 +350,7 @@ async fn present_card_refuses_urls_that_secret_scrubbing_would_rewrite() {
         None,
         Vec::new(),
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&space.plane.secrets),
         computer,
         bot,

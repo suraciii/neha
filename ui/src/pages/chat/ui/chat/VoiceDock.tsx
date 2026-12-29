@@ -1,31 +1,37 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarScale,
+  setVoiceMicDeviceId,
   type VoiceSessionMode,
+  voiceMicDeviceId,
 } from "@/shared/dictation";
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
-import type {
-  VoiceSession,
-  VoiceSessionFailure,
-  VoiceSessionFailureKind,
-  VoiceSessionLevel,
-  VoiceSessionPhase,
-  VoiceSessionWait,
-  VoiceSessionWaitKind,
+import {
+  listMicrophones,
+  type MicrophoneDevice,
+  type VoiceSession,
+  type VoiceSessionFailure,
+  type VoiceSessionFailureKind,
+  type VoiceSessionLevel,
+  type VoiceSessionPhase,
+  type VoiceSessionWait,
+  type VoiceSessionWaitKind,
+  watchMicrophones,
 } from "@/shared/voice";
 import "./VoiceDock.css";
 
 // The voice session surface the dock drives. A View passes its live session;
-// tests pass a stand-in with the same five methods.
+// tests pass a stand-in with the same methods.
 export type VoiceDockSession = Pick<
   VoiceSession,
-  "pressStart" | "pressEnd" | "setMode" | "setMuted" | "hangUp"
+  "pressStart" | "pressEnd" | "setMode" | "setMuted" | "setInputDevice" | "hangUp"
 >;
 
 export interface VoiceDockProps {
@@ -117,6 +123,23 @@ function failureCanRetry(kind: VoiceSessionFailureKind): boolean {
   return kind === "permission" || kind === "recording" || kind === "network" || kind === "timeout";
 }
 
+// A live switch reports the device it actually opened (a stale saved device
+// may fall back to the system default). Stand-in sessions in tests may still
+// resolve bare success/failure booleans, so accept both shapes.
+function microphoneSwitchResult(
+  result: unknown,
+  requested: string | null,
+): { ok: boolean; deviceId: string | null } {
+  if (result === undefined) return { ok: true, deviceId: requested };
+  if (typeof result === "boolean") return { ok: result, deviceId: requested };
+  if (typeof result !== "object" || result === null) {
+    return { ok: false, deviceId: requested };
+  }
+  const value = result as { ok?: unknown; deviceId?: unknown };
+  if (value.ok !== true) return { ok: false, deviceId: requested };
+  return { ok: true, deviceId: typeof value.deviceId === "string" ? value.deviceId : null };
+}
+
 // The Inline Voice Dock: the Composer pill in place, naming the live state of
 // one voice conversation beside its controls. Approvals, credentials, and
 // screen control stay on their original Cards; only an ordinary Question
@@ -127,6 +150,9 @@ function VoiceDockButton(props: {
   ariaLabel: string;
   tooltip: string;
   ariaPressed?: boolean;
+  ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];
+  ariaExpanded?: boolean;
+  ariaControls?: string;
   "data-mode"?: VoiceSessionMode;
   disabled?: boolean;
   onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
@@ -161,6 +187,11 @@ function VoiceDockButton(props: {
         aria-pressed={
           props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
         }
+        aria-haspopup={props.ariaHasPopup}
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+        }
+        aria-controls={props.ariaControls}
         data-mode={props["data-mode"]}
         disabled={props.disabled}
         onMouseEnter={tip.onMouseEnter}
@@ -198,6 +229,14 @@ export default function VoiceDock(props: VoiceDockProps) {
   const [holding, setHolding] = createSignal(false);
   let dock: HTMLDivElement | undefined;
   let talkButton: HTMLButtonElement | undefined;
+  let micTrigger: HTMLButtonElement | undefined;
+  const micMenuId = createUniqueId();
+  const [microphones, setMicrophones] = createSignal<MicrophoneDevice[]>([]);
+  const [micMenuOpen, setMicMenuOpen] = createSignal(false);
+  const [selectedMic, setSelectedMic] = createSignal<string | null>(voiceMicDeviceId());
+  const stopMicrophoneWatch = watchMicrophones(setMicrophones);
+  onCleanup(stopMicrophoneWatch);
+  let microphoneSwitch = 0;
 
   const ended = () => props.phase === "failed" || props.phase === "closed";
   const connecting = () => props.phase === "connecting";
@@ -229,6 +268,58 @@ export default function VoiceDock(props: VoiceDockProps) {
     const text = props.transcript ?? "";
     return text.trim() === "" ? null : text;
   };
+  const showMicMenu = () => !ended() && !connecting() && microphones().length > 1;
+  const selectableMics = () => (showMicMenu() ? microphones() : []);
+  const activeMic = () => {
+    const selected = selectedMic();
+    return selected !== null && microphones().some((device) => device.deviceId === selected)
+      ? selected
+      : null;
+  };
+
+  // Permission can be granted by the conversation's own microphone open, so
+  // re-read the inputs once the session is past connecting.
+  createEffect(
+    () => {
+      const phase = props.phase;
+      return phase === "connecting" || phase === "failed" || phase === "closed" ? null : phase;
+    },
+    (phase) => {
+      if (phase === null) return;
+      void listMicrophones()
+        .then((devices) => setMicrophones(devices))
+        .catch(() => undefined);
+    },
+  );
+
+  createEffect(
+    () => showMicMenu(),
+    (visible) => {
+      if (!visible) setMicMenuOpen(false);
+    },
+  );
+
+  async function chooseMicrophone(deviceId: string | null) {
+    const previous = selectedMic();
+    const request = ++microphoneSwitch;
+    let result: unknown;
+    try {
+      result = await props.session.setInputDevice(deviceId);
+    } catch {
+      result = null;
+    }
+    if (request !== microphoneSwitch) return;
+    const applied = microphoneSwitchResult(result, deviceId);
+    if (!applied.ok) {
+      // The old capture is still live: put the checked mark and saved choice
+      // back on the device the reader was already using.
+      setVoiceMicDeviceId(previous);
+      setSelectedMic(previous);
+      return;
+    }
+    setVoiceMicDeviceId(applied.deviceId);
+    setSelectedMic(applied.deviceId);
+  }
 
   function stateText(): string {
     if (ended()) return t("chatActions.voiceDock.ended");
@@ -564,6 +655,49 @@ export default function VoiceDock(props: VoiceDockProps) {
             >
               <Icon name={props.muted ? "mic-off" : "mic"} size="sm" />
             </VoiceDockButton>
+          </Show>
+          <Show when={showMicMenu()}>
+            <VoiceDockButton
+              buttonRef={(element) => {
+                micTrigger = element;
+              }}
+              class="voice-dock__control voice-dock__mic"
+              ariaLabel={t("chatActions.voiceDock.microphone")}
+              tooltip={t("chatActions.voiceDock.microphone")}
+              ariaHasPopup="menu"
+              ariaExpanded={micMenuOpen()}
+              ariaControls={micMenuOpen() ? micMenuId : undefined}
+              onClick={() => setMicMenuOpen((open) => !open)}
+            >
+              <Icon name="mic" size="sm" />
+            </VoiceDockButton>
+            <MenuPanel
+              anchor={micTrigger}
+              open={micMenuOpen()}
+              label={t("chatActions.voiceDock.microphone")}
+              onClose={() => setMicMenuOpen(false)}
+              align="end"
+              minWidth={200}
+              maxWidth={280}
+              panelRef={(element) => {
+                element.id = micMenuId;
+              }}
+            >
+              <MenuItem
+                label={t("chatActions.voiceDock.defaultMicrophone")}
+                checked={activeMic() === null}
+                onSelect={() => void chooseMicrophone(null)}
+              />
+              <For each={selectableMics()}>
+                {(device) => (
+                  <MenuItem
+                    label={device.label}
+                    checked={activeMic() === device.deviceId}
+                    onSelect={() => void chooseMicrophone(device.deviceId)}
+                  />
+                )}
+              </For>
+            </MenuPanel>
           </Show>
           <VoiceDockButton
             class="voice-dock__control voice-dock__keyboard"

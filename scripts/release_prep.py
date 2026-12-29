@@ -354,6 +354,29 @@ def run_cut(root: Path, version: str, release_date: str) -> bool:
     return changelog_updated is not None
 
 
+def release_branch_for(version: str) -> str:
+    """Return the dedicated release branch name for `version` (e.g. `release/2026.12.3`)."""
+    android_release.parse_version(version)
+    base_version = version.split("-beta.", 1)[0]
+    return f"release/{base_version}"
+
+
+def _is_not_found(probe: subprocess.CompletedProcess[str]) -> bool:
+    detail = (probe.stderr + "\n" + probe.stdout).lower()
+    if "http 404" in detail or '"status":"404"' in detail or '"status": "404"' in detail:
+        return True
+    if probe.stdout.strip():
+        try:
+            payload = json.loads(probe.stdout)
+            if isinstance(payload, dict) and (
+                str(payload.get("status")) == "404" or payload.get("message") == "Not Found"
+            ):
+                return True
+        except json.JSONDecodeError:
+            pass
+    return False
+
+
 def run_check(
     *,
     root: Path = ROOT,
@@ -405,16 +428,21 @@ def run_check(
 
     head_sha = None
     tag = f"v{version}"
+    expected_release_branch = release_branch_for(version)
+    allowed_branches = ("main", expected_release_branch)
     if not skip_git:
         status = runner(["git", "status", "--porcelain"], cwd=root).stdout.strip()
         if status:
             raise PrepError("git working tree is not clean; commit or stash changes before tagging")
         branch = runner(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root).stdout.strip()
-        if branch != "main":
-            raise PrepError(f"current git branch is {branch!r}; cut releases from 'main'")
+        if branch not in allowed_branches:
+            raise PrepError(
+                f"current git branch is {branch!r}; cut releases from 'main' or '{expected_release_branch}'"
+            )
         head_sha = runner(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
+        origin_ref = f"origin/{branch}"
         origin_probe = runner(
-            ["git", "rev-parse", "--verify", "--quiet", "origin/main"],
+            ["git", "rev-parse", "--verify", "--quiet", origin_ref],
             cwd=root,
             check=False,
         )
@@ -422,8 +450,8 @@ def run_check(
             origin_sha = origin_probe.stdout.strip()
             if origin_sha != head_sha:
                 raise PrepError(
-                    f"HEAD ({head_sha[:12]}) does not match origin/main ({origin_sha[:12]}); "
-                    "push or fast-forward main first"
+                    f"HEAD ({head_sha[:12]}) does not match {origin_ref} ({origin_sha[:12]}); "
+                    f"push or fast-forward {branch} first"
                 )
         existing_tag = runner(
             ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"],
@@ -432,7 +460,7 @@ def run_check(
         )
         if existing_tag.returncode == 0:
             raise PrepError(f"tag {tag} already exists locally")
-        ok.append(f"git: clean 'main' at {head_sha[:12]}, tag {tag} is available")
+        ok.append(f"git: clean '{branch}' at {head_sha[:12]}, tag {tag} is available")
 
     if online:
         secrets_raw = runner(
@@ -507,17 +535,74 @@ def run_check(
         if head_sha is None:
             head_sha = runner(["git", "rev-parse", "HEAD"], cwd=root).stdout.strip()
 
+        def _missing_workflows(target_branch: str) -> list[str]:
+            missing: list[str] = []
+            for workflow in REQUIRED_CI_WORKFLOWS:
+                runs_raw = runner(
+                    [
+                        "gh",
+                        "run",
+                        "list",
+                        "--repo",
+                        repo,
+                        "--branch",
+                        target_branch,
+                        "--workflow",
+                        workflow,
+                        "--commit",
+                        head_sha,
+                        "--status",
+                        "completed",
+                        "--json",
+                        "conclusion,event",
+                    ],
+                    cwd=root,
+                ).stdout
+                runs = json.loads(runs_raw)
+                if not any(
+                    entry.get("conclusion") == "success"
+                    and entry.get("event") in REQUIRED_CI_EVENTS
+                    for entry in runs
+                ):
+                    missing.append(workflow)
+            return missing
+
+        matched_branches: list[tuple[str, str]] = []
         compare_raw = runner(
-            ["gh", "api", f"repos/{repo}/compare/main...{head_sha}"],
+            ["gh", "api", f"repos/{repo}/compare/refs/heads/main...{head_sha}"],
             cwd=root,
         ).stdout
-        compare_status = json.loads(compare_raw).get("status")
-        if compare_status not in {"identical", "behind"}:
+        main_status = json.loads(compare_raw).get("status")
+        if main_status in {"identical", "behind"}:
+            matched_branches.append(("main", str(main_status)))
+
+        rel_status_detail = "not found"
+        rel_probe = runner(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/compare/refs/heads/{expected_release_branch}...{head_sha}",
+            ],
+            cwd=root,
+            check=False,
+        )
+        if rel_probe.returncode == 0:
+            rel_status = json.loads(rel_probe.stdout).get("status")
+            rel_status_detail = repr(rel_status)
+            if rel_status in {"identical", "behind"}:
+                matched_branches.append((expected_release_branch, str(rel_status)))
+        elif not _is_not_found(rel_probe):
+            detail = rel_probe.stderr.strip() or rel_probe.stdout.strip()
             raise PrepError(
-                f"commit {head_sha[:12]} is not on remote main in {repo} "
-                f"(compare status: {compare_status!r}); push or merge into main first"
+                f"could not inspect remote branch {expected_release_branch} in {repo}: {detail}"
             )
-        ok.append(f"GitHub main: {head_sha[:12]} is {compare_status} relative to main")
+
+        if not matched_branches:
+            raise PrepError(
+                f"commit {head_sha[:12]} is not on remote main (compare status: {main_status!r}) "
+                f"or {expected_release_branch} (compare status: {rel_status_detail}) in {repo}; "
+                "push or merge first"
+            )
 
         tag_probe = runner(
             ["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"],
@@ -526,56 +611,40 @@ def run_check(
         )
         if tag_probe.returncode == 0:
             raise PrepError(f"tag {tag} already exists remotely in {repo}")
-        tag_detail = (tag_probe.stderr + "\n" + tag_probe.stdout).lower()
-        tag_not_found = (
-            "http 404" in tag_detail
-            or '"status":"404"' in tag_detail
-            or '"status": "404"' in tag_detail
-        )
-        if not tag_not_found and tag_probe.stdout.strip():
-            try:
-                tag_payload = json.loads(tag_probe.stdout)
-                tag_not_found = isinstance(tag_payload, dict) and (
-                    str(tag_payload.get("status")) == "404"
-                    or tag_payload.get("message") == "Not Found"
-                )
-            except json.JSONDecodeError:
-                pass
-        if not tag_not_found:
+        if not _is_not_found(tag_probe):
             detail = tag_probe.stderr.strip() or tag_probe.stdout.strip()
             raise PrepError(f"could not inspect remote tag {tag} in {repo}: {detail}")
         ok.append(f"GitHub tag: {tag} does not exist yet in {repo}")
-        for workflow in REQUIRED_CI_WORKFLOWS:
-            runs_raw = runner(
-                [
-                    "gh",
-                    "run",
-                    "list",
-                    "--repo",
-                    repo,
-                    "--branch",
-                    "main",
-                    "--workflow",
-                    workflow,
-                    "--commit",
-                    head_sha,
-                    "--status",
-                    "completed",
-                    "--json",
-                    "conclusion,event",
-                ],
-                cwd=root,
-            ).stdout
-            runs = json.loads(runs_raw)
-            if not any(
-                entry.get("conclusion") == "success"
-                and entry.get("event") in REQUIRED_CI_EVENTS
-                for entry in runs
-            ):
+
+        verified_branch = None
+        verified_status = None
+        failures: list[tuple[str, list[str]]] = []
+        for candidate, candidate_status in matched_branches:
+            missing = _missing_workflows(candidate)
+            if not missing:
+                verified_branch = candidate
+                verified_status = candidate_status
+                break
+            failures.append((candidate, missing))
+
+        if verified_branch is None:
+            first_branch, first_missing = failures[0]
+            if len(failures) == 1:
                 raise PrepError(
-                    f"commit {head_sha[:12]} has no passing main push/dispatch {workflow} run in {repo}"
+                    f"commit {head_sha[:12]} has no passing {first_branch} push/dispatch "
+                    f"{first_missing[0]} run in {repo}"
                 )
-        ok.append(f"GitHub CI: {', '.join(REQUIRED_CI_WORKFLOWS)} passed on {head_sha[:12]}")
+            summary = "; ".join(f"{b} missing {', '.join(m)}" for b, m in failures)
+            raise PrepError(
+                f"commit {head_sha[:12]} has no passing push/dispatch CI runs in {repo} ({summary})"
+            )
+
+        ok.append(
+            f"GitHub {verified_branch}: {head_sha[:12]} is {verified_status} relative to {verified_branch}"
+        )
+        ok.append(
+            f"GitHub CI ({verified_branch}): {', '.join(REQUIRED_CI_WORKFLOWS)} passed on {head_sha[:12]}"
+        )
 
         release_probe = runner(
             ["gh", "release", "view", tag, "--repo", repo, "--json", "isDraft"],
@@ -639,10 +708,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cut CHANGELOG.md Unreleased -> {args.version} - {args.date}")
         else:
             print(f"CHANGELOG.md already has a section for {args.version}")
+        release_branch = release_branch_for(args.version)
         print(
             "\nNext steps:\n"
             "  1. Refresh Cargo.lock: cargo metadata --format-version 1 > /dev/null\n"
-            "  2. Commit & merge the release-cut PR into main and wait for CI + Cross-platform green\n"
+            f"  2. Merge to main (or push {release_branch}) and wait for CI + Cross-platform green\n"
             "  3. Run: just release-check --online\n"
             f"  4. Tag and push: git tag -a v{args.version} -m 'Release v{args.version}' && git push origin v{args.version}"
         )

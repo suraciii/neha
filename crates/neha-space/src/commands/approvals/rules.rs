@@ -402,7 +402,7 @@ async fn discover_unnamed_tool(
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state(),
-        context.store(),
+        context.store().backend(),
         context.config().policy.security.clone(),
         context.oauth(),
         &deployment.oauth_clients,
@@ -486,7 +486,7 @@ async fn discover_server_tool(
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state(),
-        context.store(),
+        context.store().backend(),
         context.config().policy.security.clone(),
         context.oauth(),
         &deployment.oauth_clients,

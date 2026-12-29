@@ -32,7 +32,7 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
 
@@ -112,7 +112,7 @@ async fn an_automation_attribution_survives_a_cold_open() {
 
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let messages = reopened
         .reader()
         .messages_after(chat, None, Seq::ZERO, None)
@@ -536,14 +536,14 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
 
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert!(
         reopened.reader().page_by_id(page).await.is_err(),
         "a corrupt pages row must fail closed on SQL read"
     );
     drop(reopened);
     rebuild_sqlite_offline(&record).await;
-    let rebuilt = ProjectedStore::open(record).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     let row = rebuilt
         .reader()
         .page_by_id(page)
@@ -864,7 +864,7 @@ async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let mut events = publisher(&projected);
     let user = Id::new();
     let request = AppendRequest::new(Id::new(), "join".to_owned(), vec![joined(user, "Ada")]);
@@ -1012,7 +1012,7 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let user = Id::new();
     let request = AppendRequest::new(
         Id::new(),
@@ -1140,7 +1140,7 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let user = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -1226,11 +1226,12 @@ async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
             .unwrap()
     };
     assert_eq!(next_due, due.as_microseconds());
-    let reopened = ProjectedStore::open(Arc::new(
-        Store::open_postgres((*pool).clone(), space).await.unwrap(),
-    ))
-    .await
-    .unwrap();
+    let reopened = Store::open_postgres((*pool).clone(), space)
+        .await
+        .unwrap()
+        .open_projected()
+        .await
+        .unwrap();
     assert_eq!(
         reopened.shared_state().read().unwrap().automation[&work].next_due,
         Some(due)
@@ -1571,7 +1572,7 @@ async fn automation_wakeup_from_the_plan_matches_the_full_state() {
             last_message_preview: None,
         },
     );
-    let projected = ProjectedStore::from_state(record, base.clone(), Seq::ZERO).unwrap();
+    let projected = ProjectedStore::from_state(record.backend(), base.clone(), Seq::ZERO).unwrap();
     let now = Timestamp::UNIX_EPOCH;
     let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
     let added = AutomationAdded {
@@ -1890,7 +1891,7 @@ async fn entities_only_open_keeps_cold_history_out_of_hot_state_and_serves_cold_
     // 3. Cold reopen hydrates Hot control state from space_entities only,
     //    leaves cold collections out of Hot state, and matches full event replay parity.
     drop(projected);
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
     assert!(!hydrated.runs.contains_key(&finished_run));
     assert!(hydrated.runs.contains_key(&active_run));
@@ -2403,7 +2404,7 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     );
 
     drop(projected);
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
     let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
@@ -2763,7 +2764,7 @@ async fn long_run_persists_run_actions_and_hydrates_active_screenshot_generation
     // Cold reopen hydrates all 100 actions + screenshot_generations from
     // `run_actions` and matches full replay identically.
     drop(projected);
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
     let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
@@ -2885,7 +2886,7 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
     drop(projected);
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let after = read(pool).await;
     assert_eq!(
         after, before,
@@ -3177,7 +3178,7 @@ async fn page_public_links_follow_incremental_appends_cascades_and_a_rebuild() {
     // 7. A seq0 rebuild lands on the same rows: no Page, no link.
     drop(projected);
     rebuild_sqlite_offline(&record).await;
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     assert!(
         rebuilt
             .reader()
@@ -3338,7 +3339,7 @@ async fn bot_template_links_follow_incremental_appends_cascades_and_a_rebuild() 
     // A seq0 rebuild lands on the same active row.
     drop(projected);
     rebuild_sqlite_offline(&record).await;
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     let reader = rebuilt.reader();
     assert_eq!(
         reader.bot_template_link(bot).await.unwrap(),
@@ -3490,7 +3491,7 @@ async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild()
     drop(projected);
 
     // A cold open hydrates the stored rows from SQL.
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     {
         let shared = reopened.shared_state();
         let state = shared.read().unwrap();
@@ -3540,7 +3541,7 @@ async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild()
 
     // A seq0 rebuild lands on the same table.
     rebuild_sqlite_offline(&record).await;
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     {
         let shared = rebuilt.shared_state();
         let state = shared.read().unwrap();
@@ -3752,7 +3753,7 @@ async fn sqlite_open_ignores_legacy_folder_maps() {
 
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     reopened
         .append(AppendRequest::new(
             Id::new(),
@@ -3967,7 +3968,7 @@ async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
     // A seq0 rebuild produces the same totals from the surviving started Runs.
     drop(projected);
     rebuild_sqlite_offline(&record).await;
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     let reader = rebuilt.reader();
     let repaired = reader.bot_usage(bot, now).await.unwrap();
     assert_eq!(repaired, total);
@@ -4039,7 +4040,7 @@ async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallbac
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let owner = Id::new();
     let member = Id::new();
     let computer = Id::new();
@@ -4246,7 +4247,7 @@ async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() 
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -4728,7 +4729,7 @@ async fn postgres_message_source_channel_round_trips() {
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
     let (weixin, telegram, legacy) = (Id::new(), Id::new(), Id::new());
     projected
@@ -4863,7 +4864,7 @@ async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (owner, computer, target, bot, chat) =
         (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
     projected
@@ -4961,7 +4962,7 @@ async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge
     )
     .await;
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(
         pg_workspace_rows(&pool, space).await,
         vec![
@@ -5151,7 +5152,7 @@ async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
     // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
     // avatar JSON and deterministically map it to `BotPicture::Gummy`.
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert_golden_dice_bot_hydrates(&reopened, bot);
 }
 
@@ -5168,7 +5169,7 @@ async fn pg_golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
             .await
             .expect("open postgres store"),
     );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
     projected
         .append(AppendRequest::new(
@@ -5198,7 +5199,7 @@ async fn pg_golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
 
     // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
     // avatar JSON and deterministically map it to `BotPicture::Gummy`.
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert_golden_dice_bot_hydrates(&reopened, bot);
     drop(reopened);
     pool.close().await;
@@ -5220,7 +5221,7 @@ async fn pg_unified_group_task_writable_follows_min_reader_version() {
             .await
             .expect("open postgres store"),
     );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert!(
         projected.unified_group_task_writable().await.unwrap(),
         "fresh schema 73 space allows unified Group/Task writes"

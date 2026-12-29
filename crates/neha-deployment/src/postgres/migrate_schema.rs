@@ -2650,7 +2650,7 @@ mod tests {
         use neha::id::Id;
         use neha::memory::MemoryScope;
         use neha::record::{Author, EventDraft, EventKind};
-        use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+        use neha_record_sql::store::{AppendRequest, Store};
         use serde_json::json;
         use std::sync::Arc;
 
@@ -2687,7 +2687,7 @@ mod tests {
         );
         // Establish the live Bot and User that the memory belongs to.
         let (computer, chat) = (Id::new(), Id::new());
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         projected
             .append(AppendRequest::new(
                 Id::new(),

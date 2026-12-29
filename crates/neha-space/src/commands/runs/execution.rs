@@ -372,7 +372,7 @@ pub(crate) async fn finish_quiet_run(
         secret.clone(),
         system_env.clone(),
         state,
-        store,
+        store.backend(),
         Some(secrets),
         pending.computer,
         pending.bot.id,
@@ -387,7 +387,7 @@ pub(crate) async fn finish_quiet_run(
         system_env,
         computer: pending.computer,
         state,
-        store,
+        store: store.backend(),
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -831,7 +831,7 @@ pub(crate) async fn finish_run(
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
 
     let prerequisite_evidence =
-        neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
+        neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
     let (history_snapshot, mut history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
         let history =
@@ -845,14 +845,19 @@ pub(crate) async fn finish_run(
         worker.yielded_run_for_conversation(pending.chat.id(), pending.bot.id, thread)
     });
     let interrupted_context =
-        neha_bot::run::load_interrupted_context(store, &history_snapshot, yielded_run).await;
+        neha_bot::run::load_interrupted_context(store.backend(), &history_snapshot, yielded_run)
+            .await;
     let background_processes = Box::pin(neha_bot::run::load_background_processes(
-        store,
+        store.backend(),
         state,
         &history_snapshot,
     ))
     .await;
-    let task_context = Box::pin(neha_bot::run::load_task_context(store, &history_snapshot)).await;
+    let task_context = Box::pin(neha_bot::run::load_task_context(
+        store.backend(),
+        &history_snapshot,
+    ))
+    .await;
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let memory_window = if pending.subagent.is_some() {
@@ -899,7 +904,7 @@ pub(crate) async fn finish_run(
         .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, pending.acting);
     let mut offered = offered_tools(
         state,
-        store,
+        store.backend(),
         plane.config.policy.security.clone(),
         &plane.oauth,
         &deployment_oauth_clients,
@@ -1375,7 +1380,7 @@ pub(crate) async fn finish_run_with(
         }
     };
     let prerequisite_evidence =
-        neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
+        neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
     let channel_plain_text = match channel_plain_text {
         Some(value) => value,
         None => store
@@ -1419,7 +1424,7 @@ pub(crate) async fn finish_run_with(
         secret.clone(),
         system_env.clone(),
         state,
-        store,
+        store.backend(),
         Some(secrets),
         pending.computer,
         pending.bot.id,
@@ -1440,7 +1445,7 @@ pub(crate) async fn finish_run_with(
         system_env,
         computer,
         state,
-        store,
+        store: store.backend(),
         blobs,
         bot: pending.bot.id,
         run: pending.run,

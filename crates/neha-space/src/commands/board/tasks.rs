@@ -644,7 +644,8 @@ async fn create_task(
         {
             existing.id
         } else {
-            crate::commands::file_quota::check_file_reader(context.store(), file.size).await?;
+            crate::commands::file_quota::check_file_reader(context.store().backend(), file.size)
+                .await?;
             let new_file_id = Id::new();
             cloned_file_events.push(neha::record::FileAdded {
                 file: new_file_id,

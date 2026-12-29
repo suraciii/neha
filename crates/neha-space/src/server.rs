@@ -93,7 +93,7 @@ pub use models::{
     HostedComputePricing, StaticDeploymentFlags,
 };
 use neha_record::state::State as SpaceState;
-use neha_record_sql::store::StoreError;
+use neha_record_sql::store::{Store, StoreError};
 pub(crate) use origin::{OriginKind, ResolvedOrigin};
 pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};
 use pair_token::{PairTokens, computer_pair_token_create, computer_pair_token_redeem};
@@ -184,6 +184,15 @@ pub struct SpaceServer {
     _home_lock: Arc<HomeLock>,
     /// The backend proof that this process may still mutate the Space.
     pub(crate) ownership: Arc<dyn OwnershipGuard>,
+    /// The raw Space record, for backend handles the projection cannot expose.
+    pub(crate) record: Store,
+    /// The Pod membership recovered from the PostgreSQL backend, if any.
+    #[cfg(feature = "postgres")]
+    pub(crate) cluster_node: Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>>,
+    /// The PostgreSQL lease recovered from the backend, if any.
+    #[cfg(feature = "postgres")]
+    #[allow(dead_code)]
+    pub(crate) space_lease: Option<neha_record_sql::postgres::lease::SpaceLease>,
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
     /// The pump handles a command context hands to a reset's wake guard.
@@ -1149,7 +1158,7 @@ pub mod test_support {
     /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
     #[cfg(feature = "postgres")]
     pub async fn simulate_crash_for_test(server: &SpaceServer) {
-        server.store.simulate_crash_for_test().await;
+        server.record.simulate_crash_for_test().await;
     }
 
     /// Starts the real Automation scheduler for a cold runtime.
@@ -1167,7 +1176,7 @@ pub mod test_support {
 
     /// Returns the runtime's Record.
     pub fn store(server: &SpaceServer) -> &Store {
-        neha_record_sql::store::raw_store(server.store.as_ref())
+        &server.record
     }
 
     /// Appends through the production projection, State, wakeup, and publish path.
@@ -1402,7 +1411,7 @@ pub mod test_support {
         server: &SpaceServer,
         at: Option<neha::time::Timestamp>,
     ) -> Result<(), StoreError> {
-        server.store.set_next_wakeup_for_test(at).await
+        server.record.set_next_wakeup_for_test(at).await
     }
 
     /// Starts due work as the internal wake HTTP handler does.
@@ -2111,7 +2120,7 @@ pub mod test_support {
 
             Fields {
                 home: Home::resolve(&self.home_root).expect("the running Space home"),
-                store: neha_record_sql::store::raw_store(server.store.as_ref()),
+                store: &server.record,
                 state: &server.state,
                 secrets: &server.secrets,
                 identity: &server.identity,

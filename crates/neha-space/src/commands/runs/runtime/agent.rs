@@ -1096,7 +1096,7 @@ impl RedactingRuntime<'_> {
         let html_bytes = scrubbed.html.as_bytes();
         let reservation = match plane
             .file_quota
-            .reserve(plane.store.as_ref(), html_bytes.len() as u64)
+            .reserve(plane.store.backend(), html_bytes.len() as u64)
             .await
         {
             Ok(reservation) => reservation,

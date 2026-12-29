@@ -1219,6 +1219,19 @@ test("Wave 2: barPosition persists across reopen, resetBarPosition clears it, ba
     assert.equal(dispatched.at(-1)?.type, "transcribeDictation");
     assert.equal(dispatched.at(-1)?.mimeType, "audio/webm");
 
+    // Android/WebView MediaRecorder can report audio/aac; it is accepted too.
+    const dictAac = shell.handleCompanionAction({
+      type: "transcribeDictation",
+      requestId: "d-aac",
+      botId: "b1",
+      audioBase64: Buffer.from("aac-audio").toString("base64"),
+      mimeType: "audio/aac",
+      durationMs: 800,
+    });
+    assert.equal(dictAac.ok, true);
+    assert.equal(dispatched.at(-1)?.type, "transcribeDictation");
+    assert.equal(dispatched.at(-1)?.mimeType, "audio/aac");
+
     const dictBad = shell.handleCompanionAction({
       type: "transcribeDictation",
       requestId: "d-2",

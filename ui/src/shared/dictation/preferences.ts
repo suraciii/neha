@@ -7,6 +7,7 @@ const VOICE_CHOICE_KEY = "neha.voice.dictation.stt";
 const SPEECH_VOICE_CHOICE_KEY = "neha.voice.speech.tts";
 const BOT_VOICE_CHOICE_KEY = "neha.voice.speech.botVoice";
 const VOICE_SESSION_MODE_KEY = "neha.voice.session.mode";
+const MICROPHONE_DEVICE_KEY = "neha.voice.mic";
 
 // How a voice conversation decides when the User is speaking: open hands-free
 // with local energy detection, or held down like a walkie-talkie. The Device
@@ -183,5 +184,32 @@ export function setVoiceSessionMode(mode: VoiceSessionMode): void {
     );
   } catch {
     // Storage is best effort; the default hands-free mode stays usable.
+  }
+}
+
+// The chosen microphone deviceId on this device, or null for the browser's
+// default input. Dictation and a live voice conversation both honor it.
+export function voiceMicDeviceId(): string | null {
+  try {
+    const value = localStorage.getItem(MICROPHONE_DEVICE_KEY);
+    if (value === null) return null;
+    const trimmed = value.trim();
+    return trimmed === "" ? null : trimmed;
+  } catch {
+    return null;
+  }
+}
+
+// Saves one microphone choice; null or blank restores the browser default.
+export function setVoiceMicDeviceId(deviceId: string | null): void {
+  try {
+    const next = (deviceId ?? "").trim();
+    if (next === "") {
+      localStorage.removeItem(MICROPHONE_DEVICE_KEY);
+      return;
+    }
+    localStorage.setItem(MICROPHONE_DEVICE_KEY, next);
+  } catch {
+    // Storage is best effort; the browser default stays usable.
   }
 }

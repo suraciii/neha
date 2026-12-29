@@ -392,7 +392,7 @@ pub(crate) async fn message_send(
     // a Group or Board Message that names no Bot, and one whose Run is still
     // queued, lifts the budget for the next turn.
     neha_bot::process_events::clear_auto_wakes(
-        context.store(),
+        context.store().backend(),
         arguments.chat,
         intended_thread,
         account.id,
@@ -792,8 +792,13 @@ async fn send_template_import(
     }
     // The User's Message still lifts a process wake budget even though it
     // starts no Run of its own.
-    neha_bot::process_events::clear_auto_wakes(context.store(), arguments.chat, None, account.id)
-        .await;
+    neha_bot::process_events::clear_auto_wakes(
+        context.store().backend(),
+        arguments.chat,
+        None,
+        account.id,
+    )
+    .await;
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -3642,8 +3647,7 @@ mod tests {
         let fixture = QueuedComputer::open(WorkerPhase::Queued, true).await;
         fixture
             .space
-            .plane
-            .store
+            .record
             .refuse_next_append_matching_for_test("yield-refused");
         let mut arguments = send_arguments(fixture.chat, Vec::new(), "what else can we do?");
         arguments.in_flight_mode = Some(InFlightMode::Steer);

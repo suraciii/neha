@@ -51,8 +51,6 @@ use neha_bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use neha_model_client::ModelClient;
 use neha_net::proxy::ProxyConfig;
 use neha_record::conversation::drafts::MessageDraft;
-#[cfg(feature = "postgres")]
-use neha_record_sql::store::ProjectedStorePostgresExt as _;
 use neha_record_sql::store::{AppendRequest, ProjectedStore, Store, StoreError};
 
 /// Outbound Worker Computer channel routes that must always use the direct TCP
@@ -71,6 +69,16 @@ type ClusterNodeHandle = ();
 type DatabaseSelection = Option<neha_record_sql::postgres::Database>;
 #[cfg(not(feature = "postgres"))]
 type DatabaseSelection = Option<()>;
+
+#[cfg(feature = "postgres")]
+struct OpenedSpace {
+    store: Arc<ProjectedStore>,
+    record: Store,
+    identity: Identity,
+    ownership: Arc<dyn neha_record::ownership::OwnershipGuard>,
+    cluster_node: Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>>,
+    space_lease: Option<neha_record_sql::postgres::lease::SpaceLease>,
+}
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
 static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
@@ -230,7 +238,7 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
     };
     for task in tasks {
         let snapshot = crate::board::snapshot(
-            store,
+            store.backend(),
             &store.shared_state(),
             &task,
             &crate::board::Batch::default(),
@@ -922,11 +930,14 @@ impl SpaceServer {
             neha_record_sql::postgres::Database::Sqlite => None,
         };
         #[cfg(feature = "postgres")]
-        let (store, identity, ownership): (
-            Arc<ProjectedStore>,
-            Identity,
-            Arc<dyn neha_record::ownership::OwnershipGuard>,
-        ) = match database {
+        let OpenedSpace {
+            store,
+            record,
+            identity,
+            ownership,
+            cluster_node,
+            space_lease,
+        } = match database {
             neha_record_sql::postgres::Database::Postgres(pools) => {
                 let space_id = if let Some(space_id) = _space_id_override {
                     space_id
@@ -934,15 +945,13 @@ impl SpaceServer {
                     crate::postgres::space_id_for_home(&home, space_id.as_deref())
                         .map_err(|error| ServerError::Postgres(error.to_string()))?
                 };
-                let record = Arc::new(
-                    Store::open_postgres_with_node(
-                        (*pools.business).clone(),
-                        (*pools.control).clone(),
-                        space_id,
-                        _cluster_node,
-                    )
-                    .await?,
-                );
+                let record = Store::open_postgres_with_node(
+                    (*pools.business).clone(),
+                    (*pools.control).clone(),
+                    space_id,
+                    _cluster_node,
+                )
+                .await?;
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
                 #[cfg(feature = "test-support")]
                 if FAIL_NEXT_OPEN
@@ -954,44 +963,55 @@ impl SpaceServer {
                         "injected activation failure".to_owned(),
                     ));
                 }
-                let store = ProjectedStore::open(record).await?;
-                let ownership = store
-                    .ownership_guard()
+                let cluster_node = record.cluster_node();
+                let space_lease = record.space_lease();
+                let lease = space_lease
+                    .clone()
                     .expect("a PostgreSQL Store holds its lease");
-                let identity = Identity::open_postgres_fenced(
-                    (*pools.business).clone(),
-                    space_id,
-                    store
-                        .space_lease()
-                        .expect("a PostgreSQL Store holds its lease"),
-                )
-                .await?;
-                (store, identity, ownership)
+                let store = record.open_projected().await?;
+                let ownership: Arc<dyn neha_record::ownership::OwnershipGuard> =
+                    Arc::new(lease.clone());
+                let identity =
+                    Identity::open_postgres_fenced((*pools.business).clone(), space_id, lease)
+                        .await?;
+                OpenedSpace {
+                    store,
+                    record,
+                    identity,
+                    ownership,
+                    cluster_node,
+                    space_lease,
+                }
             }
             neha_record_sql::postgres::Database::Sqlite => {
-                let record = Arc::new(Store::open_with_space(&home, space_id.as_deref()).await?);
+                let record = Store::open_with_space(&home, space_id.as_deref()).await?;
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
-                let store = ProjectedStore::open(record).await?;
+                let store = record.open_projected().await?;
                 let identity = Identity::open(&home).await?;
-                (
+                OpenedSpace {
                     store,
+                    record,
                     identity,
-                    home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
-                )
+                    ownership: home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
+                    cluster_node: None,
+                    space_lease: None,
+                }
             }
         };
         #[cfg(not(feature = "postgres"))]
-        let (store, identity, ownership): (
+        let (store, record, identity, ownership): (
             Arc<ProjectedStore>,
+            Store,
             Identity,
             Arc<dyn neha_record::ownership::OwnershipGuard>,
         ) = {
-            let record = Arc::new(Store::open_with_space(&home, space_id.as_deref()).await?);
+            let record = Store::open_with_space(&home, space_id.as_deref()).await?;
             apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
-            let store = ProjectedStore::open(record).await?;
+            let store = record.open_projected().await?;
             let identity = Identity::open(&home).await?;
             (
                 store,
+                record,
                 identity,
                 home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
             )
@@ -1222,6 +1242,11 @@ impl SpaceServer {
         let server = Self {
             _home_lock: home_lock,
             ownership,
+            record,
+            #[cfg(feature = "postgres")]
+            cluster_node,
+            #[cfg(feature = "postgres")]
+            space_lease,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
                 model: Arc::clone(&model),
@@ -1568,7 +1593,7 @@ impl SpaceServer {
     pub(crate) fn cluster_node(
         &self,
     ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
-        self.store.cluster_node()
+        self.cluster_node.clone()
     }
 
     /// Marks the Pod draining before shutdown releases any Space.
@@ -2765,7 +2790,7 @@ async fn metrics(
     let bytes = match server.store.record_bytes().await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => server
-            .store
+            .record
             .database_file()
             .and_then(|path| std::fs::metadata(path).ok())
             .map_or(0, |metadata| metadata.len()),
@@ -3925,8 +3950,8 @@ mod space_options_tests {
     async fn settle_board_tasks_skips_tasks_whose_container_was_deleted() {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
-        let record = Arc::new(Store::open(&home).await.unwrap());
-        let store = ProjectedStore::open(record.clone()).await.unwrap();
+        let record = Store::open(&home).await.unwrap();
+        let store = record.open_projected().await.unwrap();
         let task_id = Id::new();
         let url = format!("sqlite://{}", home.db_path().display());
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

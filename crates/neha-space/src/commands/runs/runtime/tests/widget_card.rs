@@ -297,7 +297,7 @@ async fn present_widget_scrubs_vault_secrets_rejects_base64_smuggling_and_redact
         None,
         Vec::new(),
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&space.plane.secrets),
         computer,
         bot,

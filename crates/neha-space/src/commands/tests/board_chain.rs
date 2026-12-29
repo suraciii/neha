@@ -2023,7 +2023,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .await;
     let holder = cascade.space.deps().plane.clone();
     let cleanup = neha_bot::process_events::Cleanup::from_parts(
-        holder.store.as_ref(),
+        holder.store.backend(),
         holder.secrets.as_ref(),
         holder.links.as_ref(),
         holder.process_sessions(),

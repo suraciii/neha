@@ -9,7 +9,7 @@ use neha::record::{Author, EventDraft, EventKind, PageAccess};
 use neha::role::Role;
 use neha::surface::{CommandCall, Search, SearchKind, SearchResults};
 use neha::time::Timestamp;
-use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+use neha_record_sql::store::{AppendRequest, Store};
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
@@ -1099,7 +1099,7 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .await
         .unwrap();
     crate::support::rebuild_projections_offline(&home).await;
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(
         projected
             .reader()
@@ -1123,7 +1123,7 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
     crate::support::rebuild_projections_offline(&home).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     let messages = rebuilt
         .reader()
         .messages_after(chat, None, neha::seq::Seq::ZERO, None)

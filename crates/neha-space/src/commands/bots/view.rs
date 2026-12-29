@@ -18,7 +18,7 @@ pub(super) async fn bot_usage_for_caller(
         .map_err(store_error)?;
     let mut map = std::collections::HashMap::from([(bot, usage)]);
     neha_record::billing::fill_bot_usage_costs(
-        context.store(),
+        context.store().backend(),
         acting_user,
         Some(bot),
         now,
@@ -152,8 +152,14 @@ pub(crate) async fn bot_list(
         .bot_usages(now)
         .await
         .map_err(store_error)?;
-    neha_record::billing::fill_bot_usage_costs(context.store(), account.id, None, now, &mut usages)
-        .await;
+    neha_record::billing::fill_bot_usage_costs(
+        context.store().backend(),
+        account.id,
+        None,
+        now,
+        &mut usages,
+    )
+    .await;
     let owner_memory_counts = context
         .store()
         .reader()

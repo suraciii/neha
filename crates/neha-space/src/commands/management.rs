@@ -1599,7 +1599,7 @@ async fn serve_add_ssh_computer(
         ));
     }
     let auth = crate::vault::ssh_auth_from_credential(
-        plane.store.as_ref(),
+        plane.store.backend(),
         &plane.state,
         plane.secrets.as_ref(),
         &crate::vault::VaultSshKeyValidator,

@@ -1038,8 +1038,8 @@ mod tests {
     use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
     use neha_host::HostStore;
     use neha_record::store::rows::UsageRecordRow;
+    use neha_record_sql::store::RecordBackend;
     use neha_record_sql::store::postgres::PostgresStore;
-    use neha_record_sql::store::{ProjectedStore, RecordBackend};
     use neha_space::test_support::postgres::{
         RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
         V45_TABLES, due_wakeups_in, try_wake_scanner_lock,
@@ -1115,7 +1115,7 @@ mod tests {
         .await
         .unwrap();
         db.close().await;
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         projected
             .append(neha_space::AppendRequest::new(
                 Id::new(),
@@ -1129,7 +1129,7 @@ mod tests {
             .await
             .unwrap();
         drop(projected);
-        let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        let secrets = Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap();
         let provider = Id::new();
@@ -4432,7 +4432,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let computer = Id::new();
         let bot = Id::new();

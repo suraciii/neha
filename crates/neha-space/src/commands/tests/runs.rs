@@ -6797,7 +6797,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .await
         .unwrap();
     let blocked_batch = crate::board::derive_task_transitions(
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         &space.plane.state,
         vec![
             EventDraft::new(
@@ -6814,7 +6814,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .into_iter()
         .find(|draft| draft.kind == EventKind::TaskStateChanged);
     let ready_batch = crate::board::derive_task_transitions(
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         &space.plane.state,
         vec![
             EventDraft::new(
@@ -13353,9 +13353,10 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
             let window = neha_bot::run::history_memory_window(&snapshot, Some(r3_view.message));
             (snapshot, history, cursors, window)
         };
-        let interrupted = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+        let interrupted =
+            neha_bot::run::load_interrupted_context(store.backend(), &snapshot, None).await;
         neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
-        let task = neha_bot::run::load_task_context(store, &snapshot).await;
+        let task = neha_bot::run::load_task_context(store.backend(), &snapshot).await;
         neha_bot::run::append_task_context(&mut history, task.as_deref());
         history
     };
@@ -13663,7 +13664,8 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
     };
     let cursors = neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(m3));
     let window = neha_bot::run::history_memory_window(&snapshot, Some(m3));
-    let interrupted = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+    let interrupted =
+        neha_bot::run::load_interrupted_context(store.backend(), &snapshot, None).await;
     neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
 
     let compactor = neha_bot::run::Compactor::new(
@@ -13850,7 +13852,7 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
             let window = neha_bot::run::history_memory_window(&snapshot, Some(m1));
             (snapshot, history, cursors, window)
         };
-        let ctx = neha_bot::run::load_interrupted_context(store, &snapshot, None).await;
+        let ctx = neha_bot::run::load_interrupted_context(store.backend(), &snapshot, None).await;
         assert!(ctx.failed_handoff.is_none());
         neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &ctx);
         assert!(
@@ -13997,7 +13999,8 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
         let next_window = neha_bot::run::history_memory_window(&next_snapshot, Some(m_next));
         (next_snapshot, next_history, next_cursors, next_window)
     };
-    let next_ctx = neha_bot::run::load_interrupted_context(store, &next_snapshot, None).await;
+    let next_ctx =
+        neha_bot::run::load_interrupted_context(store.backend(), &next_snapshot, None).await;
     neha_bot::run::apply_interrupted_context(
         &mut next_history,
         &next_cursors,
@@ -14223,7 +14226,7 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
         let t1_window = neha_bot::run::history_memory_window(&t1_snap, Some(t1_bob_msg));
         (t1_snap, t1_history, t1_cursors, t1_window)
     };
-    let t1_ctx = neha_bot::run::load_interrupted_context(store, &t1_snap, None).await;
+    let t1_ctx = neha_bot::run::load_interrupted_context(store.backend(), &t1_snap, None).await;
     neha_bot::run::apply_interrupted_context(&mut t1_history, &t1_cursors, t1_window, &t1_ctx);
     for expected in ["alice group stopped root", "EU-West", "alice group steer"] {
         assert!(
@@ -14244,7 +14247,7 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
                 .unwrap();
         t2_snap
     };
-    let t2_ctx = neha_bot::run::load_interrupted_context(store, &t2_snap, None).await;
+    let t2_ctx = neha_bot::run::load_interrupted_context(store.backend(), &t2_snap, None).await;
     assert!(
         t2_ctx.failed_handoff.is_none(),
         "Bob must NEVER receive Alice's failed_handoff in a shared Group Thread: {:?}",

@@ -205,6 +205,8 @@ export default function CompanionBar() {
   let activeDictationId: string | null = null;
   let retainedAudioTake: RetainedDictationTake | null = null;
   let dictationSeq = 0;
+  // A held Ctrl/Cmd+D press ends its in-bar dictation when the key comes up.
+  let dictationHold = false;
   let replyBodyRef: HTMLDivElement | undefined;
   const replyCopy = createCopyFeedback({
     fallbackElement: () => replyBodyRef,
@@ -225,6 +227,7 @@ export default function CompanionBar() {
   }
 
   function cancelDictation(options: { notifyMain?: boolean; keepNotice?: boolean } = {}) {
+    dictationHold = false;
     dictationGen += 1;
     clearDictationTimer();
     const rec = dictationRecorder;
@@ -291,6 +294,7 @@ export default function CompanionBar() {
   onCleanup(() => {
     cleanupBarDrag?.();
     cleanupBarDrag = null;
+    dictationHold = false;
     dictationGen += 1;
     activeDictationId = null;
     retainedAudioTake = null;
@@ -500,6 +504,30 @@ export default function CompanionBar() {
       }
     };
     const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "d"
+      ) {
+        if (dictationHold) {
+          event.preventDefault();
+          return;
+        }
+        if (
+          !event.repeat &&
+          !isImeEvent(event) &&
+          draft() === "" &&
+          dictationPhase() === "idle" &&
+          state()?.voice?.canDictate !== false &&
+          activeBot()
+        ) {
+          event.preventDefault();
+          dictationHold = true;
+          void startInBarDictation();
+          return;
+        }
+      }
       if (event.key !== "Escape" || isImeEvent(event)) return;
       event.preventDefault();
       if (closeShortcutLayer()) return;
@@ -536,6 +564,21 @@ export default function CompanionBar() {
       setPendingAutoSubmitIds(null);
       void bridge?.act({ type: "closeBar" });
     };
+    const onGlobalKeyUp = (event: KeyboardEvent) => {
+      if (!dictationHold) return;
+      if (event.key.toLowerCase() !== "d") return;
+      dictationHold = false;
+      // A failed start (no Model, permission) leaves the phase idle with its
+      // notice: releasing the key only drops the hold, never the notice.
+      const phase = dictationPhase();
+      if (phase === "recording") void finishInBarDictation();
+      else if (phase === "starting") cancelDictation({ notifyMain: true });
+    };
+    const onGlobalBlur = () => {
+      if (!dictationHold) return;
+      dictationHold = false;
+      cancelDictation({ notifyMain: true });
+    };
     const onLinkClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
       if (!target?.closest(".companion-bar__reply-body")) return;
@@ -548,6 +591,8 @@ export default function CompanionBar() {
     };
     window.addEventListener("focus", onFocus);
     window.addEventListener("keydown", onGlobalKeyDown);
+    window.addEventListener("keyup", onGlobalKeyUp);
+    window.addEventListener("blur", onGlobalBlur);
     window.addEventListener("click", onLinkClick);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver === "function" && shellRef) {
@@ -559,6 +604,8 @@ export default function CompanionBar() {
       stopTheme();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onGlobalKeyDown);
+      window.removeEventListener("keyup", onGlobalKeyUp);
+      window.removeEventListener("blur", onGlobalBlur);
       window.removeEventListener("click", onLinkClick);
       observer?.disconnect();
     };
@@ -928,6 +975,7 @@ export default function CompanionBar() {
 
   async function finishInBarDictation() {
     if (dictationPhase() !== "recording") return;
+    dictationHold = false;
     const gen = dictationGen;
     const rec = dictationRecorder;
     dictationRecorder = null;

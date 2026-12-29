@@ -8,8 +8,10 @@ import {
   setDictationPolishEnabled,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
+  setVoiceMicDeviceId,
   setVoiceSessionMode,
   speechVoiceChoice,
+  voiceMicDeviceId,
   voiceSessionMode,
 } from "./preferences";
 
@@ -124,6 +126,23 @@ describe("read-aloud preferences", () => {
     expect(botVoiceChoice("")).toBeNull();
     setBotVoiceChoice("", "nova");
     expect(localStorage.getItem("neha.voice.speech.botVoice")).toBe(JSON.stringify(["nova"]));
+  });
+});
+
+describe("microphone preference", () => {
+  it("stores one chosen deviceId under neha.voice.mic and clears on default", () => {
+    expect(voiceMicDeviceId()).toBeNull();
+    setVoiceMicDeviceId(" usb-mic ");
+    expect(localStorage.getItem("neha.voice.mic")).toBe("usb-mic");
+    expect(voiceMicDeviceId()).toBe("usb-mic");
+    setVoiceMicDeviceId(null);
+    expect(voiceMicDeviceId()).toBeNull();
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+
+    localStorage.setItem("neha.voice.mic", "   ");
+    expect(voiceMicDeviceId()).toBeNull();
+    setVoiceMicDeviceId("");
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
   });
 });
 

@@ -18,7 +18,7 @@ use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
 use neha_record_sql::postgres::cluster::ClusterNode;
 use neha_record_sql::store::postgres::purge;
-use neha_record_sql::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
+use neha_record_sql::store::{ProjectedStore, Store};
 
 use super::{OfflineDirectory, SpaceBackend, SpaceBackendError};
 
@@ -129,7 +129,7 @@ impl PgSpaceBackend {
         .map_err(crate::space_backend::sql)?;
         let mut store: Option<Arc<ProjectedStore>> = None;
         let result = async {
-            let opened = Store::open_postgres_with_node(
+            let record = Store::open_postgres_with_node(
                 self.pool.clone(),
                 self.control_pool.clone(),
                 space_id,
@@ -139,13 +139,14 @@ impl PgSpaceBackend {
             .map_err(crate::space_backend::store)?;
             #[cfg(any(test, feature = "test-support"))]
             cold_provision_pause::pause(space_id).await;
-            let opened = ProjectedStore::open(Arc::new(opened))
+            let lease = record
+                .space_lease()
+                .expect("a PostgreSQL Store holds a lease");
+            let opened = record
+                .open_projected()
                 .await
                 .map_err(crate::space_backend::store)?;
             store = Some(Arc::clone(&opened));
-            let lease = opened
-                .space_lease()
-                .expect("a PostgreSQL Store holds a lease");
             let identity =
                 Identity::open_postgres_fenced(self.pool.clone(), space_id, lease).await?;
             let directory = self.clone().read_directory(space_id).await?;
@@ -524,11 +525,11 @@ mod tests {
             .unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = record.open_projected().await.unwrap();
         let identity = Identity::open_postgres_fenced(
             (*pool).clone(),
             space,
-            projected
+            record
                 .space_lease()
                 .expect("a PostgreSQL Store holds a lease"),
         )
@@ -1697,7 +1698,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected_b = ProjectedStore::open(record_b.clone()).await.unwrap();
+        let projected_b = record_b.open_projected().await.unwrap();
         let owner_b = Id::new();
         let member_b = Id::new();
         projected_b

@@ -106,7 +106,7 @@ pub(crate) async fn computer_mcp_test(
     // if the redaction set cannot be verified, withhold tool entries and error text.
     let scrubber = neha_bot::run::redaction::redaction_values(
         context.state(),
-        context.store(),
+        context.store().backend(),
         Some(context.secrets()),
         account.id,
         computer,

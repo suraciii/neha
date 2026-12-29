@@ -692,7 +692,7 @@ async fn bot_create_heals_a_missing_runtime_root_for_an_existing_legacy_computer
 #[tokio::test]
 async fn a_failed_bot_create_rolls_back_its_new_computer_runtime_workspace() {
     let (space, account, _, _, _) = primary_space(false).await;
-    space.plane.store.refuse_next_append_matching_for_test("");
+    space.record.refuse_next_append_matching_for_test("");
 
     let result = bot_create(
         &space.context(),
@@ -728,8 +728,7 @@ async fn a_failed_bot_create_rolls_back_its_new_computer_runtime_workspace() {
 async fn a_failed_primary_offer_rolls_back_its_new_computer_runtime_workspace() {
     let (space, account, _, _, _) = primary_space(false).await;
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_matching_for_test("primary_bot_init:");
 
     let result = ensure_primary_bot(&space.context(), &account).await;
@@ -805,7 +804,6 @@ async fn primary_offer_records_the_owners_machine_without_a_hosted_sandbox() {
         );
     }
     {
-        use neha_record::store::RecordBackend as _;
         let reservations = space
             .plane
             .store

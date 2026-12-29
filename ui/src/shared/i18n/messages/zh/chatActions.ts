@@ -74,6 +74,8 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.hangup": "挂断",
   "chatActions.voiceDock.mute": "麦克风静音",
   "chatActions.voiceDock.unmute": "取消静音",
+  "chatActions.voiceDock.microphone": "选择麦克风",
+  "chatActions.voiceDock.defaultMicrophone": "系统默认",
   "chatActions.voiceDock.handsFree": "免提",
   "chatActions.voiceDock.pushToTalk": "按住说话",
   "chatActions.voiceDock.switchToHandsFree": "切换到免提",

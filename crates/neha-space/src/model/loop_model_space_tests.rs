@@ -135,7 +135,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
 
     let meter = Arc::new(
         RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             Arc::clone(&clock),
             None,
             None,
@@ -212,7 +212,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
         .unwrap();
     let meter2 = Arc::new(
         RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             clock,
             None,
             None,
@@ -284,7 +284,7 @@ async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost()
     let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
     let user_id = Id::new();
     let meter = Arc::new(RunUsageMeter::new(
-        store.clone(),
+        store.backend(),
         Arc::new(neha_record::clock::SystemClock),
         None,
         None,

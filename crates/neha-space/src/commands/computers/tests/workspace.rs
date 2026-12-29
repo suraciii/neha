@@ -431,8 +431,7 @@ async fn a_failed_workspace_record_rolls_the_daemon_back() {
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_matching_for_test("workspace-rollback");
     let mut update = Box::pin(computer_update(
         &context,
@@ -509,8 +508,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_matching_for_test("workspace-disconnect");
     let mut update = Box::pin(computer_update(
         &context,

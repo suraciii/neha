@@ -63,7 +63,6 @@ impl ContractStores {
             RebuildMode::SqliteOffline => {
                 let path = self
                     .store
-                    .backend()
                     .database_file()
                     .expect("SQLite record path")
                     .to_path_buf();
@@ -107,7 +106,6 @@ async fn run_backfill_memory_tombstones(fixture: &ContractStores) {
         RebuildMode::SqliteOffline => {
             let path = fixture
                 .store
-                .backend()
                 .database_file()
                 .expect("SQLite record path")
                 .to_path_buf();
@@ -145,7 +143,6 @@ async fn question_answer_context(
         RebuildMode::SqliteOffline => {
             let path = fixture
                 .store
-                .backend()
                 .database_file()
                 .expect("SQLite record path")
                 .to_path_buf();
@@ -7070,8 +7067,8 @@ async fn p2p_peers_round_trip_revocation_scope_and_restore<F: ContractFixture>()
         first.store.upsert_p2p_peer(row.clone()).await.unwrap();
     }
 
-    // Rows are ordered by creation time; the Arc<dyn RecordBackend> layer
-    // forwards the same read and keeps another Space empty.
+    // Rows are ordered by creation time; the dyn backend handle reads the
+    // same rows and keeps another Space empty.
     let listed = first.store.p2p_peers().await.unwrap();
     assert_eq!(
         listed,
@@ -7083,7 +7080,7 @@ async fn p2p_peers_round_trip_revocation_scope_and_restore<F: ContractFixture>()
         ]
     );
     assert_eq!(first.store.active_p2p_peers().await.unwrap(), listed);
-    let backend: Arc<dyn RecordBackend> = first.store.clone();
+    let backend: Arc<dyn RecordBackend> = first.store.backend();
     assert_eq!(backend.p2p_peers().await.unwrap(), listed);
     assert!(
         second.store.p2p_peers().await.unwrap().is_empty(),

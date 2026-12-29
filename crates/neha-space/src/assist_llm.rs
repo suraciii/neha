@@ -1528,11 +1528,8 @@ mod tests {
     ) -> (Arc<CommandPlane>, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
-        let store = neha_record_sql::store::ProjectedStore::open(Arc::new(
-            neha_record_sql::store::Store::open(&home).await.unwrap(),
-        ))
-        .await
-        .unwrap();
+        let record = neha_record_sql::store::Store::open(&home).await.unwrap();
+        let store = record.open_projected().await.unwrap();
         let state = store.shared_state();
         let secrets = Arc::new(
             crate::secrets::Secrets::load(&home, store.record(), store.space_scope().to_owned())

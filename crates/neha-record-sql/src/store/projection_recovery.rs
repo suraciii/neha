@@ -26,7 +26,7 @@ async fn sqlite_fixture() -> (tempfile::TempDir, PathBuf, Arc<Store>, Arc<Projec
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     (directory, db, record, projected)
 }
 
@@ -1028,7 +1028,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
         .find(|row| row.board_id == board.to_string())
         .unwrap();
     assert!(board_row.canvas_json.as_deref().unwrap().contains(content));
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
@@ -1061,7 +1061,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     drop(projected);
     rebuild_sqlite_offline(&record).await;
     assert_eq!(after_file_delete, sqlite_dump(&pool).await);
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let delete = EventDraft::new(
         EventKind::BoardDeleted,
         author,
@@ -1089,7 +1089,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     drop(projected);
     rebuild_sqlite_offline(&record).await;
     assert_eq!(incremental, sqlite_dump(&pool).await);
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let shared = reopened.shared_state();
     let state = shared.read().unwrap();
     assert!(!state.boards.contains_key(&board));
@@ -1402,7 +1402,7 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     // Restart so decided approvals, closed questions, and compactions are Cold
     // (absent from Hot) before BoardDeleted commits.
     drop(projected);
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
@@ -1483,7 +1483,7 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     rebuild_sqlite_offline(&record).await;
     assert_eq!(incremental, sqlite_dump(&pool).await);
 
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     {
         let shared = reopened.shared_state();
         let state = shared.read().unwrap();
@@ -1773,7 +1773,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
         // table such as file_scopes, so no serve and no manifest signature is
         // possible.
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let error = match ProjectedStore::open(record.clone()).await {
+        let error = match record.open_projected().await {
             Ok(_) => panic!("a missing {table} projection table was served"),
             Err(error) => error,
         };
@@ -1824,7 +1824,7 @@ async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
             .unwrap();
         let error = record.projection_metadata().await.unwrap_err();
         assert!(error.to_string().contains(table), "{table}: {error}");
-        let error = match ProjectedStore::open(record.clone()).await {
+        let error = match record.open_projected().await {
             Ok(_) => panic!("a missing auxiliary {table} table was served"),
             Err(error) => error,
         };
@@ -2059,7 +2059,7 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let ids = append_parity_corpus(&projected).await;
     assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
     let incremental = postgres_dump(&pool, space).await;
@@ -2087,7 +2087,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (chat, file, drafts) = file_corpus();
     let ids = projected
         .append(AppendRequest::new(
@@ -2188,7 +2188,7 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     sqlx::query("DROP TABLE questions")
         .execute(&admin)
         .await
@@ -2197,7 +2197,7 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
 
     let error = record.projection_metadata().await.unwrap_err();
     assert!(error.to_string().contains("questions"), "{error}");
-    let error = match ProjectedStore::open(record.clone()).await {
+    let error = match record.open_projected().await {
         Ok(_) => panic!("a missing core projection table was served"),
         Err(error) => error,
     };
@@ -2388,7 +2388,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
             "{case}: expected a compatibility-gate refusal, got {:?}",
             metadata.trust()
         );
-        let error = ProjectedStore::open(record.clone()).await.err();
+        let error = record.open_projected().await.err();
         assert!(
             matches!(error, Some(StoreError::Refused(_))),
             "{case}: unexpected error {error:?}"
@@ -2417,7 +2417,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     neha_record::entities::verify_hot_state_parity(
         &projected.shared_state().read().unwrap(),
         &expected_state,
@@ -2432,7 +2432,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         .await
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    assert!(record.open_projected().await.is_err());
     drop(record);
 
     // Corrupt canonical rows refuse open without clearing authoritative tables.
@@ -2442,7 +2442,7 @@ async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
         .unwrap();
     let before = sqlite_dump(&pool).await;
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let error = ProjectedStore::open(record.clone()).await.err();
+    let error = record.open_projected().await.err();
     assert!(
         matches!(error, Some(StoreError::Refused(_))),
         "corrupt canonical rows must refuse open"
@@ -2640,7 +2640,7 @@ async fn sqlite_expiry_commit_cold_reads_the_bound_task_and_reclaims_it() {
 
     // The reclaim is persisted in the projection row across a cold reopen.
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert_eq!(
         reopened
             .reader()
@@ -2674,7 +2674,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
         .await
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(projected.seq(), Seq::ZERO);
     assert_eq!(
         marker(&pool, "projection_seq").await.as_deref(),
@@ -2697,7 +2697,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
     .await
     .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    assert!(record.open_projected().await.is_err());
     Arc::try_unwrap(record)
         .ok()
         .expect("the failed open released its record")
@@ -2729,7 +2729,7 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
     // Hot startup verifies O(1) bounds (no full-table COUNT(*) scan on events)
     // and trusts the intact projection at seq=3.
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(
         projected.last_seq().await.unwrap(),
         Seq::from_i64(3).unwrap()
@@ -2757,7 +2757,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -2791,7 +2791,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
     let before = postgres_dump(&pool, space).await;
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let error = match ProjectedStore::open(record.clone()).await {
+    let error = match record.open_projected().await {
         Ok(_) => panic!("PostgreSQL runtime open must fail closed without projection_seq"),
         Err(error) => error,
     };
@@ -2828,7 +2828,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
         Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     neha_record::entities::verify_hot_state_parity(
         &projected.shared_state().read().unwrap(),
         &expected_state,
@@ -3244,7 +3244,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     );
 
     // Reopen runs shadow parity for both Hot State and WakeupState.
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let (bot, owner) = {
         let state = reopened.shared_state();
         let guard = state.read().unwrap();
@@ -3296,7 +3296,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
             .unwrap()
             .is_some()
     );
-    let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened_again = record.open_projected().await.unwrap();
     close_sqlite(record, reopened_again).await;
 }
 
@@ -3309,7 +3309,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (active_run, decided_approval, decided_question, answered_vault_req) =
         append_hot_hydration_edge_cases(&projected).await;
     drop(projected);
@@ -3348,7 +3348,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
             .is_some()
     );
     // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert!(
         reopened
             .shared_state()
@@ -3525,7 +3525,7 @@ async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_truste
         metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     close_sqlite(record, reopened).await;
 }
 #[tokio::test]
@@ -3548,7 +3548,7 @@ async fn sqlite_corrupt_hot_rows_refuse_open_without_clearing_tables() {
         .unwrap();
     let before = sqlite_dump(&pool).await;
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let error = ProjectedStore::open(record.clone()).await.err();
+    let error = record.open_projected().await.err();
     assert!(
         matches!(error, Some(StoreError::Refused(_))),
         "a corrupt canonical role list must refuse open"
@@ -3717,7 +3717,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
         metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert!(
         !reopened
             .shared_state()
@@ -3801,7 +3801,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
         "reopen reads back the projected Approval rows the replay produced"
     );
 
-    let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened_again = record.open_projected().await.unwrap();
     close_sqlite(record, reopened_again).await;
 }
 
@@ -3942,7 +3942,7 @@ async fn a_restart_does_not_revive_a_revoked_persistent_grant() {
     close_sqlite(record, projected).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
         state.vault_run_grants.is_empty(),
@@ -3966,7 +3966,7 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
     close_sqlite(record, projected).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
         state.vault_run_grants.contains(&(run, entry)),
@@ -4018,7 +4018,7 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .unwrap();
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let err = match ProjectedStore::open(record.clone()).await {
+    let err = match record.open_projected().await {
         Ok(_) => panic!("opening a pruned Space without projection_seq must fail closed"),
         Err(error) => error,
     };
@@ -4324,7 +4324,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let now = Timestamp::now();
     let day_us = 86_400_000_000_i64;
@@ -4374,7 +4374,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let dir_zero = tempdir().unwrap();
     let home_zero = dir_zero.path().join("space.db");
     let rec_zero = Arc::new(Store::open(&home_zero).await.unwrap());
-    let proj_zero = ProjectedStore::open(rec_zero.clone()).await.unwrap();
+    let proj_zero = rec_zero.open_projected().await.unwrap();
     for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
         proj_zero
             .append(
@@ -4405,7 +4405,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let dir_multi = tempdir().unwrap();
     let home_multi = dir_multi.path().join("space.db");
     let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
-    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let proj_multi = rec_multi.open_projected().await.unwrap();
     let seed_user = Id::new();
     proj_multi
         .append(
@@ -4447,7 +4447,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
         pool_multi.close().await;
     }
     let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
-    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let proj_multi = rec_multi.open_projected().await.unwrap();
     let multi_report = proj_multi.prune_events(7, 2, now).await.unwrap();
     assert_eq!(multi_report.floor_seq, Seq::from_i64(5101).unwrap());
     assert_eq!(multi_report.deleted_events, 5101);
@@ -4573,7 +4573,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     // Seed 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) quiet runs before removing
@@ -4592,7 +4592,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
     close_sqlite(record, projected).await;
 
     let reopened_record = Arc::new(Store::open(&home).await.unwrap());
-    let reopened = ProjectedStore::open(reopened_record.clone()).await.expect(
+    let reopened = reopened_record.open_projected().await.expect(
         "cold reopen must succeed even when >256 quiet runs remain after AutomationRemoved",
     );
     assert!(
@@ -4628,7 +4628,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let proj = ProjectedStore::open(rec.clone()).await.unwrap();
+    let proj = rec.open_projected().await.unwrap();
     for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
         proj.append(
             AppendRequest::new(
@@ -4664,7 +4664,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let proj_q = ProjectedStore::open(rec_q.clone()).await.unwrap();
+    let proj_q = rec_q.open_projected().await.unwrap();
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     proj_q
         .append(
@@ -4690,7 +4690,8 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let reopened = ProjectedStore::open(reopened_rec.clone())
+    let reopened = reopened_rec
+        .open_projected()
         .await
         .expect("PG cold reopen must succeed after >256 quiet runs remain for removed Automation");
     assert!(
@@ -4731,7 +4732,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let old_cmd = Id::new();
     let fresh_cmd = Id::new();
     let owner = Id::new();
@@ -4919,7 +4920,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
             .await
             .unwrap(),
     );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -5346,7 +5347,7 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
         metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     {
         let shared = reopened.shared_state();
         let hot = shared.read().unwrap();
@@ -5453,7 +5454,7 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("record.sqlite");
     let record = Arc::new(Store::open(&db_path).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let (owner, computer, bot, chat, msg, run) = (
         Id::new(),
