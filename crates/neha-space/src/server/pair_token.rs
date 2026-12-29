@@ -645,7 +645,8 @@ async fn record_paired_computer(
     }
     drop(revoking);
     if let Some(account) = &account
-        && let Err(error) = crate::commands::ensure_primary_bot(&context, account).await
+        && let Err(error) =
+            crate::commands::ensure_primary_bot(&context.workspace_env(), account).await
     {
         tracing::warn!(
             target: "neha::computer",

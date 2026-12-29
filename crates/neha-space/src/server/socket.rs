@@ -319,7 +319,7 @@ async fn handle_socket(
     // stays open.
     let context = server.command_context();
     match commands::admit_write_gate(&context, account.id, true).await {
-        Ok(()) => match commands::ensure_primary_bot(&context, &account).await {
+        Ok(()) => match commands::ensure_primary_bot(&context.workspace_env(), &account).await {
             Ok(Some(_)) => {}
             Ok(None) => {}
             Err(error) => {

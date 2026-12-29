@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one bots command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &BotsEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,

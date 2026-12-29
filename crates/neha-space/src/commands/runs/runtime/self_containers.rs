@@ -91,7 +91,7 @@ pub(crate) fn fallback_task_card_title(title: Option<&str>, text: &str) -> Strin
 /// a newly created Task and its Thread.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_task_ref_card(
-    context: &crate::commands::CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     log: &RunLog<'_>,
     domain_tag: &[u8],
     action: Id,
@@ -121,7 +121,7 @@ pub(crate) async fn post_task_ref_card(
 /// ids so startup crash recovery can finish an interrupted Task-card write.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn post_task_ref_card_raw(
-    context: &crate::commands::CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     bot: Id,
     acting: Id,
     chat: Id,
@@ -160,7 +160,7 @@ pub(crate) async fn post_task_ref_card_raw(
     )
     .acting(acting);
     let card_appended = append(
-        context.store(),
+        context.store,
         acting,
         card_cmd,
         format!("task-ref-card:{task_id}"),
@@ -171,7 +171,7 @@ pub(crate) async fn post_task_ref_card_raw(
     .await?;
     let card_message = if card_appended.existing {
         context
-            .store()
+            .store
             .command(card_cmd)
             .await
             .map_err(store_error)?
@@ -317,7 +317,7 @@ pub(crate) async fn execute(
             );
             let mut outcome = crate::commands::board_create(
                 CommandEnvelope {
-                    context: &context,
+                    context: &context.board_env(),
                     account: &account,
                     command_id: create_cmd,
                     fingerprint,
@@ -350,7 +350,7 @@ pub(crate) async fn execute(
                 );
                 let canvas_outcome = match crate::commands::board_canvas_save(
                     CommandEnvelope {
-                        context: &context,
+                        context: &context.board_env(),
                         account: &account,
                         command_id: canvas_cmd,
                         fingerprint: format!("self-board-canvas:{board_id}:{}", content.len()),
@@ -389,7 +389,7 @@ pub(crate) async fn execute(
                 arguments.description.as_deref().unwrap_or("")
             );
             let mut outcome = crate::commands::group_create(
-                &context,
+                &context.chats_env(),
                 &account,
                 create_cmd,
                 fingerprint,
@@ -417,7 +417,7 @@ pub(crate) async fn execute(
                     &[b"self-container-group-canvas", action.as_uuid().as_bytes()],
                 );
                 let canvas_outcome = match crate::commands::group_canvas_save(
-                    &context,
+                    &context.chats_env(),
                     &account,
                     canvas_cmd,
                     format!("self-group-canvas:{group_id}:{}", content.len()),
@@ -491,7 +491,7 @@ pub(crate) async fn execute(
             );
             let outcome = crate::commands::task_create_from_bot(
                 CommandEnvelope {
-                    context: &context,
+                    context: &context.board_env(),
                     account: &account,
                     command_id: create_cmd,
                     fingerprint,
@@ -539,7 +539,7 @@ pub(crate) async fn execute(
             // Post a live clickable Task Reference Card into the 1:1 Chat so
             // the User can jump straight into the Task's Thread.
             let card_message = match post_task_ref_card(
-                &context,
+                context.core(),
                 log,
                 b"self-container-task-card",
                 action,

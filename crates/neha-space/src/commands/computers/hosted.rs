@@ -9,14 +9,14 @@ use super::*;
 /// on a machine where that environment cannot start: the User would get a Bot
 /// that cannot work, and the record would outlive the failure.
 fn new_hosted(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     account: &Account,
     name: String,
     sharing: ComputerSharing,
     space: bool,
 ) -> Result<ComputerView, ApiError> {
     let computer = Id::new();
-    let worker_backed = context.hosted().is_worker();
+    let worker_backed = context.computers.hosted.is_worker();
     let workspace = derived_hosted_workspace(context, computer)?;
     if !worker_backed && let Err(error) = std::fs::create_dir_all(&workspace) {
         return Err(ApiError::internal(format!(
@@ -39,7 +39,8 @@ fn new_hosted(
         // already hold another Bot's links, which are not this Computer's test.
         let probe = workspace.join(".probe");
         let local = context
-            .local_hosted()
+            .computers
+            .local_hosted
             .ok_or_else(|| ApiError::internal("this Space has no local sandbox root"))?;
         let probed = std::fs::create_dir_all(&probe).and_then(|()| {
             LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()])
@@ -61,7 +62,8 @@ fn new_hosted(
     }
 
     context
-        .runtime()
+        .computers
+        .runtime
         .lock()
         .map_err(|_| ApiError::internal("runtime state lock"))?
         .insert_hosted_workspace(computer, workspace.clone());
@@ -139,7 +141,7 @@ fn computer_created(owner: Id, view: &ComputerView) -> EventDraft {
 
 /// Creates a fresh exclusive Hosted Computer for one Bot.
 pub(crate) fn fresh_hosted(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     account: &Account,
 ) -> Result<(ComputerView, EventDraft), ApiError> {
     check_desktop_quota(context, account)?;
@@ -208,13 +210,17 @@ pub(crate) fn desktop_usage(
 ///
 /// Only a worker-backed Space creates Desktops; a process-local Hosted
 /// Computer is not listed as one and its creation keeps no quota.
-fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Result<(), ApiError> {
-    let Some(worker) = context.worker() else {
+fn check_desktop_quota(
+    context: &crate::commands::WorkspaceEnv<'_>,
+    account: &Account,
+) -> Result<(), ApiError> {
+    let Some(worker) = context.computers.worker.map(AsRef::as_ref) else {
         return Ok(());
     };
     let usage = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id)
@@ -236,12 +242,13 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
 
 /// Returns a User's Space Computer, creating it on first use.
 pub(crate) fn ensure_space_computer(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     account: &Account,
 ) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if let Some(view) = state
@@ -287,7 +294,7 @@ pub(crate) fn ensure_space_computer(
 /// A genuine internal error is not a missing sandbox: it stays an error rather
 /// than silently choosing a different machine.
 pub(crate) fn offer_computer(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     account: &Account,
 ) -> Result<(ComputerView, Option<EventDraft>), ApiError> {
     match ensure_space_computer(context, account) {
@@ -295,7 +302,8 @@ pub(crate) fn offer_computer(
         Err(hosted_error) if hosted_error.code() != ErrorCode::Internal => {
             let has_space = {
                 let state = context
-                    .state()
+                    .core
+                    .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 state
@@ -303,7 +311,7 @@ pub(crate) fn offer_computer(
                     .values()
                     .any(|view| view.owner == account.id && view.space)
             };
-            if let Some(local) = usable_local_computer(context.state(), account.id)? {
+            if let Some(local) = usable_local_computer(context.core.state, account.id)? {
                 return Ok((local, None));
             }
             if has_space {
@@ -347,8 +355,11 @@ fn usable_local_computer(
 /// The record is enough for a Chat; the local ticket pairs a daemon to this
 /// same Computer later. A Member whose machine is elsewhere gets no record:
 /// naming this machine as their Computer would be false.
-fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Option<ComputerView> {
-    if context.deployment() != crate::config::DeploymentMode::Local || !account.role.owns() {
+fn default_local_computer(
+    context: &crate::commands::WorkspaceEnv<'_>,
+    account: &Account,
+) -> Option<ComputerView> {
+    if context.core.deployment != crate::config::DeploymentMode::Local || !account.role.owns() {
         return None;
     }
     Some(ComputerView {
@@ -405,12 +416,12 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
 
 /// Derives a Hosted Workspace from the current deployment, never from Hot.
 pub(super) fn derived_hosted_workspace(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     computer: Id,
 ) -> Result<PathBuf, ApiError> {
-    if context.hosted().is_worker() {
+    if context.computers.hosted.is_worker() {
         Ok(PathBuf::from(crate::workers::workspace_path(
-            Some(context.space_id()),
+            Some(context.core.space_id),
             computer,
         )))
     } else {
@@ -418,7 +429,8 @@ pub(super) fn derived_hosted_workspace(
         // worker runtime and no process-local sandbox there is no path this
         // process may name, delete, or clear.
         Ok(context
-            .local_hosted()
+            .computers
+            .local_hosted
             .ok_or_else(|| {
                 ApiError::unavailable("the container backend is offline; retry once it returns")
             })?
@@ -428,11 +440,12 @@ pub(super) fn derived_hosted_workspace(
 
 /// Returns the authoritative runtime root, healing a missing entry safely.
 pub(crate) fn hosted_workspace(
-    context: &CommandContext<'_>,
+    context: &crate::commands::WorkspaceEnv<'_>,
     computer: Id,
 ) -> Result<PathBuf, ApiError> {
     let mut runtime = context
-        .runtime()
+        .computers
+        .runtime
         .lock()
         .map_err(|_| ApiError::internal("runtime state lock"))?;
     if let Some(workspace) = runtime.hosted_workspace(computer) {
@@ -444,30 +457,30 @@ pub(crate) fn hosted_workspace(
 }
 
 /// Rolls back the runtime root installed before a Hosted create commits.
-pub(crate) fn discard_hosted_workspace(context: &CommandContext<'_>, computer: Id) {
-    if let Ok(mut runtime) = context.runtime().lock() {
+pub(crate) fn discard_hosted_workspace(context: &crate::commands::WorkspaceEnv<'_>, computer: Id) {
+    if let Ok(mut runtime) = context.computers.runtime.lock() {
         runtime.remove_hosted_workspace(computer);
     }
 }
 
 /// Creates a Hosted Computer the owner names.
 pub(crate) async fn computer_create(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
     arguments: ComputerCreate,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // Serialize with Bot creation and moves, so the quota count and the new
     // Computer cannot race another one.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
@@ -480,23 +493,29 @@ pub(crate) async fn computer_create(
             "a Computer name is at most 64 characters",
         ));
     }
-    check_desktop_quota(context, account)?;
-    let view = new_hosted(context, account, name, arguments.sharing, false)?;
+    check_desktop_quota(&context.workspace(), account)?;
+    let view = new_hosted(
+        &context.workspace(),
+        account,
+        name,
+        arguments.sharing,
+        false,
+    )?;
     let workspace = std::path::PathBuf::from(&view.working_dir);
     let result = serde_json::to_value(viewed_computer(
         &view,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
     .map_err(json_error)?;
     let draft = computer_created(account.id, &view);
     #[cfg(test)]
     pause_hosted_create_before_append(command_id).await;
     let appended = match append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint.clone(),
@@ -508,19 +527,19 @@ pub(crate) async fn computer_create(
     {
         Ok(appended) => appended,
         Err(error) => {
-            discard_hosted_workspace(context, view.id);
-            if !context.hosted().is_worker() {
+            discard_hosted_workspace(&context.workspace(), view.id);
+            if !context.computers.hosted.is_worker() {
                 let _ = std::fs::remove_dir_all(&workspace);
             }
             return Err(error);
         }
     };
     if appended.existing {
-        discard_hosted_workspace(context, view.id);
-        if !context.hosted().is_worker() {
+        discard_hosted_workspace(&context.workspace(), view.id);
+        if !context.computers.hosted.is_worker() {
             let _ = std::fs::remove_dir_all(&workspace);
         }
-        return replay_owned_computer(context.store(), command_id, &fingerprint, account)
+        return replay_owned_computer(context.core.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
@@ -644,7 +663,7 @@ mod tests {
             role: neha::role::Role::Owner,
         };
 
-        let error = check_desktop_quota(&context, &account).unwrap_err();
+        let error = check_desktop_quota(&context.workspace_env(), &account).unwrap_err();
         assert_eq!(error.code(), ErrorCode::Quota);
         assert!(error.message().contains('1'), "{error}");
         assert!(

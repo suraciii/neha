@@ -290,7 +290,7 @@ async fn remove_account_inner(
         .collect();
     for board in &solo_boards {
         let outcome = super::board::board_delete(
-            &context,
+            &context.board_env(),
             account,
             command("board", account.id, *board, generation),
             fingerprint("board", account.id, *board, generation),
@@ -405,7 +405,7 @@ async fn remove_account_inner(
     let bots = owned_bots(&context, account.id)?;
     for bot in bots {
         let outcome = bot_delete_inner(
-            &context,
+            &context.bots_env(),
             account,
             command("bot", account.id, bot, generation),
             fingerprint("bot", account.id, bot, generation),
@@ -431,10 +431,10 @@ async fn remove_account_inner(
             .map(|view| view.kind.clone())
             .ok_or_else(|| ApiError::internal("a Computer vanished during leave"))?;
         if kind == "local" {
-            computer_revoke(&context, account, computer).await?;
+            computer_revoke(&context.computers_env(), account, computer).await?;
         } else {
             computer_delete_for_member_leave(
-                &context,
+                &context.computers_env(),
                 account,
                 command("computer", account.id, computer, generation),
                 fingerprint("computer", account.id, computer, generation),
@@ -470,7 +470,7 @@ async fn remove_account_inner(
     // Provider deletes its API key atomically; historical usage_records stay.
     for provider_id in personal_providers(&context, account.id)? {
         provider_remove(
-            &context,
+            &context.providers_env(),
             account,
             command("personal-provider", account.id, provider_id, generation),
             fingerprint("personal-provider", account.id, provider_id, generation),
@@ -950,8 +950,12 @@ pub(crate) async fn notify_affected_creators(
     // append below cannot interleave with it.
     let _groups = context.locks().groups().lock_many(&conversations).await;
     let notices = affected_work_by_others(context, account)?;
-    let draft_groups =
-        affected_work_drafts(context, &notices, "its Bot's owner left this Space", false)?;
+    let draft_groups = affected_work_drafts(
+        context.core(),
+        &notices,
+        "its Bot's owner left this Space",
+        false,
+    )?;
     for (notice, drafts) in notices.into_iter().zip(draft_groups) {
         append(
             context.store(),
@@ -975,12 +979,12 @@ pub(crate) struct AffectedWork {
 }
 
 pub(crate) fn affected_work_by_others_for_bot(
-    context: &CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     account: Id,
     bot: Id,
 ) -> Result<Vec<AffectedWork>, ApiError> {
     let state = context
-        .state()
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut work = state
@@ -1016,7 +1020,7 @@ pub(crate) fn affected_work_by_others(
     };
     let mut work = owned
         .into_iter()
-        .map(|bot| affected_work_by_others_for_bot(context, account, bot))
+        .map(|bot| affected_work_by_others_for_bot(context.core(), account, bot))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -1030,14 +1034,14 @@ pub(crate) fn affected_work_by_others(
 /// The drafts can travel in the Bot's deletion append, so a committed delete
 /// cannot lose its notices to a later failed write.
 pub(crate) fn affected_work_drafts(
-    context: &CommandContext<'_>,
+    context: &crate::commands::Core<'_>,
     notices: &[AffectedWork],
     reason: &str,
     include_surviving_groups: bool,
 ) -> Result<Vec<Vec<EventDraft>>, ApiError> {
     let groups = {
         let state = context
-            .state()
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         notices
@@ -1126,7 +1130,9 @@ async fn schedule_stopped_work(context: &CommandContext<'_>, mut work: StoppedWo
             queued.extend(extra);
         }
     }
-    queued.extend(crate::commands::board::schedule_freed_bots(context, &work.freed_bots).await);
+    queued.extend(
+        crate::commands::board::schedule_freed_bots(context.core(), &work.freed_bots).await,
+    );
     queued
 }
 
@@ -1344,7 +1350,7 @@ async fn stop_runs(
         }
     }
     for run in &runs {
-        drafts.extend(stop_end_events(context, run).await?);
+        drafts.extend(stop_end_events(context.core(), run).await?);
     }
     let mut identity = Vec::new();
     for run in &runs {
@@ -1380,7 +1386,11 @@ async fn stop_runs(
     )
     .await?;
     if !appended.existing {
-        super::cleanup::release_ended_executions(context, &appended.events);
+        super::cleanup::release_ended_executions(
+            context.runs(),
+            context.screens(),
+            &appended.events,
+        );
         return Ok(StoppedWork {
             released_containers: released
                 .iter()

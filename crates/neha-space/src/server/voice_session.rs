@@ -306,7 +306,8 @@ pub(super) async fn session(
     {
         let context = server.command_context();
         crate::commands::authority::require_flag(
-            &context,
+            context.state(),
+            &context.deployment_flags(),
             neha::flags::FeatureFlag::VoiceRealtime,
             &account,
         )?;
@@ -336,15 +337,8 @@ pub(super) async fn session(
     let native = if preferences.mode == "hands_free"
         && preferences.vad != VadPreference::Off
         && query.voice_protocol.unwrap_or(0) >= 2
-        && {
-            let context = server.command_context();
-            crate::commands::authority::evaluate_flag(
-                &context,
-                neha::flags::FeatureFlag::VoiceLiveTalker,
-                &account,
-            )
-            .enabled
-        } {
+        && talker::flag_enabled(&server, neha::flags::FeatureFlag::VoiceLiveTalker, &account)
+    {
         talker::plan_native(talker::NativePlanRequest {
             server: &server,
             account: &account,
@@ -789,7 +783,13 @@ pub(super) async fn release_screen_control(
 ) -> bool {
     let context = server.command_context();
     matches!(
-        crate::commands::resume_screen(&context, account.id, bot).await,
+        crate::commands::resume_screen(
+            &context.workspace_env(),
+            context.run_wake(),
+            account.id,
+            bot
+        )
+        .await,
         crate::commands::ScreenResumeOutcome::Resumed
     )
 }

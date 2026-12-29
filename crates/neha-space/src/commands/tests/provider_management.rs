@@ -63,7 +63,7 @@ async fn add_provider(
 ) -> (Id, Vec<Id>) {
     let default_model = names.first().expect("a Provider needs a Model");
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         admin,
         Id::new(),
         fingerprint.to_owned(),
@@ -105,7 +105,7 @@ async fn add_provider(
 /// Adds one manually declared Personal Provider owned by `admin`.
 async fn add_personal_provider(space: &TestSpace, admin: &Account) -> (Id, Vec<Id>) {
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         admin,
         Id::new(),
         "provider-add:personal".to_owned(),
@@ -234,7 +234,7 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
     .await;
 
     let renamed = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:name".to_owned(),
@@ -261,7 +261,7 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
     assert_eq!(view.enabled, None, "naming a Provider leaves it enabled");
 
     let disabled = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:disable".to_owned(),
@@ -286,7 +286,7 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
     assert_eq!(provider_of(&space, second).enabled, Some(false));
 
     // The disabled Provider and its Models stay readable.
-    let providers = provider_list(&space.context(), &admin)
+    let providers = provider_list(&space.context().providers_env(), &admin)
         .await
         .unwrap()
         .result;
@@ -297,7 +297,10 @@ async fn an_admin_renames_and_disables_a_provider_and_a_replay_keeps_both_fields
         .find(|provider| provider["id"] == json!(second))
         .unwrap();
     assert_eq!(listed["enabled"], json!(false));
-    let models = model_list(&space.context(), &admin).await.unwrap().result;
+    let models = model_list(&space.context().providers_env(), &admin)
+        .await
+        .unwrap()
+        .result;
     assert!(
         models
             .as_array()
@@ -333,7 +336,7 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
 
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:default".to_owned(),
@@ -360,7 +363,7 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
 
     let error = error_of(
         model_set(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "model-set:default".to_owned(),
@@ -385,7 +388,7 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
 
     // A Model beside the default can be disabled.
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:other".to_owned(),
@@ -426,7 +429,7 @@ async fn a_disabled_model_stays_disabled_across_a_provider_refresh() {
     let disabled_model = models[1];
 
     let outcome = model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:disable".to_owned(),
@@ -450,7 +453,7 @@ async fn a_disabled_model_stays_disabled_across_a_provider_refresh() {
     assert_eq!(recorded["overrides"]["enabled"], json!(false));
 
     provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:keep-disabled".to_owned(),
@@ -467,7 +470,10 @@ async fn a_disabled_model_stays_disabled_across_a_provider_refresh() {
         Some(false),
         "a refresh keeps the override that disables the Model"
     );
-    let models = model_list(&space.context(), &admin).await.unwrap().result;
+    let models = model_list(&space.context().providers_env(), &admin)
+        .await
+        .unwrap()
+        .result;
     let listed = models
         .as_array()
         .unwrap()
@@ -493,7 +499,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
 
     let unknown = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:unknown".to_owned(),
@@ -515,7 +521,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
 
     let denied = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &member,
             Id::new(),
             "provider-edit:member".to_owned(),
@@ -537,7 +543,7 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
 
     let empty = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:empty".to_owned(),
@@ -592,7 +598,7 @@ async fn enabling_a_model_leaves_no_enabled_override_behind() {
         overrides: ModelOverrides,
     ) -> crate::commands::Outcome {
         model_set(
-            &space.context(),
+            &space.context().providers_env(),
             admin,
             Id::new(),
             fingerprint.to_owned(),
@@ -676,7 +682,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
     ] {
         let error = error_of(
             provider_edit(
-                &space.context(),
+                &space.context().providers_env(),
                 &admin,
                 Id::new(),
                 format!("provider-edit:url:{invalid}"),
@@ -699,7 +705,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
 
     // A valid address is recorded trimmed.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:url".to_owned(),
@@ -714,7 +720,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
 
     // A custom Provider may inherit a catalog vendor's metadata.
     let edited = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:metadata".to_owned(),
@@ -733,7 +739,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
 
     // An empty value clears it.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:metadata-clear".to_owned(),
@@ -746,7 +752,7 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
     // The catalog does not name this vendor, so the edit is refused.
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:metadata-unknown".to_owned(),
@@ -793,7 +799,7 @@ async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
 
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:catalog-metadata".to_owned(),
@@ -831,6 +837,7 @@ async fn a_personal_provider_edit_needs_no_deployment_catalog() {
     let deployment: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(UnreadableCatalog);
     let context = space.context_builder().models(Some(&deployment)).build();
+    let context = context.providers_env();
     let edit = |provider: Id, name: Option<String>, enabled: Option<bool>| ProviderEdit {
         api_key: None,
         add_models: Vec::new(),
@@ -906,7 +913,7 @@ async fn a_paused_model_cannot_become_the_space_default() {
     .await;
     let paused = models[1];
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:paused-default".to_owned(),
@@ -922,7 +929,7 @@ async fn a_paused_model_cannot_become_the_space_default() {
     .unwrap();
     let error = error_of(
         model_default(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "model-default:paused".to_owned(),
@@ -952,7 +959,7 @@ async fn connecting_a_provider_ignores_an_unresolvable_deployment_default() {
         .await
         .unwrap();
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:deployment-default".to_owned(),
@@ -998,7 +1005,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
     //    adapts incompatible text values while preserving cheapest-first order,
     //    explicit `None` entries, and the Space's default Model.
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:custom-thinking".to_owned(),
@@ -1056,7 +1063,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
 
     // Same-family protocol switch preserves custom effort text with no models event.
     let same_family = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:same-family".to_owned(),
@@ -1091,7 +1098,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
     // Cross-family switch to Anthropic adapts text effort to budget tokens,
     // keeps explicit `None` and offered levels, syncs overrides, and keeps default.
     let to_anthropic = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:to-anthropic".to_owned(),
@@ -1156,7 +1163,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
 
     // 3. Personal Provider protocol switch preserves owner scope and leaves the Space default untouched.
     let personal_added = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:personal-thinking".to_owned(),
@@ -1192,7 +1199,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
         serde_json::from_value(personal_added.result["models"][0]["id"].clone()).unwrap();
 
     let personal_switched = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:personal-to-openai".to_owned(),
@@ -1261,7 +1268,7 @@ async fn a_protocol_edit_adapts_thinking_mappings_to_the_new_protocol() {
         .await;
 
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:legacy-to-responses".to_owned(),
@@ -1341,7 +1348,7 @@ async fn pausing_a_discovered_model_needs_no_endpoint() {
     // The endpoint is unreachable and no key is stored. Availability is a
     // record edit, so it must not ask the endpoint to list the Model again.
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:offline".to_owned(),
@@ -1519,7 +1526,7 @@ async fn an_address_and_key_edit_commit_together() {
     .await;
 
     let outcome = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:atomic-address-key".to_owned(),
@@ -1558,7 +1565,7 @@ async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
     let admin = account(true);
     let (personal, _models) = add_personal_provider(&space, &admin).await;
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:pause-before-models".to_owned(),
@@ -1579,7 +1586,7 @@ async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
 
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:paused-models".to_owned(),
@@ -1605,7 +1612,7 @@ async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
     let (active, _models) = add_personal_provider(&space, &admin).await;
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:model-and-key".to_owned(),
@@ -1635,7 +1642,7 @@ async fn adding_a_tool_model_repairs_a_text_only_provider() {
     let admin = account(true);
     let (personal, models) = add_personal_provider(&space, &admin).await;
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:text-only-before-add".to_owned(),
@@ -1651,7 +1658,7 @@ async fn adding_a_tool_model_repairs_a_text_only_provider() {
     .expect("the only Model becomes text only");
 
     let outcome = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:repair-tools".to_owned(),
@@ -1685,7 +1692,7 @@ async fn a_whitespace_name_is_no_name_and_adds_no_update_event() {
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:blank-name".to_owned(),
@@ -1736,7 +1743,7 @@ async fn a_key_only_edit_records_a_key_replacement() {
     .await;
 
     let outcome = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:key-only".to_owned(),
@@ -1771,7 +1778,7 @@ async fn a_model_edit_keeps_a_model_that_can_call_tools() {
     let (personal, models) = add_personal_provider(&space, &admin).await;
     let text_only = models[0];
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:add-tool".to_owned(),
@@ -1793,7 +1800,7 @@ async fn a_model_edit_keeps_a_model_that_can_call_tools() {
     .await
     .expect("the tool Model is added");
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:text-only".to_owned(),
@@ -1809,7 +1816,7 @@ async fn a_model_edit_keeps_a_model_that_can_call_tools() {
     .expect("the non-default Model becomes text only");
     let error = error_of(
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-edit:remove-tool".to_owned(),
@@ -1859,7 +1866,7 @@ async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
     let (admin, _member) = seed_accounts(&space).await;
 
     let draft = crate::commands::provider_test(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         neha::surface::ProviderTest {
             provider: None,
@@ -1895,7 +1902,7 @@ async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
     )
     .await;
     let saved = crate::commands::provider_test(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         neha::surface::ProviderTest {
             provider: Some(provider),
@@ -1916,7 +1923,7 @@ async fn a_provider_test_reports_a_missing_v1_and_a_readable_listing() {
 
     // A refused key is a structured answer, not a command failure.
     let refused = crate::commands::provider_test(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         neha::surface::ProviderTest {
             provider: None,
@@ -1956,7 +1963,7 @@ async fn a_provider_test_reports_an_unsupported_listing_as_connected() {
     let (admin, _member) = seed_accounts(&space).await;
 
     let result = crate::commands::provider_test(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         neha::surface::ProviderTest {
             provider: None,
@@ -1980,7 +1987,7 @@ async fn a_provider_test_reports_an_unsupported_listing_as_connected() {
     // A base that already ends in `/v1` has no sibling to try, so its 404 is
     // the same non-blocking unsupported listing.
     let at_v1 = crate::commands::provider_test(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         neha::surface::ProviderTest {
             provider: None,
@@ -2015,7 +2022,7 @@ async fn a_provider_edit_adds_and_removes_models_in_one_write() {
     let kept_before = model_of(&space, models[0]);
 
     let outcome = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:incremental".to_owned(),
@@ -2078,7 +2085,7 @@ async fn a_bulk_pause_keeps_the_default_model_enabled() {
     let default = models[0];
 
     let outcome = crate::commands::model_set_enabled(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set-enabled:pause".to_owned(),
@@ -2115,7 +2122,7 @@ async fn a_bulk_pause_keeps_the_default_model_enabled() {
     // Enabling the batch clears the pause overrides again; the default Model
     // was never paused, so only the other two count as changed.
     let enabled = crate::commands::model_set_enabled(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set-enabled:enable".to_owned(),
@@ -2141,7 +2148,7 @@ async fn a_new_provider_records_the_name_the_connection_states() {
     let space = TestSpace::open().await;
     let (admin, _member) = seed_accounts(&space).await;
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:named-provider".to_owned(),
@@ -2208,7 +2215,7 @@ async fn a_new_provider_records_the_name_the_connection_states() {
 
     // An unnamed connection writes the add alone.
     let unnamed = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:unnamed-provider".to_owned(),
@@ -2261,7 +2268,7 @@ async fn a_named_refresh_says_it_read_local_metadata() {
     .await;
 
     let refreshed = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:named".to_owned(),
@@ -2301,7 +2308,7 @@ async fn custom_metadata_reference_finds_an_unlisted_vision_model_and_keeps_over
     };
 
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:deepseek-vision-reference".to_owned(),
@@ -2317,7 +2324,7 @@ async fn custom_metadata_reference_finds_an_unlisted_vision_model_and_keeps_over
     assert_eq!(model["field_sources"]["reads_images"], json!("catalog"));
 
     let explicit = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:deepseek-vision-override".to_owned(),
@@ -2350,7 +2357,7 @@ async fn a_replayed_refresh_keeps_the_source_it_recorded() {
     let command_id = Id::new();
     let fingerprint = "provider-refresh:replayed".to_owned();
     let first = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         command_id,
         fingerprint.clone(),
@@ -2362,9 +2369,15 @@ async fn a_replayed_refresh_keeps_the_source_it_recorded() {
 
     // A delivery that finished while this one ran replays the recorded answer;
     // the source is part of that answer, not a field added after recording.
-    let replayed = provider_refresh(&space.context(), &admin, command_id, fingerprint, provider)
-        .await
-        .unwrap();
+    let replayed = provider_refresh(
+        &space.context().providers_env(),
+        &admin,
+        command_id,
+        fingerprint,
+        provider,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         replayed.result, first.result,
         "a replayed refresh confirms the recorded source"
@@ -2393,7 +2406,7 @@ async fn a_provider_edit_keeps_the_default_and_at_least_one_model() {
         names: &[&str],
     ) -> Result<crate::commands::Outcome, ApiError> {
         provider_edit(
-            &space.context(),
+            &space.context().providers_env(),
             admin,
             Id::new(),
             "provider-edit:guards".to_owned(),
@@ -2468,28 +2481,36 @@ async fn a_provider_test_checks_saved_provider_permissions() {
 
     // A Member cannot probe a Space Provider.
     let error = error_of(
-        crate::commands::provider_test(&space.context(), &member, saved(space_provider)).await,
+        crate::commands::provider_test(
+            &space.context().providers_env(),
+            &member,
+            saved(space_provider),
+        )
+        .await,
     );
     assert_eq!(error.code(), ErrorCode::Forbidden);
 
     // A Personal Provider belongs to its owner alone; the probe returns a
     // structured answer instead of failing on the unreachable endpoint.
     let (personal, _personal_models) = add_personal_provider(&space, &member).await;
-    let answer = crate::commands::provider_test(&space.context(), &member, saved(personal))
-        .await
-        .expect("the owner may test a Personal Provider")
-        .result;
+    let answer =
+        crate::commands::provider_test(&space.context().providers_env(), &member, saved(personal))
+            .await
+            .expect("the owner may test a Personal Provider")
+            .result;
     assert_eq!(answer["ok"], json!(false));
     assert_eq!(answer["status"], json!("unreachable"));
 
     // Another User cannot learn that the Provider exists.
-    let error =
-        error_of(crate::commands::provider_test(&space.context(), &admin, saved(personal)).await);
+    let error = error_of(
+        crate::commands::provider_test(&space.context().providers_env(), &admin, saved(personal))
+            .await,
+    );
     assert_eq!(error.code(), ErrorCode::NotFound);
 
     // While Personal Providers are disabled, even the owner cannot test one.
     super::super::accounts::space_update(
-        &space.context(),
+        &space.context().accounts_env(),
         &admin,
         Id::new(),
         "space-update:no-personal-providers".to_owned(),
@@ -2499,8 +2520,10 @@ async fn a_provider_test_checks_saved_provider_permissions() {
     )
     .await
     .unwrap();
-    let error =
-        error_of(crate::commands::provider_test(&space.context(), &member, saved(personal)).await);
+    let error = error_of(
+        crate::commands::provider_test(&space.context().providers_env(), &member, saved(personal))
+            .await,
+    );
     assert_eq!(error.code(), ErrorCode::Forbidden);
 }
 
@@ -2573,6 +2596,7 @@ async fn a_deployment_model_default_receipt_names_the_acting_admin() {
     let delegated: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(FixedDeploymentCatalog(catalog));
     let context = space.context_builder().models(Some(&delegated)).build();
+    let context = context.providers_env();
     let command = Id::new();
 
     model_default(
@@ -2658,6 +2682,7 @@ async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides
     let delegated: std::sync::Arc<dyn crate::server::DelegatedModels> =
         std::sync::Arc::new(FixedDeploymentCatalog(catalog));
     let context = space.context_builder().models(Some(&delegated)).build();
+    let context = context.providers_env();
 
     let outcome = model_set_enabled(
         &context,
@@ -2702,7 +2727,10 @@ async fn model_list_marks_speech_models_and_keeps_them_out_of_the_chat_default()
     .await;
     let (chat, transcribe, synthesize) = (models[0], models[1], models[2]);
 
-    let listed = model_list(&space.context(), &admin).await.unwrap().result;
+    let listed = model_list(&space.context().providers_env(), &admin)
+        .await
+        .unwrap()
+        .result;
     let speech_of = |model: Id| {
         listed
             .as_array()
@@ -2781,7 +2809,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
     // A speech Model can never be named the default, even when it is the only
     // Model the Provider declares.
     let refused = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:speech-default".to_owned(),
@@ -2799,7 +2827,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
     // Without a chat Model the Provider connects with no default and no tool
     // capability, and the explicit speech role is persisted.
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:speech-only".to_owned(),
@@ -2832,7 +2860,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
 
     // A named refresh keeps the speech-only Provider without a default.
     let refreshed = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:speech-only".to_owned(),
@@ -2845,7 +2873,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
 
     // Another speech Model may be added without a tools Model.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:speech-add".to_owned(),
@@ -2866,7 +2894,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
 
     // A mixed Provider still needs at least one tools Model.
     let refused = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:mixed-no-tools".to_owned(),
@@ -2894,7 +2922,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
 
     // Removing one speech Model leaves the speech-only Provider valid.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:speech-remove".to_owned(),
@@ -2925,7 +2953,7 @@ async fn speech_only_provider_connects_refreshes_and_edits_without_a_default_or_
 
     // Adding a tools Model makes the Provider mixed and still succeeds.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:mixed-with-tools".to_owned(),
@@ -2981,7 +3009,7 @@ async fn speech_override_edits_reset_and_default_refusal() {
     // A non-name Model becomes a speech Model through its explicit override;
     // the Provider keeps its chat default.
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:custom-speech".to_owned(),
@@ -3014,7 +3042,7 @@ async fn speech_override_edits_reset_and_default_refusal() {
 
     // tools=true and an explicit speech role are refused together.
     let refused = model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:speech-tools-conflict".to_owned(),
@@ -3034,7 +3062,7 @@ async fn speech_override_edits_reset_and_default_refusal() {
 
     // The default Model cannot be made a speech Model.
     let refused = model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:default-speech".to_owned(),
@@ -3055,7 +3083,7 @@ async fn speech_override_edits_reset_and_default_refusal() {
 
     // A speech Model cannot be selected as the Space default.
     let refused = model_default(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-default:speech".to_owned(),
@@ -3070,7 +3098,7 @@ async fn speech_override_edits_reset_and_default_refusal() {
     // Resetting Speech restores the non-name Model's inherited chat role and
     // tools capability, and replay agrees.
     model_reset(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-reset:speech".to_owned(),
@@ -3100,7 +3128,7 @@ async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
     let (admin, _member) = seed_accounts(&space).await;
     let (provider, model) = {
         let outcome = provider_add(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-add:protocol-speech-name".to_owned(),
@@ -3135,7 +3163,7 @@ async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
     // A name-derived role disappears on a protocol without speech endpoints
     // and returns when the protocol serves speech again.
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:protocol-anthropic".to_owned(),
@@ -3156,7 +3184,7 @@ async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
     assert_eq!(model_of(&space, model).speech, None);
     assert_eq!(replay(&space).await.models[&model].speech, None);
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:protocol-openai".to_owned(),
@@ -3183,7 +3211,7 @@ async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
     // An explicit custom speech role is refused when the protocol can no
     // longer serve speech, and the Provider keeps its previous protocol.
     let outcome = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:protocol-speech-custom".to_owned(),
@@ -3213,7 +3241,7 @@ async fn protocol_change_recomputes_speech_roles_and_gates_explicit_ones() {
     .unwrap();
     let custom_provider: Id = serde_json::from_value(outcome.result["provider"].clone()).unwrap();
     let refused = provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:protocol-custom-anthropic".to_owned(),
@@ -3322,7 +3350,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
         Some(SpeechRole::Transcribe)
     );
     let refreshed = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:old-whisper".to_owned(),
@@ -3410,7 +3438,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
         .await
         .unwrap();
     let refreshed = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:old-whisper-mixed".to_owned(),
@@ -3473,7 +3501,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
         .await
         .unwrap();
     let refused = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:old-whisper-mixed-no-tools".to_owned(),
@@ -3496,7 +3524,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:old-whisper".to_owned(),
@@ -3535,7 +3563,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     model_set(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-set:old-whisper-pause".to_owned(),
@@ -3578,7 +3606,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     model_reset(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-reset:old-whisper-tools".to_owned(),
@@ -3611,7 +3639,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     model_reset(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "model-reset:old-whisper-speech".to_owned(),
@@ -3645,7 +3673,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:old-whisper-add-model".to_owned(),
@@ -3700,7 +3728,7 @@ async fn old_whisper_tools_override_heals_across_refresh_edit_reset_and_protocol
     )
     .await;
     provider_edit(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-edit:old-whisper-protocol".to_owned(),
@@ -3768,7 +3796,7 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
     };
 
     let mixed = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:realtime-mixed".to_owned(),
@@ -3819,7 +3847,7 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
 
     let refused = error_of(
         model_default(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "model-default:realtime".to_owned(),
@@ -3831,7 +3859,7 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
     assert!(refused.message().contains("realtime"), "{refused:?}");
 
     let voice_only = provider_add(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-add:realtime-only".to_owned(),
@@ -3849,7 +3877,7 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
     let realtime_provider: Id =
         serde_json::from_value(voice_only.result["provider"].clone()).unwrap();
     let refreshed = provider_refresh(
-        &space.context(),
+        &space.context().providers_env(),
         &admin,
         Id::new(),
         "provider-refresh:realtime-only".to_owned(),
@@ -3869,7 +3897,7 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
 
     let refused = error_of(
         provider_add(
-            &space.context(),
+            &space.context().providers_env(),
             &admin,
             Id::new(),
             "provider-add:realtime-default".to_owned(),

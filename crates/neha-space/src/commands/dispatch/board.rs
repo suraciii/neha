@@ -10,7 +10,7 @@ use super::super::*;
 
 /// Dispatches one board command.
 pub(super) async fn dispatch(
-    context: &CommandContext<'_>,
+    context: &BoardEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -228,7 +228,7 @@ pub(super) async fn dispatch(
             limit,
         } => {
             page::board_library(
-                context.core(),
+                context.core,
                 account,
                 board,
                 pages_cursor,

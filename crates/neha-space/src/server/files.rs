@@ -140,7 +140,7 @@ pub(super) async fn file_upload(
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let prepared = commands::prepare_file_stream(
-        &context,
+        &context.chats_env(),
         account.id,
         chat,
         query.name,
@@ -862,7 +862,7 @@ pub(super) async fn bot_file_upload(
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let prepared = commands::prepare_file_stream(
-        &context,
+        &context.chats_env(),
         token.acting,
         token.chat,
         query.name,

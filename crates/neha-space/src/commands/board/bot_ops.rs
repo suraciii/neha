@@ -1036,7 +1036,6 @@ pub(crate) async fn set_state_from_bot(
         result["assignee"] = json!(assignee);
     }
     let command = Id::new();
-    let context = plane.context(Id::new());
     let appended = append(
         store,
         acting,
@@ -1048,8 +1047,12 @@ pub(crate) async fn set_state_from_bot(
     )
     .await?;
     if !appended.existing && owns_claim && effective == TaskState::Draft {
-        crate::commands::cleanup::release_ended_executions(&context, &appended.events);
-        if let Some(worker) = context.worker() {
+        crate::commands::cleanup::release_ended_executions(
+            &plane.runs,
+            &plane.screens,
+            &appended.events,
+        );
+        if let Some(worker) = &plane.worker_runtime {
             worker.clear_deferred_wakes_for_thread(view.group, view.thread);
         }
     }
@@ -1148,7 +1151,6 @@ pub(crate) async fn settle_from_bot(
         return Err(ApiError::forbidden("the Task belongs to another User"));
     }
     let owner = view.owner;
-    let context = plane.context(Id::new());
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     // The Run settles its Task explicitly, so the child lanes it spawned must
@@ -1213,7 +1215,11 @@ pub(crate) async fn settle_from_bot(
     )
     .await?;
     if !appended.existing {
-        crate::commands::cleanup::release_ended_executions(&context, &appended.events);
+        crate::commands::cleanup::release_ended_executions(
+            &plane.runs,
+            &plane.screens,
+            &appended.events,
+        );
     }
     drop(gate);
     let queued = if target == TaskState::Ready {

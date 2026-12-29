@@ -179,7 +179,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -283,7 +283,7 @@ async fn an_inline_page_save_uses_the_shared_file_quota() {
     let fixture = public_page_fixture(&space).await;
     space.plane.file_quota.set_limit_for_test(Some(10));
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         fixture.owner,
         fixture.token.chat,
         super::super::FileUpload {
@@ -1022,7 +1022,7 @@ async fn save_page(space: &TestSpace, token: &neha_record::state::BotToken, titl
 
 async fn deliver_file(space: &TestSpace, token: &neha_record::state::BotToken, chat: Id) -> Id {
     let prepared = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -2098,7 +2098,7 @@ async fn deleting_pages_files_boards_bots_and_users_cleans_up_library_pins() {
     // Pinning f.board_file on both f.board and f.bot, then deleting it with FileDeleted,
     // removes both pins via FileDelete and FileScopeDelete.
     let prepared_file_2 = super::super::prepare_file(
-        &space.context(),
+        &space.context().chats_env(),
         f.owner,
         f.board,
         super::super::FileUpload {

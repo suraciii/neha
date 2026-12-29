@@ -525,7 +525,8 @@ pub(super) async fn computer_pair(
     // pairs; when that offer could not run then, this pairing retries it so
     // live clients switch straight into Neha's Chat.
     if let Some(account) = &account
-        && let Err(error) = crate::commands::ensure_primary_bot(&context, account).await
+        && let Err(error) =
+            crate::commands::ensure_primary_bot(&context.workspace_env(), account).await
     {
         tracing::warn!(
             target: "neha::computer",

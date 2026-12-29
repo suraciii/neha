@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 
 use crate::commands::bot_template_fetch::fetch_template_url;
 use crate::commands::{
-    CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
-    existing, existing_outcome, json_error, message_bot, recorded_outcome,
+    GroupLocks, Outcome, SendEnv, append, append_confirming, ensure_bot_token_live, existing,
+    existing_outcome, json_error, message_bot, recorded_outcome,
 };
 use crate::commit::store_error;
 use crate::dispatch::locks::LockPlan;
@@ -82,11 +82,8 @@ pub(crate) struct VoiceDelegationGuard;
 impl VoiceDelegationGuard {
     /// Refuses the send while the Chat waits on an Approval, Credential
     /// request, or screen wait.
-    fn check(self, context: &CommandContext<'_>, chat: Id) -> Result<(), ApiError> {
-        let state = context
-            .state()
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+    fn check(self, state: neha_record::state::StateRef<'_>, chat: Id) -> Result<(), ApiError> {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let Some((run, wait)) = active_waits_for_chat(&*state, chat)
             .into_iter()
             .find(|(_, wait)| !matches!(wait, ActiveWait::Question(_)))
@@ -118,7 +115,7 @@ struct SendMode {
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: &Account,
     session: Id,
     command_id: Id,
@@ -150,7 +147,7 @@ pub(crate) async fn message_send(
 /// changed retry conflicts. The caller wakes the Bots in [`Outcome::queued`];
 /// a replay returns none.
 pub(crate) async fn message_send_voice(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: &Account,
     session: Id,
     command_id: Id,
@@ -173,7 +170,7 @@ pub(crate) async fn message_send_voice(
 }
 
 async fn message_send_inner(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: &Account,
     session: Id,
     command_id: Id,
@@ -200,12 +197,16 @@ async fn message_send_inner(
         )));
     }
     arguments.file = arguments.files.first().copied();
-    if !context.delegated_member_active(account.id).await? {
+    if !context
+        .deployment
+        .member_active(context.core, account.id)
+        .await?
+    {
         return Err(ApiError::forbidden(
             "the acting User is no longer a Member of this Space",
         ));
     }
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.core.store, command_id, &fingerprint).await? {
         return answered_send(context, command_id, account, arguments.chat, record).await;
     }
     if arguments.text.contains('\0') {
@@ -215,7 +216,8 @@ async fn message_send_inner(
         return Err(ApiError::invalid_argument("a Message needs text or a File"));
     }
     let is_group = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .is_threaded_container(arguments.chat);
@@ -227,7 +229,7 @@ async fn message_send_inner(
             "a voice delegation is recorded only in a 1:1 Chat",
         ));
     }
-    let lookups = load_send_lookups(context.store(), &arguments, is_group).await?;
+    let lookups = load_send_lookups(context.core.store, &arguments, is_group).await?;
     let intended_thread = if is_group {
         lookups
             .reply
@@ -250,7 +252,8 @@ async fn message_send_inner(
     }
     let initial_bots = if is_group {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         resolve_group_route(
@@ -264,7 +267,7 @@ async fn message_send_inner(
         .bots
     } else {
         let bot = message_bot(
-            context.state(),
+            context.core.state,
             arguments.chat,
             account.id,
             !arguments.files.is_empty(),
@@ -292,21 +295,21 @@ async fn message_send_inner(
         intended_thread,
     )
     .await?;
-    if let Some(record) = existing(context.store(), command_id, &fingerprint).await? {
+    if let Some(record) = existing(context.core.store, command_id, &fingerprint).await? {
         // Release before the answer: a recorded send whose Runs are still
         // queued waits for them, and they wait for these locks.
         plan.release();
         return answered_send(context, command_id, account, arguments.chat, record).await;
     }
     if let Some(guard) = voice_guard {
-        guard.check(context, arguments.chat)?;
+        guard.check(context.core.state, arguments.chat)?;
     }
     // The admit lock makes this the Bot's final Computer for the start event.
     // A queued run checks the same capability again when it actually starts.
     // The lock plan above holds the per-Bot admits and gates; assignments
-    // follow in the order documented on `CommandContext::computer_assignments`.
+    // follow in the order documented on `Locks`.
     let _assignment = if !is_group && arguments.cwd.is_some() {
-        Some(context.locks().computer_assignments().await)
+        Some(context.core.locks.computer_assignments().await)
     } else {
         None
     };
@@ -316,7 +319,8 @@ async fn message_send_inner(
 
     let route = if is_group {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         {
@@ -335,7 +339,7 @@ async fn message_send_inner(
         }
     } else {
         message_bot(
-            context.state(),
+            context.core.state,
             arguments.chat,
             account.id,
             !arguments.files.is_empty(),
@@ -409,7 +413,8 @@ async fn message_send_inner(
     // answered here; a lost candidate falls back to its Bot's normal route.
     let question_candidates = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         still_pending(&state, question_candidates)
@@ -445,7 +450,7 @@ async fn message_send_inner(
     let mut receipts: Vec<HandOffReceipt<'_>> = Vec::new();
     let mut unclaimed_bots: HashSet<Id> = HashSet::new();
     if !planned_yields.is_empty()
-        && let Some(worker) = context.worker()
+        && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
     {
         for wake in planned_yields {
             let Some(claim) = worker.try_claim_queued_bind(wake.yielded_run_id, wake.computer)
@@ -477,8 +482,8 @@ async fn message_send_inner(
                 {
                     *position = position.saturating_add(1);
                     *busy_elsewhere = (*position == 1
-                        && context.runs().executing_main_count(*bot, Some(*run))
-                            >= context.config().limits.max_concurrent_runs_per_bot as usize)
+                        && context.core.runs.executing_main_count(*bot, Some(*run))
+                            >= context.core.config.limits.max_concurrent_runs_per_bot as usize)
                         .then_some(true);
                 }
             }
@@ -495,7 +500,7 @@ async fn message_send_inner(
     })
     .map_err(json_error)?;
     let appended = append_confirming(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -512,7 +517,7 @@ async fn message_send_inner(
         drop(receipts);
         drop(claimed_binds);
         plan.release();
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     // The yielded Runs ended in this batch: commit the bind claims so a
     // connecting Worker can never hand out a live channel for them, promote
@@ -525,14 +530,18 @@ async fn message_send_inner(
         receipt.commit();
     }
     if !active_yields.is_empty() {
-        crate::commands::cleanup::release_ended_executions(context, &appended.events);
+        crate::commands::cleanup::release_ended_executions(
+            context.core.runs,
+            context.computers.screens,
+            &appended.events,
+        );
     }
     // A human Message is the answer a process loop waits for, so it resets
     // the automatic-wake budget of its ownership domain at commit time: even
     // a Group or Board Message that names no Bot, and one whose Run is still
     // queued, lifts the budget for the next turn.
     neha_bot::process_events::clear_auto_wakes(
-        context.store().backend(),
+        context.core.store.backend(),
         arguments.chat,
         intended_thread,
         account.id,
@@ -549,13 +558,10 @@ async fn message_send_inner(
 
 /// Returns the acting User's Primary Bot when `chat` is that User's 1:1 Chat
 /// with it.
-fn primary_bot_chat(
-    context: &CommandContext<'_>,
-    account: Id,
-    chat: Id,
-) -> Result<Option<Id>, ApiError> {
+fn primary_bot_chat(context: &SendEnv<'_>, account: Id, chat: Id) -> Result<Option<Id>, ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let Some(primary_bot) = state.primary_bot(account) else {
@@ -616,7 +622,7 @@ fn template_import_card(
 /// an ordinary message: a malformed or unsafe attachment is never silently
 /// turned into an import offer.
 async fn prepare_primary_template_import(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: Id,
     chat: Id,
     files: &[neha_record::state::FileView],
@@ -634,7 +640,7 @@ async fn prepare_primary_template_import(
         return Ok(None);
     }
     let file = file.clone();
-    let Ok(bytes) = context.blobs().get(&file.sha256).await else {
+    let Ok(bytes) = context.files.blobs.get(&file.sha256).await else {
         return Ok(None);
     };
     let Ok(template) = neha::template::parse_bot_template(&bytes) else {
@@ -649,7 +655,8 @@ async fn prepare_primary_template_import(
     };
     let digest = neha::blob::digest(&canonical);
     context
-        .blobs()
+        .files
+        .blobs
         .put_bot_template(&digest, &canonical)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
@@ -690,14 +697,14 @@ struct PreparedTemplateUrlImport {
 /// failure, or a malformed or hard-blocked template never blocks the Message
 /// or creates an offer.
 async fn prepare_primary_template_url_import(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: Id,
     chat: Id,
     text: &str,
 ) -> Option<PreparedTemplateUrlImport> {
     let url = find_public_template_link(context, text)?;
     let primary_bot = primary_bot_chat(context, account, chat).ok().flatten()?;
-    let bytes = fetch_template_url(&context.config().policy.security, url.as_str())
+    let bytes = fetch_template_url(&context.core.config.policy.security, url.as_str())
         .await
         .ok()?;
     let template = neha::template::parse_bot_template(&bytes).ok()?;
@@ -725,7 +732,7 @@ async fn prepare_primary_template_url_import(
 /// still be the acting User's 1:1 Chat with the same Primary Bot; the route
 /// itself is resolved under the locks just before this check.
 fn primary_template_url_still_applies(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: Id,
     chat: Id,
     text: &str,
@@ -742,7 +749,7 @@ fn primary_template_url_still_applies(
 /// stores nothing. Any storage or Card failure returns `None` so the Message
 /// continues as an ordinary send without staging a Card.
 async fn finalize_primary_template_url_import(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     prepared: PreparedTemplateUrlImport,
 ) -> Option<(Id, neha::record::CardData)> {
     let PreparedTemplateUrlImport {
@@ -757,7 +764,8 @@ async fn finalize_primary_template_url_import(
         .ok()
         .flatten()?;
     context
-        .blobs()
+        .files
+        .blobs
         .put_bot_template(&digest, &canonical)
         .await
         .ok()?;
@@ -771,12 +779,16 @@ async fn finalize_primary_template_url_import(
 /// origin is the configured public-pages origin, its path classifies as a
 /// `/t/<token>` or `/t/<space_id>/<token>` template page (not a `/download`
 /// link), and a space-scoped link names this Space. Other URLs are ignored.
-fn find_public_template_link(context: &CommandContext<'_>, text: &str) -> Option<Url> {
-    if !context.config().public_pages_enabled(context.deployment()) {
+fn find_public_template_link(context: &SendEnv<'_>, text: &str) -> Option<Url> {
+    if !context
+        .core
+        .config
+        .public_pages_enabled(context.core.deployment)
+    {
         return None;
     }
-    let origin = Url::parse(context.config().public_pages.origin.as_deref()?).ok()?;
-    let own_space = context.space_id().parse::<Id>().ok();
+    let origin = Url::parse(context.core.config.public_pages.origin.as_deref()?).ok()?;
+    let own_space = context.core.space_id.parse::<Id>().ok();
     for candidate in url_candidates(text) {
         let Ok(url) = Url::parse(candidate) else {
             continue;
@@ -878,7 +890,7 @@ fn url_token_end(bytes: &[u8], start: usize) -> usize {
 /// the command result, and no Run is queued.
 #[allow(clippy::too_many_arguments)]
 async fn send_template_import(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: &Account,
     arguments: &MessageSend,
     command_id: Id,
@@ -918,7 +930,7 @@ async fn send_template_import(
     })
     .map_err(json_error)?;
     let appended = append_confirming(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -929,12 +941,12 @@ async fn send_template_import(
     .await?;
     if appended.existing {
         plan.release();
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     // The User's Message still lifts a process wake budget even though it
     // starts no Run of its own.
     neha_bot::process_events::clear_auto_wakes(
-        context.store().backend(),
+        context.core.store.backend(),
         arguments.chat,
         None,
         account.id,
@@ -955,7 +967,7 @@ async fn send_template_import(
 /// it holds: a recorded send whose Runs are still queued waits for them, and
 /// they wait for those locks.
 async fn answered_send(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     command_id: Id,
     account: &Account,
     chat: Id,
@@ -973,15 +985,16 @@ async fn answered_send(
                 "the command belongs to another Account",
             ));
         }
-        return existing_outcome(context.store(), command_id, record).await;
+        return existing_outcome(context.core.store, command_id, record).await;
     }
     context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
         .reads_chat(chat, account.id)
         .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-    existing_outcome(context.store(), command_id, record).await
+    existing_outcome(context.core.store, command_id, record).await
 }
 
 struct SendLookups {
@@ -1056,7 +1069,7 @@ async fn load_send_lookups(
 
 /// Refuses a send the Conversation's rules do not admit.
 fn check_send_rules(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     arguments: &MessageSend,
     account: Id,
     is_group: bool,
@@ -1070,7 +1083,8 @@ fn check_send_rules(
     }
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         if !is_group
@@ -1191,7 +1205,7 @@ fn validate_app_context(
 /// exceeds `MAX_APP_CONTEXT_ENTRY_BYTES`, is dropped instead of rejecting
 /// `message_send` so a poisoned App Card cannot DoS the Conversation.
 async fn scrub_app_context(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     account: Id,
     conversation: Id,
     entries: &[neha::record::AppContextEntry],
@@ -1203,7 +1217,7 @@ async fn scrub_app_context(
     // The Deployment settings only add preconfigured client secrets to the
     // scrubber. A Control Plane that cannot answer them must not turn an App
     // Card send into a 500: drop the entries as an unreadable Vault does.
-    let deployment = match context.deployment_plugins().await {
+    let deployment = match context.plugins.snapshot(context.core.config).await {
         Ok(deployment) => deployment,
         Err(error) => {
             tracing::warn!(
@@ -1217,7 +1231,7 @@ async fn scrub_app_context(
         }
     };
     let mut projected_entry_servers = Vec::with_capacity(entries.len());
-    let reader = context.store().reader();
+    let reader = context.core.store.reader();
     for entry in entries {
         let server = reader
             .message_by_id(entry.message)
@@ -1232,7 +1246,8 @@ async fn scrub_app_context(
 
     let (entry_servers, mcp_servers, secret_names, connection_values, vault_entries) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let entry_servers: Vec<Option<Id>> = projected_entry_servers;
@@ -1298,7 +1313,12 @@ async fn scrub_app_context(
         )
     };
 
-    let opened_secrets = match context.secrets().open_secrets_batch(&secret_names).await {
+    let opened_secrets = match context
+        .secrets
+        .provider_keys
+        .open_secrets_batch(&secret_names)
+        .await
+    {
         Ok(opened) => opened,
         Err(error) => {
             tracing::warn!(
@@ -1394,7 +1414,7 @@ async fn scrub_app_context(
 
     if !vault_entries.is_empty() {
         let ids: Vec<Id> = vault_entries.iter().map(|(id, ..)| *id).collect();
-        let rows = match context.store().record().vault_values_for(&ids).await {
+        let rows = match context.core.store.record().vault_values_for(&ids).await {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!(
@@ -1410,7 +1430,7 @@ async fn scrub_app_context(
         for (entry, owner, sealed, schema) in vault_entries {
             let opened: Result<crate::vault::SecretString, crate::vault::VaultOpenError> =
                 crate::vault::open_stored_vault_value(
-                    context.secrets(),
+                    context.secrets.provider_keys,
                     entry,
                     owner,
                     sealed,
@@ -1490,7 +1510,7 @@ async fn scrub_app_context(
 /// the plan is retaken, up to seven times. Returns the plan and the pending
 /// Questions it was taken for.
 async fn stable_lock_plan(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     arguments: &MessageSend,
     account: Id,
     is_group: bool,
@@ -1503,8 +1523,8 @@ async fn stable_lock_plan(
     loop {
         question_candidates = {
             pending_question_candidates(
-                context.store(),
-                context.state(),
+                context.core.store,
+                context.core.state,
                 arguments.chat,
                 account,
                 intended_thread,
@@ -1525,18 +1545,19 @@ async fn stable_lock_plan(
         }
         plan = LockPlan::new();
         if is_group {
-            plan.lock_group(context.locks().groups(), arguments.chat)
+            plan.lock_group(context.core.locks.groups(), arguments.chat)
                 .await;
         }
         for bot in &lock_bots {
-            plan.admit(context.runs(), *bot).await;
+            plan.admit(context.core.runs, *bot).await;
         }
         for bot in &lock_bots {
-            plan.gate(context.runs(), *bot).await;
+            plan.gate(context.core.runs, *bot).await;
         }
         if is_group {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if state.container_archived(arguments.chat) {
@@ -1555,8 +1576,8 @@ async fn stable_lock_plan(
         }
         let current = {
             pending_question_candidates(
-                context.store(),
-                context.state(),
+                context.core.store,
+                context.core.state,
                 arguments.chat,
                 account,
                 intended_thread,
@@ -1588,7 +1609,7 @@ async fn stable_lock_plan(
 /// Resolves the working directory a send names, and refuses one its Bot's
 /// Computer cannot give a Run.
 fn resolve_cwd(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     arguments: &MessageSend,
     initial_bots: &[Id],
 ) -> Result<Option<String>, ApiError> {
@@ -1596,7 +1617,8 @@ fn resolve_cwd(
         return Ok(None);
     };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let bot = state
@@ -1608,7 +1630,7 @@ fn resolve_cwd(
         .get(&bot.computer)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     let access = (computer.kind != "ssh")
-        .then(|| context.links().access_capabilities(computer.id))
+        .then(|| context.computers.links.access_capabilities(computer.id))
         .flatten();
     resolve_cwd_for_computer(computer, access, Some(requested), arguments.cwd_writable)
 }
@@ -1682,7 +1704,7 @@ fn still_pending(
 /// command, and where it may land.
 #[derive(Clone, Copy)]
 struct SendInput<'a> {
-    context: &'a CommandContext<'a>,
+    context: &'a SendEnv<'a>,
     arguments: &'a MessageSend,
     account: Id,
     command_id: Id,
@@ -1749,13 +1771,13 @@ async fn plan_send(
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
     let mut steered_runs: BTreeMap<Id, Id> = BTreeMap::new();
-    let session_time_zone = context.presence().time_zone(account, session);
+    let session_time_zone = context.delivery.presence.time_zone(account, session);
     // A User Message joins the Bot's one working Run when the User's mode is
     // steer and that Run is this Conversation's and this User's. A send that
     // names its own working directory starts its own Run: a steer cannot
     // change where an active Run works.
     let effective_mode = arguments.in_flight_mode.unwrap_or_else(|| {
-        context.state().read().map_or_else(
+        context.core.state.read().map_or_else(
             |_| InFlightMode::default(),
             |state| state.in_flight_mode(account),
         )
@@ -1779,9 +1801,10 @@ async fn plan_send(
             None
         };
         let steered = if yielded.is_none() && may_steer && !new_group_thread {
-            context.state().read().ok().and_then(|state| {
+            context.core.state.read().ok().and_then(|state| {
                 context
-                    .runs()
+                    .core
+                    .runs
                     .active_run_for_thread(&state, *bot, arguments.chat, intended_thread)
                     .filter(|run| {
                         state.runs.get(run).is_some_and(|run| {
@@ -1816,7 +1839,8 @@ async fn plan_send(
             0
         } else {
             context
-                .store()
+                .core
+                .store
                 .reader()
                 .active_lane_run_count(*bot, arguments.chat, intended_thread)
                 .await
@@ -1840,12 +1864,13 @@ async fn plan_send(
     for (question, run) in question_candidates {
         let due = {
             let state = context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             neha_bot::expiry::due_request_with(
                 &state,
-                context.expiry(),
+                &context.core.expiry,
                 neha_record::state::waits::ExpirableWait::Question(question.question),
                 None,
                 None,
@@ -1879,7 +1904,8 @@ async fn plan_send(
             && route.mentions.is_empty()
             && !route.all_bots
             && context
-                .state()
+                .core
+                .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?
                 .bot_subscription(arguments.chat, *bot)
@@ -1965,10 +1991,11 @@ async fn plan_send(
             let yielded_for_bot = usize::from(yields.iter().any(|wake| wake.bot_id == *bot));
             let busy_elsewhere = (*position == 1
                 && context
-                    .runs()
+                    .core
+                    .runs
                     .executing_main_count(*bot, Some(*run))
                     .saturating_sub(yielded_for_bot)
-                    >= context.config().limits.max_concurrent_runs_per_bot as usize)
+                    >= context.core.config.limits.max_concurrent_runs_per_bot as usize)
                 .then_some(true);
             targets.push(DispatchTarget::Queued {
                 bot: *bot,
@@ -2051,8 +2078,8 @@ fn queued_computer_wait(
         account,
         ..
     } = *input;
-    let worker = context.worker()?;
-    let state = context.state().read().ok()?;
+    let worker = context.computers.worker.map(AsRef::as_ref)?;
+    let state = context.core.state.read().ok()?;
     // A Run that owns live Subagents must not end here: a User Stop ends its
     // descendants in the same batch, while this Message only ends the waiting
     // Run itself, so yielding one would take its children's answer away.
@@ -2123,12 +2150,13 @@ fn queued_computer_wait(
 /// seats to the background: that order is what keeps the Computer's place. A
 /// Run that already ended writes nothing.
 async fn yielded_end_drafts(
-    context: &CommandContext<'_>,
+    context: &SendEnv<'_>,
     wakes: &[DeferredComputerWake],
 ) -> Result<Vec<EventDraft>, ApiError> {
     let runs: Vec<RunView> = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         wakes
@@ -2147,14 +2175,15 @@ async fn yielded_end_drafts(
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
     let pending = neha_bot::run::drafts::load_pending_approvals_for_runs(
-        &context.store().reader(),
-        context.state(),
+        &context.core.store.reader(),
+        context.core.state,
         &ids,
     )
     .await
     .map_err(store_error)?;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut drafts = Vec::new();
@@ -2619,7 +2648,7 @@ mod tests {
     ) -> Outcome {
         let context = space.context();
         crate::dispatch::send::message_send(
-            &context,
+            &context.send_env(),
             account,
             neha::id::Id::new(),
             neha::id::Id::new(),
@@ -2664,7 +2693,7 @@ mod tests {
 
     /// Sends one Message through a test-chosen deployment context.
     async fn send_in_context(
-        context: &crate::commands::CommandContext<'_>,
+        context: &crate::commands::SendEnv<'_>,
         account: &Account,
         fingerprint: &str,
         arguments: MessageSend,
@@ -3174,7 +3203,7 @@ mod tests {
         let context = space.context_in_deployment(DeploymentMode::Standalone);
         let text = format!("Import this template ({}/t/{TOKEN}).", server.origin);
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "template-url-send",
             send_arguments(chat, Vec::new(), &text),
@@ -3261,9 +3290,10 @@ mod tests {
         enable_public_template_origin(&mut space, &origin);
         let account = account(owner);
         let context = space.context_in_deployment(DeploymentMode::Standalone);
+        let send_env = context.send_env();
         let text = format!("Import {origin}/t/{TOKEN}");
         let first = send_in_context(
-            &context,
+            &send_env,
             &account,
             "slow-template-url",
             send_arguments(chat, Vec::new(), &text),
@@ -3275,7 +3305,7 @@ mod tests {
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 send_in_context(
-                    &context,
+                    &send_env,
                     &account,
                     "ordinary-during-fetch",
                     send_arguments(chat, Vec::new(), "a normal message while fetching"),
@@ -3309,7 +3339,7 @@ mod tests {
         let context = space.context_in_deployment(DeploymentMode::Standalone);
         let own_text = format!("Import {}/t/{own_space}/{TOKEN}", server.origin);
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "scoped-own-space",
             send_arguments(chat, Vec::new(), &own_text),
@@ -3322,7 +3352,7 @@ mod tests {
         let other_space = neha::id::Id::new();
         let other_text = format!("Import {}/t/{other_space}/{TOKEN}", server.origin);
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "scoped-other-space",
             send_arguments(chat, Vec::new(), &other_text),
@@ -3357,7 +3387,7 @@ mod tests {
         ];
         for (index, text) in cases.iter().enumerate() {
             let outcome = send_in_context(
-                &context,
+                &context.send_env(),
                 &account,
                 &format!("ignored-public-link-{index}"),
                 send_arguments(chat, Vec::new(), text),
@@ -3385,7 +3415,7 @@ mod tests {
         let text =
             format!("Try {first_link}, then {second_link}, not https://other.example/t/{TOKEN}");
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "multiple-public-links",
             send_arguments(chat, Vec::new(), &text),
@@ -3400,7 +3430,7 @@ mod tests {
 
         let external_first = format!("https://other.example/t/{TOKEN} then {first_link}");
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "external-then-public-link",
             send_arguments(chat, Vec::new(), &external_first),
@@ -3446,7 +3476,7 @@ mod tests {
             let context = space.context_in_deployment(DeploymentMode::Standalone);
             let text = format!("Import {origin}/t/{TOKEN}");
             let outcome = send_in_context(
-                &context,
+                &context.send_env(),
                 &account,
                 fingerprint,
                 send_arguments(chat, Vec::new(), &text),
@@ -3522,7 +3552,7 @@ mod tests {
         let text = format!("Import {url}");
 
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "scout-public-link",
             send_arguments(scout_chat, Vec::new(), &text),
@@ -3531,7 +3561,7 @@ mod tests {
         assert_ordinary_send(&outcome);
 
         let outcome = send_in_context(
-            &context,
+            &context.send_env(),
             &account,
             "primary-attachment-with-link",
             send_arguments(primary_chat, vec![attachment], &text),
@@ -3681,7 +3711,8 @@ mod tests {
         async fn send(&self, fingerprint: &str, mode: Option<InFlightMode>) -> Outcome {
             let mut arguments = send_arguments(self.chat, Vec::new(), "what else can we do?");
             arguments.in_flight_mode = mode;
-            send_in_context(&self.context(), &self.account, fingerprint, arguments).await
+            let context = self.context();
+            send_in_context(&context.send_env(), &self.account, fingerprint, arguments).await
         }
     }
 
@@ -3793,8 +3824,9 @@ mod tests {
             .refuse_next_append_matching_for_test("yield-refused");
         let mut arguments = send_arguments(fixture.chat, Vec::new(), "what else can we do?");
         arguments.in_flight_mode = Some(InFlightMode::Steer);
+        let context = fixture.context();
         let error = match super::message_send(
-            &fixture.context(),
+            &context.send_env(),
             &fixture.account,
             Id::new(),
             Id::new(),
@@ -3931,6 +3963,7 @@ mod tests {
         let arguments = send_arguments(group, Vec::new(), "and now?");
         let files: Vec<neha_record::state::FileView> = Vec::new();
         let context = space.context_with_worker(&worker);
+        let context = context.send_env();
         let input = super::SendInput {
             context: &context,
             arguments: &arguments,
@@ -4042,6 +4075,7 @@ mod tests {
             let arguments = send_arguments(chat, Vec::new(), "hi there");
             let files: Vec<neha_record::state::FileView> = Vec::new();
             let context = space.context_with_worker(&worker);
+            let context = context.send_env();
             let input = super::SendInput {
                 context: &context,
                 arguments: &arguments,

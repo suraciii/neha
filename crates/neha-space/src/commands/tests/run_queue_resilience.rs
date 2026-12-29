@@ -1015,7 +1015,7 @@ async fn stopping_an_in_flight_run_aborts_its_slow_stream_and_releases_the_queue
     let mut owner = account(true);
     owner.id = fixture.owner;
     let stopped = crate::commands::runs::run_stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("stop:{run}"),
@@ -1097,7 +1097,7 @@ async fn a_truncated_reply_keeps_its_text_and_records_the_error_code() {
     );
     let mut owner = account(true);
     owner.id = fixture.owner;
-    let shown = crate::commands::runs::run_show(&fixture.space.context(), &owner, run)
+    let shown = crate::commands::runs::run_show(&fixture.space.context().runs_env(), &owner, run)
         .await
         .expect("the Run shows");
     assert_eq!(shown.result["error_code"], json!("truncated"));
@@ -1163,7 +1163,7 @@ async fn a_stop_that_lands_as_a_resume_takes_its_execution_place_never_reaches_t
         .expect("the pump takes the execution place for the resume");
 
     let stopped = crate::commands::runs::run_stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("stop:{run}"),
@@ -1411,7 +1411,7 @@ async fn subagent_stop_aborts_an_in_flight_subagent_stream() {
     let mut owner = account(true);
     owner.id = fixture.owner;
     let stopped = crate::commands::subagents::stop(
-        &fixture.space.context(),
+        &fixture.space.context().runs_env(),
         &owner,
         Id::new(),
         format!("subagent-stop:{subagent}"),

@@ -15,7 +15,7 @@ use neha::surface::{
 use crate::error::ApiError;
 use neha_record::state::{BotView, State, StateAccess};
 
-use super::{CommandContext, Outcome, store_error};
+use super::{ChatsEnv, Outcome, store_error};
 use crate::identity::Account;
 
 /// The newest matches one kind's group carries.
@@ -39,7 +39,7 @@ const SEARCH_SNIPPET_LEAD_CHARS: usize = 40;
 /// answer never grows past the widened page, so one command cannot return an
 /// unbounded record.
 pub(super) async fn search(
-    context: &CommandContext<'_>,
+    context: &ChatsEnv<'_>,
     viewer: Id,
     arguments: &Search,
 ) -> Result<SearchResults, ApiError> {
@@ -76,7 +76,8 @@ pub(super) async fn search(
     };
     let (readable_chats, initial_scoped_bot) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut chats = state
@@ -106,7 +107,8 @@ pub(super) async fn search(
         .map(|position| (position.at, position.id));
     let candidate_limit = limit + 1;
     let raw_messages = context
-        .store()
+        .core
+        .store
         .reader()
         .search_messages_before(
             &needle,
@@ -120,7 +122,8 @@ pub(super) async fn search(
         .await
         .map_err(store_error)?;
     let raw_files = context
-        .store()
+        .core
+        .store
         .reader()
         .search_files_before(
             &needle,
@@ -148,7 +151,8 @@ pub(super) async fn search(
         let mut after = page_after;
         loop {
             let batch = context
-                .store()
+                .core
+                .store
                 .reader()
                 .search_pages_after(
                     &needle,
@@ -171,7 +175,8 @@ pub(super) async fn search(
                 .expect("a non-empty Page batch has a last row");
             let complete = {
                 let state = context
-                    .state()
+                    .core
+                    .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
                 let scoped_bot = arguments
@@ -218,7 +223,8 @@ pub(super) async fn search(
         });
     }
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     // Bot results keep the current usable-Bot scope. Chat content uses the
@@ -800,7 +806,7 @@ fn strip_list_marker(line: &str) -> Option<&str> {
 
 /// Answers `search`: the Messages and Files matching one query.
 pub(crate) async fn search_command(
-    context: &CommandContext<'_>,
+    context: &ChatsEnv<'_>,
     account: &Account,
     arguments: neha::surface::Search,
 ) -> Result<Outcome, ApiError> {

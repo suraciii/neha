@@ -223,7 +223,8 @@ impl Conversation {
     pub(super) fn voice_realtime_enabled(&self) -> bool {
         let context = self.server.command_context();
         crate::commands::authority::evaluate_flag(
-            &context,
+            context.state(),
+            &context.deployment_flags(),
             neha::flags::FeatureFlag::VoiceRealtime,
             &self.account,
         )

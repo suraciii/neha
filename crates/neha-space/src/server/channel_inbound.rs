@@ -2460,7 +2460,7 @@ async fn download_files(
             bytes: downloaded.bytes.into(),
         };
         let prepared = match crate::commands::prepare_file(
-            &server.command_context(),
+            &server.command_context().chats_env(),
             account.id,
             chat,
             upload,

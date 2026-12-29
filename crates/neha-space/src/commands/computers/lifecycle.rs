@@ -10,13 +10,14 @@ use super::*;
 /// Only the owner may revoke, and only a Local Computer; a Hosted worker's
 /// credential is provisioned and withdrawn by the worker manager.
 pub(crate) async fn computer_revoke(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
     let mut view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -44,25 +45,25 @@ pub(crate) async fn computer_revoke(
     // A Hello that passed authentication may still be about to publish its
     // link. The same gate orders that handshake's final check with this
     // revocation, so no channel survives behind the answer.
-    let _revoking = context.links().lock_revocations().await;
+    let _revoking = context.computers.links.lock_revocations().await;
     // Flush the stop scope before the channel is forgotten: a background
     // process outliving the credential revocation is exactly the orphan the
     // cascade exists to prevent.
-    crate::commands::cleanup::background_cleanup(context)
-        .computer(computer)
-        .await;
+    context.cleanup.computer(computer).await;
     context
-        .identity()
+        .core
+        .identity
         .revoke_computer(computer)
         .await
         .map_err(identity_error)?;
-    if !context.links().forget(computer).await {
+    if !context.computers.links.forget(computer).await {
         return Err(ApiError::internal(
             "the Computer's channel did not stop; try revoking it again",
         ));
     }
     if let Err(error) = context
-        .store()
+        .core
+        .store
         .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
         .await
     {
@@ -81,11 +82,11 @@ pub(crate) async fn computer_revoke(
 
     Outcome::read(viewed_computer(
         &view,
-        context.runtime(),
-        context.links(),
-        context.ssh(),
-        context.worker(),
-        context.compute_meter(),
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
     ))
 }
 
@@ -97,7 +98,7 @@ pub(crate) async fn computer_revoke(
 /// so they emit v1 and preserve `binding_shortcut`'s invariant that `AskFirst`
 /// Local Computers still require human approval on first use.
 pub(crate) async fn computer_grant_add(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -120,7 +121,7 @@ pub(crate) async fn computer_grant_add(
 
 /// Revokes one of the caller's Bots' use of one of their Computers.
 pub(crate) async fn computer_grant_remove(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -143,7 +144,7 @@ pub(crate) async fn computer_grant_remove(
 /// Adds or removes one Computer Grant, idempotently.
 #[allow(clippy::too_many_arguments)]
 async fn computer_grant(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -153,21 +154,22 @@ async fn computer_grant(
     settle_first_use: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // A grant changes who may act on a Computer, which is the assignment the
     // Computer-assignment lock already orders against Bot creation and moves.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let (view, present) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -215,16 +217,17 @@ async fn computer_grant(
     let changed = granted != present;
     let result = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut view = viewed_computer(
             &view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
         );
         fill_computer_roster(&state, &mut view, account.id);
         if granted && !view.granted_bots.contains(&bot) {
@@ -242,11 +245,12 @@ async fn computer_grant(
     };
     if !changed {
         context
-            .store()
+            .core
+            .store
             .record_command_result(command_id, fingerprint.clone(), account.id, result.clone())
             .await
             .map_err(store_error)?;
-        return replay_owned_computer(context.store(), command_id, &fingerprint, account)
+        return replay_owned_computer(context.core.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
@@ -262,7 +266,8 @@ async fn computer_grant(
     );
     if (!granted || settle_first_use)
         && context
-            .store()
+            .core
+            .store
             .schema_75_events_writable()
             .await
             .map_err(store_error)?
@@ -270,7 +275,7 @@ async fn computer_grant(
         draft = draft.at_version(2);
     }
     let appended = append(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -282,11 +287,11 @@ async fn computer_grant(
     // A revoked Grant withdraws the Bot's standing on that Computer, so every
     // background process it started there ends before the command answers.
     if !granted {
-        let cleanup = crate::commands::cleanup::background_cleanup(context);
+        let cleanup = &context.cleanup;
         cleanup.bot_on_computer(bot, computer).await;
     }
     if appended.existing {
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
     Ok(Outcome {
         committed: appended.events.first().map(|event| event.seq),
@@ -299,12 +304,13 @@ async fn computer_grant(
 /// Returns one of the caller's Hosted Computers, or the refusal every Desktop
 /// action shares.
 fn owned_hosted_computer(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<ComputerView, ApiError> {
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let view = state
@@ -325,18 +331,19 @@ fn owned_hosted_computer(
 
 /// Wakes a worker-backed Desktop.
 pub(crate) async fn computer_wake(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
     let view = owned_hosted_computer(context, account, computer)?;
-    let worker = context
-        .worker()
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    let worker =
+        context.computers.worker.map(AsRef::as_ref).ok_or_else(|| {
+            ApiError::invalid_argument("this Space does not run managed Desktops")
+        })?;
     // A Wake asks the manager to start a billed Worker. Hosted Compute is
     // checked before the hold is taken: a policy that refuses must leave no
     // demand behind for the next manager pass to honour.
-    if let Some(meter) = context.compute_meter()
+    if let Some(meter) = context.computers.compute_meter
         && let Err(refusal) = meter.check_allowed(view.owner, account.id).await
     {
         return Err(ApiError::invalid_argument(refusal.message()));
@@ -350,33 +357,35 @@ pub(crate) async fn computer_wake(
         .wake(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not start: {error}")))?;
-    crate::workers::archive::record_workspace_awake(context.store(), Some(worker), computer).await;
+    crate::workers::archive::record_workspace_awake(context.core.store, Some(worker), computer)
+        .await;
     // The drain may just have lifted: subscribed clients refresh now instead
     // of waiting for the manager's next recorded change.
-    context.links().notify_change(computer);
+    context.computers.links.notify_change(computer);
 
     Outcome::read(ComputerMachineResult {
         computer: viewed_computer(
             &view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
         ),
     })
 }
 
 /// Stops a worker-backed Desktop that has no work or watcher.
 pub(crate) async fn computer_stop(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
     let view = owned_hosted_computer(context, account, computer)?;
-    let worker = context
-        .worker()
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Desktops"))?;
+    let worker =
+        context.computers.worker.map(AsRef::as_ref).ok_or_else(|| {
+            ApiError::invalid_argument("this Space does not run managed Desktops")
+        })?;
     if worker.always_on() {
         return Err(ApiError::invalid_argument(
             "this Space keeps Desktops awake",
@@ -392,12 +401,14 @@ pub(crate) async fn computer_stop(
         ));
     }
     let watched = context
-        .screens()
+        .computers
+        .screens
         .watched_bots()
         .iter()
         .any(|(known, _)| *known == computer)
         || context
-            .screens()
+            .computers
+            .screens
             .held()
             .iter()
             .any(|(known, _)| *known == computer);
@@ -413,24 +424,23 @@ pub(crate) async fn computer_stop(
     // A sleeping Desktop takes its background processes with it. Ending them
     // through the cascade keeps the durable rows in step with what the
     // Computer will no longer hold once its channel closes.
-    crate::commands::cleanup::background_cleanup(context)
-        .computer(computer)
-        .await;
+    context.cleanup.computer(computer).await;
     worker
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::workers::archive::record_workspace_stop(context.store(), Some(worker), computer).await;
-    context.links().notify_change(computer);
+    crate::workers::archive::record_workspace_stop(context.core.store, Some(worker), computer)
+        .await;
+    context.computers.links.notify_change(computer);
 
     Outcome::read(ComputerMachineResult {
         computer: viewed_computer(
             &view,
-            context.runtime(),
-            context.links(),
-            context.ssh(),
-            context.worker(),
-            context.compute_meter(),
+            context.computers.runtime,
+            context.computers.links,
+            context.computers.ssh,
+            context.computers.worker.map(AsRef::as_ref),
+            context.computers.compute_meter,
         ),
     })
 }
@@ -440,7 +450,7 @@ pub(crate) async fn computer_stop(
 /// The answer is read-only and carries no Workspace path, Chat, or file
 /// content: it supports oversight, not operation of another User's Desktop.
 pub(crate) fn computer_admin_inventory(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
     use neha_space_api::responses::{ComputerAdminBot, ComputerAdminInventory, ComputerAdminRow};
@@ -449,13 +459,14 @@ pub(crate) fn computer_admin_inventory(
             "only the Space Owner or an Admin lists managed Computers",
         ));
     }
-    let Some(_worker) = context.worker() else {
+    let Some(_worker) = context.computers.worker.map(AsRef::as_ref) else {
         return Outcome::read(ComputerAdminInventory {
             computers: Vec::new(),
         });
     };
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let owner_name = |owner: Id| {
@@ -480,11 +491,11 @@ pub(crate) fn computer_admin_inventory(
         .map(|computer| {
             let viewed = viewed_computer(
                 computer,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
+                context.computers.runtime,
+                context.computers.links,
+                context.computers.ssh,
+                context.computers.worker.map(AsRef::as_ref),
+                context.computers.compute_meter,
             );
             let mut bots: Vec<&BotView> = state
                 .bots
@@ -559,7 +570,7 @@ fn force_stop_ends_run(run: &neha_record::state::RunView, computer: Id) -> bool 
 /// A Run with no live projection is already gone, and a waiting Run has
 /// released its demand, so neither is added.
 fn runs_a_force_stop_ends(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     state: &neha_record::state::State,
     computer: Id,
 ) -> Vec<neha_record::state::RunView> {
@@ -569,7 +580,7 @@ fn runs_a_force_stop_ends(
         .filter(|run| force_stop_ends_run(run, computer))
         .cloned()
         .collect::<Vec<_>>();
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         for run in worker.demanding_runs(computer) {
             let Some(view) = state.runs.get(&run) else {
                 continue;
@@ -597,10 +608,7 @@ fn runs_a_force_stop_ends(
 /// The Runs are re-read under their gates, so a Run that ended or stopped
 /// using this Computer while this waited is not ended again. Returns the Bots
 /// whose pumps must wake to observe the end.
-async fn stop_computer_runs(
-    context: &CommandContext<'_>,
-    computer: Id,
-) -> Result<Vec<Id>, ApiError> {
+async fn stop_computer_runs(context: &ComputersEnv<'_>, computer: Id) -> Result<Vec<Id>, ApiError> {
     // A caller that spawned a task must have entered a command root: admits
     // and gates are ranked, and a task outside a root would take them
     // unchecked.
@@ -611,7 +619,8 @@ async fn stop_computer_runs(
     );
     let (runs, bots) = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let runs = runs_a_force_stop_ends(context, &state, computer);
@@ -625,15 +634,16 @@ async fn stop_computer_runs(
     }
     let mut admits = Vec::with_capacity(bots.len());
     for bot in &bots {
-        admits.push(context.runs().admit(*bot).await);
+        admits.push(context.core.runs.admit(*bot).await);
     }
     let mut gates = Vec::with_capacity(bots.len());
     for bot in &bots {
-        gates.push(context.runs().gate(*bot).await);
+        gates.push(context.core.runs.gate(*bot).await);
     }
     let runs = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         runs_a_force_stop_ends(context, &state, computer)
@@ -648,7 +658,7 @@ async fn stop_computer_runs(
     // end rather than a half-stopped set.
     let mut drafts = Vec::new();
     for run in &runs {
-        drafts.extend(stop_end_events(context, run).await?);
+        drafts.extend(stop_end_events(context.core, run).await?);
     }
     let mut identity = Vec::new();
     for run in &runs {
@@ -668,7 +678,7 @@ async fn stop_computer_runs(
     // A force stop is the Space's own sweep, not a User's command: it names
     // no actor, so its receipt can never be replayed as one.
     let appended = append_request(
-        context.store(),
+        context.core.store,
         neha_record_sql::store::AppendRequest::new(
             command,
             format!("computer-force-stop-runs:{computer}"),
@@ -680,7 +690,11 @@ async fn stop_computer_runs(
     let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
     bots.sort_unstable();
     bots.dedup();
-    super::super::cleanup::release_ended_executions(context, &appended.events);
+    super::super::cleanup::release_ended_executions(
+        context.core.runs,
+        context.computers.screens,
+        &appended.events,
+    );
     Ok(bots)
 }
 
@@ -693,7 +707,7 @@ async fn stop_computer_runs(
 /// force stop cannot be undone by its own demand. The lifecycle manager owns
 /// the Worker's later state.
 pub(crate) async fn computer_admin_stop(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     computer: Id,
 ) -> Result<Outcome, ApiError> {
@@ -704,7 +718,8 @@ pub(crate) async fn computer_admin_stop(
     }
     let view = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -718,9 +733,10 @@ pub(crate) async fn computer_admin_stop(
             "only a Hosted Computer runs a worker",
         ));
     }
-    let worker = context
-        .worker()
-        .ok_or_else(|| ApiError::invalid_argument("this Space does not run managed Computers"))?;
+    let worker =
+        context.computers.worker.map(AsRef::as_ref).ok_or_else(|| {
+            ApiError::invalid_argument("this Space does not run managed Computers")
+        })?;
     if worker.always_on() {
         return Err(ApiError::invalid_argument(
             "this Space keeps Desktops awake",
@@ -739,27 +755,26 @@ pub(crate) async fn computer_admin_stop(
     // A viewer or a reconnect grace still holding this Computer's screen is
     // demand the manager would read as work; the desktop is going away, so the
     // screen goes with it. No Run waits on it: they ended above.
-    context.screens().release_computer(computer);
-    crate::commands::cleanup::background_cleanup(context)
-        .computer(computer)
-        .await;
+    context.computers.screens.release_computer(computer);
+    context.cleanup.computer(computer).await;
     worker
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::workers::archive::record_workspace_stop(context.store(), Some(worker), computer).await;
-    context.links().notify_change(computer);
+    crate::workers::archive::record_workspace_stop(context.core.store, Some(worker), computer)
+        .await;
+    context.computers.links.notify_change(computer);
 
     Outcome::typed(
         None,
         ComputerMachineResult {
             computer: viewed_computer(
                 &view,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
+                context.computers.runtime,
+                context.computers.links,
+                context.computers.ssh,
+                context.computers.worker.map(AsRef::as_ref),
+                context.computers.compute_meter,
             ),
         },
         // The pumps wake after the command answers, so a cancelled Run
@@ -772,7 +787,7 @@ pub(crate) async fn computer_admin_stop(
 
 /// Deletes an empty Desktop and its Workspace.
 pub(crate) async fn computer_delete(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -795,7 +810,7 @@ pub(crate) async fn computer_delete(
 /// leaves and their Bots are gone, the leave path recycles it like any other
 /// Hosted Computer.
 pub(crate) async fn computer_delete_for_member_leave(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -814,7 +829,7 @@ pub(crate) async fn computer_delete_for_member_leave(
 }
 
 async fn computer_delete_with_space(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     account: &Account,
     command_id: Id,
     fingerprint: String,
@@ -823,25 +838,26 @@ async fn computer_delete_with_space(
     remove_workspace_first: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     // Rule removals land in the same append as the deletion, so serialize
     // with the rule writers before taking the Computer-assignment lock
     // (`approvals` ranks above `computer_assignments`).
-    let _decisions = context.locks().approvals().await;
+    let _decisions = context.core.locks.approvals().await;
     // A Bot create or move takes this lock too, so a Bot cannot join the
     // Desktop between the emptiness check and the deletion.
-    let _assignment = context.locks().computer_assignments().await;
+    let _assignment = context.core.locks.computer_assignments().await;
     if let Some(outcome) =
-        replay_owned_computer(context.store(), command_id, &fingerprint, account).await?
+        replay_owned_computer(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
     let kind = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -880,14 +896,16 @@ async fn computer_delete_with_space(
         kind
     };
     let pending_approvals = context
-        .store()
+        .core
+        .store
         .reader()
         .pending_approvals(None, false)
         .await
         .map_err(store_error)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let active_run = state.runs.values().any(|run| {
@@ -921,13 +939,14 @@ async fn computer_delete_with_space(
     // would skip the Supervisor, leave its Docker volume behind, and could
     // resolve a host directory that only shares the identifier. Refuse before
     // any side effect and let the operator retry once the backend returns.
-    if kind == "hosted" && context.hosted() == crate::computer::HostedBackend::Missing {
+    if kind == "hosted" && context.computers.hosted == crate::computer::HostedBackend::Missing {
         return Err(ApiError::unavailable(
             "the container backend is offline; retry once it returns",
         ));
     }
     if let Some(row) = context
-        .store()
+        .core
+        .store
         .archives()
         .computer_workspace_archive(computer)
         .await
@@ -943,31 +962,32 @@ async fn computer_delete_with_space(
     }
     let secret_write = if kind == "ssh" {
         context
-            .secrets()
+            .secrets
+            .provider_keys
             .delete_ssh_credential_write(computer)
             .map_err(|_| ApiError::internal("cannot remove the SSH credential"))?
     } else {
         context
-            .secrets()
+            .secrets
+            .provider_keys
             .delete_worker_token_write(computer)
             .map_err(|_| ApiError::internal("cannot remove the Worker token"))?
     };
     // The Computer's Workspace is about to disappear, so its background
     // processes end first. The cascade stops them while the channel still
     // exists, then removes the rows and the sealed launch rules.
-    crate::commands::cleanup::background_cleanup(context)
-        .computer(computer)
-        .await;
+    context.cleanup.computer(computer).await;
     // The manager may have queued a reconcile for this Computer behind this
     // lock. Keep it until the deletion is committed: a task that acquires it
     // afterwards must read the record, find no Computer, and create nothing.
     let mut deleted_archive: Option<WorkspaceArchiveRow> = None;
     let _lifecycle = if kind == "hosted"
-        && let Some(worker) = context.worker()
+        && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
     {
         let lifecycle = worker.lock_lifecycle(computer).await;
         let current = context
-            .store()
+            .core
+            .store
             .archives()
             .computer_workspace_archive(computer)
             .await
@@ -982,7 +1002,7 @@ async fn computer_delete_with_space(
                 // volume. It is best effort: the record and archive object
                 // are what the User asked to delete, and a stopped Supervisor
                 // must not make an archived Workspace undeletable.
-                if let Err(error) = worker.delete(computer, context.runtime()).await {
+                if let Err(error) = worker.delete(computer, context.computers.runtime).await {
                     tracing::warn!(
                         target: "neha::worker",
                         event = "worker.archive.delete_worker_failed",
@@ -1007,7 +1027,7 @@ async fn computer_delete_with_space(
             _ => {
                 worker.clear_background_wakes(computer);
                 worker
-                    .delete(computer, context.runtime())
+                    .delete(computer, context.computers.runtime)
                     .await
                     .map_err(|error| {
                         ApiError::unavailable(format!("the Desktop could not be deleted: {error}"))
@@ -1020,7 +1040,8 @@ async fn computer_delete_with_space(
     };
     if kind == "hosted" && deleted_archive.is_none() {
         deleted_archive = context
-            .store()
+            .core
+            .store
             .archives()
             .computer_workspace_archive(computer)
             .await
@@ -1028,8 +1049,8 @@ async fn computer_delete_with_space(
             .filter(|row| row.state == WorkspaceArchiveState::Archived || row.object_key.is_some());
     }
     let workspace = if kind == "hosted" {
-        let workspace = hosted_workspace(context, computer)?;
-        if !context.hosted().is_worker() && remove_workspace_first {
+        let workspace = hosted_workspace(&context.workspace(), computer)?;
+        if !context.computers.hosted.is_worker() && remove_workspace_first {
             remove_computer_workspace(&workspace).map_err(|error| {
                 ApiError::internal(format!(
                     "the departed Member's Computer Workspace could not be removed: {error}"
@@ -1047,12 +1068,12 @@ async fn computer_delete_with_space(
     // taken meanwhile waits instead of reading settings and a credential that
     // belong to a Computer halfway through being deleted.
     let _changing = if kind == "ssh" {
-        Some(context.ssh().changing(computer).await)
+        Some(context.computers.ssh.changing(computer).await)
     } else {
         None
     };
     if kind == "ssh" {
-        context.ssh().evict(computer);
+        context.computers.ssh.evict(computer);
     }
     // A rule that names this Computer or its app-control consent can never
     // match again once the Computer is gone. Remove it in the same append,
@@ -1060,7 +1081,8 @@ async fn computer_delete_with_space(
     // author and acting User.
     let rule_drafts = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         state
@@ -1091,7 +1113,7 @@ async fn computer_delete_with_space(
     drafts.extend(rule_drafts);
     drafts.push(draft);
     let appended = append_with_secrets(
-        context.store(),
+        context.core.store,
         account.id,
         command_id,
         fingerprint,
@@ -1106,7 +1128,8 @@ async fn computer_delete_with_space(
     // command is retried (both steps are idempotent).
     crate::transport::note_revoked_computer(computer);
     if let Err(error) = context
-        .store()
+        .core
+        .store
         .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
         .await
     {
@@ -1118,28 +1141,28 @@ async fn computer_delete_with_space(
         );
     }
     if appended.existing {
-        context.links().clear_metadata(computer);
+        context.computers.links.clear_metadata(computer);
         finish_hosted_delete(context, computer, deleted_archive).await;
-        return recorded_outcome(context.store(), command_id).await;
+        return recorded_outcome(context.core.store, command_id).await;
     }
-    context.links().clear_metadata(computer);
+    context.computers.links.clear_metadata(computer);
     if kind == "hosted" {
         finish_hosted_delete(context, computer, deleted_archive).await;
     }
     if let Some(workspace) = workspace {
-        if let Ok(mut runtime) = context.runtime().lock() {
+        if let Ok(mut runtime) = context.computers.runtime.lock() {
             runtime.remove_hosted_workspace(computer);
         }
         // The worker is gone and the record no longer names the Desktop, so
         // its Workspace is a leftover. A failure to remove it leaves a
         // directory but must not undo the deletion.
-        if !context.hosted().is_worker() && !remove_workspace_first {
+        if !context.computers.hosted.is_worker() && !remove_workspace_first {
             let _ = remove_computer_workspace(&workspace);
         }
     } else {
         // The credential is gone with the record; refresh the answer that
         // names the Computer.
-        context.links().notify_change(computer);
+        context.computers.links.notify_change(computer);
     }
 
     Ok(Outcome {
@@ -1164,7 +1187,7 @@ fn remove_computer_workspace(path: &Path) -> std::io::Result<()> {
 /// delete leaves only an unreferenced object under the Space prefix, which
 /// the Space purge removes, and never resurrects Workspace data.
 async fn finish_hosted_delete(
-    context: &CommandContext<'_>,
+    context: &ComputersEnv<'_>,
     computer: Id,
     archived: Option<WorkspaceArchiveRow>,
 ) {
@@ -1174,7 +1197,8 @@ async fn finish_hosted_delete(
     // the ledger delete itself fails, keep the object so the pair stays
     // consistent for a later purge/retry.
     let ledger_cleared = match context
-        .store()
+        .core
+        .store
         .archives()
         .delete_computer_workspace_archive(computer)
         .await
@@ -1191,13 +1215,13 @@ async fn finish_hosted_delete(
             false
         }
     };
-    if let Some(worker) = context.worker() {
+    if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
         worker.forget_workspace_archive(computer);
     }
     if ledger_cleared
         && let Some(row) = archived
         && let Some(key) = row.object_key
-        && let Some(worker) = context.worker()
+        && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
     {
         // Delete later in the manager's background retry/sweep; the delete
         // command never waits on S3 after its ledger row is gone.
@@ -1326,7 +1350,13 @@ mod tests {
             .await
             .unwrap();
 
-        stop_granted_computer_background_processes(&space.context(), chat).await;
+        let ctx = space.context();
+        stop_granted_computer_background_processes(
+            ctx.core(),
+            &crate::commands::cleanup::background_cleanup(&ctx),
+            chat,
+        )
+        .await;
 
         assert!(
             store

@@ -5,6 +5,7 @@ async fn a_size_change_rpc_does_not_hold_the_computer_assignment_lock() {
     let space = TestSpace::open().await;
     let links = crate::computer_link::ComputerLinks::with_hosted_workers();
     let (context, owner) = hosted_update_context(&space, &links);
+    let computers_env = context.computers_env();
     let computer = Id::new();
     space
         .record(
@@ -38,7 +39,7 @@ async fn a_size_change_rpc_does_not_hold_the_computer_assignment_lock() {
     );
     let command = Id::new();
     let mut update = Box::pin(computer_update(
-        &context,
+        &computers_env,
         &owner,
         command,
         "resize-lock".to_owned(),
@@ -160,6 +161,7 @@ async fn a_local_workspace_change_is_recorded_only_after_the_daemon_acknowledges
     // change; the command's own answer must still name the new one.
     link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -227,6 +229,7 @@ async fn a_windows_workspace_acknowledgement_is_normalized_before_it_is_recorded
         None,
     );
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -282,6 +285,7 @@ async fn an_unusable_workspace_acknowledgement_is_refused_and_rolled_back() {
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -378,6 +382,7 @@ async fn a_workspace_change_gate_is_per_computer() {
     let (link, mut outgoing) =
         connect_test_link(&links, second, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     // Hold one Computer's workspace gate: another Computer's change must
     // not wait on it, nor on the global assignment lock during its RPC.
     let held = space.plane.locks.workspace_change(first).await;
@@ -430,6 +435,7 @@ async fn a_failed_workspace_record_rolls_the_daemon_back() {
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     space
         .record
         .refuse_next_append_matching_for_test("workspace-rollback");
@@ -507,6 +513,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     space
         .record
         .refuse_next_append_matching_for_test("workspace-disconnect");
@@ -572,6 +579,7 @@ async fn a_local_workspace_change_refuses_bad_paths_and_offline_daemons() {
     let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
     let links = crate::computer_link::ComputerLinks::new();
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
 
     // Static path checks run before any daemon request, even while offline.
     for (path, message) in [
@@ -690,6 +698,7 @@ async fn a_daemons_workspace_refusal_is_passed_through_without_recording() {
     let (link, mut outgoing) =
         connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     let mut update = Box::pin(computer_update(
         &context,
         &account,
@@ -740,6 +749,7 @@ async fn a_local_workspace_change_refuses_a_daemon_below_the_workspace_version()
         neha::computer::WORKSPACE_MANAGEMENT_CHANNEL_VERSION - 1,
     );
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
     let error = computer_update(
         &context,
         &account,
@@ -812,6 +822,7 @@ async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers(
         .await;
     let links = crate::computer_link::ComputerLinks::new();
     let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
 
     // Another User cannot learn or change the owner's Computer.
     let other = Account {

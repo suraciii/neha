@@ -1281,6 +1281,7 @@ async fn a_departing_members_ssh_computer_and_credential_are_removed() {
     let view: ComputerView = serde_json::from_value(outcome.result).unwrap();
 
     let context = fixture.space.context();
+    let context = context.computers_env();
     computer_delete_for_member_leave(
         &context,
         &member,

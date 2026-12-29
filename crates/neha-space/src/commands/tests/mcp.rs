@@ -4577,7 +4577,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         locale: None,
     };
     let outcome = crate::dispatch::send::message_send(
-        &context,
+        &context.send_env(),
         &owner,
         Id::new(),
         Id::new(),
@@ -4727,7 +4727,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
     // An entry that names no app Card in this Conversation is refused before
     // the record sees a Run.
     let refused = crate::dispatch::send::message_send(
-        &context,
+        &context.send_env(),
         &owner,
         Id::new(),
         Id::new(),
@@ -4871,7 +4871,7 @@ async fn a_group_send_scopes_app_context_to_its_thread() {
         use neha::record::AppContextEntry;
         use neha::surface::MessageSend;
         crate::dispatch::send::message_send(
-            context,
+            &context.send_env(),
             sender,
             Id::new(),
             Id::new(),
@@ -5550,7 +5550,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
 
     // 1. A Card without `server` is rejected by validation.
     let no_server_err = crate::dispatch::send::message_send(
-        &context,
+        &context.send_env(),
         &owner,
         Id::new(),
         Id::new(),
@@ -5591,7 +5591,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     let double_encoded_mcp = crate::vault::percent_encoded(mcp_cred).replace('%', "%25");
 
     let outcome = crate::dispatch::send::message_send(
-        &context,
+        &context.send_env(),
         &owner,
         Id::new(),
         Id::new(),
@@ -5759,7 +5759,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     assert!(expanding_text.len() <= neha::record::MAX_APP_CONTEXT_ENTRY_BYTES);
     let group_context = space.context();
     let group_outcome = crate::dispatch::send::message_send(
-        &group_context,
+        &group_context.send_env(),
         &owner,
         Id::new(),
         Id::new(),
@@ -5846,7 +5846,7 @@ async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send()
     // The unreadable Deployment snapshot only costs the entries' scrubbing:
     // the send still records its Message with no app context instead of 500.
     let outcome = crate::dispatch::send::message_send(
-        &context,
+        &context.send_env(),
         &owner,
         Id::new(),
         Id::new(),

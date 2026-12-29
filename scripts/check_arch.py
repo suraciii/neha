@@ -41,9 +41,11 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    `#[cfg(feature = "test-support")]`, and test-only files are exempt.
 10. Command domains inside `crates/neha-space/src/commands/`: a module of one
     domain never imports another domain's module, with a shrinking allowlist
-    of the cross-domain edges that exist today (`use` trees, `super::` chains,
-    and inline qualified paths; comments, strings, and test-only items are
-    ignored).
+    of the cross-domain edges that exist today, and domain production code
+    never names `CommandContext` (domains take their narrow capability envs;
+    the full context belongs to `commands.rs`, `context`, `dispatch`, and
+    `plane`, while `CommandContextBuilder` stays available for public
+    construction; comments, strings, and test-only items are ignored).
 """
 
 from __future__ import annotations
@@ -317,11 +319,13 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "bot_template_link": "bots",
     "bot_temp_chat_link": "bots",
     "chats": "chats",
+    "voice_dialog": "chats",
     "entity_resolve": "chats",
     "search": "chats",
     "board": "board",
     "page": "page",
     "computers": "computers",
+    "screen_inspect": "computers",
     "processes": "computers",
     "process_sessions_loop": "computers",
     "providers": "providers",
@@ -358,6 +362,10 @@ COMMAND_CROSS_DOMAIN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("runs", "automation"),
     ("runs", "skill"),
 })
+
+# The full command context is a dispatch-layer facade, never a domain input.
+# Grab the exact identifier so `CommandContextBuilder` stays untouched.
+COMMAND_CONTEXT_RE = re.compile(r"\bCommandContext\b")
 
 # Shrinking ratchet of documented migration/diagnostic exceptions to the
 # production `information_schema.` ban. Entries are workspace-relative file
@@ -2672,7 +2680,7 @@ def check_command_domain_fences(
     *,
     _cache: _ScanCache | None = None,
 ) -> list[str]:
-    """Fail every import from one command domain's module into another's.
+    """Reject the full context and unapproved cross-domain imports.
 
     Scans production files under `crates/neha-space/src/commands/` whose
     top-level module `COMMAND_DOMAIN_MODULES` places in a domain. The
@@ -2713,6 +2721,12 @@ def check_command_domain_fences(
             else strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
         )
         rel = path.relative_to(root).as_posix()
+        for lineno, line in enumerate(cleaned.splitlines(), 1):
+            if COMMAND_CONTEXT_RE.search(line):
+                problems.append(
+                    f"{rel}:{lineno}: commands::{source_domain} must not use `CommandContext`; "
+                    "pass the domain environment from dispatch"
+                )
         for head, lines in sorted(
             _commands_import_heads(cleaned, _commands_module_depth(rel_in_commands)).items()
         ):

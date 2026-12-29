@@ -873,7 +873,7 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
     assert_eq!(known.code(), ErrorCode::Unavailable);
     let stream = futures_util::stream::iter([Ok(bytes::Bytes::from(vec![0; limit as usize + 1]))]);
     let streamed = prepare_file_stream(
-        &context,
+        &context.chats_env(),
         owner,
         base.chat,
         "test.bin".to_owned(),

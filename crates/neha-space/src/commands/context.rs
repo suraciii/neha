@@ -1,13 +1,11 @@
 //! The handles one command handler reads and writes through, grouped by capability.
 //!
-//! [`CommandContext`] is the facade a handler receives. It owns [`Core`] and
-//! one narrow bundle per capability, plus the per-command values a caller sets
-//! through [`CommandContext::builder`]. Every field stays private: a handler
-//! reaches a handle through its accessor, a caller that needs only part of the
-//! context receives a bundle, and nobody hand-writes a forty-field literal.
+//! Dispatch borrows a domain environment from [`CommandContext`]. It owns
+//! [`Core`], the capability bundles and the values the caller sets through
+//! [`CommandContext::builder`]. Handlers receive only the borrowed services.
 //!
 //! A handler that needs a lock across its check and its write takes it from
-//! the context ([`CommandContext::management`], [`CommandContext::library`]).
+//! [`LentLocks`] ([`LentLocks::management`], [`LentLocks::library`]).
 //! A caller that already holds the lock moves the hold into the context
 //! beforehand, so the handler borrows a hold that exists instead of trusting a
 //! boolean that claims one does.
@@ -159,6 +157,10 @@ pub(crate) struct Plugins<'a> {
 }
 
 impl Plugins<'_> {
+    pub(crate) fn ruleset(self, config: &SpaceConfig) -> Arc<neha::flags::FlagRuleSet> {
+        crate::seam::effective_flag_ruleset(self.flags, config)
+    }
+
     pub(crate) async fn snapshot(
         &self,
         config: &SpaceConfig,
@@ -211,6 +213,17 @@ pub(crate) struct Deployment<'a> {
     pub authority: &'a dyn SessionAuthority,
     /// This Space's Control Plane directory seam.
     pub directory: &'a dyn SpaceDirectory,
+}
+
+impl Deployment<'_> {
+    /// Verify delegated membership against the live deployment authority.
+    pub(crate) async fn member_active(
+        &self,
+        core: &Core<'_>,
+        account: Id,
+    ) -> Result<bool, ApiError> {
+        member_active(core.identity, self.authority, core.space_id, account).await
+    }
 }
 
 /// The lightweight read-only LLM assist a command may run, with the caches
@@ -428,17 +441,13 @@ impl<'a> CommandContext<'a> {
         self.core.runs
     }
 
-    /// The clock and limit for unattended waiting requests.
-    pub(crate) fn expiry(&self) -> &Expiry {
-        &self.core.expiry
-    }
-
     /// The deployment topology this Space runs under.
     pub(crate) fn deployment(&self) -> DeploymentMode {
         self.core.deployment
     }
 
     /// The immutable identifier of this Space.
+    #[cfg(test)]
     pub(crate) fn space_id(&self) -> &'a str {
         self.core.space_id
     }
@@ -449,6 +458,7 @@ impl<'a> CommandContext<'a> {
     }
 
     /// The per-Space File byte quota and its in-flight reservations.
+    #[cfg(test)]
     pub(crate) fn file_quota(&self) -> &'a Arc<FileQuota> {
         self.files.quota
     }
@@ -469,11 +479,13 @@ impl<'a> CommandContext<'a> {
     }
 
     /// The Space's SSH connections, one per SSH Computer.
+    #[cfg(test)]
     pub(crate) fn ssh(&self) -> &'a SshPool {
         self.computers.ssh
     }
 
     /// Process-local state shared by this Space's commands and Run pumps.
+    #[cfg(test)]
     pub(crate) fn runtime(&self) -> &'a crate::state::SharedRuntime {
         self.computers.runtime
     }
@@ -509,20 +521,9 @@ impl<'a> CommandContext<'a> {
         &self.computers.processes
     }
 
-    /// Concrete in-process process managers, keyed by Computer.
-    pub(crate) fn local_process_managers(&self) -> &'a SpaceProcessManagers {
-        self.computers.local_process_managers
-    }
-
     /// The Space's pairing attempts.
     pub fn pairings(&self) -> &'a tokio::sync::Mutex<PairingAttempts> {
         self.computers.pairings
-    }
-
-    /// The Space's Computer update distributor; `None` in a Space without a
-    /// distribution source, so every remote update refuses with a reason.
-    pub(crate) fn computer_updates(&self) -> Option<&'a Arc<ComputerUpdates>> {
-        self.computers.updates
     }
 
     /// Successful MCP tool listings, shared by every command connection.
@@ -540,18 +541,6 @@ impl<'a> CommandContext<'a> {
         self.plugins.indexes
     }
 
-    /// The shared Model client, so a Space-served Model call uses the same
-    /// adapter and outbound policy as a Run.
-    pub(crate) fn model(&self) -> &'a ModelClient {
-        self.billing.client
-    }
-
-    /// The Space's external chat connections, when this command runs in a
-    /// Space server (tests and fixtures may not build the channel state).
-    pub(crate) fn channels(&self) -> Option<&'a crate::channel::Channels> {
-        self.delivery.channels
-    }
-
     /// Live desktop leases and session time zones.
     pub fn presence(&self) -> &'a Presence {
         self.delivery.presence
@@ -562,20 +551,9 @@ impl<'a> CommandContext<'a> {
         self.delivery.events
     }
 
-    /// Process-local message cap and per-IP rate limiter for 24-hour
-    /// temporary Bot chat links.
-    pub(crate) fn temp_chat(&self) -> &'a TempChatGuard {
-        self.delivery.temp_chat
-    }
-
     /// The Control Plane authority every Space uses.
     pub fn authority(&self) -> &'a dyn SessionAuthority {
         self.deployment.authority
-    }
-
-    /// This Space's Control Plane directory seam.
-    pub(crate) fn directory(&self) -> &'a dyn SpaceDirectory {
-        self.deployment.directory
     }
 
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
@@ -612,10 +590,9 @@ impl<'a> CommandContext<'a> {
         self.external_origin.as_deref()
     }
 
-    /// The pump handles a reset wakes once its mark is gone.
+    /// The pump handles a reset or a screen release wakes after recording.
     ///
-    /// Only the HTTP server's context carries them: a reset command always
-    /// enters there, and the handles are a cheap clone of the pump's own.
+    /// Only the HTTP server's context carries these handles.
     pub(crate) fn run_wake(&self) -> Option<&Arc<RunDeps>> {
         self.run_wake.as_ref()
     }
@@ -652,6 +629,7 @@ impl<'a> CommandContext<'a> {
     ///
     /// Falls back to this Space's startup configuration when no Control Plane
     /// seam is installed.
+    #[cfg(test)]
     pub(crate) async fn deployment_plugins(
         &self,
     ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
@@ -667,24 +645,13 @@ impl<'a> CommandContext<'a> {
 
     /// Returns the effective deployment feature flag ruleset.
     pub(crate) fn deployment_flags(&self) -> Arc<neha::flags::FlagRuleSet> {
-        crate::seam::effective_flag_ruleset(self.plugins.flags, self.core.config)
+        self.plugins.ruleset(self.core.config)
     }
 
     /// Returns the parsed Space identifier and Deployment Models seam, when
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(&self) -> Option<(Id, &'a Arc<dyn DelegatedModels>)> {
         self.billing.delegated_models(self.core.space_id)
-    }
-
-    /// Returns whether one local Account still belongs to this delegated Space.
-    pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
-        member_active(
-            self.core.identity,
-            self.deployment.authority,
-            self.core.space_id,
-            account,
-        )
-        .await
     }
 
     /// The handles Auto review and assist Model resolution read.

@@ -76,7 +76,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("provider-add:rollback");
     assert!(
         super::super::provider_add(
-            &context,
+            &context.providers_env(),
             &owner,
             Id::new(),
             "provider-add:rollback".to_owned(),
@@ -94,7 +94,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     // Committing `provider_add` stores the Provider key and leaves the
     // Deployment default alone: connecting a Provider is not a default change.
     let added = super::super::provider_add(
-        &context,
+        &context.providers_env(),
         &owner,
         Id::new(),
         "provider-add:ok".to_owned(),
@@ -121,7 +121,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("provider-update:rollback");
     assert!(
         super::super::provider_edit(
-            &context,
+            &context.providers_env(),
             &owner,
             Id::new(),
             "provider-update:rollback".to_owned(),
@@ -149,7 +149,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     space.corrupt_secret(&format!("provider:{provider}")).await;
     assert!(space.plane.secrets.provider_key(provider).await.is_err());
     super::super::provider_edit(
-        &context,
+        &context.providers_env(),
         &owner,
         Id::new(),
         "provider-update:heal".to_owned(),
@@ -191,7 +191,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("model-default:rollback");
     assert!(
         super::super::model_default(
-            &context,
+            &context.providers_env(),
             &owner,
             Id::new(),
             "model-default:rollback".to_owned(),
@@ -213,7 +213,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         Some(dep_model)
     );
     super::super::model_default(
-        &context,
+        &context.providers_env(),
         &owner,
         Id::new(),
         "model-default:ok".to_owned(),
@@ -232,7 +232,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("quota-default:rollback");
     assert!(
         super::super::billing::space_quota_default_set(
-            &context,
+            &context.accounts_env(),
             &owner,
             quota_rollback_cmd,
             "quota-default:rollback".to_owned(),
@@ -270,7 +270,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("quota-member:rollback");
     assert!(
         super::super::billing::space_quota_member_set(
-            &context,
+            &context.accounts_env(),
             &owner,
             member_rollback_cmd,
             "quota-member:rollback".to_owned(),
@@ -305,7 +305,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
 
     let quota_default_cmd = Id::new();
     super::super::billing::space_quota_default_set(
-        &context,
+        &context.accounts_env(),
         &owner,
         quota_default_cmd,
         "quota-default:ok".to_owned(),
@@ -329,7 +329,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
 
     let quota_member_cmd = Id::new();
     super::super::billing::space_quota_member_set(
-        &context,
+        &context.accounts_env(),
         &owner,
         quota_member_cmd,
         "quota-member:ok".to_owned(),
@@ -360,7 +360,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .refuse_next_append_before_commit_for_test("provider-remove:rollback");
     assert!(
         super::super::provider_remove(
-            &context,
+            &context.providers_env(),
             &owner,
             Id::new(),
             "provider-remove:rollback".to_owned(),
@@ -376,7 +376,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     );
 
     super::super::provider_remove(
-        &context,
+        &context.providers_env(),
         &owner,
         Id::new(),
         "provider-remove:ok".to_owned(),
