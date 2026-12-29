@@ -3065,7 +3065,7 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
     );
 }
 
-/// Per-release SQLite upgrade fixture: an authentic schema 75 or 76 database
+/// Per-release SQLite upgrade fixture: an authentic schema 76 or 77 database
 /// written by the previous release upgrades on open, then opens and hydrates
 /// Hot `State` from the canonical tables at `last_seq` without replaying events.
 #[tokio::test]
@@ -3080,7 +3080,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             json!({"display_name": "Owner", "is_admin": true}),
         )
     };
-    for release in [75_i64, 76_i64] {
+    for release in [76_i64, 77_i64] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
@@ -3145,18 +3145,17 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
                 .await
                 .unwrap();
-        let mut statements = vec![
-            "ALTER TABLE commands DROP COLUMN actor_id".to_owned(),
-            "DROP TABLE run_steers".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN external_taint".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN origin_message_id".to_owned(),
-            "DROP INDEX runs_queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN origin_automation_id".to_owned(),
-            "ALTER TABLE runs DROP COLUMN queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN locale".to_owned(),
-        ];
-        if release == 75 {
-            statements.push("DROP TABLE memory_tombstones".to_owned());
+        let mut statements = vec!["ALTER TABLE commands DROP COLUMN actor_id".to_owned()];
+        if release < 77 {
+            statements.extend([
+                "DROP TABLE run_steers".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN external_taint".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN origin_message_id".to_owned(),
+                "DROP INDEX runs_queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN origin_automation_id".to_owned(),
+                "ALTER TABLE runs DROP COLUMN queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN locale".to_owned(),
+            ]);
         }
         statements.push(format!("PRAGMA user_version = {release}"));
         statements.push(format!(
