@@ -4,7 +4,9 @@
 //! SQLite for Local and Standalone deployments, or PostgreSQL for Cluster
 //! deployments and optionally for Standalone ones. The Record is its source of
 //! truth, and every change enters it as an event whose sequence number is the
-//! cursor a reader resumes from.
+//! cursor a reader resumes from. The canonical relational tables are the
+//! authoritative read model: opening a Space hydrates Hot `State` from them at
+//! `last_seq` and refuses an untrusted saved state instead of replaying events.
 
 // Tier 1 (base): Space infrastructure, Record/state bindings, storage, seams, locks, and observability.
 pub(crate) mod commit;

@@ -211,7 +211,7 @@ impl Secrets {
     pub async fn for_test(home: &Home) -> Result<Self, SecretsError> {
         let store = Arc::new(Store::open_fast_for_test(home).await?);
         let scope = store.space_scope().to_owned();
-        Self::load_fast_for_test(home, store, scope).await
+        Self::load_fast_for_test(home, store.backend(), scope).await
     }
 
     /// Returns a fingerprint of an identity command's payload that only this
@@ -1544,7 +1544,7 @@ mod tests {
         let scope = store.space_scope().to_owned();
         let original = Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             scope.clone(),
             DeploymentMode::Standalone,
             None,
@@ -1567,7 +1567,7 @@ mod tests {
         let kek = Arc::new(EnvKek::from_bytes([5_u8; 32]));
         let migrated = Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             scope.clone(),
             DeploymentMode::Standalone,
             Some(kek.clone()),
@@ -1587,10 +1587,15 @@ mod tests {
         assert!(store.master_key().await.unwrap().is_some());
         std::fs::remove_file(home.root().join("secrets/master.key")).unwrap();
 
-        let reopened =
-            Secrets::load_with_kek(&home, store, scope, DeploymentMode::Standalone, Some(kek))
-                .await
-                .unwrap();
+        let reopened = Secrets::load_with_kek(
+            &home,
+            store.backend(),
+            scope,
+            DeploymentMode::Standalone,
+            Some(kek),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             reopened.provider_key(provider).await.unwrap(),
             "existing-provider-key"
@@ -1612,7 +1617,7 @@ mod tests {
         let kek = Arc::new(EnvKek::from_bytes([6_u8; 32]));
         Secrets::load_with_kek(
             &first_home,
-            first_store.clone(),
+            first_store.backend(),
             first_scope.clone(),
             DeploymentMode::Standalone,
             Some(kek.clone()),
@@ -1626,7 +1631,7 @@ mod tests {
         let second_scope = second_store.space_scope().to_owned();
         Secrets::load_with_kek(
             &second_home,
-            second_store.clone(),
+            second_store.backend(),
             second_scope.clone(),
             DeploymentMode::Standalone,
             Some(kek.clone()),
@@ -1653,7 +1658,7 @@ mod tests {
         assert!(matches!(
             Secrets::load_with_kek(
                 &second_home,
-                second_store,
+                second_store.backend(),
                 second_scope,
                 DeploymentMode::Standalone,
                 Some(kek.clone()),
@@ -1678,7 +1683,7 @@ mod tests {
         assert!(matches!(
             Secrets::load_with_kek(
                 &first_home,
-                first_store,
+                first_store.backend(),
                 first_scope,
                 DeploymentMode::Standalone,
                 Some(kek),
@@ -2222,7 +2227,7 @@ mod tests {
         // Local deployments never envelope even when a KEK provider is passed.
         let local = Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             scope.clone(),
             DeploymentMode::Local,
             Some(Arc::clone(&kek)),
@@ -2241,7 +2246,7 @@ mod tests {
         // open the secret via the explicit KEK after master.key is removed.
         let standalone = Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             scope,
             DeploymentMode::Standalone,
             Some(Arc::clone(&kek)),
@@ -2254,7 +2259,7 @@ mod tests {
 
         let opened = open_secret_read_only_with_kek(
             &home,
-            store,
+            store.backend(),
             &super::provider_name(provider),
             DeploymentMode::Standalone,
             Some(kek.as_ref()),
@@ -2273,7 +2278,7 @@ mod tests {
 
         let durable = Secrets::load_with_kek_and_durability(
             &home,
-            store.clone(),
+            store.backend(),
             scope.clone(),
             DeploymentMode::Local,
             None,
@@ -2288,7 +2293,7 @@ mod tests {
             .unwrap();
         drop(durable);
 
-        let reopened = Secrets::load_fast_for_test(&home, store, scope)
+        let reopened = Secrets::load_fast_for_test(&home, store.backend(), scope)
             .await
             .unwrap();
         assert_eq!(

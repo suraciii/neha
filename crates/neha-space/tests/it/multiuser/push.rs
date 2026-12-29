@@ -1326,10 +1326,10 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
     let owner_token = fixture.owner_token.clone();
     let member_id = fixture.member_id;
     let group = fixture.group;
+    let home = test_home(fixture.dir.path());
     fixture.running.shutdown().await;
-    let restarted = crate::start(test_home(fixture.dir.path()), 0)
-        .await
-        .unwrap();
+    crate::support::rebuild_projections_offline(&home).await;
+    let restarted = crate::start(home, 0).await.unwrap();
     let mut owner = open_socket(&restarted, &owner_token).await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {

@@ -610,8 +610,7 @@ async fn a_failed_append_writes_neither_the_event_nor_the_secret() {
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("set:rollback");
     let failed = refused(
         set(

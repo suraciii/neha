@@ -328,6 +328,7 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     for _ in 0..500 {

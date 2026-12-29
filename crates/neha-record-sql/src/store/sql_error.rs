@@ -68,6 +68,11 @@ pub enum SqlError {
     /// The database schema cannot be created or is newer than this build.
     #[error("schema error: {0}")]
     Schema(String),
+    /// The Space's saved state cannot be trusted; the operator must restore a backup.
+    #[error(
+        "this Space cannot be opened safely ({0}); restore it from a backup taken before the upgrade (the Desktop app keeps an automatic backup of local Spaces before installing an update)"
+    )]
+    Refused(String),
 }
 
 impl From<crate::schema::SchemaError> for SqlError {
@@ -97,6 +102,7 @@ impl From<StoreError> for SqlError {
             StoreError::CommitUnknown(message) => Self::CommitUnknown(message),
             StoreError::Closed => Self::Closed,
             StoreError::Schema(message) => Self::Schema(message),
+            StoreError::Refused(message) => Self::Refused(message),
         }
     }
 }
@@ -122,6 +128,7 @@ impl From<SqlError> for StoreError {
             SqlError::CommitUnknown(message) => Self::CommitUnknown(message),
             SqlError::Closed => Self::Closed,
             SqlError::Schema(message) => Self::Schema(message),
+            SqlError::Refused(message) => Self::Refused(message),
         }
     }
 }

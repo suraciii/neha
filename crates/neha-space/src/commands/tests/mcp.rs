@@ -1439,8 +1439,7 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
     // An append failure before commit rolls back BOTH the removal Event and
     // both credential slots.
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("remove:rollback");
     let failed = refused(
         super::super::mcp_remove(
@@ -1701,7 +1700,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
 
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -1756,7 +1755,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         system_env: Vec::new(),
         computer: Id::new(),
         state: &space.plane.state,
-        store: space.plane.store.as_ref(),
+        store: space.plane.store.backend(),
         blobs: &space.plane.blobs,
         bot,
         run,
@@ -1939,7 +1938,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         .unwrap();
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -1969,7 +1968,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         system_env: Vec::new(),
         computer,
         state: &space.plane.state,
-        store: space.plane.store.as_ref(),
+        store: space.plane.store.backend(),
         blobs: &space.plane.blobs,
         bot,
         run,
@@ -2061,7 +2060,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
 
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -3272,7 +3271,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
 
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -3315,7 +3314,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         system_env: Vec::new(),
         computer: Id::new(),
         state: &space.plane.state,
-        store: space.plane.store.as_ref(),
+        store: space.plane.store.backend(),
         blobs: &space.plane.blobs,
         bot,
         run,
@@ -5886,7 +5885,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
 
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -6878,7 +6877,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (found, unavailable, _pending) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -6938,7 +6937,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (non_owner, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -6958,7 +6957,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (unattended, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -6990,7 +6989,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (board_task, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -7022,7 +7021,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (shared_board, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -7055,7 +7054,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (shared, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -7089,7 +7088,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (ssh, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -7147,7 +7146,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     let (broken, unavailable, _pending) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&bad_links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         bot,
@@ -8872,7 +8871,7 @@ fn computer_mcp_review_redactor(
         None,
         Vec::new(),
         &fixture.space.plane.state,
-        fixture.space.plane.store.as_ref(),
+        fixture.space.plane.store.backend(),
         Some(&fixture.space.plane.secrets),
         fixture.computer,
         fixture.bot,
@@ -9028,7 +9027,7 @@ async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache
         crate::commands::runs::discover_computer_mcp(
             &space.plane.state,
             Some(&*space.plane.links),
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
             None,
             bot,
@@ -9135,7 +9134,7 @@ async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
     let (found, unavailable, pending) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&*space.plane.links),
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         None,
         None,
         bot,
@@ -9296,7 +9295,7 @@ async fn a_computer_mcp_discovery_error_is_scrubbed_bounded_and_cooled_down() {
         crate::commands::runs::discover_computer_mcp(
             &space.plane.state,
             Some(&*space.plane.links),
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
             Some(TOKEN),
             bot,
@@ -9556,7 +9555,7 @@ async fn a_short_discovery_timeout_keeps_the_shared_cold_start_for_load_tools() 
     let (found, unavailable, pending) = crate::commands::runs::discover_computer_mcp(
         &fixture.space.plane.state,
         Some(&*fixture.space.plane.links),
-        fixture.space.plane.store.as_ref(),
+        fixture.space.plane.store.backend(),
         Some(&*fixture.space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
         None,
         fixture.bot,
@@ -10778,7 +10777,7 @@ async fn a_reconnecting_channel_does_not_inherit_old_discovery_cooldown() {
         crate::commands::runs::discover_computer_mcp(
             &fixture.space.plane.state,
             Some(&*fixture.space.plane.links),
-            fixture.space.plane.store.as_ref(),
+            fixture.space.plane.store.backend(),
             Some(&*fixture.space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
             None,
             bot,
@@ -11949,7 +11948,7 @@ async fn a_plain_chat_offers_automations_only_after_load_tools() {
 
     let offered = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -12070,7 +12069,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
 
     let first = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -12096,7 +12095,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
     // Second consecutive Run discovery hits the 30s cache without network calls.
     let second = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -12135,7 +12134,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
     space.plane.mcp_tools.invalidate();
     let third = super::super::offered_tools(
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
@@ -12489,7 +12488,7 @@ async fn recorder_approve_refuses_web_search_queries_carrying_vault_secrets() {
         None,
         Vec::new(),
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&space.plane.secrets),
         computer,
         bot,

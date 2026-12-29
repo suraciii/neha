@@ -14,8 +14,6 @@ use neha_record_sql::store::{
     AppendRequest, AppendResult, ProjectedStore, SecretWrite, VaultValueWrite,
 };
 
-#[cfg(feature = "postgres")]
-pub(crate) use neha_record::commit::CommitPlan;
 pub(crate) use neha_record::commit::CommitRoutingMeta;
 #[cfg(test)]
 pub(crate) use neha_record::commit::ephemeral_vault_deletes;

@@ -413,6 +413,7 @@ async fn a_restart_answers_an_interrupted_run() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     {
@@ -550,6 +551,7 @@ async fn a_restart_notifies_about_the_run_it_fails() {
         .await
         .unwrap();
     store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
 
     let running = crate::start(home, 0).await.unwrap();
     neha_space::test_support::server::register_test_session(

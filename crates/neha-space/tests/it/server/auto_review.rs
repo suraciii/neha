@@ -2045,7 +2045,8 @@ async fn a_waiting_delivery_reads_a_cold_child_from_the_record() {
         assert!(replayed.terminal_run(child).is_some());
         assert_eq!(replayed.run_record(delivery).unwrap().tainted, None);
         assert_eq!(
-            neha_space::test_support::run_tainted(store, &replayed, delivery).await,
+            neha_space::test_support::run_tainted(store.backend().as_ref(), &replayed, delivery)
+                .await,
             tainted_child,
             "the cold child flag decides (tainted child: {tainted_child})"
         );

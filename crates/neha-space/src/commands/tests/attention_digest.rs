@@ -17,7 +17,6 @@ use super::super::fixtures::TestSpace;
 use crate::commands::execute;
 use crate::identity::{Account, Session};
 use neha_record::state::{ModelView, ProviderView};
-use neha_record_sql::store::RecordBackend as _;
 
 fn session() -> Session {
     Session {

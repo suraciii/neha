@@ -643,20 +643,20 @@ async fn apply_with_role(
     })
 }
 
-/// Whether one Space's schema 70 reservation table lags its projection marker.
+/// Whether one Space's schema 70 reservation table lags its record cursor.
 async fn workspace_dir_table_lagging(
     connection: &mut PgConnection,
     space: Uuid,
 ) -> Result<bool, PostgresError> {
-    let (projection_seq, table_seq): (Option<String>, Option<String>) = sqlx::query_as(
+    let (last_seq, table_seq): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT \
-           (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'projection_seq'), \
+           (SELECT last_seq::text FROM space_cursors WHERE space_id = $1::uuid), \
            (SELECT value FROM meta WHERE space_id = $1::uuid AND key = 'workspace_dir_table_seq')",
     )
     .bind(space)
     .fetch_one(&mut *connection)
     .await?;
-    Ok(projection_seq != table_seq)
+    Ok(last_seq != table_seq)
 }
 
 /// Reconciles every Space's schema rollout backfills whose reader gate has not

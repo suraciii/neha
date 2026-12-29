@@ -1051,7 +1051,10 @@ pub(crate) async fn prepare_file(
     // The bytes are written before the record that names them, so the record
     // never names bytes the Space does not hold.
     let size = bytes.len() as u64;
-    let _reservation = context.file_quota().reserve(context.store(), size).await?;
+    let _reservation = context
+        .file_quota()
+        .reserve(context.store().backend(), size)
+        .await?;
     let sha256 = context.blobs().put(bytes).await?;
 
     Ok(PreparedFile {
@@ -1090,10 +1093,10 @@ where
     FileAdded::check_name(&name)
         .and_then(|()| FileAdded::check_media_type(&media_type))
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let file_limit = super::file_quota::file_size_limit(context.store()).await?;
+    let file_limit = super::file_quota::file_size_limit(context.store().backend()).await?;
     let (_reservation, max_bytes) = context
         .file_quota()
-        .reserve_capacity(context.store(), 1, file_limit)
+        .reserve_capacity(context.store().backend(), 1, file_limit)
         .await?;
     let stored = match context.blobs().put_stream(stream, max_bytes).await {
         Ok(stored) => stored,

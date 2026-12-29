@@ -1981,7 +1981,7 @@ mod process_events {
     /// Builds the cleanup handles for one test Space.
     fn cleanup<'a>(plane: &'a Arc<PlaneHolder>) -> Cleanup<'a> {
         Cleanup::from_parts(
-            plane.store.as_ref(),
+            plane.store.backend(),
             plane.secrets.as_ref(),
             plane.links.as_ref(),
             plane.process_sessions(),
@@ -4902,7 +4902,7 @@ mod process_events {
                 .await
                 .unwrap();
         }
-        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
+        clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
         for (session, wakes) in [("bg-1", 8), ("bg-2", 8)] {
             let process = plane
                 .store
@@ -4920,7 +4920,7 @@ mod process_events {
             .mark_background_process_exited(computer, "bg-1".to_owned(), Some(3), now_millis())
             .await
             .unwrap();
-        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
+        clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
         let after = plane
             .store
             .background_process(computer, "bg-1".to_owned())
@@ -4939,7 +4939,7 @@ mod process_events {
             .delete_background_process(computer, "bg-1".to_owned())
             .await
             .unwrap();
-        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
+        clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
         assert!(
             plane
                 .store
@@ -5195,7 +5195,7 @@ mod process_events {
         plane.store.insert_background_process(mine).await.unwrap();
         plane.store.insert_background_process(theirs).await.unwrap();
 
-        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
+        clear_auto_wakes(plane.store.backend(), chat, None, acting).await;
 
         let mine = plane
             .store

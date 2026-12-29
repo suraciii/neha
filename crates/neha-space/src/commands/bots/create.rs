@@ -13,7 +13,7 @@ use crate::commands::recorded_actor;
 /// fallbacks can only replay the same create, whose fingerprint already
 /// matched, to that owner. Another account is refused either way.
 async fn replay_owned_bot_create(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &neha_record_sql::store::ProjectedStore,
     command_id: Id,
     fingerprint: &str,
     account: &Account,

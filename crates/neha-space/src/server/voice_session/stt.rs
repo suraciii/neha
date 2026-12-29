@@ -102,8 +102,14 @@ impl Conversation {
                 self.force_state(state, None).await;
             }
             VoiceClientFrame::Mode { mode } => self.on_mode(mode),
-            VoiceClientFrame::ClientInfo { aec_active } => {
+            VoiceClientFrame::ClientInfo {
+                aec_active,
+                audio_formats,
+            } => {
                 self.echo_guard.set_aec_active(aec_active);
+                self.allow_mp3 = audio_formats
+                    .as_deref()
+                    .is_some_and(|formats| formats.iter().any(|format| format == "mp3"));
             }
             VoiceClientFrame::Ping => {
                 self.send(text_frame(VoiceServerFrame::Pong)).await;
@@ -314,6 +320,7 @@ impl Conversation {
             task.abort();
         }
         self.aborted_tts.clear();
+        self.clear_truncated_speech();
         self.spoken.reset();
         self.speech = Speech::new();
         self.synthesizing = 0;
@@ -966,6 +973,7 @@ impl Conversation {
                 audio: &recording,
                 timestamps: false,
                 language: language.as_deref(),
+                prompt: None,
             };
             let result = server.model.transcribe(&request).await;
             let _ = events.send(LoopEvent::Transcribed {

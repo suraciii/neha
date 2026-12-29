@@ -68,7 +68,8 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     .await
     .unwrap();
     db.close().await;
-    store
+    let projected = store.open_projected().await.unwrap();
+    projected
         .append(neha_space::AppendRequest::new(
             Id::new(),
             "migration:fixture",
@@ -80,7 +81,8 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
         ))
         .await
         .unwrap();
-    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+    drop(projected);
+    let secrets = Secrets::load(&home, store.backend(), store.space_scope().to_owned())
         .await
         .unwrap();
     let provider = Id::new();

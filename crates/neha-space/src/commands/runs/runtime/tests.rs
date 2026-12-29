@@ -940,7 +940,7 @@ fn redacting<'a>(panel: &'a Pending, inner: RunRuntime) -> RedactingRuntime<'a> 
         system_env: Vec::new(),
         computer: panel.home,
         state: &panel.space.plane.state,
-        store: panel.space.plane.store.as_ref(),
+        store: panel.space.plane.store.backend(),
         blobs: &panel.space.plane.blobs,
         bot: panel.bot,
         run: panel.run,
@@ -1278,7 +1278,7 @@ fn runtime<'a>(
         system_env: Vec::new(),
         computer,
         state: &space.plane.state,
-        store: space.plane.store.as_ref(),
+        store: space.plane.store.backend(),
         blobs: &space.plane.blobs,
         bot,
         run,
@@ -2132,7 +2132,7 @@ async fn present_card_prewrite_redactor_scrubs_secrets_and_avoids_short_key_fals
         None,
         Vec::new(),
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -2283,7 +2283,7 @@ async fn present_card_prewrite_redactor_hides_pinned_workspace_revoked_computer_
         None,
         Vec::new(),
         &space.plane.state,
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -3170,7 +3170,7 @@ async fn load_background_processes_enforces_thread_user_and_subagent_isolation()
 
     // 1. Thread A receives only Thread A's owner row (not Thread B or other_user).
     let note = neha_bot::run::load_background_processes(
-        space.plane.store.as_ref(),
+        space.plane.store.backend(),
         &space.state,
         &snapshot_a,
     )
@@ -3187,7 +3187,7 @@ async fn load_background_processes_enforces_thread_user_and_subagent_isolation()
     snapshot_subagent.runs.insert(run, run_subagent);
     assert!(
         neha_bot::run::load_background_processes(
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             &space.state,
             &snapshot_subagent,
         )
@@ -3202,7 +3202,7 @@ async fn load_background_processes_enforces_thread_user_and_subagent_isolation()
     snapshot_no_thread.runs.insert(run, run_no_thread);
     assert!(
         neha_bot::run::load_background_processes(
-            space.plane.store.as_ref(),
+            space.plane.store.backend(),
             &space.state,
             &snapshot_no_thread,
         )
@@ -3439,7 +3439,8 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
 
     // 3. Once a human message resets consecutive_auto_wakes to 0, re-arming
     //    snaps back to the base 600s window.
-    neha_bot::process_events::clear_auto_wakes(space.plane.store.as_ref(), chat, None, owner).await;
+    neha_bot::process_events::clear_auto_wakes(space.plane.store.backend(), chat, None, owner)
+        .await;
     let responder = tokio::spawn({
         let link = Arc::clone(&link);
         async move {

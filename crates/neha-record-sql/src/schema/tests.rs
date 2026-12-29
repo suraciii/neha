@@ -786,7 +786,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
     }
     insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Über")).await;
     for (key, value) in [
-        ("projection_seq", "7"),
+        ("last_seq", "7"),
         ("used_bot_workspace_dirs_complete_seq", "7"),
         ("used_bot_workspace_dirs", r#"["Über","über"]"#),
         (
@@ -891,7 +891,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
             .unwrap();
     assert_eq!(
         table_seq, "7",
-        "the migration aligns workspace_dir_table_seq with projection_seq"
+        "the migration aligns workspace_dir_table_seq with last_seq"
     );
     migrate(&mut connection).await.unwrap();
     assert!(verify_current_reader(&mut connection).await.unwrap());
@@ -915,7 +915,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
     }
     insert_bot_with_folder(&mut connection, "bot-live", "computer-one", Some("Alpha")).await;
     for (key, value) in [
-        ("projection_seq", "9"),
+        ("last_seq", "9"),
         ("used_bot_workspace_dirs", r#"["Über"]"#),
     ] {
         sqlx::query(
@@ -2322,7 +2322,7 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     )
     .await;
     sqlx::query(
-        "INSERT INTO meta (key, value) VALUES ('projection_seq', '100') \
+        "INSERT INTO meta (key, value) VALUES ('last_seq', '100') \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
     .execute(&mut connection)
@@ -3063,4 +3063,123 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
         (1..=SCHEMA_VERSION).contains(&parsed),
         "{label} parsed to {parsed}, outside 1..={SCHEMA_VERSION}"
     );
+}
+
+/// Per-release SQLite upgrade fixture: an authentic schema 75 or 76 database
+/// written by the previous release upgrades on open, then opens and hydrates
+/// Hot `State` from the canonical tables at `last_seq` without replaying events.
+#[tokio::test]
+async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
+    use crate::store::{AppendRequest, Store};
+    use neha_record::state::State;
+
+    let joined = |owner: Id| {
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Owner", "is_admin": true}),
+        )
+    };
+    for release in [75_i64, 76_i64] {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("space.db");
+        let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+        let projected = store.open_projected().await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let task = Id::new();
+        let message = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("per-release:{release}"),
+                vec![
+                    joined(owner),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp/per-release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": group, "text": "release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task, "group": group, "root_message": message, "owner": owner, "state": "ready"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let expected: State = projected.shared_state().read().unwrap().clone();
+        drop(projected);
+        std::sync::Arc::try_unwrap(store)
+            .ok()
+            .expect("the projection released its record")
+            .close()
+            .await
+            .unwrap();
+
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+                .await
+                .unwrap();
+        let mut statements = vec![
+            "DROP TABLE run_steers".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN external_taint".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN origin_message_id".to_owned(),
+            "DROP INDEX runs_queued_at".to_owned(),
+            "ALTER TABLE runs DROP COLUMN origin_automation_id".to_owned(),
+            "ALTER TABLE runs DROP COLUMN queued_at".to_owned(),
+            "ALTER TABLE runs DROP COLUMN locale".to_owned(),
+        ];
+        if release == 75 {
+            statements.push("DROP TABLE memory_tombstones".to_owned());
+        }
+        statements.push(format!("PRAGMA user_version = {release}"));
+        statements.push(format!(
+            "UPDATE meta SET value = '{release}' WHERE key = 'min_reader_version'"
+        ));
+        for statement in statements {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        }
+        drop(connection);
+
+        let store = std::sync::Arc::new(Store::open(&db_path).await.unwrap());
+        let projected = store.open_projected().await.unwrap();
+        let hydrated = projected.shared_state().read().unwrap().clone();
+        neha_record::entities::verify_hot_state_parity(&hydrated, &expected).unwrap();
+        assert_eq!(projected.seq().as_i64(), 7);
+        drop(projected);
+        std::sync::Arc::try_unwrap(store)
+            .ok()
+            .expect("the projection released its record")
+            .close()
+            .await
+            .unwrap();
+    }
 }

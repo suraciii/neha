@@ -1548,7 +1548,13 @@ pub(crate) async fn vault_list_command(
     };
     Ok(Outcome {
         committed: None,
-        result: vault_list_json(listing, context.store(), context.secrets(), context.state()).await,
+        result: vault_list_json(
+            listing,
+            context.store().backend(),
+            context.secrets(),
+            context.state(),
+        )
+        .await,
         queued: Vec::new(),
         events: Vec::new(),
     })

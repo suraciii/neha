@@ -286,6 +286,9 @@ export default function Composer(props: ComposerProps) {
   const owner = getOwner();
   const gone = () => owner !== null && isDisposed(owner);
   let press: DictationPress | null = null;
+  // A Cmd/Ctrl+D press is held until the D key comes up; releasing it ends
+  // the same recording, so one press never leaves the microphone running.
+  let dictationHold = false;
   let suppressClick = false;
   let suppressClickTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -694,6 +697,30 @@ export default function Composer(props: ComposerProps) {
     beginDictation();
   }
 
+  function endDictationHold(): void {
+    if (!dictationHold) return;
+    dictationHold = false;
+    // A failed start (no Model, permission) already left its calm notice in
+    // the idle/failed phase: releasing the key only ends the hold and never
+    // cancels that notice away.
+    const current = dictation.phase();
+    if (current === "recording") void dictation.stop();
+    else if (current === "starting") void dictation.cancel();
+  }
+
+  function onShortcutKeyUp(event: KeyboardEvent) {
+    if (!dictationHold) return;
+    if (event.key.toLowerCase() !== "d") return;
+    endDictationHold();
+  }
+
+  function onShortcutBlur() {
+    if (!dictationHold) return;
+    dictationHold = false;
+    clearPress();
+    void dictation.cancel();
+  }
+
   function onInputKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
     if (event.isComposing || event.keyCode === 229) {
       composer.onKeyDown(event);
@@ -710,8 +737,13 @@ export default function Composer(props: ComposerProps) {
       }
       if (key === "d" && props.draft === "" && voiceSupported() && !micDisabled()) {
         const current = dictation.phase();
-        if (current === "idle" || current === "failed") {
+        if (dictationHold) {
           event.preventDefault();
+          return;
+        }
+        if (!event.repeat && (current === "idle" || current === "failed")) {
+          event.preventDefault();
+          dictationHold = true;
           beginDictation();
           return;
         }
@@ -723,15 +755,16 @@ export default function Composer(props: ComposerProps) {
   function onFormKeyDown(event: KeyboardEvent) {
     if (event.key === "Escape" && dictating()) {
       event.preventDefault();
+      dictationHold = false;
       clearPress();
       void dictation.cancel();
     }
   }
 
   const onWindowHidden = () => {
+    dictationHold = false;
     clearPress();
     void dictation.cancel();
-    stopVoiceDock();
   };
   const onCompanionStartVoice = (event: Event) => {
     const botId = (event as CustomEvent<{ botId?: string }>).detail?.botId;
@@ -750,6 +783,8 @@ export default function Composer(props: ComposerProps) {
   };
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("neha:window-hidden", onWindowHidden);
+  window.addEventListener("keyup", onShortcutKeyUp);
+  window.addEventListener("blur", onShortcutBlur);
   window.addEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
   window.addEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
 
@@ -778,6 +813,7 @@ export default function Composer(props: ComposerProps) {
       if (next === conversationKey) return;
       conversationKey = next;
       untrack(() => {
+        dictationHold = false;
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
@@ -806,6 +842,7 @@ export default function Composer(props: ComposerProps) {
       wasRetiring = retiring;
       if (!retiring) return;
       untrack(() => {
+        dictationHold = false;
         clearPress();
         pendingSelection = undefined;
         setRestore(null);
@@ -817,8 +854,11 @@ export default function Composer(props: ComposerProps) {
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("neha:window-hidden", onWindowHidden);
+    window.removeEventListener("keyup", onShortcutKeyUp);
+    window.removeEventListener("blur", onShortcutBlur);
     window.removeEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
     window.removeEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
+    dictationHold = false;
     detachPressListeners();
     if (press?.timer !== undefined) clearTimeout(press.timer);
     if (suppressClickTimer !== undefined) clearTimeout(suppressClickTimer);

@@ -5,16 +5,17 @@
 //! SQL helpers live here.
 
 pub use neha_record::store::{
-    AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, CommitReactor,
-    Confirmation, ContinuationWrite, DigestWatermark, EventPage, EventPublisher, FileSearchMatch,
-    InboundClaim, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, P2pPeer,
-    P2pPeerKind, PageLibraryRows, PageRouting, PlannedAppend, ProjectedStore, Projection,
-    QuotaPolicyWrite, RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary,
-    ReasoningWrite, RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite,
-    StoreError, StoreReader, StoredChannelConnection, StoredChannelDeliveredCard,
-    StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
-    StoredVaultValue, TaskRouting, ThreadSnapshot, VaultRequestRouting, VaultValueWrite,
-    WakeupBaseProvider, WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
+    AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, ArchiveStore, ChannelStore,
+    CommandRecord, CommitReactor, Confirmation, ContinuationWrite, DigestWatermark, EventPage,
+    EventPublisher, FileSearchMatch, InboundClaim, MAX_REASONING_BYTES,
+    MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, P2pPeer, P2pPeerKind, PageLibraryRows,
+    PageRouting, PlannedAppend, ProcessStore, ProjectedStore, Projection, QuotaPolicyWrite,
+    RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite,
+    RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite, StoreError,
+    StoreReader, StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, TaskRouting,
+    ThreadSnapshot, UsageLedger, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider,
+    WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
 };
 
 pub mod append;
@@ -45,10 +46,6 @@ mod sqlite_history_test;
 mod tests;
 
 pub use auxiliary::backfill_command_actor_ids;
-#[cfg(feature = "postgres")]
-pub use handle::ProjectedStorePostgresExt;
-#[cfg(any(test, feature = "test-support"))]
-pub use handle::raw_store;
 pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 pub use sqlite::{SqliteDurability, SqliteOpenOptions};

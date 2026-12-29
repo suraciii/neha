@@ -554,17 +554,11 @@ async fn a_restored_run_without_a_recorded_deadline_uses_its_start_time() {
                 .await
                 .unwrap();
         }
-        // Raw event tampering simulates a pre-deadline legacy record; drop the
-        // projection trust markers so startup rebuilds cached entities from the
-        // rewritten events.
-        sqlx::query(
-            "DELETE FROM meta WHERE key IN \
-             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
-        )
-        .execute(&mut connection)
-        .await
-        .unwrap();
+        drop(connection);
     }
+    // Raw event tampering simulates a pre-deadline legacy record; rebuild the
+    // projection offline from the rewritten events and certify its markers.
+    rebuild_projections_offline(&home).await;
 
     clock.advance(Duration::from_secs(24 * 60 * 60 + 1));
     let restarted = start_with_clock(home, 0, clock.clone()).await.unwrap();

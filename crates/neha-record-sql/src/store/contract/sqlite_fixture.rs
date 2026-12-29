@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 
+use crate::store::Store;
 use crate::store::sqlite::{SqliteOpenOptions, SqliteStore};
-use crate::store::{RecordBackend, Store};
 
 use super::{ContractFixture, ContractStores};
 
@@ -13,16 +13,16 @@ impl ContractFixture for SqliteFixture {
     async fn open() -> ContractStores {
         let directory = tempdir().unwrap();
         let db_path = directory.path().join("space.db");
-        let record: Arc<dyn RecordBackend> = Arc::new(
+        let record = Arc::new(
             SqliteStore::open_with_options(&db_path, None, SqliteOpenOptions::fast_for_test())
                 .await
                 .unwrap(),
         );
-        let store = Arc::new(Store::from_backend(record));
+        let store = Arc::new(Store::from_sqlite(record));
         ContractStores {
             _directory: directory,
             store,
-            rebuild: super::RebuildMode::Runtime,
+            rebuild: super::RebuildMode::SqliteOffline,
         }
     }
 

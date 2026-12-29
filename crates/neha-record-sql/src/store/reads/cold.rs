@@ -53,13 +53,12 @@ pub async fn read_cold(
         .map_err(ColdReadError::from)
 }
 
-/// Reads one batch's cold historical rows without requiring a finalized
-/// `projection_seq` trust marker.
+/// Reads one batch's cold historical rows without comparing the snapshot
+/// watermark with the caller's expected cursor.
 ///
-/// Reserved for exclusive write-locked projection rebuild and incremental
-/// catch-up loops, which write their own batches and keep Hot state to active
-/// Runs and pending or active-Run Questions between pages while
-/// `projection_seq` is absent or advancing.
+/// Reserved for exclusive write-locked offline projection rebuild loops, which
+/// write their own batches and keep Hot state to active Runs and pending or
+/// active-Run Questions between pages.
 pub async fn read_cold_unchecked(
     exec: &mut DbExec<'_>,
     request: ColdReadRequest,
@@ -76,23 +75,9 @@ async fn read_cold_inner(
     request: ColdReadRequest,
 ) -> Result<ColdReadBatch, ColdReadFailure> {
     let expected_seq = request.expected_seq;
-    let mut marker_q = exec.sql();
-    marker_q
-        .push("SELECT key, value FROM meta WHERE ")
-        .where_space()
-        .push("key IN ('projection_seq', 'hot_state_manifest_version')");
-    let mut cursor = None;
-    let mut manifest = None;
-    for row in exec.fetch_all(marker_q).await? {
-        let key = row.get_str("key")?;
-        let value = row.get_str("value")?;
-        match key.as_str() {
-            "projection_seq" => cursor = Some(value),
-            "hot_state_manifest_version" => manifest = Some(value),
-            _ => unreachable!("marker query returned an unknown key"),
-        }
-    }
-    let watermark = projection_snapshot(cursor.as_deref(), manifest.as_deref())?;
+    let watermark = crate::store::auxiliary::read_last_seq(exec)
+        .await
+        .map_err(ColdReadFailure::from)?;
     if watermark != expected_seq {
         return Ok(ColdReadBatch::stale(watermark, request.read_set));
     }

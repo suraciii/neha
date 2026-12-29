@@ -448,7 +448,6 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
         .parse()
         .unwrap();
     {
-        use neha_record::store::RecordBackend as _;
         let reader = fixture.space.plane.store.reader();
         let laptop = reader
             .bot_workspace_dir_reservations(fixture.laptop, Vec::new())
@@ -499,7 +498,6 @@ async fn two_computers_lock_same_named_bots_in_their_own_folders() {
     .await
     .unwrap();
     {
-        use neha_record::store::RecordBackend as _;
         let reservations = fixture
             .space
             .plane

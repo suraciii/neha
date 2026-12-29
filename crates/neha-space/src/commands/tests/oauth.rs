@@ -518,8 +518,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
     // `complete_sign_in` rolls back BOTH Event and secret when append fails.
     let before_seq = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("mcp-sign-in");
     let pending = super::super::PendingExchange {
         sign_in: Id::new(),

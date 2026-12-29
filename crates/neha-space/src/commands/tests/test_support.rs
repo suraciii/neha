@@ -320,7 +320,7 @@ pub(super) fn vault_runtime<'a>(
         system_env: Vec::new(),
         computer,
         state: &space.plane.state,
-        store: space.plane.store.as_ref(),
+        store: space.plane.store.backend(),
         blobs: &space.plane.blobs,
         bot,
         run,

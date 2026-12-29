@@ -2768,3 +2768,166 @@ async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
         .await
         .unwrap();
 }
+
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 75 or 76 Space
+/// upgrades through the rollout object chain, then opens and hydrates Hot
+/// `State` from its canonical tables at `last_seq` without replaying events.
+#[tokio::test]
+async fn postgres_per_release_upgrades_open_and_hydrate() {
+    use neha::id::Id;
+    use neha::record::{Author, EventDraft, EventKind};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    for release in [75_i64, 76_i64] {
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::postgres::PostgresStore::open((*runtime).clone(), space)
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(record.clone())
+            .await
+            .unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let message = Id::new();
+        let task = Id::new();
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                format!("per-release:{release}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp/per-release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": message, "chat": group, "text": "release"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task, "group": group, "root_message": message, "owner": owner, "state": "ready"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let expected = projected.shared_state().read().unwrap().clone();
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the projected record is unshared")
+            .close()
+            .await
+            .unwrap();
+
+        let mut connection = admin.acquire().await.unwrap();
+        let mut statements = vec![
+            "DROP TABLE IF EXISTS run_steers".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
+            "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
+            "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
+            "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
+            "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
+        ];
+        if release == 75 {
+            statements.push("DROP TABLE IF EXISTS memory_tombstones".to_owned());
+        }
+        for statement in statements {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(release)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = $1 WHERE space_id = $2 AND key = 'min_reader_version'",
+        )
+        .bind(release.to_string())
+        .bind(*space.as_uuid())
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+        super::expand_space_in_tx_for(&mut connection, Some("neha_runtime"))
+            .await
+            .unwrap();
+        super::ensure_concurrent_space_indexes(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
+            .bind(crate::schema::SCHEMA_VERSION)
+            .bind(release)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        admin.close().await;
+
+        let record = Arc::new(
+            crate::store::postgres::PostgresStore::open((*runtime).clone(), space)
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(record.clone())
+            .await
+            .unwrap();
+        neha_record::entities::verify_hot_state_parity(
+            &projected.shared_state().read().unwrap(),
+            &expected,
+        )
+        .unwrap();
+        assert_eq!(projected.seq().as_i64(), 7);
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the reopened record is unshared")
+            .close()
+            .await
+            .unwrap();
+        runtime.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+}

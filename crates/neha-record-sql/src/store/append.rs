@@ -2,8 +2,8 @@
 //!
 //! Both backends own transaction setup, locking/fencing, PostgreSQL wakeup
 //! indexing, and COMMIT handling; the complete inner append sequence lives
-//! here once so write ordering, idempotency replay, marker guards, auxiliary
-//! writes, entity updates, and projection writes never diverge across backends.
+//! here once so write ordering, idempotency replay, auxiliary writes, entity
+//! updates, and projection writes never diverge across backends.
 
 use neha::id::Id;
 use neha::record::EventDraft;
@@ -33,7 +33,6 @@ pub async fn append_in_tx(
     exec: &mut DbExec<'_>,
     request: AppendRequest,
     planner: Option<AppendPlanner>,
-    enforce_marker: bool,
 ) -> Result<PlannedAppend, StoreError> {
     append_rules::validate(&request)?;
 
@@ -72,38 +71,14 @@ pub async fn append_in_tx(
         Some(seq) => seq,
         None => auxiliary::read_last_seq(exec).await?,
     };
-    if planner.is_some() && enforce_marker {
-        let mut marker_q = exec.sql();
-        marker_q
-            .push("SELECT key, value FROM meta WHERE ")
-            .where_space()
-            .push("key IN ('projection_seq', 'hot_state_manifest_version')");
-        let mut projection_seq = None;
-        let mut manifest = None;
-        for row in exec.fetch_all(marker_q).await? {
-            let key = row.get_str("key")?;
-            let value = row.get_str("value")?;
-            match key.as_str() {
-                "projection_seq" => projection_seq = Some(value),
-                "hot_state_manifest_version" => manifest = Some(value),
-                _ => unreachable!("marker query returned an unknown key"),
-            }
-        }
-        crate::projection::validate_append_marker(
-            projection_seq.as_deref(),
-            manifest.as_deref(),
-            expected_seq,
-        )
-        .map_err(|_| StoreError::Closed)?;
-    }
 
     let at = request.at.unwrap_or_else(Timestamp::now);
     let finished_runs = append_rules::finished_runs(&request.events);
     let events = append_rules::event_batch(&request, expected_seq.as_i64(), at)?;
     let last_seq = append_rules::last_seq(&events);
     let drafts = request.events;
-    // The planner runs after the marker gate and after the backend has read
-    // the authoritative cursor. The live projection prebuilds its `CommitPlan`
+    // The planner runs after the backend has read the authoritative cursor
+    // and `last_seq`. The live projection prebuilds its `CommitPlan`
     // before this transaction and the planner only checks that `expected_seq`
     // still matches, so no reducer or projection CPU runs while the write
     // transaction is open.

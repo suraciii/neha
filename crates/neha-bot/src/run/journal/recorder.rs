@@ -3161,7 +3161,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if !crate::run::prompt::history_has_background_processes(&messages[cut..])
             && let Some(background_processes) = Box::pin(
                 crate::run::prompt::load_background_processes_for_conversation(
-                    self.log.store(),
+                    self.log.store().backend(),
                     self.log.state(),
                     bot,
                     chat,

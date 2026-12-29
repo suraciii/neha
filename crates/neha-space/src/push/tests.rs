@@ -53,11 +53,16 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
-    let push = Push::open(store, secrets, "mailto:test@example.com".to_owned()).await;
+    let push = Push::open(
+        store.backend(),
+        secrets,
+        "mailto:test@example.com".to_owned(),
+    )
+    .await;
     (directory, push)
 }
 
@@ -685,11 +690,16 @@ async fn a_subscription_survives_a_restart() {
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
-    let reopened = Push::open(store, secrets, "mailto:test@example.com".to_owned()).await;
+    let reopened = Push::open(
+        store.backend(),
+        secrets,
+        "mailto:test@example.com".to_owned(),
+    )
+    .await;
     // Reopening keeps the key and the device.
     let before = reopened.status().await.unwrap().key;
     assert!(before.len() > 80);
@@ -710,7 +720,7 @@ async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -718,7 +728,7 @@ async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
     // Seed one stored device through a healthy start.
     let account = Id::new();
     let seeded = Push::open(
-        store.clone(),
+        store.backend(),
         Arc::clone(&secrets),
         "mailto:test@example.com".to_owned(),
     )
@@ -747,7 +757,7 @@ async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
         .await
         .unwrap();
     let push = Push::open(
-        store.clone(),
+        store.backend(),
         Arc::clone(&secrets),
         "mailto:test@example.com".to_owned(),
     )
@@ -796,7 +806,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -804,7 +814,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
     // Seed one stored device and the VAPID key through a healthy start.
     let account = Id::new();
     let seeded = Push::open(
-        store.clone(),
+        store.backend(),
         Arc::clone(&secrets),
         "mailto:test@example.com".to_owned(),
     )
@@ -842,7 +852,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         .await
         .unwrap();
     let push = Push::open(
-        store.clone(),
+        store.backend(),
         Arc::clone(&secrets),
         "mailto:test@example.com".to_owned(),
     )
@@ -1011,12 +1021,17 @@ async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
             let home = Home::open(directory.path()).unwrap();
             let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
             let secrets = Arc::new(
-                Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+                Secrets::load(&home, store.backend(), store.space_scope().to_owned())
                     .await
                     .unwrap(),
             );
-            let push =
-                Push::with_http(store, secrets, format!("mailto:{name}@example.com"), client).await;
+            let push = Push::with_http(
+                store.backend(),
+                secrets,
+                format!("mailto:{name}@example.com"),
+                client,
+            )
+            .await;
             (directory, push)
         }
     };
@@ -2038,12 +2053,17 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
-    let mut push =
-        Push::with_http(store, secrets, "mailto:test@example.com".to_owned(), client).await;
+    let mut push = Push::with_http(
+        store.backend(),
+        secrets,
+        "mailto:test@example.com".to_owned(),
+        client,
+    )
+    .await;
     let push = Arc::get_mut(&mut push).unwrap();
     push.address_policy = AddressPolicy {
         allow_loopback: false,

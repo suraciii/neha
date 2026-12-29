@@ -768,7 +768,7 @@ pub(super) async fn widget_promote(
     let _library = server.locks.library().await;
     let _reservation = server
         .file_quota
-        .reserve(server.store.as_ref(), standalone_bytes.len() as u64)
+        .reserve(server.store.backend(), standalone_bytes.len() as u64)
         .await?;
     let sha256 = server.blobs.put_slice(&standalone_bytes).await?;
 

@@ -305,7 +305,7 @@ async fn viewed_computer_projects_the_queued_phase_for_older_clients() {
 #[tokio::test]
 async fn a_failed_computer_create_rolls_back_its_runtime_workspace() {
     let (space, account) = computer_space().await;
-    space.plane.store.refuse_next_append_matching_for_test("");
+    space.record.refuse_next_append_matching_for_test("");
 
     let result = computer_create(
         &space.context(),
@@ -779,8 +779,7 @@ async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
     let context = space.context();
     let before = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("computer-delete:rollback");
     assert!(
         computer_delete(

@@ -476,7 +476,7 @@ fn rate_limited(message: &str) -> ApiError {
 /// written before that check answered any caller, so it is refused rather than
 /// replayed.
 pub(super) async fn replay_owned_computer(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &neha_record_sql::store::ProjectedStore,
     command_id: Id,
     fingerprint: &str,
     account: &Account,

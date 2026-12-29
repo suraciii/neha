@@ -1,14 +1,13 @@
 //! Unified SQLite + PostgreSQL projection metadata reads, offline record
-//! verification, and resumable batched rebuild helpers.
+//! verification, and the explicit offline projection rebuild helper.
 //!
 //! Keeps hot-start O(1) event-bound probes, full offline continuity checks,
-//! cold-open projection metadata loading, and projection rebuild primitives in
-//! one authoritative backend-neutral module.
+//! and cold-open projection metadata loading in one authoritative
+//! backend-neutral module.
 
 use std::collections::HashSet;
 
 use neha::seq::Seq;
-#[cfg(feature = "postgres")]
 use neha::time::Timestamp;
 use serde::Serialize;
 
@@ -155,8 +154,6 @@ pub struct SpaceVerifyReport {
     pub min_seq: Option<i64>,
     pub max_seq: Option<i64>,
     pub pruned_residue_count: i64,
-    pub projection_seq: Option<i64>,
-    pub manifest_version: Option<String>,
     pub status: String,
 }
 
@@ -204,18 +201,10 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
         0
     };
 
-    let projection_seq = metadata
-        .projection_seq
-        .as_deref()
-        .and_then(|s| s.parse::<i64>().ok());
-    let status = match metadata.trust_and_hydrate(crate::schema::build_schema_version()) {
+    let status = match metadata.trust_and_hydrate() {
         HydratedProjectionTrust::Fresh => "fresh".to_owned(),
         HydratedProjectionTrust::Trusted(_) => "ok".to_owned(),
-        HydratedProjectionTrust::CatchUp { from_seq, .. } => {
-            format!("catch_up_needed(from_seq={})", from_seq.as_i64())
-        }
-        HydratedProjectionTrust::Rebuild(reason) => format!("rebuild_needed({reason})"),
-        HydratedProjectionTrust::Corrupt(reason) => return Err(corrupt(reason)),
+        HydratedProjectionTrust::Refuse(reason) => return Err(StoreError::Refused(reason)),
     };
 
     Ok(SpaceVerifyReport {
@@ -225,8 +214,6 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
         min_seq,
         max_seq,
         pruned_residue_count,
-        projection_seq,
-        manifest_version: metadata.manifest_version,
         status,
     })
 }
@@ -1316,11 +1303,12 @@ async fn groups_have_archived_column(exec: &mut DbExec<'_>) -> Result<bool, Stor
     Ok(exec.fetch_bool(q).await?)
 }
 
-/// Reads the cursor, O(1) event-bound checks, trust markers, and required Hot
-/// DTO rows inside the caller's consistent read snapshot.
+/// Reads the cursor, O(1) event-bound checks, the one allowed legacy cursor
+/// marker, and required Hot DTO rows inside the caller's consistent read
+/// snapshot.
 ///
-/// Bad markers take the cheap rebuild (or fail-closed pruned) path without
-/// loading entity or Hot projection tables.
+/// A failed compatibility check refuses the Space without loading entity or
+/// Hot projection tables.
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
@@ -1344,12 +1332,11 @@ pub async fn read_projection_metadata(
         .push("SELECT key, value FROM meta WHERE ")
         .where_space()
         .push(
-            "key IN ('projection_seq', 'hot_state_manifest_version', \
-             'max_authority_kind_version', 'floor_seq', 'rebuild_cursor')",
+            "key IN ('projection_seq', 'floor_seq', 'rebuild_cursor', \
+             'min_reader_version')",
         );
     let mut projection_seq = None;
-    let mut manifest_version = None;
-    let mut max_authority_kind_version = None;
+    let mut min_reader_version = None;
     let mut floor_seq = Seq::ZERO;
     let mut rebuild_cursor = None;
     for row in exec.fetch_all(marker_q).await? {
@@ -1357,10 +1344,9 @@ pub async fn read_projection_metadata(
         let value = row.get_str("value")?;
         match key.as_str() {
             "projection_seq" => projection_seq = Some(value),
-            "hot_state_manifest_version" => manifest_version = Some(value),
-            "max_authority_kind_version" => max_authority_kind_version = Some(value),
             "floor_seq" => floor_seq = parse_meta_seq(&value, "floor_seq")?,
             "rebuild_cursor" => rebuild_cursor = Some(parse_meta_seq(&value, "rebuild_cursor")?),
+            "min_reader_version" => min_reader_version = value.parse::<i64>().ok(),
             _ => unreachable!("marker query returned an unknown key"),
         }
     }
@@ -1421,7 +1407,7 @@ pub async fn read_projection_metadata(
             || (legacy_run_steers_source && name == ProjectionTable::RunSteers.name())
     }) {
         return Err(corrupt(format!(
-            "the projection table {missing} is missing; this Space must be restored or rebuilt"
+            "the projection table {missing} is missing; this Space must be restored from a backup"
         )));
     }
     let mut metadata = ProjectionMetadata {
@@ -1429,13 +1415,12 @@ pub async fn read_projection_metadata(
         floor_seq,
         rebuild_cursor,
         projection_seq,
-        manifest_version,
-        max_authority_kind_version,
+        min_reader_version,
         hot_projections: None,
         has_projection_rows: None,
     };
 
-    if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
+    if metadata.needs_hot_projections() {
         let skip_approval_exceptions = !tables.contains("approval_exceptions");
         let skip_labs_overrides = !tables.contains("labs_overrides");
         metadata.hot_projections = Some(
@@ -1604,15 +1589,15 @@ pub async fn finalize_rebuild_in_tx(
     Ok(())
 }
 
-/// Rebuilds every canonical Space table from seq0 inside the caller's single
-/// active write transaction (used by offline migration and single-tx rebuild
-/// paths). Refuses when `meta.floor_seq > 0`.
-#[cfg(feature = "postgres")]
+/// Rebuilds every canonical Space table from `seq0` inside the caller's single
+/// active write transaction. Reserved for offline migration, migration
+/// fixtures, and benchmarks; runtime open never calls it. Refuses when
+/// `meta.floor_seq > 0`.
 pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
         return Err(corrupt(format!(
-            "cannot rebuild projections from seq0 after event pruning (floor_seq={})",
+            "offline projection rebuild refused after event pruning (floor_seq={})",
             floor_seq.as_i64()
         )));
     }

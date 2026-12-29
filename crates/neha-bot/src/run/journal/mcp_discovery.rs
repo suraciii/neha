@@ -99,7 +99,7 @@ impl RunRecorder<'_, '_> {
         });
         let scrubber = crate::run::redaction::computer_mcp_discovery_scrubber(
             self.log.state(),
-            self.log.plane.store.as_ref(),
+            self.log.plane.store.backend(),
             Some(self.log.plane.secrets.as_ref()),
             self.log.acting,
             self.log.bot,

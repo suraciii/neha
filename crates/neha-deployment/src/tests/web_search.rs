@@ -497,7 +497,7 @@ async fn free_hosted_search_needs_no_credit_but_still_honors_pause_and_suspensio
     let space = Id::new();
     let meter = |price, call_kind| {
         RunUsageMeter::new(
-            store.clone(),
+            store.backend(),
             clock.clone(),
             Some(delegated.clone()),
             Some(space),

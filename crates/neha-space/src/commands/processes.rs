@@ -565,7 +565,7 @@ async fn resolve_snapshot_scrubber(
 ) -> Result<Scrubbed, ApiError> {
     neha_bot::run::redaction::snapshot_scrubber(
         context.state(),
-        context.store(),
+        context.store().backend(),
         Some(context.secrets()),
         row.acting_user_id,
         row.bot_id,
@@ -669,7 +669,7 @@ async fn inspect_scrubber(
     };
     neha_bot::run::redaction::inspect_scrubber(
         context.state(),
-        context.store(),
+        context.store().backend(),
         Some(context.secrets()),
         account,
         row.computer_id,

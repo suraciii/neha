@@ -1085,7 +1085,9 @@ pub(crate) async fn bot_page_save(
     // Page versions live outside the `files.size` authority. This shared gate
     // conservatively refuses a Page save when the remaining File capacity cannot
     // hold it, but a successful Page's bytes do not enter the File quota total.
-    let _reservation = file_quota.reserve(store, save.bytes.len() as u64).await?;
+    let _reservation = file_quota
+        .reserve(store.backend(), save.bytes.len() as u64)
+        .await?;
     let sha256 = blobs.put_slice(&save.bytes).await?;
     let target = save
         .page
@@ -1495,7 +1497,7 @@ async fn computer_capabilities(
 }
 
 pub(crate) async fn existing(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &ProjectedStore,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<CommandRecord>, ApiError> {
@@ -1512,7 +1514,7 @@ pub(crate) async fn existing(
 }
 
 pub(crate) async fn existing_outcome(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &ProjectedStore,
     command_id: Id,
     record: CommandRecord,
 ) -> Result<Outcome, ApiError> {
@@ -1606,7 +1608,7 @@ pub(crate) fn recorded_actor_strict(record: &CommandRecord) -> Result<Option<Id>
 
 /// Returns a recorded command's outcome, but only to the User who ran it.
 pub(crate) async fn replay_owned(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &ProjectedStore,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
@@ -1635,7 +1637,7 @@ pub(crate) async fn replay_owned(
 }
 
 pub(crate) async fn recorded_outcome(
-    store: &dyn neha_record_sql::store::RecordBackend,
+    store: &ProjectedStore,
     command_id: Id,
 ) -> Result<Outcome, ApiError> {
     let record = store
@@ -1646,10 +1648,7 @@ pub(crate) async fn recorded_outcome(
     existing_outcome(store, command_id, record).await
 }
 
-async fn await_completion(
-    store: &dyn neha_record_sql::store::RecordBackend,
-    command_id: Id,
-) -> Result<Value, ApiError> {
+async fn await_completion(store: &ProjectedStore, command_id: Id) -> Result<Value, ApiError> {
     for _ in 0..1500 {
         tokio::time::sleep(RUN_POLL).await;
         let Some(record) = store.command(command_id).await.map_err(store_error)? else {
@@ -2370,31 +2369,6 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         crate::commands::runs::pause_quiet_finish_for_test(run)
-    }
-
-    /// Applies test fixture events through the same projection as a command.
-    pub async fn append(
-        store: &dyn neha_record_sql::store::RecordBackend,
-        state: neha_record::state::StateRef<'_>,
-        drafts: Vec<neha::record::EventDraft>,
-    ) -> Result<(), ApiError> {
-        let request = neha_record_sql::store::AppendRequest::new(
-            Id::new(),
-            format!("test-fixture:{}", Id::new()),
-            drafts,
-        );
-        let appended = store.append(request).await.map_err(super::store_error)?;
-        // A ProjectedStore already applies the committed batch to its shared
-        // Hot state; applying it again in the fixture would double-apply it.
-        if !appended.existing
-            && store
-                .as_any()
-                .downcast_ref::<neha_record_sql::store::ProjectedStore>()
-                .is_none()
-        {
-            neha_bot::error::BotError::apply(state, &appended.events)?;
-        }
-        Ok(())
     }
 
     /// Commits one test command directly through the Space's projected store.

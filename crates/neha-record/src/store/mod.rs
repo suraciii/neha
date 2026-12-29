@@ -3,7 +3,6 @@
 //! The SQL backends live outside the domain crate; this module owns the
 //! backend traits, the request/result DTOs, and the cloneable reader.
 
-mod arc_backend;
 mod reader;
 mod routing;
 mod write;
@@ -42,16 +41,14 @@ pub use write::{
 };
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::seq::Seq;
 
 use crate::config::WorkspaceArchivePolicy;
-use crate::ownership::OwnershipGuard;
 use crate::projection::ProjectionMetadata;
-use crate::state::{State, cold_read};
+use crate::state::cold_read;
 use archive::WorkspaceArchiveRow;
 use background::{BackgroundProcessRow, BackgroundProcessSummary};
 use rows::{
@@ -122,130 +119,167 @@ pub trait ReadBackend: Send + Sync {
     }
 }
 
-pub trait RecordBackend: ReadBackend + Send + Sync {
-    fn reader(&self) -> StoreReader;
-    fn space_scope(&self) -> &str;
-    /// Returns this backend as `Any` so the hosting shell can recover
-    /// backend-specific handles such as the PostgreSQL lease and cluster node.
-    fn as_any(&self) -> &dyn std::any::Any;
-    /// Returns the PostgreSQL ownership proof, when this backend has one.
-    fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
-        None
-    }
-    /// Returns the database file the metrics gauge measures, when the backend
-    /// keeps one on local disk.
-    fn database_file(&self) -> Option<&std::path::Path> {
-        None
-    }
-    /// Returns the schema version this build understands.
-    fn build_schema_version(&self) -> i64 {
-        crate::projection::MAX_AUTHORITY_KIND_VERSION
-    }
-    /// Returns whether `TaskState::Draft`, `TaskCreated.title` / `TaskUpdated.title`,
-    /// and `GroupArchived` may be written now (`min_reader_version >= 73`).
-    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-    /// Whether every reader understands schema 75 writes: Local consents,
-    /// process origins, larger Files and Bot invitation Cards.
-    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-    /// Reads only the identity, Thread anchor, and status used by Hot gates.
-    fn run_identity(
+/// The background-process port: process records the Space owns.
+pub trait ProcessStore: Send + Sync {
+    /// Inserts or replaces one background process.
+    fn insert_background_process(
         &self,
-        run: Id,
-    ) -> BoxFuture<'_, Result<Option<read::RunIdentity>, StoreError>> {
-        Box::pin(async move { self.reader().run_identity(run).await })
-    }
-    /// Reads one Run of any status with its projected actions.
-    fn run_snapshot(
-        &self,
-        run: Id,
-    ) -> BoxFuture<'_, Result<Option<read::RunSnapshot>, StoreError>> {
-        Box::pin(async move { self.reader().run_snapshot(run).await })
-    }
-    /// Reads one terminal Run page and its active markers.
-    fn run_page(
-        &self,
-        query: read::RunListQuery,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move { self.reader().run_page(query).await })
-    }
-    /// Reads the child Runs one trace header lists.
-    fn run_children(
-        &self,
-        parent: Id,
-        acting: Id,
-        chat: Id,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move {
-            self.reader()
-                .run_children(parent, acting, chat, limit)
-                .await
-        })
-    }
-    /// Reads the named Runs needed to fill Message summaries.
-    fn runs_by_ids(
-        &self,
-        runs: Vec<Id>,
-    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
-        Box::pin(async move { self.reader().runs_by_ids(&runs).await })
-    }
-    /// Reads Subagent history without scanning Hot Runs or Messages.
-    fn subagent_runs(
-        &self,
-        query: read::SubagentQuery,
-    ) -> BoxFuture<'_, Result<read::SubagentBatch, StoreError>> {
-        Box::pin(async move { self.reader().subagent_runs(query).await })
-    }
-    /// Attaches the live projection for test-support callers that hold a record.
-    fn attach_projected_for_test(&self, _projected: &Arc<projected::ProjectedStore>) {}
-    fn put_secret(
-        &self,
-        name: String,
-        ciphertext: Vec<u8>,
+        row: BackgroundProcessRow,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Replaces one sealed secret only while it still holds `expected`.
-    fn replace_secret<'a>(
-        &'a self,
-        name: &'a str,
-        expected: &'a [u8],
-        ciphertext: Vec<u8>,
-    ) -> BoxFuture<'a, Result<bool, StoreError>>;
-    fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
-    fn secrets_for<'a>(
-        &'a self,
-        names: &'a [String],
-    ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>>;
-    fn master_key<'a>(
-        &'a self,
-        space_scope: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
-    fn get_or_create_master_key(
+
+    /// Returns one background process, when this Space records it.
+    fn background_process(
         &self,
-        space_scope: String,
-        ciphertext: Vec<u8>,
-    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
-    fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
-    fn get_or_create_secret(
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<Option<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process one owner holds in one Bot.
+    fn background_processes_for_owner(
         &self,
-        name: String,
-        ciphertext: Vec<u8>,
-    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
-    fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn delete_secrets(&self, _prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async {
-            Err(StoreError::Corrupt(
-                "this record backend does not support bulk secret deletion".to_owned(),
-            ))
-        })
-    }
+        bot: Id,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process one Bot started.
+    fn background_processes_for_bot(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process one Computer holds.
+    fn background_processes_for_computer(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process in one Conversation without loading
+    /// `conversation_snapshot` payloads.
+    fn background_processes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process one acting User started without
+    /// loading `conversation_snapshot` payloads.
+    fn background_processes_for_acting_user(
+        &self,
+        acting_user: Id,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process this Space records.
+    fn background_processes_all(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Returns every background process this Space records without loading
+    /// `conversation_snapshot` JSON payloads, reporting only whether each row
+    /// carries a stored snapshot.
+    fn background_processes_all_summaries(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>>;
+
+    /// Returns the recent recorded turns of one coding-agent session inside
+    /// one permission domain, oldest first.
+    ///
+    /// The domain is the Computer, the acting User, the Conversation, the Bot,
+    /// and the Thread: a turn recorded under another User, Conversation, Bot,
+    /// or Thread never joins the stitch, even when the agent's session id is
+    /// identical, and a `None` Thread matches only rows without one. Only rows
+    /// that already carry a scrubbed conversation snapshot answer, and at most
+    /// `limit` of the newest turns are returned.
+    #[allow(clippy::too_many_arguments)]
+    fn background_processes_for_conversation(
+        &self,
+        computer: Id,
+        acting_user_id: Id,
+        chat_id: Id,
+        bot_id: Id,
+        thread_id: Option<Id>,
+        agent_tool: String,
+        agent_session_id: String,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
+    /// Records one coding conversation captured for a background process.
+    ///
+    /// A `None` session id or snapshot keeps the value already recorded, so a
+    /// later no-op capture never erases an earlier answer; a row that no longer
+    /// exists is a silent no-op.
+    fn set_background_conversation(
+        &self,
+        computer: Id,
+        session: String,
+        agent_session_id: Option<String>,
+        snapshot: Option<String>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Records that one background process exited.
+    fn mark_background_process_exited(
+        &self,
+        computer: Id,
+        session: String,
+        exit_code: Option<i32>,
+        exited_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Monotonically marks one background process as externally tainted after
+    /// an externally tainted Run writes to it (`process_write`).
+    fn mark_background_process_externally_tainted(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Replaces one background process's armed silence watch.
+    fn update_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: Option<u64>,
+        watch_idle_secs: Option<u32>,
+        watch_max_secs: Option<u32>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Increments one process's automatic-wake count and returns the new value.
+    fn bump_background_process_auto_wakes(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<u32, StoreError>>;
+
+    /// Clears one armed silence watch when it is still `watch_id`, and
+    /// returns how many rows changed.
+    fn clear_background_process_watch(
+        &self,
+        computer: Id,
+        session: String,
+        watch_id: u64,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+
+    /// Clears the automatic-wake budget of every running process one owner
+    /// holds, and returns how many rows changed.
+    fn reset_background_process_auto_wakes(
+        &self,
+        owner_key: String,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+
+    /// Removes one background process.
+    fn delete_background_process(
+        &self,
+        computer: Id,
+        session: String,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+}
+
+/// The external-channel port: connections, inbound receipts, delivered cards,
+/// approval tags, and persisted UI locales.
+pub trait ChannelStore: Send + Sync {
     /// Returns every external channel connection of this Space.
     fn channel_connections(
         &self,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelConnection>, StoreError>>;
+
     /// Returns one external channel connection.
     #[allow(dead_code)]
     // Read by the Store contract tests; runtime paths patch single fields.
@@ -253,6 +287,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         id: Id,
     ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>>;
+
     /// Inserts or replaces one external channel connection.
     // Used by the Store contract tests; runtime paths use the atomic forms.
     #[allow(dead_code)]
@@ -260,10 +295,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         connection: StoredChannelConnection,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes one external channel connection.
     // Used by the Store contract tests; runtime paths use the atomic forms.
     #[allow(dead_code)]
     fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Claims the poller lease for one connection.
     ///
     /// The PostgreSQL adapter decides expiry with the database clock; a
@@ -275,6 +312,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         pod_id: &'a str,
         lease_us: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>>;
+
     /// Releases one connection's poller lease while this Pod still owns it.
     fn release_channel_poll<'a>(
         &'a self,
@@ -282,6 +320,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         pod_id: &'a str,
         generation: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>>;
+
     /// Writes one connection's poll cursor only while its token generation is current.
     fn update_channel_cursor(
         &self,
@@ -290,6 +329,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         pod_id: String,
         cursor: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Resumes one connection only when its pause has expired.
     fn resume_channel_inbound(
         &self,
@@ -297,6 +337,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         generation: i64,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Writes one connection's status only while its token generation is current.
     fn update_channel_status(
         &self,
@@ -306,6 +347,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         last_error: Option<String>,
         paused_until: Option<i64>,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Changes one connection's target and/or sync mode without touching poll
     /// state.
     fn update_channel_settings(
@@ -314,6 +356,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         target: Option<Option<Id>>,
         sync_mode: Option<String>,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Records one inbound message's reply context without touching the cursor.
     fn record_channel_inbound(
         &self,
@@ -329,6 +372,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         connection: Id,
         message_id: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Stores one connection and its sealed token in one transaction.
     fn save_channel_connection_with_secret(
         &self,
@@ -336,18 +380,21 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         secret_name: String,
         sealed: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes one connection, its origins, markers, and sealed token together.
     fn delete_channel_connection_with_secret(
         &self,
         id: Id,
         secret_name: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Returns the persisted short tag of one Approval.
     fn channel_approval_tag(
         &self,
         connection: Id,
         approval: Id,
     ) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
+
     /// Persists one Approval's final short tag; an existing row wins.
     fn record_channel_approval_tag(
         &self,
@@ -356,6 +403,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         tag: String,
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Resolves one persisted short tag to its Approval.
     fn channel_approval_for_tag(
         &self,
@@ -379,6 +427,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         message_id: String,
         created_at: i64,
     ) -> BoxFuture<'_, Result<InboundClaim, StoreError>>;
+
     /// Records that one external message was routed.
     fn mark_channel_inbound(
         &self,
@@ -387,54 +436,65 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         action: String,
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Forgets one routed-message receipt so a failed delivery retries.
     fn unmark_channel_inbound(
         &self,
         connection: Id,
         message_id: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes the routed-message records of one connection.
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>>;
 
     /// Returns the connection that started one Run, when a channel did.
     fn channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
+
     /// Records the connection that started one Run, idempotently.
     fn record_channel_run_origin(
         &self,
         run: Id,
         connection: Id,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes every Run origin of one connection.
     fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>>;
+
     /// Removes the Run origin of one terminal Run.
     fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes every connection of one User and returns their identifiers.
     fn delete_channel_connections_for_user(
         &self,
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>>;
+
     /// Upserts delivered waiting cards for one or more connections.
     fn save_channel_delivered_cards(
         &self,
         cards: Vec<StoredChannelDeliveredCard>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Lists persisted delivered waiting cards for one connection, newest first.
     fn channel_delivered_cards_for_connection(
         &self,
         connection: Id,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>>;
+
     /// Lists persisted delivered cards across connections matching one `(card_kind, card_id)`.
     fn channel_delivered_cards_for_card(
         &self,
         card_kind: String,
         card_id: Id,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>>;
+
     /// Deletes every persisted delivered-card row matching `(card_kind, card_id)`.
     fn delete_channel_delivered_card(
         &self,
         card_kind: String,
         card_id: Id,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Deletes one persisted delivered-card row for one connection.
     fn delete_channel_delivered_card_for_connection(
         &self,
@@ -442,19 +502,23 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         card_kind: String,
         card_id: Id,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Appends one missed WeChat notice, pruning oldest rows past `max_per_connection`.
     fn append_channel_missed_notice(
         &self,
         notice: StoredChannelMissedNotice,
         max_per_connection: usize,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Atomically reads (oldest first) and clears all missed notices for one connection.
     fn take_channel_missed_notices(
         &self,
         connection: Id,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelMissedNotice>, StoreError>>;
+
     /// Reads one User's persisted UI locale (`en-US` / `zh-CN`), if synced.
     fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
+
     /// Persists one User's UI locale (`en-US` / `zh-CN`).
     fn set_user_locale(
         &self,
@@ -462,187 +526,192 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         locale: String,
         updated_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Removes one User's persisted UI locale (called on member leave).
     fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+}
 
-    /// Inserts or replaces one background process.
-    fn insert_background_process(
+/// The usage ledger port: billing rows, aggregation, quotas, and deployment
+/// sync markers.
+pub trait UsageLedger: Send + Sync {
+    fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    fn usage_records(
         &self,
-        row: BackgroundProcessRow,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Returns one background process, when this Space records it.
-    fn background_process(
+        acting_user: Option<Id>,
+        since_micros: Option<i64>,
+        exclude_personal: bool,
+    ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+
+    /// Aggregates the filtered `usage_summary` ledgers directly in SQL.
+    fn usage_summary_aggregates(
         &self,
-        computer: Id,
-        session: String,
-    ) -> BoxFuture<'_, Result<Option<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process one owner holds in one Bot.
-    fn background_processes_for_owner(
+        query: crate::billing::UsageSummaryQuery,
+    ) -> BoxFuture<'_, Result<crate::billing::UsageSummaryAggregates, StoreError>>;
+
+    fn member_month_space_spend(
         &self,
-        bot: Id,
-        owner_key: String,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process one Bot started.
-    fn background_processes_for_bot(
+        user: Id,
+        month_key: String,
+        include_compute: bool,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
+
+    fn all_members_month_space_spend(
         &self,
-        bot: Id,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process one Computer holds.
-    fn background_processes_for_computer(
+        month_key: String,
+        include_compute: bool,
+    ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>>;
+
+    fn compute_totals_by_member(
         &self,
-        computer: Id,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process in one Conversation without loading
-    /// `conversation_snapshot` payloads.
-    fn background_processes_for_chat(
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>>;
+
+    fn run_costs(
         &self,
-        chat: Id,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process one acting User started without
-    /// loading `conversation_snapshot` payloads.
-    fn background_processes_for_acting_user(
+        runs: Vec<Id>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>>;
+
+    fn bot_usage_costs(
         &self,
         acting_user: Id,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process this Space records.
-    fn background_processes_all(
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>>;
+
+    fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>>;
+
+    fn set_quota_policy(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Returns every background process this Space records without loading
-    /// `conversation_snapshot` JSON payloads, reporting only whether each row
-    /// carries a stored snapshot.
-    fn background_processes_all_summaries(
+        _policy: StoredQuotaPolicy,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record backend does not support quota policy updates".to_owned(),
+            ))
+        })
+    }
+
+    fn set_quota_policy_with_command(
         &self,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>>;
-    /// Returns the recent recorded turns of one coding-agent session inside
-    /// one permission domain, oldest first.
-    ///
-    /// The domain is the Computer, the acting User, the Conversation, the Bot,
-    /// and the Thread: a turn recorded under another User, Conversation, Bot,
-    /// or Thread never joins the stitch, even when the agent's session id is
-    /// identical, and a `None` Thread matches only rows without one. Only rows
-    /// that already carry a scrubbed conversation snapshot answer, and at most
-    /// `limit` of the newest turns are returned.
-    #[allow(clippy::too_many_arguments)]
-    fn background_processes_for_conversation(
+        write: QuotaPolicyWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
+
+    fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>>;
+
+    fn set_member_quota(&self, _quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record backend does not support member quota updates".to_owned(),
+            ))
+        })
+    }
+
+    fn delete_member_quota(&self, _user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record backend does not support member quota updates".to_owned(),
+            ))
+        })
+    }
+
+    fn set_member_quota_with_command(
         &self,
-        computer: Id,
-        acting_user_id: Id,
-        chat_id: Id,
-        bot_id: Id,
-        thread_id: Option<Id>,
-        agent_tool: String,
-        agent_session_id: String,
-        limit: usize,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
-    /// Records one coding conversation captured for a background process.
-    ///
-    /// A `None` session id or snapshot keeps the value already recorded, so a
-    /// later no-op capture never erases an earlier answer; a row that no longer
-    /// exists is a silent no-op.
-    fn set_background_conversation(
+        write: MemberQuotaWrite,
+        command: Id,
+        fingerprint: String,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
+
+    fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
+
+    fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
+
+    fn unsynced_deployment_spend_micro_usd(
         &self,
-        computer: Id,
-        session: String,
-        agent_session_id: Option<String>,
-        snapshot: Option<String>,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Records that one background process exited.
-    fn mark_background_process_exited(
-        &self,
-        computer: Id,
-        session: String,
-        exit_code: Option<i32>,
-        exited_at: i64,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Monotonically marks one background process as externally tainted after
-    /// an externally tainted Run writes to it (`process_write`).
-    fn mark_background_process_externally_tainted(
-        &self,
-        computer: Id,
-        session: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Replaces one background process's armed silence watch.
-    fn update_background_process_watch(
-        &self,
-        computer: Id,
-        session: String,
-        watch_id: Option<u64>,
-        watch_idle_secs: Option<u32>,
-        watch_max_secs: Option<u32>,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    /// Increments one process's automatic-wake count and returns the new value.
-    fn bump_background_process_auto_wakes(
-        &self,
-        computer: Id,
-        session: String,
-    ) -> BoxFuture<'_, Result<u32, StoreError>>;
-    /// Clears one armed silence watch when it is still `watch_id`, and
-    /// returns how many rows changed.
-    fn clear_background_process_watch(
-        &self,
-        computer: Id,
-        session: String,
-        watch_id: u64,
+        user: Option<Id>,
     ) -> BoxFuture<'_, Result<u64, StoreError>>;
-    /// Clears the automatic-wake budget of every running process one owner
-    /// holds, and returns how many rows changed.
-    fn reset_background_process_auto_wakes(
+
+    fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    fn record_compute_usage(
         &self,
-        owner_key: String,
-    ) -> BoxFuture<'_, Result<u64, StoreError>>;
-    /// Removes one background process.
-    fn delete_background_process(
-        &self,
-        computer: Id,
-        session: String,
+        row: ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
+    fn compute_usage_records(
+        &self,
+        since: Option<i64>,
+        owner: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
+
+    fn unsynced_compute_usage(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
+
+    fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+}
+
+/// The Workspace archive port: archive policy, lifecycle ledger, and the
+/// wakeup index bound to the live projection.
+pub trait ArchiveStore: Send + Sync {
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
     /// that never receives a policy behaves exactly like the previous build.
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy);
+
     /// Returns the installed Workspace archive policy.
     fn workspace_archive_policy(&self) -> WorkspaceArchivePolicy;
+
     /// Inserts or replaces one Workspace archive row.
     fn upsert_workspace_archive(
         &self,
         row: WorkspaceArchiveRow,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Returns one Hosted Computer's archive row, when this Space records one.
     fn computer_workspace_archive(
         &self,
         computer: Id,
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>>;
+
     /// Returns every Workspace archive row this Space records.
     fn computer_workspace_archives(
         &self,
     ) -> BoxFuture<'_, Result<Vec<WorkspaceArchiveRow>, StoreError>>;
+
     /// Records a wake or activity of one Hosted Computer.
     fn record_workspace_awake(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Records that the last Bot was removed from one Hosted Computer.
     fn record_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Clears `unassigned_since` when a Bot is assigned to one Computer.
     fn clear_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Atomically refreshes only one existing row's activity time.
     fn record_workspace_activity(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Atomically starts archiving one active Workspace and returns the new
     /// archive generation.
     fn begin_workspace_archive(
@@ -651,12 +720,14 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         now: i64,
         object_key: String,
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>>;
+
     /// Defers one active Workspace's archive clock to `now`.
     fn defer_workspace_archive(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Records a verified archive object and moves `archiving -> archived`.
     fn complete_workspace_archive(
         &self,
@@ -667,6 +738,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         bytes: i64,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Rolls a failed archive attempt back from `archiving -> active`.
     fn fail_workspace_archive(
         &self,
@@ -674,18 +746,21 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         generation: i64,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Moves one verified archived Workspace into `restoring`.
     fn begin_workspace_restore(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Completes a restore: `restoring -> active`, awake now.
     fn complete_workspace_restore(
         &self,
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Rolls a failed restore back to `archived`, optionally advancing the
     /// restore generation, and returns the updated row.
     fn fail_workspace_restore(
@@ -694,11 +769,13 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         bump_generation: bool,
         now: i64,
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>>;
+
     /// Removes one Computer's archive row.
     fn delete_computer_workspace_archive(
         &self,
         computer: Id,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Atomically removes one Computer's archive row, settles one command,
     /// and refreshes the wakeup index.
     fn settle_archived_reset(
@@ -707,6 +784,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         command: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Returns the earliest archive deadline across this Space's active and
     /// in-flight archive rows.
     ///
@@ -717,36 +795,174 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn earliest_archive_due_at(
         &self,
     ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>>;
+
+    /// Attaches or clears the live projection context used to refresh the
+    /// wakeup index after a Workspace archive ledger mutation.
+    fn set_wakeup_context(&self, _context: Option<WakeupContext>) {}
+
+    /// Recomputes `space_next_wakeups` from the live projection base and the
+    /// archive ledger through the one authoritative wakeup calculation.
+    ///
+    /// Both the archive gate and the archive policy must be enabled; active
+    /// and in-flight rows then merge through the same authoritative
+    /// calculation. `ProjectedStore::open` calls this once to recover a
+    /// deadline written offline while the target was pre-contract or archiving
+    /// was disabled. With the policy off it is a no-op, keeping the default
+    /// deployment free of extra startup writes.
+    fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The core Record port: events, reads, secrets, commands, and lifecycle.
+pub trait RecordBackend:
+    ReadBackend + ProcessStore + ChannelStore + UsageLedger + ArchiveStore + Send + Sync
+{
+    fn reader(&self) -> StoreReader;
+
+    fn space_scope(&self) -> &str;
+
+    /// Returns the schema version this build understands.
+    fn build_schema_version(&self) -> i64 {
+        crate::projection::MAX_AUTHORITY_KIND_VERSION
+    }
+
+    /// Returns whether `TaskState::Draft`, `TaskCreated.title` / `TaskUpdated.title`,
+    /// and `GroupArchived` may be written now (`min_reader_version >= 73`).
+    fn unified_group_task_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    /// Whether every reader understands schema 75 writes: Local consents,
+    /// process origins, larger Files and Bot invitation Cards.
+    fn schema_75_events_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    fn run_identity(
+        &self,
+        run: Id,
+    ) -> BoxFuture<'_, Result<Option<read::RunIdentity>, StoreError>> {
+        Box::pin(async move { self.reader().run_identity(run).await })
+    }
+
+    /// Reads one Run of any status with its projected actions.
+    fn run_snapshot(
+        &self,
+        run: Id,
+    ) -> BoxFuture<'_, Result<Option<read::RunSnapshot>, StoreError>> {
+        Box::pin(async move { self.reader().run_snapshot(run).await })
+    }
+
+    /// Reads one terminal Run page and its active markers.
+    fn run_page(
+        &self,
+        query: read::RunListQuery,
+    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
+        Box::pin(async move { self.reader().run_page(query).await })
+    }
+
+    /// Reads the child Runs one trace header lists.
+    fn run_children(
+        &self,
+        parent: Id,
+        acting: Id,
+        chat: Id,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
+        Box::pin(async move {
+            self.reader()
+                .run_children(parent, acting, chat, limit)
+                .await
+        })
+    }
+
+    /// Reads the named Runs needed to fill Message summaries.
+    fn runs_by_ids(
+        &self,
+        runs: Vec<Id>,
+    ) -> BoxFuture<'_, Result<read::RunSnapshotBatch, StoreError>> {
+        Box::pin(async move { self.reader().runs_by_ids(&runs).await })
+    }
+
+    /// Reads Subagent history without scanning Hot Runs or Messages.
+    fn subagent_runs(
+        &self,
+        query: read::SubagentQuery,
+    ) -> BoxFuture<'_, Result<read::SubagentBatch, StoreError>> {
+        Box::pin(async move { self.reader().subagent_runs(query).await })
+    }
+
+    fn put_secret(
+        &self,
+        name: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Replaces one sealed secret only while it still holds `expected`.
+    fn replace_secret<'a>(
+        &'a self,
+        name: &'a str,
+        expected: &'a [u8],
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
+
+    fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+
+    fn secrets_for<'a>(
+        &'a self,
+        names: &'a [String],
+    ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>>;
+
+    fn master_key<'a>(
+        &'a self,
+        space_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+
+    fn get_or_create_master_key(
+        &self,
+        space_scope: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
+
+    fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
+
+    fn get_or_create_secret(
+        &self,
+        name: String,
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
+
+    fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    fn delete_secrets(&self, _prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "this record backend does not support bulk secret deletion".to_owned(),
+            ))
+        })
+    }
+
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>>;
+
     fn save_push_subscriptions(
         &self,
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn fail_next_push_subscription_save_for_test(&self) {}
-    fn refuse_next_append_matching_for_test(&self, _prefix: String) {}
+
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>>;
+
     fn append_planned(
         &self,
         request: AppendRequest,
         planner: AppendPlanner,
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
+
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
+
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
-    /// Whether runtime open may rebuild projections from `seq0` when the
-    /// projection trust markers are untrusted.
-    ///
-    /// SQLite rebuilds its local cache on open; PostgreSQL treats canonical
-    /// tables as authoritative and fails closed instead. Offline `migrate-db`
-    /// rebuilds are separate from this runtime gate.
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        true
-    }
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
+
     /// Advances `meta.floor_seq` (when eligible) and prunes physical `events`
     /// rows `<= floor_seq` in bounded 5,000-row transactions.
     fn prune_events(
@@ -755,6 +971,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         min_keep_events: i64,
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<PruneEventsReport, StoreError>>;
+
     /// Prunes settled `commands` idempotency receipts older than `ttl_days` in
     /// bounded 5,000-row transactions, preserving in-flight/unsettled rows and
     /// active Run receipts.
@@ -763,15 +980,19 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         ttl_days: u32,
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<u64, StoreError>>;
+
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>>;
+
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
+
     fn vault_values_for<'a>(
         &'a self,
         entries: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredVaultValue>, StoreError>>;
+
     fn record_command_result(
         &self,
         command: Id,
@@ -779,6 +1000,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Pins or unpins one File or Page in a User's Library scope without
     /// appending events.
     ///
@@ -794,6 +1016,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         pinned: bool,
         pinned_at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Records a User's Attention Digest watermark without appending events.
     ///
     /// The watermark never moves backwards: a stale cursor or an older wall
@@ -804,6 +1027,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         seq: Seq,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>>;
+
     /// Initializes a User's cold-start read baseline if none is stored yet,
     /// returning the stored baseline cursor.
     fn ensure_read_baseline(
@@ -812,6 +1036,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         baseline_seq: Seq,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Seq, StoreError>>;
+
     /// Advances a User's read watermark for one Conversation or Thread without
     /// appending events, clearing `manual_unread` and never moving `read_seq`
     /// backwards.
@@ -823,6 +1048,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         seq: Seq,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>>;
+
     /// Sets or clears a User's manual-unread marker on one Conversation or
     /// Thread without moving `read_seq`.
     fn set_manual_unread(
@@ -833,6 +1059,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         manual_unread: bool,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<ReadWatermark, StoreError>>;
+
     /// Atomically advances a batch of Thread read watermarks inside one
     /// Conversation.
     fn set_read_watermarks_batch(
@@ -842,18 +1069,22 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         threads: Vec<(Id, Seq)>,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Vec<ReadWatermark>, StoreError>>;
+
     /// Inserts or replaces one paired P2P peer endpoint without appending
     /// events.
     ///
     /// Every column is written, so a caller that re-pairs an endpoint decides
     /// whether to clear its `revoked_at`.
     fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Reads every paired P2P peer, including revoked ones, ordered by
     /// creation time then endpoint identifier.
     fn p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>>;
+
     /// Reads every active (unrevoked) paired P2P peer, ordered by creation
     /// time then endpoint identifier.
     fn active_p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>>;
+
     /// Revokes every active peer bound to `session`, stamping `revoked_at`
     /// with `now`.
     ///
@@ -865,6 +1096,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         session: Id,
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
+
     /// Revokes every active peer bound to `computer`, stamping `revoked_at`
     /// with `now` and returning the revoked endpoint identifiers (idempotent).
     fn revoke_p2p_peers_for_computer(
@@ -872,6 +1104,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         computer: Id,
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
+
     /// Revokes every active peer owned by `owner`, stamping `revoked_at` with
     /// `now` and returning the revoked endpoint identifiers (idempotent).
     fn revoke_p2p_peers_for_owner(
@@ -879,154 +1112,68 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         owner: Id,
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
+
     fn continuation(
         &self,
         run: Id,
         step: u32,
     ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>>;
+
     fn reasoning(
         &self,
         run: Id,
         step: u32,
     ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>>;
+
     fn reasoning_summaries<'a>(
         &'a self,
         run: Id,
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>>;
+
     fn reasoning_texts<'a>(
         &'a self,
         run: Id,
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>>;
+
     fn run_metadata<'a>(
         &'a self,
         runs: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>>;
-    fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn usage_records(
-        &self,
-        acting_user: Option<Id>,
-        since_micros: Option<i64>,
-        exclude_personal: bool,
-    ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
-    /// Aggregates the filtered `usage_summary` ledgers directly in SQL.
-    fn usage_summary_aggregates(
-        &self,
-        query: crate::billing::UsageSummaryQuery,
-    ) -> BoxFuture<'_, Result<crate::billing::UsageSummaryAggregates, StoreError>>;
-    fn member_month_space_spend(
-        &self,
-        user: Id,
-        month_key: String,
-        include_compute: bool,
-    ) -> BoxFuture<'_, Result<u64, StoreError>>;
-    fn all_members_month_space_spend(
-        &self,
-        month_key: String,
-        include_compute: bool,
-    ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>>;
-    fn compute_totals_by_member(
-        &self,
-        since: Option<i64>,
-    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>>;
-    fn run_costs(
-        &self,
-        runs: Vec<Id>,
-    ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>>;
-    fn bot_usage_costs(
-        &self,
-        acting_user: Id,
-        bot: Option<Id>,
-        now_micros: i64,
-    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>>;
-    fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>>;
-    fn set_quota_policy(
-        &self,
-        _policy: StoredQuotaPolicy,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async {
-            Err(StoreError::Corrupt(
-                "this record backend does not support quota policy updates".to_owned(),
-            ))
-        })
-    }
-    fn set_quota_policy_with_command(
-        &self,
-        write: QuotaPolicyWrite,
-        command: Id,
-        fingerprint: String,
-        result: serde_json::Value,
-    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
-    fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>>;
-    fn set_member_quota(&self, _quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async {
-            Err(StoreError::Corrupt(
-                "this record backend does not support member quota updates".to_owned(),
-            ))
-        })
-    }
-    fn delete_member_quota(&self, _user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async {
-            Err(StoreError::Corrupt(
-                "this record backend does not support member quota updates".to_owned(),
-            ))
-        })
-    }
-    fn set_member_quota_with_command(
-        &self,
-        write: MemberQuotaWrite,
-        command: Id,
-        fingerprint: String,
-        result: serde_json::Value,
-    ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
-    fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>>;
-    fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
-    fn unsynced_deployment_spend_micro_usd(
-        &self,
-        user: Option<Id>,
-    ) -> BoxFuture<'_, Result<u64, StoreError>>;
-    fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn record_compute_usage(
-        &self,
-        row: ComputeUsageRecordRow,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn compute_usage_records(
-        &self,
-        since: Option<i64>,
-        owner: Option<Id>,
-    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
-    fn unsynced_compute_usage(
-        &self,
-    ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>>;
-    fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>>;
+
     fn claim_command(
         &self,
         command: Id,
         fingerprint: String,
         actor: Id,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
+
     fn settle_command(
         &self,
         command: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>>;
-    fn refuse_next_append_before_commit_for_test(&self, _prefix: String) {}
+
     #[allow(dead_code)]
-    fn enforce_projection_marker_guard_for_test(&self) {}
     fn set_min_reader_version(&self, _version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }
+
     /// Returns the backend's durable byte gauge, when it has one.
     fn record_bytes(&self) -> BoxFuture<'_, Result<Option<u64>, StoreError>> {
         Box::pin(async { Ok(None) })
     }
+
     fn close(&self) -> BoxFuture<'_, Result<(), StoreError>>;
+
     /// Closes the backend without checkpointing a projection.
     fn close_without_checkpoint(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         self.close()
     }
+
     /// Checkpoints the wakeup index for a caller-owned projection and closes the backend.
     fn close_projected<'a>(
         &'a self,
@@ -1035,6 +1182,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close())
     }
+
     /// Checkpoints the wakeup index and releases the writer lease atomically.
     ///
     /// A backend with a lease overrides this with one transaction; the default
@@ -1046,39 +1194,15 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         Box::pin(self.close_projected(seq, next_wakeup_at))
     }
+
     /// Settles a handoff whose checkpoint failed: writes a due-now wakeup and
     /// releases the writer lease atomically, without a projection check.
     fn settle_handoff(&self, _now: neha::time::Timestamp) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
     }
+
     /// Releases the writer lease without deleting its monotonic row.
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
-    }
-    /// Writes a wakeup deadline through the normal fenced transaction path.
-    fn set_next_wakeup_for_test(
-        &self,
-        _at: Option<neha::time::Timestamp>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async { Ok(()) })
-    }
-    /// Attaches or clears the live projection context used to refresh the
-    /// wakeup index after a Workspace archive ledger mutation.
-    fn set_wakeup_context(&self, _context: Option<WakeupContext>) {}
-    /// Recomputes `space_next_wakeups` from the live projection base and the
-    /// archive ledger through the one authoritative wakeup calculation.
-    ///
-    /// Both the archive gate and the archive policy must be enabled; active
-    /// and in-flight rows then merge through the same authoritative
-    /// calculation. `ProjectedStore::open` calls this once to recover a
-    /// deadline written offline while the target was pre-contract or archiving
-    /// was disabled. With the policy off it is a no-op, keeping the default
-    /// deployment free of extra startup writes.
-    fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async { Ok(()) })
-    }
-    /// Simulates process death without running the Drop release safety net.
-    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
     }
 }

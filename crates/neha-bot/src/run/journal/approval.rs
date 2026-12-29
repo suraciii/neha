@@ -212,7 +212,7 @@ pub async fn plan_approval_async(
     if matches!(&plan, ApprovalPlan::Wait(_)) {
         for (entry_name, field) in screen_secret_fills(call) {
             if let Err(reason) = neha_vault::resolve_secret_field(
-                &log.store().record(),
+                log.store().backend(),
                 log.state(),
                 log.plane.secrets.as_ref(),
                 neha_vault::SecretFieldTarget {

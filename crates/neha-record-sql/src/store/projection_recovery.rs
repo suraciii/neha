@@ -18,8 +18,6 @@ use tempfile::tempdir;
 
 use super::{AppendRequest, ProjectedStore, Store, StoreError};
 
-const REPLAY_AUTHORITY_EVENTS: usize = 260;
-
 fn sqlite_db_path(directory: &Path) -> PathBuf {
     directory.join("space.db")
 }
@@ -28,8 +26,30 @@ async fn sqlite_fixture() -> (tempfile::TempDir, PathBuf, Arc<Store>, Arc<Projec
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     (directory, db, record, projected)
+}
+
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper, replacing the retired runtime rebuild.
+async fn rebuild_sqlite_offline(record: &Store) {
+    let path = record
+        .database_file()
+        .expect("SQLite record path")
+        .to_path_buf();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+    crate::store::projection_metadata::rebuild_projections_in_tx(&mut crate::db::DbExec::Sqlite(
+        &mut tx,
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn sqlite_pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
@@ -76,18 +96,6 @@ fn joined(user: Id, name: &str) -> EventDraft {
     )
 }
 
-fn invitation() -> EventDraft {
-    EventDraft::new(
-        EventKind::InvitationChanged,
-        Author::User(Id::new()),
-        json!({}),
-    )
-}
-
-fn gap_after(authority_count: usize) -> bool {
-    authority_count.is_multiple_of(50) || authority_count == 256
-}
-
 fn recovery_corpus() -> Vec<EventDraft> {
     let owner = Id::new();
     let skill = Id::new();
@@ -117,9 +125,6 @@ fn recovery_corpus() -> Vec<EventDraft> {
 }
 
 struct ParityIds {
-    parent_run: Id,
-    child_run: Id,
-    subagent: Id,
     screenshot_run: Id,
     cascade_run: Id,
     member_run: Id,
@@ -142,15 +147,6 @@ struct ParityIds {
 fn public_link_token(number: u8) -> String {
     format!("{number:064x}")
 }
-
-type SqliteSubagentRunRow = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    i64,
-);
 
 fn run_start(run: Id, chat: Id, bot: Id, message: Id, acting: Id) -> Vec<EventDraft> {
     let queued = json!({
@@ -252,9 +248,6 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     let vault = [Id::new(), Id::new(), Id::new()];
     let replacement_vault = Id::new();
     let ids = ParityIds {
-        parent_run,
-        child_run,
-        subagent,
         screenshot_run,
         cascade_run,
         member_run,
@@ -1023,7 +1016,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     let pool = sqlite_pool(&directory).await;
     let saved = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     assert_eq!(saved, sqlite_dump(&pool).await);
     let metadata = record.projection_metadata().await.unwrap();
     let board_row = metadata
@@ -1035,7 +1028,7 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
         .find(|row| row.board_id == board.to_string())
         .unwrap();
     assert!(board_row.canvas_json.as_deref().unwrap().contains(content));
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
@@ -1066,9 +1059,9 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     );
     let after_file_delete = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     assert_eq!(after_file_delete, sqlite_dump(&pool).await);
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let delete = EventDraft::new(
         EventKind::BoardDeleted,
         author,
@@ -1094,9 +1087,9 @@ async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
     );
     let incremental = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     assert_eq!(incremental, sqlite_dump(&pool).await);
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let shared = reopened.shared_state();
     let state = shared.read().unwrap();
     assert!(!state.boards.contains_key(&board));
@@ -1409,7 +1402,7 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     // Restart so decided approvals, closed questions, and compactions are Cold
     // (absent from Hot) before BoardDeleted commits.
     drop(projected);
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
@@ -1487,10 +1480,10 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
 
     let incremental = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     assert_eq!(incremental, sqlite_dump(&pool).await);
 
-    let reopened = ProjectedStore::open(record).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     {
         let shared = reopened.shared_state();
         let state = shared.read().unwrap();
@@ -1521,7 +1514,7 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
     let pool = sqlite_pool(&directory).await;
     let incremental = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = sqlite_dump(&pool).await;
     let differing = incremental
         .iter()
@@ -1658,7 +1651,7 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     );
     let incremental = sqlite_dump(&pool).await;
     drop(projected);
-    record.rebuild_projections().await.unwrap();
+    rebuild_sqlite_offline(&record).await;
     let rebuilt = sqlite_dump(&pool).await;
     assert_eq!(
         incremental, rebuilt,
@@ -1727,72 +1720,7 @@ async fn assert_bot_template_links_follow_their_events(pool: &sqlx::SqlitePool, 
     .unwrap();
     assert_eq!(orphans, 0, "a template link outlived its Bot");
 }
-
-#[tokio::test]
-async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let ids = append_parity_corpus(&projected).await;
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'hot_state_manifest_version'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE runs SET subagent = NULL, subagent_title = NULL, \
-         subagent_parent = NULL, input = NULL, result = NULL, delivered = 0 \
-         WHERE run_id = ?",
-    )
-    .bind(ids.child_run.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM active_run_entries WHERE entry_kind = 'answer'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let child: SqliteSubagentRunRow = sqlx::query_as(
-        "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
-             FROM runs WHERE run_id = ?",
-    )
-    .bind(ids.child_run.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(child.0.as_deref(), Some(ids.subagent.to_string().as_str()));
-    assert_eq!(child.1.as_deref(), Some("Research"));
-    assert_eq!(
-        child.2.as_deref(),
-        Some(ids.parent_run.to_string().as_str())
-    );
-    assert_eq!(child.3.as_deref(), Some("delegated input"));
-    assert_eq!(child.4.as_deref(), Some("child result"));
-    assert_eq!(child.5, 1, "the parent consumed the delivered child");
-    let answer_key = crate::projection::ActiveRunEntryRow::answer_key(1, "call-subagent");
-    let answer: String = sqlx::query_scalar(
-        "SELECT data_json FROM active_run_entries \
-         WHERE run_id = ? AND entry_kind = 'answer' AND entry_key = ?",
-    )
-    .bind(ids.parent_run.to_string())
-    .bind(answer_key)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(answer.contains("\"kind\":\"subagent\""));
-    assert!(answer.contains("child result"));
-    pool.close().await;
-    close_sqlite(record, projected).await;
-}
-
+#[cfg(feature = "postgres")]
 fn file_corpus() -> (Id, Id, Vec<EventDraft>) {
     let owner = Id::new();
     let computer = Id::new();
@@ -1824,179 +1752,6 @@ fn file_corpus() -> (Id, Id, Vec<EventDraft>) {
     ];
     (chat, file, drafts)
 }
-
-#[tokio::test]
-async fn sqlite_manifest_two_rebuilds_both_file_projections() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let (chat, file, drafts) = file_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:file-manifest-two".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    // A version 2 writer signed this cursor before the File-scope table
-    // existed, so neither File projection can be trusted. Corrupt both tables
-    // so only a real seq0 replay can restore them.
-    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM files")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE file_scopes SET name = 'corrupt', sha256 = 'corrupt'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(
-        projected
-            .reader()
-            .files_in_scope(chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM file_scopes")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        scoped.0, "report.csv",
-        "the rebuild must replay the File scope"
-    );
-    assert_eq!(scoped.1, "a".repeat(64));
-    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(download, 1, "the rebuild must recreate the download row");
-    pool.close().await;
-    close_sqlite(record, projected).await;
-}
-
-/// A v18 hot state rebuilt by the current writer tolerates historical
-/// `cli_bridges` fields on `BotUpdated` events, and the old writer cannot
-/// append the marker back without rebuilding.
-#[tokio::test]
-async fn sqlite_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let drafts = vec![
-        joined(owner, "Owner"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp/bridge"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
-        ),
-        EventDraft::new(
-            EventKind::BotUpdated,
-            Author::User(owner),
-            json!({"bot":bot,"cli_bridges":["codex"],"grants":["/tmp/shared"]}),
-        ),
-    ];
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:manifest-eighteen-bridge".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let last = record.last_seq().await.unwrap();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("UPDATE meta SET value = '18' WHERE key = 'hot_state_manifest_version'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    // An old writer meeting the newer marker is refused before it can append.
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    record.enforce_projection_marker_guard_for_test();
-    let refused = record
-        .append_planned(
-            AppendRequest::new(
-                Id::new(),
-                "recovery:old-bridge-writer".to_owned(),
-                vec![joined(Id::new(), "Late")],
-            ),
-            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(StoreError::Closed)),
-        "the v18 writer was not refused"
-    );
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some("18"),
-        "a refused append must not re-sign the newer manifest"
-    );
-    assert_eq!(
-        marker(&pool, "projection_seq").await,
-        Some(last.as_i64().to_string())
-    );
-    pool.close().await;
-
-    // The current writer rebuilds from seq0 and tolerates the historical field.
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let grants = {
-        let state = projected.shared_state();
-        let state = state.read().unwrap();
-        state
-            .bots
-            .get(&bot)
-            .expect("the bot rebuilt")
-            .computer_access
-            .get(&computer)
-            .expect("the bot keeps its per-Computer access")
-            .grants
-            .clone()
-    };
-    assert_eq!(grants, vec!["/tmp/shared".to_owned()]);
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    pool.close().await;
-    // The rebuilt writer continues on the new manifest.
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:after-bridge-rebuild".to_owned(),
-            vec![joined(Id::new(), "After")],
-        ))
-        .await
-        .expect("the rebuilt writer appends");
-    close_sqlite(record, projected).await;
-}
-
 #[tokio::test]
 async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
     for table in ["questions", "file_scopes"] {
@@ -2018,7 +1773,7 @@ async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
         // table such as file_scopes, so no serve and no manifest signature is
         // possible.
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let error = match ProjectedStore::open(record.clone()).await {
+        let error = match record.open_projected().await {
             Ok(_) => panic!("a missing {table} projection table was served"),
             Err(error) => error,
         };
@@ -2069,7 +1824,7 @@ async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
             .unwrap();
         let error = record.projection_metadata().await.unwrap_err();
         assert!(error.to_string().contains(table), "{table}: {error}");
-        let error = match ProjectedStore::open(record.clone()).await {
+        let error = match record.open_projected().await {
             Ok(_) => panic!("a missing auxiliary {table} table was served"),
             Err(error) => error,
         };
@@ -2118,63 +1873,6 @@ async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
         pool.close().await;
     }
 }
-
-#[tokio::test]
-async fn sqlite_old_writer_manifest_two_cannot_be_resigned_without_rebuild() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let (_chat, _file, drafts) = file_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:old-writer".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let last = record.last_seq().await.unwrap();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    record.enforce_projection_marker_guard_for_test();
-    let refused = record
-        .append_planned(
-            AppendRequest::new(
-                Id::new(),
-                "recovery:must-not-resign".to_owned(),
-                vec![joined(Id::new(), "Late")],
-            ),
-            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(StoreError::Closed)),
-        "the append was not refused"
-    );
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some("2"),
-        "a refused append must not re-sign the newer manifest"
-    );
-    assert_eq!(
-        marker(&pool, "projection_seq").await,
-        Some(last.as_i64().to_string())
-    );
-    pool.close().await;
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-}
-
 #[cfg(feature = "postgres")]
 async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id, ids: &ParityIds) {
     let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
@@ -2361,7 +2059,7 @@ async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_cor
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let ids = append_parity_corpus(&projected).await;
     assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
     let incremental = postgres_dump(&pool, space).await;
@@ -2389,7 +2087,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (chat, file, drafts) = file_corpus();
     let ids = projected
         .append(AppendRequest::new(
@@ -2478,640 +2176,6 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .await
         .unwrap();
 }
-
-/// A PostgreSQL v18 hot state refuses runtime seq0 rebuild: the old writer
-/// cannot append under the incompatible marker, runtime open fails closed
-/// without clearing tables, and once the marker is compatible again the
-/// current writer tolerates historical `cli_bridges` fields on `BotUpdated`.
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_manifest_eighteen_fails_closed_and_current_writer_tolerates_history() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let drafts = vec![
-        joined(owner, "Owner"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({"computer":computer,"owner":owner,"kind":"local","workspace":"/tmp/bridge"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
-        ),
-        EventDraft::new(
-            EventKind::BotUpdated,
-            Author::User(owner),
-            json!({"bot":bot,"cli_bridges":["codex"],"grants":["/tmp/shared"]}),
-        ),
-    ];
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-manifest-eighteen-bridge".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let last = record.last_seq().await.unwrap();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    // The raw runtime pool has row-level security: a marker write needs the
-    // Space-scoped transaction that sets `neha_current_space_id()`.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = '18' \
-             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    // An old writer meeting the newer marker is refused before it can append.
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    record.enforce_projection_marker_guard_for_test();
-    let refused = record
-        .append_planned(
-            AppendRequest::new(
-                Id::new(),
-                "recovery:pg-old-bridge-writer".to_owned(),
-                vec![joined(Id::new(), "Late")],
-            ),
-            Box::new(|_, _, _| panic!("the manifest gate must refuse before planning")),
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(StoreError::Closed)),
-        "the v18 writer was not refused"
-    );
-    let marker_after_refusal: Option<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar(
-            "SELECT value FROM meta              WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(marker_after_refusal.as_deref(), Some("18"));
-    assert_eq!(record.last_seq().await.unwrap(), last);
-
-    // Runtime open refuses the incompatible manifest instead of rebuilding
-    // from seq0, leaving the authoritative rows and marker intact.
-    let error = match ProjectedStore::open(record.clone()).await {
-        Ok(_) => panic!("PostgreSQL must not rebuild a manifest 18 projection at runtime"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, StoreError::Corrupt(ref reason)
-            if reason.contains("cannot rebuild projections from seq0 at runtime")
-                && reason.contains("hot_state_manifest_version")),
-        "unexpected error: {error}"
-    );
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some("18")
-    );
-    assert_eq!(record.last_seq().await.unwrap(), last);
-
-    // Once the marker is compatible again, the current writer tolerates the
-    // historical field and writes the frozen manifest on its next append.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = $2 \
-             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let grants = {
-        let state = projected.shared_state();
-        let state = state.read().unwrap();
-        state
-            .bots
-            .get(&bot)
-            .expect("the bot hydrated")
-            .computer_access
-            .get(&computer)
-            .expect("the bot keeps its per-Computer access")
-            .grants
-            .clone()
-    };
-    assert_eq!(grants, vec!["/tmp/shared".to_owned()]);
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-after-bridge-compatible".to_owned(),
-            vec![joined(Id::new(), "After")],
-        ))
-        .await
-        .expect("the compatible writer appends");
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_manifest_three_takeover_fails_closed_without_replay() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let owner = Id::new();
-    let bot = Id::new();
-    let computer = Id::new();
-    let chat = Id::new();
-    let first = Id::new();
-    let second = Id::new();
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::UserJoined,
-            Author::User(owner),
-            json!({"display_name":"Owner","is_admin":true}),
-        ),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/recovery"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({"bot":bot,"owner":owner,"name":"Recovery","computer":computer,"chat":chat}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-        ),
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            json!({"message":first,"chat":chat,"text":"first"}),
-        ),
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            json!({"message":second,"chat":chat,"text":"second"}),
-        ),
-    ];
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-manifest-takeover".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let expected: Vec<(String, String, i64)> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_as(
-            "SELECT message_id, text, seq FROM messages \
-             WHERE space_id = $1 ORDER BY seq",
-        )
-        .bind(*space.as_uuid())
-        .fetch_all(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(expected.len(), 2);
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    // A rollback to the previous writer leaves its manifest 3 marker and
-    // drifted projection rows. Runtime open must fail closed instead of
-    // replaying from seq0 or clearing the authoritative tables.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = '3' \
-             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query("UPDATE messages SET text = 'corrupt' WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM messages WHERE space_id = $1 AND seq = $2")
-            .bind(*space.as_uuid())
-            .bind(expected[1].2)
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO messages \
-             (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
-              runs_json, mentions_json, all_bots, compacted) \
-             VALUES ($1, 'stale-message', 'stale-chat', '{}', 'stale', 'stale', 1, 1, \
-                     '[]', '[]', 0, 0)",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let drifted = postgres_dump(&pool, space).await;
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let error = match ProjectedStore::open(record.clone()).await {
-        Ok(_) => panic!("PostgreSQL must not rebuild a manifest 3 projection at runtime"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, StoreError::Corrupt(ref reason)
-            if reason.contains("cannot rebuild projections from seq0 at runtime")
-                && reason.contains("hot_state_manifest_version")),
-        "unexpected error: {error}"
-    );
-    assert!(
-        matches!(
-            record.rebuild_projections().await,
-            Err(StoreError::Corrupt(_))
-        ),
-        "direct PostgreSQL rebuild must also fail closed"
-    );
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some("3")
-    );
-    assert_eq!(
-        postgres_dump(&pool, space).await,
-        drifted,
-        "a refused open must not clear or rewrite projection rows"
-    );
-    let events: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        count
-    };
-    assert_eq!(events, 6, "authoritative events stay intact");
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_untrusted_projection_refuses_runtime_rebuild_and_preserves_tables() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-fail-closed-corpus".to_owned(),
-            recovery_corpus(),
-        ))
-        .await
-        .unwrap();
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    let expected_dump = postgres_dump(&pool, space).await;
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    for case in [
-        "missing_cursor",
-        "manifest_31",
-        "manifest_missing",
-        "manifest_broken",
-        "pruned_missing_cursor",
-    ] {
-        {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-                .await
-                .unwrap();
-            sqlx::query(
-                "INSERT INTO meta (space_id, key, value) VALUES \
-                 ($1, 'projection_seq', '4'), \
-                 ($1, 'hot_state_manifest_version', $2), \
-                 ($1, 'max_authority_kind_version', $3) \
-                 ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-            )
-            .bind(*space.as_uuid())
-            .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-            .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'floor_seq'")
-                .bind(*space.as_uuid())
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            match case {
-                "missing_cursor" => {
-                    sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-                        .bind(*space.as_uuid())
-                        .execute(tx.conn_mut())
-                        .await
-                        .unwrap();
-                }
-                "manifest_31" => {
-                    sqlx::query(
-                        "UPDATE meta SET value = '31' \
-                         WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-                    )
-                    .bind(*space.as_uuid())
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                }
-                "manifest_missing" => {
-                    sqlx::query(
-                        "DELETE FROM meta WHERE space_id = $1 \
-                         AND key = 'hot_state_manifest_version'",
-                    )
-                    .bind(*space.as_uuid())
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                }
-                "manifest_broken" => {
-                    sqlx::query(
-                        "UPDATE meta SET value = 'broken' \
-                         WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-                    )
-                    .bind(*space.as_uuid())
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                }
-                "pruned_missing_cursor" => {
-                    sqlx::query(
-                        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '2') \
-                         ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-                    )
-                    .bind(*space.as_uuid())
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                    sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-                        .bind(*space.as_uuid())
-                        .execute(tx.conn_mut())
-                        .await
-                        .unwrap();
-                }
-                _ => unreachable!(),
-            }
-            tx.commit().await.unwrap();
-        }
-        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let error = match ProjectedStore::open(record.clone()).await {
-            Ok(_) => panic!("{case}: PostgreSQL runtime open must fail closed"),
-            Err(error) => error,
-        };
-        assert!(
-            matches!(error, StoreError::Corrupt(_)),
-            "{case}: unexpected error: {error}"
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("cannot rebuild projections from seq0"),
-            "{case}: {error}"
-        );
-        if case == "pruned_missing_cursor" {
-            assert!(error.to_string().contains("floor_seq=2"), "{case}: {error}");
-        } else {
-            assert!(error.to_string().contains("at runtime"), "{case}: {error}");
-        }
-        assert!(
-            matches!(
-                record.rebuild_projections().await,
-                Err(StoreError::Corrupt(_))
-            ),
-            "{case}: direct PostgreSQL runtime rebuild must fail closed"
-        );
-        Arc::try_unwrap(record)
-            .ok()
-            .expect("the record is no longer shared")
-            .close()
-            .await
-            .unwrap();
-        assert_eq!(
-            postgres_dump(&pool, space).await,
-            expected_dump,
-            "{case}: a refused open must not clear or rewrite projection rows"
-        );
-        let expected_cursor = if case == "missing_cursor" || case == "pruned_missing_cursor" {
-            None
-        } else {
-            Some("4")
-        };
-        assert_eq!(
-            postgres_marker(&pool, space, "projection_seq")
-                .await
-                .as_deref(),
-            expected_cursor,
-            "{case}: a refused open must not resign the cursor"
-        );
-    }
-
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '4'), \
-             ($1, 'hot_state_manifest_version', $2), \
-             ($1, 'max_authority_kind_version', $3) \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'floor_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    neha_record::entities::verify_hot_state_parity(
-        &projected.shared_state().read().unwrap(),
-        &expected_state,
-    )
-    .unwrap();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_forward_manifest_33_is_trusted_and_next_append_writes_32() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-forward-manifest-corpus".to_owned(),
-            recovery_corpus(),
-        ))
-        .await
-        .unwrap();
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "UPDATE meta SET value = '33' \
-             WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    neha_record::entities::verify_hot_state_parity(
-        &projected.shared_state().read().unwrap(),
-        &expected_state,
-    )
-    .unwrap();
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some("33"),
-        "trusted open must not rewrite a compatible forward marker"
-    );
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-forward-manifest-append".to_owned(),
-            vec![joined(Id::new(), "Forward")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
-        "the writer keeps signing manifest 32"
-    );
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-}
-
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
@@ -3124,7 +2188,7 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
         .unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     sqlx::query("DROP TABLE questions")
         .execute(&admin)
         .await
@@ -3133,7 +2197,7 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
 
     let error = record.projection_metadata().await.unwrap_err();
     assert!(error.to_string().contains("questions"), "{error}");
-    let error = match ProjectedStore::open(record.clone()).await {
+    let error = match record.open_projected().await {
         Ok(_) => panic!("a missing core projection table was served"),
         Err(error) => error,
     };
@@ -3280,156 +2344,111 @@ async fn close_sqlite(record: Arc<Store>, projected: Arc<ProjectedStore>) {
         .await
         .unwrap();
 }
-
 #[tokio::test]
-async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
+async fn sqlite_marker_reads_are_limited_to_the_open_compatibility_gate() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "recovery:corpus".to_owned(),
+            "recovery:marker-gate".to_owned(),
             recovery_corpus(),
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+    let expected_state = projected.shared_state().read().unwrap().clone();
     let pool = sqlite_pool(&directory).await;
+    let expected_seq = marker(&pool, "projection_seq").await.unwrap();
     let expected_dump = sqlite_dump(&pool).await;
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
     close_sqlite(record, projected).await;
 
-    for case in [
-        "missing",
-        "stale",
-        "ahead",
-        "corrupt",
-        "manifest",
-        "bad_role",
-        "missing_settings",
-        "bad_settings_json",
-        "bad_run_state",
-        "active_run_orphan",
-        "authority",
+    for (case, statement) in [
+        ("missing", "DELETE FROM meta WHERE key = 'projection_seq'"),
+        (
+            "stale",
+            "UPDATE meta SET value = '0' WHERE key = 'projection_seq'",
+        ),
+        (
+            "ahead",
+            "UPDATE meta SET value = '99' WHERE key = 'projection_seq'",
+        ),
+        (
+            "corrupt",
+            "UPDATE meta SET value = 'broken' WHERE key = 'projection_seq'",
+        ),
     ] {
-        // Insert a valid extra canonical user row. If startup trusts a bad
-        // marker, it survives; a real rebuild clears it with the old cache.
-        let sentinel = Id::new();
+        sqlx::query(statement).execute(&pool).await.unwrap();
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let metadata = record.projection_metadata().await.unwrap();
+        assert!(
+            matches!(
+                metadata.trust(),
+                neha_record::projection::ProjectionTrust::Refuse(ref reason)
+                    if reason.contains("saved state cursor")
+            ),
+            "{case}: expected a compatibility-gate refusal, got {:?}",
+            metadata.trust()
+        );
+        let error = record.open_projected().await.err();
+        assert!(
+            matches!(error, Some(StoreError::Refused(_))),
+            "{case}: unexpected error {error:?}"
+        );
+        assert_eq!(
+            sqlite_dump(&pool).await,
+            expected_dump,
+            "{case}: a refused open must not touch canonical rows"
+        );
+        drop(record);
         sqlx::query(
-            "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
-             VALUES (?, 'Sentinel', 'member', 0, 4)",
+            "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
-        .bind(sentinel.to_string())
+        .bind(&expected_seq)
         .execute(&pool)
         .await
         .unwrap();
-        match case {
-            "missing" => {
-                sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "stale" | "ahead" | "corrupt" => {
-                let value = match case {
-                    "stale" => "0",
-                    "ahead" => "99",
-                    _ => "broken",
-                };
-                sqlx::query("UPDATE meta SET value = ? WHERE key = 'projection_seq'")
-                    .bind(value)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "manifest" => {
-                sqlx::query(
-                    "UPDATE meta SET value = '31' WHERE key = 'hot_state_manifest_version'",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-            "bad_role" => {
-                sqlx::query("UPDATE space_users SET role = 'not-a-role'")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "missing_settings" => {
-                sqlx::query("DELETE FROM space_settings")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "bad_settings_json" => {
-                sqlx::query("UPDATE space_settings SET user_order_json = '{'")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "bad_run_state" => {
-                let run = Id::new();
-                sqlx::query(
-                    "INSERT INTO active_runs (run_id, chat_id, bot_id, status, state_json) \
-                     VALUES (?, ?, ?, 'running', '{')",
-                )
-                .bind(run.to_string())
-                .bind(Id::new().to_string())
-                .bind(Id::new().to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-            "active_run_orphan" => {
-                let run = Id::new();
-                sqlx::query(
-                    "INSERT INTO active_run_entries (run_id, entry_kind, entry_key, data_json) \
-                     VALUES (?, 'reply', '0', ?)",
-                )
-                .bind(run.to_string())
-                .bind(json!({"entity":"run_reply","run":run,"ordinal":0,"reply":{"run":run,"step":1,"consumed_steers":[],"content":"orphan","calls":[],"consumed_deliveries":[]}}).to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-            "authority" => {
-                sqlx::query(
-                    "UPDATE meta SET value = '999' WHERE key = 'max_authority_kind_version'",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
-            _ => unreachable!(),
-        }
-
-        let record = Arc::new(Store::open(&home).await.unwrap());
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
-        assert_eq!(
-            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
-            expected_state,
-            "{case} rebuilt the wrong State"
-        );
-        assert_eq!(
-            marker(&pool, "projection_seq").await.as_deref(),
-            Some("4"),
-            "{case}"
-        );
-        assert_eq!(
-            marker(&pool, "hot_state_manifest_version").await.as_deref(),
-            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
-            "{case}"
-        );
-        let sentinel_rows: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE user_id = ?")
-                .bind(sentinel.to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(sentinel_rows, 0, "{case} trusted a stale cache row");
-        assert_eq!(sqlite_dump(&pool).await, expected_dump, "{case}");
-        close_sqlite(record, projected).await;
     }
+
+    // Retired manifest and authority markers are never read.
+    for statement in [
+        "UPDATE meta SET value = '31' WHERE key = 'hot_state_manifest_version'",
+        "UPDATE meta SET value = '999' WHERE key = 'max_authority_kind_version'",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
+    close_sqlite(record, projected).await;
+
+    // The cursor gate still refuses a missing marker below the retirement
+    // release; canonical rows stay untouched.
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(record.open_projected().await.is_err());
+    drop(record);
+
+    // Corrupt canonical rows refuse open without clearing authoritative tables.
+    sqlx::query("UPDATE space_users SET role = 'not-a-role'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = sqlite_dump(&pool).await;
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let error = record.open_projected().await.err();
+    assert!(
+        matches!(error, Some(StoreError::Refused(_))),
+        "corrupt canonical rows must refuse open"
+    );
+    assert_eq!(sqlite_dump(&pool).await, before);
+    drop(record);
     pool.close().await;
 }
 
@@ -3621,7 +2640,7 @@ async fn sqlite_expiry_commit_cold_reads_the_bound_task_and_reclaims_it() {
 
     // The reclaim is persisted in the projection row across a cold reopen.
     let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert_eq!(
         reopened
             .reader()
@@ -3635,9 +2654,8 @@ async fn sqlite_expiry_commit_cold_reads_the_bound_task_and_reclaims_it() {
     close_sqlite(record, reopened).await;
     let _ = directory;
 }
-
 #[tokio::test]
-async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
+async fn sqlite_seq0_fresh_needs_no_rebuild_and_stray_rows_refuse() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let pool = sqlite_pool(&directory).await;
     assert_eq!(projected.seq(), Seq::ZERO);
@@ -3647,25 +2665,30 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(settings, 0, "a fresh Space should not rebuild");
+    assert_eq!(settings, 0, "a fresh Space has no saved settings row");
     close_sqlite(record, projected).await;
 
+    // On a seq0 Space the retired markers are not consulted at all.
     sqlx::query("INSERT INTO meta (key, value) VALUES ('projection_seq', 'broken')")
         .execute(&pool)
         .await
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(projected.seq(), Seq::ZERO);
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("0"));
+    assert_eq!(
+        marker(&pool, "projection_seq").await.as_deref(),
+        Some("broken")
+    );
     let settings: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(settings, 1);
+    assert_eq!(settings, 0);
     close_sqlite(record, projected).await;
 
+    // A stray event at last_seq=0 is not a valid canonical record.
     sqlx::query(
         "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
          VALUES (1, 'invitation_changed', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
@@ -3674,7 +2697,7 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
     .await
     .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    assert!(record.open_projected().await.is_err());
     Arc::try_unwrap(record)
         .ok()
         .expect("the failed open released its record")
@@ -3683,403 +2706,6 @@ async fn sqlite_seq0_fresh_needs_no_rebuild_but_corrupt_empty_cache_rebuilds() {
         .unwrap();
     pool.close().await;
 }
-
-#[tokio::test]
-async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:failure-corpus".to_owned(),
-            recovery_corpus(),
-        ))
-        .await
-        .unwrap();
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER reject_rebuild_marker BEFORE INSERT ON meta \
-         WHEN NEW.key = 'projection_seq' \
-         BEGIN SELECT RAISE(ABORT, 'injected rebuild marker failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(
-        entities > 0,
-        "the failed rebuild had no replayed entity rows"
-    );
-    assert!(
-        messages > 0,
-        "the failed rebuild had no replayed projection rows"
-    );
-
-    sqlx::query("DROP TRIGGER reject_rebuild_marker")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    neha_record::entities::verify_hot_state_parity(
-        &projected.shared_state().read().unwrap(),
-        &expected_state,
-    )
-    .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let (chat, file, drafts) = file_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:interrupted-file-scopes".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER reject_rebuild_marker BEFORE INSERT ON meta \
-         WHEN NEW.key = 'projection_seq' \
-         BEGIN SELECT RAISE(ABORT, 'injected rebuild marker failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    let interrupted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(
-        interrupted > 0,
-        "the interrupted rebuild had no File-scope rows"
-    );
-
-    sqlx::query("DROP TRIGGER reject_rebuild_marker")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(
-        projected
-            .reader()
-            .files_in_scope(chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    let scoped: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE chat_id = ? AND file_id = ?")
-            .bind(chat.to_string())
-            .bind(file.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(scoped, 1, "the retry did not converge");
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_raw_append_invalidates_marker_and_rebuild_restores_trust() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let first = Id::new();
-    let second = Id::new();
-    let third = Id::new();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:planned".to_owned(),
-            vec![joined(first, "First")],
-        ))
-        .await
-        .unwrap();
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("1"));
-
-    record
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:raw".to_owned(),
-            vec![joined(second, "Second")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    record.enforce_projection_marker_guard_for_test();
-    let error = projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:must-refuse".to_owned(),
-            vec![joined(third, "Third")],
-        ))
-        .await
-        .unwrap_err();
-    assert!(matches!(error, StoreError::Closed), "{error}");
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    close_sqlite(record, projected).await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("2"));
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:after-rebuild".to_owned(),
-            vec![joined(third, "Third")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("3"));
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor() {
-    let directory = tempdir().unwrap();
-    let home = sqlite_db_path(directory.path());
-    let record = Store::open(&home).await.unwrap();
-    let pool = sqlite_pool(&directory).await;
-    for index in 0..REPLAY_AUTHORITY_EVENTS {
-        record
-            .append(AppendRequest::new(
-                Id::new(),
-                format!("replay:gap:{index}"),
-                vec![invitation()],
-            ))
-            .await
-            .unwrap();
-        if gap_after(index + 1) {
-            let seq = record.last_seq().await.unwrap().next().unwrap();
-            sqlx::query(
-                "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-                 VALUES (?, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-            )
-            .bind(seq.as_i64())
-            .execute(&pool)
-            .await
-            .unwrap();
-            sqlx::query("UPDATE meta SET value = ? WHERE key = 'last_seq'")
-                .bind(seq.as_i64().to_string())
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-    }
-    let last = record.last_seq().await.unwrap().next().unwrap();
-    sqlx::query(
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (?, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .bind(last.as_i64())
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE meta SET value = ? WHERE key = 'last_seq'")
-        .bind(last.as_i64().to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
-    record.close().await.unwrap();
-
-    let last_authority: i64 =
-        sqlx::query_scalar("SELECT MAX(seq) FROM events WHERE kind <> 'future_presentation'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(last_authority < last.as_i64());
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(projected.seq(), last);
-    assert!(projected.shared_state().read().unwrap().users.is_empty());
-    assert_eq!(
-        marker(&pool, "projection_seq").await.as_deref(),
-        Some(last.as_i64().to_string().as_str())
-    );
-    let settings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(settings, 1);
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_rebuild_rejects_a_missing_physical_authority_row() {
-    let directory = tempdir().unwrap();
-    let home = sqlite_db_path(directory.path());
-    let record = Store::open(&home).await.unwrap();
-    for index in 0..3 {
-        record
-            .append(AppendRequest::new(
-                Id::new(),
-                format!("replay:missing:{index}"),
-                vec![invitation()],
-            ))
-            .await
-            .unwrap();
-    }
-    record.close().await.unwrap();
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DELETE FROM events WHERE seq = 2")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_all_unknown_presentation_rebuild_writes_settings_once() {
-    let directory = tempdir().unwrap();
-    let home = sqlite_db_path(directory.path());
-    let record = Store::open(&home).await.unwrap();
-    record.close().await.unwrap();
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query(
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (1, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
-    close_sqlite(record, projected).await;
-
-    let pool = sqlite_pool(&directory).await;
-    let settings: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_settings WHERE singleton = 'singleton'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        settings, 1,
-        "unknown Presentation events still need settings"
-    );
-    sqlx::query(
-        "CREATE TRIGGER reject_entity_rebuild BEFORE DELETE ON space_settings \
-         BEGIN SELECT RAISE(ABORT, 'trusted startup rebuilt entities'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    pool.close().await;
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
-    close_sqlite(record, projected).await;
-}
-
-#[tokio::test]
-async fn sqlite_rebuild_rejects_extra_tail_before_appending_future_state() {
-    let directory = tempdir().unwrap();
-    let home = sqlite_db_path(directory.path());
-    let record = Store::open(&home).await.unwrap();
-    for index in 0..2 {
-        record
-            .append(AppendRequest::new(
-                Id::new(),
-                format!("replay:extra:{index}"),
-                vec![invitation()],
-            ))
-            .await
-            .unwrap();
-    }
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query(
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (3, 'future_presentation', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    assert!(record.rebuild_projections().await.is_err());
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(2).unwrap());
-    drop(record);
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-}
-
 #[tokio::test]
 async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missing_middle_event() {
     let (directory, home, record, projected) = sqlite_fixture().await;
@@ -4103,7 +2729,7 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
     // Hot startup verifies O(1) bounds (no full-table COUNT(*) scan on events)
     // and trusts the intact projection at seq=3.
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(
         projected.last_seq().await.unwrap(),
         Seq::from_i64(3).unwrap()
@@ -4131,7 +2757,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -4165,14 +2791,13 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
     let before = postgres_dump(&pool, space).await;
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let error = match ProjectedStore::open(record.clone()).await {
+    let error = match record.open_projected().await {
         Ok(_) => panic!("PostgreSQL runtime open must fail closed without projection_seq"),
         Err(error) => error,
     };
     assert!(
-        matches!(error, StoreError::Corrupt(ref reason)
-            if reason.contains("cannot rebuild projections from seq0 at runtime")
-                && reason.contains("projection_seq is missing")),
+        matches!(error, StoreError::Refused(ref reason)
+            if reason.contains("saved state cursor is missing")),
         "unexpected error: {error}"
     );
     Arc::try_unwrap(record)
@@ -4203,7 +2828,7 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
         Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     neha_record::entities::verify_hot_state_parity(
         &projected.shared_state().read().unwrap(),
         &expected_state,
@@ -4588,7 +3213,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
     let hot = metadata.hot_projections.as_ref().unwrap();
@@ -4619,7 +3244,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     );
 
     // Reopen runs shadow parity for both Hot State and WakeupState.
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     let (bot, owner) = {
         let state = reopened.shared_state();
         let guard = state.read().unwrap();
@@ -4653,7 +3278,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
     let after =
@@ -4671,7 +3296,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
             .unwrap()
             .is_some()
     );
-    let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened_again = record.open_projected().await.unwrap();
     close_sqlite(record, reopened_again).await;
 }
 
@@ -4684,7 +3309,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let (active_run, decided_approval, decided_question, answered_vault_req) =
         append_hot_hydration_edge_cases(&projected).await;
     drop(projected);
@@ -4698,7 +3323,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
     let hydrated =
@@ -4723,7 +3348,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
             .is_some()
     );
     // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert!(
         reopened
             .shared_state()
@@ -4897,249 +3522,43 @@ async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_truste
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     close_sqlite(record, reopened).await;
 }
-
 #[tokio::test]
-async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
+async fn sqlite_corrupt_hot_rows_refuse_open_without_clearing_tables() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let owner = Id::new();
-    let bot = Id::new();
-    let computer = Id::new();
-    let chat = Id::new();
-    let group = Id::new();
-    let root_msg = Id::new();
-    let task = Id::new();
-    let page = Id::new();
-    let run_msg = Id::new();
-    let run = Id::new();
-    let action = Id::new();
-    let approval = Id::new();
-
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "hot-proj:setup".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(owner),
-                    json!({"display_name": "Ada", "is_admin": true}),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "hosted",
-                        "workspace": "/tmp/workspace",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": "Helper",
-                        "computer": computer,
-                        "chat": Id::new(),
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-                EventDraft::new(
-                    EventKind::GroupCreated,
-                    Author::User(owner),
-                    json!({"group": group, "owner": owner, "name": "Team"}),
-                ),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({"message": root_msg, "chat": group, "text": "Task root"}),
-                ),
-                EventDraft::new(
-                    EventKind::TaskCreated,
-                    Author::User(owner),
-                    json!({"task": task, "group": group, "root_message": root_msg, "owner": owner, "state": "ready"}),
-                ),
-                EventDraft::new(
-                    EventKind::PageCreated,
-                    Author::Bot(bot),
-                    json!({
-                        "page": page,
-                        "owner": owner,
-                        "bot": bot,
-                        "source_chat": chat,
-                        "title": "Spec",
-                    }),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({"message": run_msg, "chat": chat, "text": "run", "runs": [run]}),
-                ),
-                EventDraft::new(
-                    EventKind::RunQueued,
-                    Author::Bot(bot),
-                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": run_msg}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::RunStarted,
-                    Author::Bot(bot),
-                    json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": run_msg}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::RunStep,
-                    Author::Bot(bot),
-                    json!({"run": run, "step": 1, "tool_calls": 1}),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::ActionStarted,
-                    Author::Bot(bot),
-                    json!({
-                        "action": action,
-                        "run": run,
-                        "step": 1,
-                        "tool": "shell",
-                        "arguments": {"command": "echo hi"},
-                    }),
-                )
-                .acting(owner),
-                EventDraft::new(
-                    EventKind::ApprovalRequested,
-                    Author::Bot(bot),
-                    json!({
-                        "approval": approval,
-                        "run": run,
-                        "bot": bot,
-                        "computer": computer,
-                        "chat": chat,
-                        "acting": owner,
-                        "action": action,
-                        "index": 0,
-                        "step": 1,
-                        "call": "c1",
-                        "tool": "shell",
-                        "arguments": {"command": "echo hi"},
-                        "summary": "echo hi",
-                        "reason": "rule",
-                    }),
-                )
-                .acting(owner),
-            ],
+            "recovery:corrupt-hot".to_owned(),
+            vec![joined(owner, "Ada")],
         ))
         .await
         .unwrap();
-    let expected_seq = projected.seq().as_i64().to_string();
-    let pool = sqlite_pool(&directory).await;
-    let expected_dump = sqlite_dump(&pool).await;
     close_sqlite(record, projected).await;
-
-    for (case, expected_reason) in [
-        ("runs_ahead", "runs"),
-        ("runs_bad_steps", "runs"),
-        ("run_actions_ahead", "run_actions"),
-        ("run_actions_bad_arguments", "run_actions"),
-        ("runs_status_mismatch", "runs"),
-        ("runs_missing_active", "runs"),
-    ] {
-        // Insert a valid sentinel user row; only a full rebuild clears it.
-        let sentinel = Id::new();
-        sqlx::query(
-            "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
-             VALUES (?, 'Sentinel', 'member', 0, 1)",
-        )
-        .bind(sentinel.to_string())
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query("UPDATE space_settings SET user_order_json = '{'")
         .execute(&pool)
         .await
         .unwrap();
-
-        match case {
-            "runs_ahead" => {
-                sqlx::query("UPDATE runs SET seq = 99999 WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "runs_bad_steps" => {
-                sqlx::query("UPDATE runs SET steps_json = '{bad' WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "run_actions_ahead" => {
-                sqlx::query("UPDATE run_actions SET seq = 99999 WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "run_actions_bad_arguments" => {
-                sqlx::query("UPDATE run_actions SET arguments_json = '{bad' WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "runs_status_mismatch" => {
-                sqlx::query("UPDATE runs SET status = 'running' WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            "runs_missing_active" => {
-                sqlx::query("DELETE FROM runs WHERE run_id = ?")
-                    .bind(run.to_string())
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-            _ => unreachable!(),
-        }
-
-        let record = Arc::new(Store::open(&home).await.unwrap());
-        let metadata = record.projection_metadata().await.unwrap();
-        assert!(
-            matches!(
-                metadata.trust(crate::schema::build_schema_version()),
-                neha_record::projection::ProjectionTrust::Rebuild(ref reason)
-                    if reason.contains(expected_reason)
-            ),
-            "{case} must fail closed to Rebuild naming {expected_reason}, got {:?}",
-            metadata.trust(crate::schema::build_schema_version())
-        );
-        let reopened = ProjectedStore::open(record.clone()).await.unwrap();
-        assert_eq!(
-            marker(&pool, "projection_seq").await.as_deref(),
-            Some(expected_seq.as_str()),
-            "{case}"
-        );
-        let sentinel_rows: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE user_id = ?")
-                .bind(sentinel.to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(sentinel_rows, 0, "{case} trusted a corrupt cache");
-        assert_eq!(sqlite_dump(&pool).await, expected_dump, "{case}");
-        close_sqlite(record, reopened).await;
-    }
+    let before = sqlite_dump(&pool).await;
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let error = record.open_projected().await.err();
+    assert!(
+        matches!(error, Some(StoreError::Refused(_))),
+        "a corrupt canonical role list must refuse open"
+    );
+    assert_eq!(
+        sqlite_dump(&pool).await,
+        before,
+        "a refused open must preserve every canonical row"
+    );
+    drop(record);
     pool.close().await;
 }
 
@@ -5295,10 +3714,10 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     assert!(
         !reopened
             .shared_state()
@@ -5339,7 +3758,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
     let hydrated =
@@ -5382,7 +3801,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
         "reopen reads back the projected Approval rows the replay produced"
     );
 
-    let reopened_again = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened_again = record.open_projected().await.unwrap();
     close_sqlite(record, reopened_again).await;
 }
 
@@ -5523,7 +3942,7 @@ async fn a_restart_does_not_revive_a_revoked_persistent_grant() {
     close_sqlite(record, projected).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
         state.vault_run_grants.is_empty(),
@@ -5547,7 +3966,7 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
     close_sqlite(record, projected).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let state = projected.shared_state().read().unwrap().clone();
     assert!(
         state.vault_run_grants.contains(&(run, entry)),
@@ -5565,117 +3984,6 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
         "the one-off grant never joins the persistent Vault"
     );
 }
-
-#[tokio::test]
-async fn sqlite_catch_up_replays_only_tail_even_after_floor_seq_pruning() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:catchup-base".to_owned(),
-            recovery_corpus(),
-        ))
-        .await
-        .unwrap();
-    let base_seq = projected.last_seq().await.unwrap();
-    assert_eq!(base_seq, Seq::from_i64(4).unwrap());
-    close_sqlite(record, projected).await;
-
-    // Append two tail events directly via the raw Store (leaving projection_seq = 4
-    // behind last_seq = 6) and prune events 1..=2 with floor_seq = 2 so a seq0
-    // rebuild is impossible; startup must hydrate seq=4 and catch up 5..=6.
-    let raw = Store::open(&home).await.unwrap();
-    let extra_a = Id::new();
-    let extra_b = Id::new();
-    raw.append(AppendRequest::new(
-        Id::new(),
-        "recovery:catchup-tail".to_owned(),
-        vec![joined(extra_a, "TailA"), joined(extra_b, "TailB")],
-    ))
-    .await
-    .unwrap();
-    raw.close().await.unwrap();
-
-    // Restore the lagging projection marker at seq=4 (raw Store::append clears
-    // projection markers when invoked without a CommitPlan) and prune events
-    // 1..=2 with floor_seq=2 so a seq0 rebuild is impossible.
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query(
-        "INSERT INTO meta (key, value) VALUES \
-         ('projection_seq', '4'), \
-         ('hot_state_manifest_version', ?), \
-         ('max_authority_kind_version', ?), \
-         ('floor_seq', '2') \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM events WHERE seq <= 2")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(
-        projected.last_seq().await.unwrap(),
-        Seq::from_i64(6).unwrap()
-    );
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("6"));
-    {
-        let shared = projected.shared_state();
-        let state = shared.read().unwrap();
-        assert!(state.users.contains_key(&extra_a));
-        assert!(state.users.contains_key(&extra_b));
-        assert_eq!(state.users.len(), 3);
-    }
-    close_sqlite(record, projected).await;
-
-    // Offline verify succeeds on the pruned window 3..=6 and rejects an interior hole.
-    let report = crate::store::sqlite::verify_database(&home).await.unwrap();
-    assert_eq!(report.last_seq, 6);
-    assert_eq!(report.floor_seq, 2);
-    assert_eq!(report.event_count, 4);
-    assert_eq!(report.min_seq, Some(3));
-    assert_eq!(report.max_seq, Some(6));
-    assert_eq!(report.status, "ok");
-
-    // Trailing unknown presentation event during CatchUp still advances projection_seq to last_seq.
-    sqlx::query(
-        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (7, 'future_presentation_card', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("UPDATE meta SET value = '7' WHERE key = 'last_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(
-        projected.last_seq().await.unwrap(),
-        Seq::from_i64(7).unwrap()
-    );
-    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("7"));
-    close_sqlite(record, projected).await;
-
-    sqlx::query("DELETE FROM events WHERE seq = 4")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let err = crate::store::sqlite::verify_database(&home)
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("events shape"), "{err}");
-    pool.close().await;
-}
-
 #[tokio::test]
 async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritative_tables() {
     let (directory, home, record, projected) = sqlite_fixture().await;
@@ -5710,18 +4018,13 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
         .unwrap();
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let err = match ProjectedStore::open(record.clone()).await {
+    let err = match record.open_projected().await {
         Ok(_) => panic!("opening a pruned Space without projection_seq must fail closed"),
         Err(error) => error,
     };
     assert!(
         err.to_string().contains("floor_seq=2"),
         "expected floor_seq diagnostic: {err}"
-    );
-    let rebuild_err = record.rebuild_projections().await.unwrap_err();
-    assert!(
-        rebuild_err.to_string().contains("floor_seq=2"),
-        "rebuild_projections must refuse when floor_seq > 0: {rebuild_err}"
     );
     let mut replay_state = neha_record::state::ReplayState::default();
     let replay_err = record.replay(&mut replay_state).await.unwrap_err();
@@ -5749,1036 +4052,6 @@ async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritativ
     assert_eq!(messages_after, messages_before);
     pool.close().await;
 }
-
-#[tokio::test]
-async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_cold_snapshots() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let (chat, file, mut drafts) = file_corpus();
-    let owner = Id::new();
-    drafts.push(joined(owner, "BatchOwner"));
-    // Exceed REBUILD_PAGE_SIZE (256) so rebuild runs across 2 batches and
-    // exercises cold reads and cold snapshots across batch boundaries.
-    for i in 0..270 {
-        let msg = Id::new();
-        drafts.push(EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            json!({
-                "message": msg,
-                "chat": chat,
-                "text": format!("message-{i}"),
-                "file": if i == 265 { Some(file) } else { None::<Id> },
-            }),
-        ));
-    }
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:multi-batch".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let total_seq = projected.last_seq().await.unwrap();
-    assert!(total_seq.as_i64() > 256);
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    close_sqlite(record, projected).await;
-
-    let pool = sqlite_pool(&directory).await;
-    let expected_dump = sqlite_dump(&pool).await;
-    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1 commits.
-    sqlx::query(
-        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
-         WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
-         BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("failed open released record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    assert_eq!(
-        marker(&pool, "rebuild_cursor").await.as_deref(),
-        Some("256")
-    );
-
-    // Drop the fault trigger; retry must resume from seq=256 and converge identically.
-    sqlx::query("DROP TRIGGER abort_second_batch")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    neha_record::entities::verify_hot_state_parity(
-        &projected.shared_state().read().unwrap(),
-        &expected_state,
-    )
-    .unwrap();
-    assert_eq!(
-        marker(&pool, "projection_seq").await.as_deref(),
-        Some(total_seq.as_i64().to_string().as_str())
-    );
-    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
-    assert!(
-        projected
-            .reader()
-            .files_in_scope(chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    close_sqlite(record, projected).await;
-    assert_eq!(sqlite_dump(&pool).await, expected_dump);
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_resumable_rebuild_keeps_deleted_bot_workspace_tombstones() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let owner = Id::new();
-    let computer = Id::new();
-    let scout = Id::new();
-    let messenger = Id::new();
-    let scout_chat = Id::new();
-    let chat = Id::new();
-    let mut drafts = vec![
-        joined(owner, "Owner"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({
-                "computer": computer,
-                "owner": owner,
-                "kind": "local",
-                "workspace": "/tmp/recovery-workspace",
-                "name": "Laptop",
-                "sharing": "shared",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({
-                "bot": scout,
-                "owner": owner,
-                "name": "Scout",
-                "computer": computer,
-                "chat": scout_chat,
-                "workspace_dir": "Scout",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({
-                "bot": messenger,
-                "owner": owner,
-                "name": "Messenger",
-                "computer": computer,
-                "chat": chat,
-                "workspace_dir": "Messenger",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat": scout_chat, "owner": owner, "bot": scout}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat": chat, "owner": owner, "bot": messenger}),
-        ),
-        EventDraft::new(
-            EventKind::BotDeleted,
-            Author::User(owner),
-            json!({"bot": scout, "deleted_by": owner, "groups": []}),
-        ),
-    ];
-    // Exceed REBUILD_PAGE_SIZE (256) so the rebuild stops between batches.
-    for i in 0..270 {
-        drafts.push(EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            json!({
-                "message": Id::new(),
-                "chat": chat,
-                "text": format!("message-{i}"),
-            }),
-        ));
-    }
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:tombstone-rebuild".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let total_seq = projected.last_seq().await.unwrap();
-    assert!(
-        total_seq.as_i64() > 256,
-        "the corpus must span more than one rebuild batch"
-    );
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    close_sqlite(record, projected).await;
-
-    let pool = sqlite_pool(&directory).await;
-    let reservations = |pool: sqlx::SqlitePool| async move {
-        sqlx::query_as::<_, (String, String, Option<String>)>(
-            "SELECT computer_id, folder_name, owner_bot_id \
-             FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap()
-    };
-    let seeded = reservations(pool.clone()).await;
-    assert!(
-        seeded.contains(&(
-            computer.to_string(),
-            "scout".to_owned(),
-            Some(scout.to_string())
-        )),
-        "the deleted Bot's folder stays reserved with its owner: {seeded:?}"
-    );
-    assert!(
-        seeded.contains(&(
-            computer.to_string(),
-            "messenger".to_owned(),
-            Some(messenger.to_string())
-        )),
-        "the live Bot's folder is reserved: {seeded:?}"
-    );
-    // Rebuild as a record written before the marker existed: the reconstruction
-    // has to recover the deleted Bot's tombstone from the events themselves.
-    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1
-    // commits its projections including the reservation rows.
-    sqlx::query(
-        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
-         WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
-         BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("failed open released record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(marker(&pool, "projection_seq").await, None);
-    assert_eq!(
-        marker(&pool, "rebuild_cursor").await.as_deref(),
-        Some("256")
-    );
-    assert_eq!(reservations(pool.clone()).await, seeded);
-
-    // Drop the fault trigger; resuming from rebuild_cursor must keep the
-    // tombstone even though no Bot row for Scout exists in the projections.
-    sqlx::query("DROP TRIGGER abort_second_batch")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let resumed = projected.shared_state().read().unwrap().clone();
-    neha_record::entities::verify_hot_state_parity(&resumed, &expected_state).unwrap();
-    assert_eq!(
-        marker(&pool, "projection_seq").await.as_deref(),
-        Some(total_seq.as_i64().to_string().as_str())
-    );
-    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
-    assert_eq!(reservations(pool.clone()).await, seeded);
-    close_sqlite(record, projected).await;
-
-    // A cold reopen after the rebuild keeps the tombstone as well.
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(reservations(pool.clone()).await, seeded);
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn sqlite_resumable_rebuild_keeps_every_reserved_computer_folder() {
-    let (directory, db, record, projected) = sqlite_fixture().await;
-    let owner = Id::new();
-    let first = Id::new();
-    let second = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let mut drafts = vec![
-        joined(owner, "Owner"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({
-                "computer": first,
-                "owner": owner,
-                "kind": "local",
-                "workspace": "/tmp/recovery-first",
-                "name": "First",
-                "sharing": "shared",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({
-                "computer": second,
-                "owner": owner,
-                "kind": "local",
-                "workspace": "/tmp/recovery-second",
-                "name": "Second",
-                "sharing": "shared",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({
-                "bot": bot,
-                "owner": owner,
-                "name": "Scout",
-                "computer": second,
-                "chat": chat,
-                "workspace_dir": "Scout",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::BotMoved,
-            Author::User(owner),
-            json!({"bot": bot, "from": second, "to": first}),
-        ),
-        EventDraft::new(
-            EventKind::BotMoved,
-            Author::User(owner),
-            json!({"bot": bot, "from": first, "to": second}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat": chat, "owner": owner, "bot": bot}),
-        ),
-    ];
-    for index in 0..270 {
-        drafts.push(EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(owner),
-            json!({
-                "message": Id::new(),
-                "chat": chat,
-                "text": format!("stale-resume-{index}"),
-            }),
-        ));
-    }
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:stale-resume".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let total_seq = projected.last_seq().await.unwrap();
-    close_sqlite(record, projected).await;
-
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta          WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256          BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let record = Arc::new(Store::open(&db).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("failed open released record")
-        .close()
-        .await
-        .unwrap();
-
-    assert_eq!(
-        marker(&pool, "rebuild_cursor").await.as_deref(),
-        Some("256")
-    );
-    sqlx::query("DROP TRIGGER abort_second_batch")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // Resuming from the first batch's checkpoint must keep the moved Bot's
-    // reservation on both its former and current Computer.
-    let record = Arc::new(Store::open(&db).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT computer_id, folder_name, owner_bot_id \
-         FROM bot_workspace_dir_reservations ORDER BY computer_id, folder_name",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    for computer in [first, second] {
-        assert!(
-            rows.contains(&(
-                computer.to_string(),
-                "scout".to_owned(),
-                Some(bot.to_string())
-            )),
-            "replay from seq0 keeps the moved Bot's folder on {computer}"
-        );
-    }
-    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
-    assert_eq!(
-        marker(&pool, "projection_seq").await.as_deref(),
-        Some(total_seq.as_i64().to_string().as_str())
-    );
-    close_sqlite(record, projected).await;
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-
-    // 1. Verify ACL on both new SECURITY DEFINER batch functions: PUBLIC denied, runtime allowed.
-    for sig in crate::postgres::schema::EVENT_DELETE_GUARD_SIGNATURES {
-        let grantees: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT CASE WHEN a.grantee = 0 \
-                                   THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
-             FROM pg_catalog.pg_proc p, \
-                  pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a \
-             WHERE p.oid = pg_catalog.to_regprocedure(pg_catalog.quote_ident(current_schema()) || '.' || $1) \
-               AND a.privilege_type = 'EXECUTE'",
-        )
-        .bind(sig)
-        .fetch_all(&*pool)
-        .await
-        .unwrap();
-        assert!(
-            !grantees.iter().any(|g| g == "PUBLIC"),
-            "PUBLIC must not execute {sig}: {grantees:?}"
-        );
-        assert!(
-            grantees.iter().any(|g| g == "neha_runtime"),
-            "neha_runtime must execute {sig}: {grantees:?}"
-        );
-    }
-
-    // 2. Seed a Space with a Page, verify PG rebuild & PG CatchUp preserve page_acls + hot-state parity.
-    let space = Id::new();
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let page = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-catchup-base".to_owned(),
-            vec![
-                joined(owner, "PgOwner"),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "hosted",
-                        "workspace": "/tmp/pg-workspace",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "computer": computer,
-                        "name": "helper",
-                        "chat": Id::new(),
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-                EventDraft::new(
-                    EventKind::PageCreated,
-                    Author::Bot(bot),
-                    json!({
-                        "page": page,
-                        "owner": owner,
-                        "bot": bot,
-                        "source_chat": chat,
-                        "title": "Pg Spec",
-                    }),
-                )
-                .acting(owner),
-            ],
-        ))
-        .await
-        .unwrap();
-    let base_seq = projected.last_seq().await.unwrap();
-    assert_eq!(base_seq, Seq::from_i64(5).unwrap());
-    let expected_base_state = projected.shared_state().read().unwrap().clone();
-    let base_page = projected
-        .reader()
-        .page_by_id(page)
-        .await
-        .unwrap()
-        .expect("page must exist in pages");
-    assert!(expected_base_state.can_read_page(
-        &base_page.access,
-        base_page.owner,
-        base_page.chat,
-        owner
-    ));
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 2a. PostgreSQL runtime open refuses a missing marker instead of
-    // rebuilding from seq0; the offline migration rebuild remains legal and
-    // preserves page ACL reads (via SQL) and hot state parity.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let before = postgres_dump(&pool, space).await;
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let error = match ProjectedStore::open(record.clone()).await {
-        Ok(_) => panic!("PG runtime open must refuse a missing projection_seq"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, StoreError::Corrupt(ref reason)
-            if reason.contains("cannot rebuild projections from seq0 at runtime")
-                && reason.contains("projection_seq is missing")),
-        "unexpected error: {error}"
-    );
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(
-        postgres_dump(&pool, space).await,
-        before,
-        "a refused open must not clear or rewrite projection rows"
-    );
-    assert_eq!(postgres_marker(&pool, space, "projection_seq").await, None);
-
-    offline_pg_rebuild(&pool, space).await;
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    let rebuilt_page = projected
-        .reader()
-        .page_by_id(page)
-        .await
-        .unwrap()
-        .expect("PG offline rebuild must preserve pages row");
-    {
-        let shared = projected.shared_state();
-        let rebuilt = shared.read().unwrap();
-        assert!(
-            rebuilt.can_read_page(
-                &rebuilt_page.access,
-                rebuilt_page.owner,
-                rebuilt_page.chat,
-                owner
-            ),
-            "PG offline rebuild must preserve page readability via SQL pages + Hot memberships"
-        );
-        neha_record::entities::verify_hot_state_parity(&rebuilt, &expected_base_state).unwrap();
-    }
-    drop(projected);
-
-    // 2b. Append 2 raw events and restore lagging marker at seq=5 to exercise PG CatchUp.
-    let extra = Id::new();
-    record
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-catchup-tail".to_owned(),
-            vec![joined(extra, "PgTail"), joined(Id::new(), "PgTail2")],
-        ))
-        .await
-        .unwrap();
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // Restore lagging projection marker at seq=5 (raw append cleared it) with
-    // a forward-compatible manifest 33 so the next open enters CatchUp and the
-    // catching-up writer resigns the frozen manifest 32.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '5'), \
-             ($1, 'hot_state_manifest_version', $2), \
-             ($1, 'max_authority_kind_version', $3) \
-            ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .bind("33")
-        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(
-        projected.last_seq().await.unwrap(),
-        Seq::from_i64(7).unwrap()
-    );
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let caught_up_page = projected
-        .reader()
-        .page_by_id(page)
-        .await
-        .unwrap()
-        .expect("PG CatchUp must preserve pages row");
-    {
-        let caught_up = projected.shared_state().read().unwrap().clone();
-        assert!(caught_up.users.contains_key(&extra));
-        assert!(
-            caught_up.can_read_page(
-                &caught_up_page.access,
-                caught_up_page.owner,
-                caught_up_page.chat,
-                owner
-            ),
-            "PG CatchUp must preserve page readability via SQL pages + Hot memberships"
-        );
-        let (replayed, replayed_seq) =
-            crate::store::postgres::read_projection_with_cursor(&pool, space)
-                .await
-                .unwrap();
-        assert_eq!(replayed_seq, Seq::from_i64(7).unwrap());
-        neha_record::entities::verify_hot_state_parity(&caught_up, &replayed).unwrap();
-    }
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 3. Exercise neha_prune_space_events guards (scope, positive/NULL args, min_reader_version, last_seq, floor_seq, projection_seq).
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        // Wrong target space_id rejected.
-        let wrong_space = Id::new();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*wrong_space.as_uuid())
-                .bind(2_i64)
-                .bind(1_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    for (max_seq, batch_limit) in [
-        (None, Some(2_i32)),
-        (Some(0_i64), Some(2_i32)),
-        (Some(2_i64), None),
-        (Some(2_i64), Some(0_i32)),
-    ] {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(max_seq)
-                .bind(batch_limit)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err(),
-            "invalid args ({max_seq:?}, {batch_limit:?}) must be rejected"
-        );
-        tx.rollback().await.unwrap();
-    }
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        // Missing meta.floor_seq rejected before pruning.
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(2_i64)
-                .bind(1_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        // max_seq > space_cursors.last_seq rejected.
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '99') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(99_i64)
-                .bind(2_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        // projection_seq < max_seq rejected even when floor_seq >= max_seq.
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'floor_seq', '4'), ($1, 'projection_seq', '2') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(4_i64)
-                .bind(2_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    // Lowering min_reader_version below 47 makes neha_prune_space_events refuse even with floor_seq set.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
-        .execute(&admin)
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(3_i64)
-                .bind(2_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-        .bind(crate::schema::SCHEMA_VERSION)
-        .execute(&admin)
-        .await
-        .unwrap();
-
-    // Now set floor_seq = 3 and prune in two bounded batches (limit = 2 -> deletes 2, then 1, then 0).
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        let batch1: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
-            .bind(*space.as_uuid())
-            .bind(3_i64)
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        let batch2: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
-            .bind(*space.as_uuid())
-            .bind(3_i64)
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        let batch3: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
-            .bind(*space.as_uuid())
-            .bind(3_i64)
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!((batch1, batch2, batch3), (2, 1, 0));
-        tx.commit().await.unwrap();
-    }
-
-    // verify_space accepts pruned window 4..=7.
-    let report = crate::store::postgres::verify_space(&pool, space)
-        .await
-        .unwrap();
-    assert_eq!(report.last_seq, 7);
-    assert_eq!(report.floor_seq, 3);
-    assert_eq!(report.event_count, 4);
-    assert_eq!(report.min_seq, Some(4));
-    assert_eq!(report.max_seq, Some(7));
-    assert_eq!(report.status, "ok");
-
-    // Deleting projection_seq while floor_seq = 3 must fail closed on PG and keep rows intact.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let err = match ProjectedStore::open(record.clone()).await {
-        Ok(_) => panic!("pruned PG Space without projection_seq must fail closed"),
-        Err(error) => error,
-    };
-    assert!(err.to_string().contains("floor_seq=3"), "{err}");
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 3b. Exercise verify_database over host_spaces with a healthy Space, an unopened Space,
-    // and the corrupted Space: must not short-circuit and must classify unopened as uninitialized.
-    let healthy_space = Id::new();
-    let unopened_space = Id::new();
-    let record = Arc::new(
-        Store::open_postgres((*pool).clone(), healthy_space)
-            .await
-            .unwrap(),
-    );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-verify-healthy".to_owned(),
-            vec![joined(Id::new(), "Healthy")],
-        ))
-        .await
-        .unwrap();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-    sqlx::query("CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY)")
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query("GRANT SELECT ON host_spaces TO neha_runtime")
-        .execute(&admin)
-        .await
-        .unwrap();
-    for id in [space, healthy_space, unopened_space] {
-        sqlx::query("INSERT INTO host_spaces (id) VALUES ($1)")
-            .bind(id.to_string())
-            .execute(&admin)
-            .await
-            .unwrap();
-    }
-    let outcomes = crate::store::postgres::verify_database_on_pool(&pool, None)
-        .await
-        .unwrap();
-    assert_eq!(outcomes.len(), 3);
-    let by_id: std::collections::HashMap<Id, _> = outcomes.into_iter().collect();
-    assert_eq!(by_id[&healthy_space].as_ref().unwrap().status, "ok");
-    assert_eq!(
-        by_id[&unopened_space].as_ref().unwrap().status,
-        "uninitialized"
-    );
-    assert!(by_id[&space].is_err());
-
-    // 4. Exercise neha_purge_space_events_batch: rejects wrong scope / non-positive / NULL / non-draining,
-    // deletes bounded batches when draining.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE space_leases SET draining = false WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events_batch($1, $2)")
-                .bind(*space.as_uuid())
-                .bind(2_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    for (target, limit) in [
-        (*Id::new().as_uuid(), Some(2_i32)),
-        (*space.as_uuid(), None),
-        (*space.as_uuid(), Some(0_i32)),
-    ] {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
-             ON CONFLICT (space_id) DO UPDATE SET draining = true",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events_batch($1, $2)")
-                .bind(target)
-                .bind(limit)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
-             ON CONFLICT (space_id) DO UPDATE SET draining = true",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        let d1: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
-            .bind(*space.as_uuid())
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        let d2: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
-            .bind(*space.as_uuid())
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        let d3: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
-            .bind(*space.as_uuid())
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!((d1, d2, d3), (2, 2, 0));
-        tx.commit().await.unwrap();
-    }
-
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
 #[tokio::test]
 async fn sqlite_event_retention_and_commands_ttl_preserve_idempotency_and_active_state() {
     let (directory, home, record, projected) = sqlite_fixture().await;
@@ -7051,7 +4324,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let now = Timestamp::now();
     let day_us = 86_400_000_000_i64;
@@ -7101,7 +4374,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let dir_zero = tempdir().unwrap();
     let home_zero = dir_zero.path().join("space.db");
     let rec_zero = Arc::new(Store::open(&home_zero).await.unwrap());
-    let proj_zero = ProjectedStore::open(rec_zero.clone()).await.unwrap();
+    let proj_zero = rec_zero.open_projected().await.unwrap();
     for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
         proj_zero
             .append(
@@ -7132,7 +4405,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
     let dir_multi = tempdir().unwrap();
     let home_multi = dir_multi.path().join("space.db");
     let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
-    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let proj_multi = rec_multi.open_projected().await.unwrap();
     let seed_user = Id::new();
     proj_multi
         .append(
@@ -7174,7 +4447,7 @@ async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
         pool_multi.close().await;
     }
     let rec_multi = Arc::new(Store::open(&home_multi).await.unwrap());
-    let proj_multi = ProjectedStore::open(rec_multi.clone()).await.unwrap();
+    let proj_multi = rec_multi.open_projected().await.unwrap();
     let multi_report = proj_multi.prune_events(7, 2, now).await.unwrap();
     assert_eq!(multi_report.floor_seq, Seq::from_i64(5101).unwrap());
     assert_eq!(multi_report.deleted_events, 5101);
@@ -7300,7 +4573,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
     let directory = tempdir().unwrap();
     let home = directory.path().join("space.db");
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     // Seed 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) quiet runs before removing
@@ -7319,7 +4592,7 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
     close_sqlite(record, projected).await;
 
     let reopened_record = Arc::new(Store::open(&home).await.unwrap());
-    let reopened = ProjectedStore::open(reopened_record.clone()).await.expect(
+    let reopened = reopened_record.open_projected().await.expect(
         "cold reopen must succeed even when >256 quiet runs remain after AutomationRemoved",
     );
     assert!(
@@ -7355,7 +4628,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let proj = ProjectedStore::open(rec.clone()).await.unwrap();
+    let proj = rec.open_projected().await.unwrap();
     for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
         proj.append(
             AppendRequest::new(
@@ -7391,7 +4664,7 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let proj_q = ProjectedStore::open(rec_q.clone()).await.unwrap();
+    let proj_q = rec_q.open_projected().await.unwrap();
     let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
     proj_q
         .append(
@@ -7417,7 +4690,8 @@ async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
             .await
             .unwrap(),
     );
-    let reopened = ProjectedStore::open(reopened_rec.clone())
+    let reopened = reopened_rec
+        .open_projected()
         .await
         .expect("PG cold reopen must succeed after >256 quiet runs remain for removed Automation");
     assert!(
@@ -7458,7 +4732,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
 
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     let old_cmd = Id::new();
     let fresh_cmd = Id::new();
     let owner = Id::new();
@@ -7646,7 +4920,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
             .await
             .unwrap(),
     );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -8070,10 +5344,10 @@ async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserve
     let record = Arc::new(Store::open(&home).await.unwrap());
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
-        metadata.trust(crate::schema::build_schema_version()),
+        metadata.trust(),
         neha_record::projection::ProjectionTrust::Trusted
     );
-    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let reopened = record.open_projected().await.unwrap();
     {
         let shared = reopened.shared_state();
         let hot = shared.read().unwrap();
@@ -8180,7 +5454,7 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("record.sqlite");
     let record = Arc::new(Store::open(&db_path).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
 
     let (owner, computer, bot, chat, msg, run) = (
         Id::new(),

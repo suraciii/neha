@@ -54,6 +54,15 @@ pub(super) struct Conversation {
     /// The speaker turn has no more speech: close the turn after every
     /// queued sentence was fed and finished.
     pub(super) tts_end_pending: bool,
+    /// Whether the client advertised that it can decode MP3 audio.
+    pub(super) allow_mp3: bool,
+    /// The audio container the client was last told the binary stream uses.
+    pub(super) tts_format: SpeechAudioFormat,
+    /// This reply overflowed the queued-audio bound; its tail was dropped
+    /// and a notice was queued, so its later sentences are suppressed.
+    pub(super) truncated_speech: bool,
+    /// The reply Run that was truncated, when known.
+    pub(super) truncated_owner: Option<Id>,
     /// Whether a realtime transcription attempt already failed in this
     /// conversation; the recording endpoint serves the rest of it.
     pub(super) stt_fallback: bool,
@@ -243,6 +252,7 @@ impl Conversation {
         }
         self.runs = merged;
         self.speak_run = self.choose_speaker(previous_speaker);
+        self.note_speaker(self.speak_run);
         if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
             // The speaker ended while the bus was lagging; finish the
             // sentence it had already streamed, then give the next Run a
@@ -357,6 +367,7 @@ impl Conversation {
         if !speaker_valid {
             self.speak_run = self.choose_speaker(None);
         }
+        self.note_speaker(self.speak_run);
         if let Some(owner) = previous_speaker.filter(|owner| Some(*owner) != self.speak_run) {
             self.flush_sentences(owner);
             self.spoken.reset();
@@ -405,13 +416,14 @@ impl Conversation {
         loop {
             if let Some((owner, text)) = self.retired_replies.pop_front() {
                 if !text.trim().is_empty() {
+                    self.note_speaker(Some(owner));
                     self.spoken.reset();
                     let sentences = self.spoken.push(&text);
                     for sentence in sentences {
-                        self.enqueue_sentence(sentence, owner);
+                        self.enqueue_reply_sentence(sentence, owner);
                     }
                     for sentence in self.spoken.finish() {
-                        self.enqueue_sentence(sentence, owner);
+                        self.enqueue_reply_sentence(sentence, owner);
                     }
                     self.spoken.reset();
                 }
@@ -427,6 +439,7 @@ impl Conversation {
             let Some(next) = next else {
                 break;
             };
+            self.note_speaker(Some(next));
             let text = self
                 .runs
                 .get_mut(&next)
@@ -435,7 +448,7 @@ impl Conversation {
             self.spoken.reset();
             let sentences = self.spoken.push(&text);
             for sentence in sentences {
-                self.enqueue_sentence(sentence, next);
+                self.enqueue_reply_sentence(sentence, next);
             }
             self.speak_run = Some(next);
             break;
@@ -557,10 +570,13 @@ impl Conversation {
         if self.speak_run == Some(run) {
             self.working_tool = None;
             self.working_announced = false;
+            if self.truncation_suppresses(run) {
+                return;
+            }
             self.prewarm_tts_turn();
             let sentences = self.spoken.push(text);
             for sentence in sentences {
-                self.enqueue_sentence(sentence, run);
+                self.enqueue_reply_sentence(sentence, run);
             }
             self.pump();
             self.promote_speaker();
@@ -579,6 +595,9 @@ impl Conversation {
     /// A restarted Provider attempt streamed text that is void: the sentence
     /// buffer and every unsent sentence go, while the head keeps playing.
     fn on_restart(&mut self, run: Id) {
+        if self.truncated_owner == Some(run) {
+            self.clear_truncated_speech();
+        }
         if self.speak_run != Some(run) {
             if let Some(track) = self.runs.get_mut(&run) {
                 track.deferred_text.clear();
@@ -615,11 +634,38 @@ impl Conversation {
         self.speech.push(clean, owner);
     }
 
+    /// Queues one reply sentence unless this reply was already truncated and
+    /// its tail must stay silent.
+    fn enqueue_reply_sentence(&mut self, sentence: String, owner: Id) {
+        if self.truncation_suppresses(owner) {
+            return;
+        }
+        self.enqueue_sentence(sentence, owner);
+    }
+
+    /// Whether the reply of `owner` already overflowed its audio buffer.
+    fn truncation_suppresses(&self, owner: Id) -> bool {
+        truncation_suppresses_reply(self.truncated_speech, self.truncated_owner, owner)
+    }
+
+    /// Forgets that the previous reply was truncated, starting with a new one.
+    pub(super) fn clear_truncated_speech(&mut self) {
+        self.truncated_speech = false;
+        self.truncated_owner = None;
+    }
+
+    /// Clears truncation state when the speaking Run changed to another reply.
+    fn note_speaker(&mut self, speaker: Option<Id>) {
+        if speaker.is_some() && self.truncated_owner != speaker {
+            self.clear_truncated_speech();
+        }
+    }
+
     /// Speaks the sentence still buffering once the text before it is
     /// complete.
     fn flush_sentences(&mut self, owner: Id) {
         for sentence in self.spoken.finish() {
-            self.enqueue_sentence(sentence, owner);
+            self.enqueue_reply_sentence(sentence, owner);
         }
         self.pump();
     }
@@ -627,11 +673,14 @@ impl Conversation {
     /// Starts synthesizing queued sentences: HTTP spawns one task per
     /// sentence, while a CosyVoice turn receives every due sentence in order.
     fn pump(&mut self) {
-        let Some((target, wire, voice)) = self
-            .tts
-            .as_ref()
-            .map(|plan| (plan.target.clone(), plan.wire, plan.voice.clone()))
-        else {
+        let Some((target, wire, voice, negotiated)) = self.tts.as_ref().map(|plan| {
+            (
+                plan.target.clone(),
+                plan.wire,
+                plan.voice.clone(),
+                plan.format.clone(),
+            )
+        }) else {
             return;
         };
         if wire == TtsWire::Cosyvoice {
@@ -651,6 +700,8 @@ impl Conversation {
                 target: target.clone(),
                 wire,
                 voice: voice.clone(),
+                negotiated: negotiated.clone(),
+                allow_mp3: self.allow_mp3,
                 text,
                 seq,
                 epoch: *self.epoch.borrow(),
@@ -698,6 +749,8 @@ impl Conversation {
             bot_name: self.bot_name.clone(),
             target: plan.target.clone(),
             voice: plan.voice.clone(),
+            negotiated: plan.format.clone(),
+            allow_mp3: self.allow_mp3,
             epoch: *self.epoch.borrow(),
             epoch_rx: self.epoch.subscribe(),
             audio: self.audio.clone(),
@@ -780,7 +833,12 @@ impl Conversation {
     pub(super) async fn on_audio(&mut self, event: AudioEvent) {
         let current = *self.epoch.borrow();
         match event {
-            AudioEvent::Chunk { epoch, seq, bytes } => {
+            AudioEvent::Chunk {
+                epoch,
+                seq,
+                bytes,
+                format,
+            } => {
                 if epoch != current || bytes.is_empty() {
                     return;
                 }
@@ -790,6 +848,9 @@ impl Conversation {
                     .as_ref()
                     .is_some_and(|head| head.seq == seq);
                 if is_head {
+                    if let Some(head) = self.speech.head.as_mut() {
+                        head.format = format;
+                    }
                     // The first audio of the head tells the client the
                     // sentence started; later chunks only follow.
                     let opening = self.speech.head.as_mut().and_then(|head| {
@@ -803,9 +864,12 @@ impl Conversation {
                     if let Some(text) = opening {
                         self.announce(seq, &text).await;
                     }
-                    self.send(audio_frame(seq, bytes)).await;
+                    self.send_audio_chunk(seq, bytes, format).await;
                 } else {
-                    self.speech.buffer(seq, bytes);
+                    let dropped = self.speech.buffer(seq, bytes, format);
+                    if !dropped.is_empty() {
+                        self.on_speech_truncated(dropped);
+                    }
                     // The head sentence may not have been chosen yet: the
                     // first audio of the next sentence starts its streaming
                     // announcement instead of waiting for its final chunk.
@@ -877,6 +941,66 @@ impl Conversation {
         .await;
     }
 
+    /// Sends one audio chunk, announcing a format switch immediately before
+    /// the first binary frame in the new format.
+    async fn send_audio_chunk(&mut self, seq: u32, bytes: Vec<u8>, format: SpeechAudioFormat) {
+        if self.tts_format != format {
+            self.tts_format = format;
+            self.send(text_frame(VoiceServerFrame::AudioFormat {
+                format: format.as_str().to_owned(),
+            }))
+            .await;
+        }
+        self.send(audio_frame(seq, bytes)).await;
+    }
+
+    /// Handles the tail of a reply dropped by queued-audio backpressure:
+    /// cancels its started tasks, releases their unrecorded reservations, and
+    /// queues the localized notice after the preserved prefix.
+    fn on_speech_truncated(&mut self, dropped: Vec<DroppedSentence>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let owner = truncated_reply_owner(self.speak_run, &dropped)
+            .or(self.truncated_owner)
+            .unwrap_or_default();
+        let already_noticed = self.speech.notice_pending();
+        self.truncated_speech = true;
+        self.truncated_owner = Some(owner);
+        let mut turn_drops = BTreeSet::new();
+        for sentence in &dropped {
+            if !sentence.started {
+                continue;
+            }
+            if self.tts_turn_seqs.remove(&sentence.seq) {
+                self.synthesizing = self.synthesizing.saturating_sub(1);
+                self.aborted_tts.insert(sentence.seq);
+                turn_drops.insert(sentence.seq);
+            } else if let Some(task) = self.tts_tasks.remove(&sentence.seq) {
+                task.abort();
+                self.aborted_tts.insert(sentence.seq);
+                self.synthesizing = self.synthesizing.saturating_sub(1);
+            }
+        }
+        if !turn_drops.is_empty()
+            && let Some(turn) = &self.tts_turn
+        {
+            turn.drop_seqs(turn_drops);
+        }
+        tracing::info!(
+            target: "neha::voice",
+            event = "voice.session.speech_truncated",
+            chat_id = %self.chat,
+            dropped = dropped.len(),
+            owner = %owner,
+            "the spoken reply exceeded its audio buffer; the tail was truncated"
+        );
+        if !already_noticed && let Some(notice) = spoken_sentence(truncation_notice(self.locale)) {
+            self.speech.push_notice(notice, owner);
+        }
+        self.pump();
+    }
+
     /// Ends the sentence being sent: a sentence that produced audio ends
     /// with `audio_end`; one that produced none is told or skipped.
     async fn finish_head(&mut self, seq: u32, result: Result<(), TtsFailure>) {
@@ -910,6 +1034,7 @@ impl Conversation {
                 self.speech.sent_upto = next;
                 continue;
             };
+            let format = pending.format;
             let bytes: usize = pending.chunks.iter().map(|chunk| chunk.len()).sum();
             self.speech.buffered_bytes = self.speech.buffered_bytes.saturating_sub(bytes);
             if pending.chunks.is_empty() {
@@ -926,13 +1051,14 @@ impl Conversation {
                     seq: next,
                     text: pending.text,
                     owner,
+                    format,
                     announced: false,
                 });
                 break;
             }
             self.announce(next, &pending.text).await;
             for chunk in pending.chunks {
-                self.send(audio_frame(next, chunk)).await;
+                self.send_audio_chunk(next, chunk, format).await;
             }
             if pending.done {
                 self.send(text_frame(VoiceServerFrame::AudioEnd { seq: next }))
@@ -947,6 +1073,7 @@ impl Conversation {
                     seq: next,
                     text: pending.text,
                     owner,
+                    format,
                     announced: true,
                 });
                 break;
@@ -1019,6 +1146,7 @@ impl Conversation {
                 track.eligible = eligible;
                 if self.speak_run.is_none() && track.eligible && !track.quiet {
                     self.speak_run = Some(run);
+                    self.note_speaker(Some(run));
                 }
             }
             EventKind::RunStarted if in_chat => {
@@ -1029,6 +1157,7 @@ impl Conversation {
                     .or_insert_with(|| RunTrack::new(false, subagent.is_none()));
                 if self.speak_run.is_none() && track.eligible && !track.quiet {
                     self.speak_run = Some(run);
+                    self.note_speaker(Some(run));
                 }
             }
             EventKind::ActionStarted if tracked => {
@@ -1077,6 +1206,7 @@ impl Conversation {
                 let track = self.runs.entry(run).or_default();
                 if self.speak_run.is_none() && track.eligible && !track.quiet {
                     self.speak_run = Some(run);
+                    self.note_speaker(Some(run));
                 }
                 self.begin_wait(
                     Waiting::Question {
@@ -1129,6 +1259,7 @@ impl Conversation {
                         .is_some_and(|track| track.eligible && !track.quiet)
                 {
                     self.speak_run = Some(run);
+                    self.note_speaker(Some(run));
                 }
                 if self.waiting.is_empty() && self.run_outcome.is_some() {
                     self.settle().await;
@@ -1290,6 +1421,34 @@ fn working_transition(locale: Locale) -> &'static str {
     }
 }
 
+/// The short sentence spoken after a reply's speech tail is truncated.
+fn truncation_notice(locale: Locale) -> &'static str {
+    match locale {
+        Locale::English => "The details are in the chat.",
+        Locale::Chinese => "详细内容已发在聊天里。",
+    }
+}
+
+/// Chooses the reply whose tail was really dropped. When a new speaker has
+/// already been promoted but none of its sentences were queued, the dropped
+/// tail belongs to the last dropped reply, not to the new speaker.
+fn truncated_reply_owner(speaker: Option<Id>, dropped: &[DroppedSentence]) -> Option<Id> {
+    speaker
+        .and_then(|speaker| {
+            dropped
+                .iter()
+                .rev()
+                .find(|sentence| sentence.owner == speaker)
+        })
+        .or_else(|| dropped.last())
+        .map(|sentence| sentence.owner)
+}
+
+/// Whether a reply's later sentences must stay silent after its truncation.
+fn truncation_suppresses_reply(truncated: bool, truncated_owner: Option<Id>, reply: Id) -> bool {
+    truncated && truncated_owner == Some(reply)
+}
+
 /// The spoken brief of a wait the screen owns, or `None` for a Question.
 fn wait_brief(locale: Locale, kind: &str, summary: &str) -> Option<String> {
     let prefix = match (locale, kind) {
@@ -1353,7 +1512,82 @@ fn spoken_sentence(sentence: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Locale, spoken_sentence, wait_brief, working_transition};
+    use super::{
+        DroppedSentence, Locale, spoken_sentence, truncated_reply_owner, truncation_notice,
+        truncation_suppresses_reply, wait_brief, working_transition,
+    };
+    use neha::id::Id;
+
+    #[test]
+    fn a_queued_tail_does_not_misattribute_truncation_to_a_new_speaker() {
+        let a = Id::new();
+        let b = Id::new();
+        let c = Id::new();
+        let dropped = [
+            DroppedSentence {
+                seq: 2,
+                started: true,
+                owner: a,
+            },
+            DroppedSentence {
+                seq: 3,
+                started: true,
+                owner: b,
+            },
+        ];
+        let owner = truncated_reply_owner(Some(c), &dropped);
+        assert_eq!(
+            owner,
+            Some(b),
+            "A/B's queued tail belongs to the last dropped reply, not to the newly promoted C"
+        );
+        assert!(truncation_suppresses_reply(true, owner, b));
+        assert!(
+            !truncation_suppresses_reply(true, owner, c),
+            "C's later prose must not be suppressed when none of C's sentences were dropped"
+        );
+
+        let mixed = [
+            DroppedSentence {
+                seq: 2,
+                started: true,
+                owner: a,
+            },
+            DroppedSentence {
+                seq: 3,
+                started: true,
+                owner: c,
+            },
+            DroppedSentence {
+                seq: 4,
+                started: true,
+                owner: b,
+            },
+        ];
+        assert_eq!(
+            truncated_reply_owner(Some(c), &mixed),
+            Some(c),
+            "when C also lost a sentence, the last dropped C sentence owns the truncation"
+        );
+        assert_eq!(
+            truncated_reply_owner(
+                None,
+                &[
+                    DroppedSentence {
+                        seq: 1,
+                        started: false,
+                        owner: a,
+                    },
+                    DroppedSentence {
+                        seq: 2,
+                        started: false,
+                        owner: b,
+                    },
+                ]
+            ),
+            Some(b)
+        );
+    }
 
     #[test]
     fn spoken_sentence_filters_no_reply_sentinel_and_keeps_prose() {
@@ -1386,6 +1620,11 @@ mod tests {
             "Still on it — one moment."
         );
         assert_eq!(working_transition(Locale::Chinese), "正在处理，稍等几秒。");
+        assert_eq!(
+            truncation_notice(Locale::English),
+            "The details are in the chat."
+        );
+        assert_eq!(truncation_notice(Locale::Chinese), "详细内容已发在聊天里。");
 
         assert_eq!(
             wait_brief(Locale::English, "approval", "Allow the shell command?"),

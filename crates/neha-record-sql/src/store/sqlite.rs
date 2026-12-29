@@ -20,9 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::db::{DbExec, DbRead};
 use crate::projection::ProjectionMetadata;
 use crate::schema;
-use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
-use neha_record::state::{State, WakeupState};
 use neha_record::store::PruneEventsReport;
 
 #[cfg(feature = "postgres")]
@@ -38,16 +36,18 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
-    PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
-    Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredVaultValue, append, auxiliary, billing, channel,
-    projection_metadata, reads,
+    AppendPlanner, AppendRequest, AppendResult, ArchiveStore, ChannelStore, CommandRecord,
+    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
+    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
+    StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
+    StoredVaultValue, UsageLedger, append, auxiliary, billing, channel, projection_metadata, reads,
 };
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::shared::{
-    StoreTx, common_record_backend_methods, common_store_inherent_methods, corrupt, replay_events,
+    StoreTx, common_archive_methods, common_channel_methods, common_process_methods,
+    common_record_backend_methods, common_store_inherent_methods, common_usage_methods, corrupt,
+    replay_events,
 };
 use super::sql_error::{SqlError, sql_error};
 
@@ -228,10 +228,6 @@ pub struct SqliteStore {
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
     refused_push_saves: AtomicBool,
-    /// Raw fixtures bypass the production marker gate unless a test explicitly
-    /// enforces it. Production builds have no such bypass.
-    #[cfg(any(test, feature = "test-support"))]
-    marker_guard_bypass: AtomicBool,
 }
 
 pub struct SqliteReader {
@@ -296,6 +292,37 @@ impl ReadBackend for SqliteReader {
         request: ColdReadRequest,
     ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
         Box::pin(read_cold(&self.pool, request))
+    }
+}
+
+impl SqliteStore {
+    /// Returns the database file the metrics gauge measures.
+    pub fn database_file(&self) -> Option<&Path> {
+        Some(&self.database_path)
+    }
+
+    /// Makes the next append matching `prefix` fail before the transaction starts.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_next_append_matching_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
+    }
+
+    /// Makes the next append matching `prefix` fail just before commit.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_next_append_before_commit_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends_before_commit
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
+    }
+
+    /// Makes the next Push subscription save fail before commit.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_push_subscription_save_for_test(&self) {
+        self.refused_push_saves.store(true, Ordering::SeqCst);
     }
 }
 
@@ -393,7 +420,9 @@ impl SqliteStore {
 
         let reader = SqlitePoolOptions::new()
             .max_connections(4)
-            .connect_with(Self::connect_options(db_path, options.durability))
+            .connect_with(
+                Self::connect_options(db_path, options.durability).pragma("query_only", "ON"),
+            )
             .await
             .map_err(sql_error)?;
         let (writer, writer_task) = SqliteWriter::spawn(writer);
@@ -413,8 +442,6 @@ impl SqliteStore {
             refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "test-support"))]
             refused_push_saves: AtomicBool::new(false),
-            #[cfg(any(test, feature = "test-support"))]
-            marker_guard_bypass: AtomicBool::new(true),
         })
     }
 
@@ -503,20 +530,15 @@ impl SqliteStore {
             return Err(SqlError::Corrupt("a test refused this append".to_owned()));
         }
         let refuse_before_commit = self.take_refuse_before_commit(&request.fingerprint);
-        let enforce_marker = self.marker_enforced();
         self.writer
             .run_conn(move |conn| {
                 Box::pin(async move {
                     let mut tx = conn
                         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
                         .await?;
-                    let planned = append::append_in_tx(
-                        &mut DbExec::Sqlite(&mut tx),
-                        request,
-                        planner,
-                        enforce_marker,
-                    )
-                    .await?;
+                    let planned =
+                        append::append_in_tx(&mut DbExec::Sqlite(&mut tx), request, planner)
+                            .await?;
                     if planned.result.existing {
                         tx.commit().await?;
                         return Ok(planned);
@@ -592,43 +614,8 @@ impl StoreTx for SqliteStore {
     }
 }
 
-impl RecordBackend for SqliteStore {
-    common_record_backend_methods!();
-
-    fn replay<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(async move {
-            (async move {
-                let mut connection = self.reader.acquire().await?;
-                let mut transaction = connection.begin().await?;
-                let cursor =
-                    replay_events(&mut DbExec::Sqlite(&mut transaction), projection).await?;
-                transaction.commit().await?;
-                Ok(cursor)
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    fn reader(&self) -> StoreReader {
-        StoreReader::from_backend(Arc::new(SqliteReader {
-            pool: self.reader.clone(),
-            read_batch_rows: Arc::clone(&self.read_batch_rows),
-        }))
-    }
-
-    fn space_scope(&self) -> &str {
-        &self.space_scope
-    }
-    fn database_file(&self) -> Option<&Path> {
-        Some(&self.database_path)
-    }
-    fn runtime_projection_rebuild_supported(&self) -> bool {
-        true
-    }
+impl ArchiveStore for SqliteStore {
+    common_archive_methods!();
 
     fn upsert_workspace_archive(
         &self,
@@ -683,9 +670,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -708,9 +694,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -733,9 +718,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(());
                 }
                 self.writer
@@ -758,9 +742,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(false);
                 }
                 self.writer
@@ -806,9 +789,8 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(<Self as RecordBackend>::workspace_archive_policy(
-                    self,
-                )) {
+                if !archive::tracking_active(<Self as ArchiveStore>::workspace_archive_policy(self))
+                {
                     return Ok(false);
                 }
                 self.writer
@@ -993,13 +975,58 @@ impl RecordBackend for SqliteStore {
     fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
         Box::pin(async move {
             (async move {
-                let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+                let policy = <Self as ArchiveStore>::workspace_archive_policy(self);
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
             })
             .await
             .map_err(StoreError::from)
         })
+    }
+}
+
+impl ProcessStore for SqliteStore {
+    common_process_methods!();
+}
+
+impl ChannelStore for SqliteStore {
+    common_channel_methods!();
+}
+
+impl UsageLedger for SqliteStore {
+    common_usage_methods!();
+}
+
+impl RecordBackend for SqliteStore {
+    common_record_backend_methods!();
+
+    fn replay<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let mut connection = self.reader.acquire().await?;
+                let mut transaction = connection.begin().await?;
+                let cursor =
+                    replay_events(&mut DbExec::Sqlite(&mut transaction), projection).await?;
+                transaction.commit().await?;
+                Ok(cursor)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn reader(&self) -> StoreReader {
+        StoreReader::from_backend(Arc::new(SqliteReader {
+            pool: self.reader.clone(),
+            read_batch_rows: Arc::clone(&self.read_batch_rows),
+        }))
+    }
+
+    fn space_scope(&self) -> &str {
+        &self.space_scope
     }
 
     fn save_push_subscriptions(
@@ -1025,39 +1052,6 @@ impl RecordBackend for SqliteStore {
                             Ok(())
                         })
                     })
-                    .await
-            })
-            .await
-            .map_err(StoreError::from)
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn fail_next_push_subscription_save_for_test(&self) {
-        self.refused_push_saves.store(true, Ordering::SeqCst);
-    }
-
-    fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        Box::pin(async move {
-            (async move {
-                self.writer
-                    .run_conn(|conn| Box::pin(rebuild_projections(conn)))
-                    .await
-            })
-            .await
-            .map_err(StoreError::from)
-        })
-    }
-
-    fn catch_up_projections(
-        &self,
-        state: State,
-        from_seq: Seq,
-    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
-        Box::pin(async move {
-            (async move {
-                self.writer
-                    .run_conn(move |conn| Box::pin(catch_up_projections(conn, state, from_seq)))
                     .await
             })
             .await
@@ -1316,297 +1310,6 @@ async fn initialize_space_scope(
     transaction.commit().await?;
 
     Ok(scope)
-}
-
-async fn reset_projections_batched(connection: &mut SqliteConnection) -> Result<(), SqlError> {
-    // This commit is the recovery boundary: once the marker is invalidated, no
-    // previous or partially cleared cache can be trusted on restart.
-    let mut transaction = connection
-        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-        .await?;
-    crate::projection::writer::invalidate_marker(&mut DbExec::Sqlite(&mut transaction)).await?;
-    auxiliary::clear_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction)).await?;
-    transaction.commit().await.map_err(|error| {
-        SqlError::CommitUnknown(format!("SQLite rebuild invalidation failed: {error}"))
-    })?;
-
-    loop {
-        let mut transaction = connection
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
-        let deleted = projection_metadata::delete_sqlite_fts_batch(
-            &mut DbExec::Sqlite(&mut transaction),
-            projection_metadata::REBUILD_DELETE_BATCH_SIZE,
-        )
-        .await?;
-        transaction.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("SQLite rebuild FTS reset failed: {error}"))
-        })?;
-        if deleted == 0 {
-            break;
-        }
-    }
-
-    for table in crate::projection::ProjectionTable::ALL
-        .iter()
-        .map(|t| t.name())
-    {
-        loop {
-            let mut transaction = connection
-                .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-                .await?;
-            let deleted = projection_metadata::delete_projection_table_batch(
-                &mut DbExec::Sqlite(&mut transaction),
-                table,
-                projection_metadata::REBUILD_DELETE_BATCH_SIZE,
-            )
-            .await?;
-            transaction.commit().await.map_err(|error| {
-                SqlError::CommitUnknown(format!("SQLite rebuild reset of {table} failed: {error}"))
-            })?;
-            if deleted == 0 {
-                break;
-            }
-        }
-    }
-
-    let mut transaction = connection
-        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-        .await?;
-    auxiliary::write_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction), Seq::ZERO).await?;
-    transaction.commit().await.map_err(|error| {
-        SqlError::CommitUnknown(format!("SQLite rebuild cursor init failed: {error}"))
-    })?;
-    Ok(())
-}
-
-async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State, Seq), SqlError> {
-    let floor_seq = auxiliary::read_floor_seq(&mut DbExec::Sqlite(connection)).await?;
-    if floor_seq > Seq::ZERO {
-        return Err(corrupt(format!(
-            "cannot rebuild projections from seq0 after event pruning (floor_seq={})",
-            floor_seq.as_i64()
-        )));
-    }
-    let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
-    let resume = auxiliary::read_rebuild_cursor(&mut DbExec::Sqlite(connection)).await?;
-
-    let (mut state, mut wakeup, mut cursor, mut applied_seq) = match resume {
-        Some(seq) if seq == Seq::ZERO => {
-            let state = State::default();
-            let wakeup =
-                WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
-                    .map_err(SqlError::Corrupt)?;
-            (state, wakeup, Seq::ZERO, Seq::ZERO)
-        }
-        Some(seq) if seq <= last => {
-            let hydrated = {
-                let mut tx = connection.begin().await?;
-                let hydrated = projection_metadata::hydrate_rebuild_resume_state(
-                    &mut DbExec::Sqlite(&mut tx),
-                    seq,
-                )
-                .await?;
-                tx.commit().await?;
-                hydrated
-            };
-            if let Some((state, wakeup)) = hydrated {
-                (state, wakeup, seq, seq)
-            } else {
-                reset_projections_batched(connection).await?;
-                let state = State::default();
-                let wakeup =
-                    WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
-                        .map_err(SqlError::Corrupt)?;
-                (state, wakeup, Seq::ZERO, Seq::ZERO)
-            }
-        }
-        _ => {
-            reset_projections_batched(connection).await?;
-            let state = State::default();
-            let wakeup =
-                WakeupState::from_state(&state, &neha_record::state::ColdStore::complete())
-                    .map_err(SqlError::Corrupt)?;
-            (state, wakeup, Seq::ZERO, Seq::ZERO)
-        }
-    };
-
-    while cursor < last {
-        let page = reads::read_raw_events_from(
-            &mut DbExec::Sqlite(connection),
-            cursor,
-            projection_metadata::REBUILD_PAGE_SIZE,
-        )
-        .await?;
-        if page.next <= cursor {
-            return Err(corrupt("projection replay made no progress"));
-        }
-        let next_cursor = page.next;
-        let events = page.into_events_until(cursor, last)?;
-        cursor = next_cursor;
-        if events.is_empty() {
-            continue;
-        }
-        let next = events.last().expect("nonempty event page").seq;
-        let cold_read_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-        let cold_read =
-            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), cold_read_req).await?;
-        let plan = CommitPlan::build_replay_with_cold_read(
-            &state,
-            applied_seq,
-            events,
-            &wakeup,
-            Timestamp::now(),
-            Some(cold_read),
-        )
-        .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
-        let mut transaction = connection
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
-        projection_metadata::write_rebuild_batch(&mut DbExec::Sqlite(&mut transaction), &plan)
-            .await?;
-        auxiliary::write_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction), cursor).await?;
-        transaction.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("SQLite rebuild batch failed: {error}"))
-        })?;
-        plan.apply(applied_seq, &mut state, &mut wakeup)
-            .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-        applied_seq = next;
-    }
-    if cursor != last {
-        return Err(corrupt(format!(
-            "projection replay ended at {cursor:?}, expected last_seq {last:?}"
-        )));
-    }
-
-    let mut transaction = connection
-        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-        .await?;
-    projection_metadata::finalize_rebuild_in_tx(
-        &mut DbExec::Sqlite(&mut transaction),
-        &state,
-        applied_seq,
-        last,
-    )
-    .await?;
-    transaction.commit().await.map_err(|error| {
-        SqlError::CommitUnknown(format!("SQLite rebuild marker failed: {error}"))
-    })?;
-    Ok((state, last))
-}
-
-async fn catch_up_projections(
-    connection: &mut SqliteConnection,
-    mut state: State,
-    from_seq: Seq,
-) -> Result<(State, Seq), SqlError> {
-    let floor_seq = auxiliary::read_floor_seq(&mut DbExec::Sqlite(connection)).await?;
-    let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
-    if floor_seq > from_seq || from_seq > last {
-        return Err(corrupt(format!(
-            "cannot catch up projections from {from_seq:?} (floor_seq={floor_seq:?}, last_seq={last:?})"
-        )));
-    }
-    if auxiliary::read_rebuild_cursor(&mut DbExec::Sqlite(connection))
-        .await?
-        .is_some()
-    {
-        return Err(corrupt(
-            "cannot catch up projections while an unfinished rebuild_cursor is present",
-        ));
-    }
-    let mut marker_q = DbExec::Sqlite(connection).sql();
-    marker_q.push(
-        "SELECT key, value FROM meta \
-         WHERE key IN ('projection_seq', 'hot_state_manifest_version')",
-    );
-    let mut stored_seq = None;
-    let mut stored_manifest = None;
-    for row in DbExec::Sqlite(connection).fetch_all(marker_q).await? {
-        let key = row.get_str("key")?;
-        let value = row.get_str("value")?;
-        match key.as_str() {
-            "projection_seq" => stored_seq = Some(value),
-            "hot_state_manifest_version" => stored_manifest = Some(value),
-            _ => {}
-        }
-    }
-    crate::projection::validate_append_marker(
-        stored_seq.as_deref(),
-        stored_manifest.as_deref(),
-        from_seq,
-    )
-    .map_err(SqlError::Corrupt)?;
-
-    let wakeup_request = neha_record::store::read::WakeupHydrationRequest::from_hot_state(&state);
-    let wakeup_data =
-        reads::read_wakeup_hydration(&mut DbExec::Sqlite(connection), wakeup_request).await?;
-    let mut wakeup =
-        WakeupState::from_hot_and_projections(&state, &wakeup_data).map_err(SqlError::Corrupt)?;
-
-    let mut cursor = from_seq;
-    let mut applied_seq = from_seq;
-    let mut marked_seq = from_seq;
-    while cursor < last {
-        let page = reads::read_raw_events_from(
-            &mut DbExec::Sqlite(connection),
-            cursor,
-            projection_metadata::REBUILD_PAGE_SIZE,
-        )
-        .await?;
-        if page.next <= cursor {
-            return Err(corrupt("projection catch-up made no progress"));
-        }
-        let next_cursor = page.next;
-        let events = page.into_events_until(cursor, last)?;
-        cursor = next_cursor;
-        if events.is_empty() {
-            continue;
-        }
-        let next = events.last().expect("nonempty event page").seq;
-        let cold_read_req = ColdReadRequest::for_events(&state, applied_seq, &events);
-        let cold_read =
-            reads::read_cold_unchecked(&mut DbExec::Sqlite(connection), cold_read_req).await?;
-        let plan = CommitPlan::build_replay_with_cold_read(
-            &state,
-            applied_seq,
-            events,
-            &wakeup,
-            Timestamp::now(),
-            Some(cold_read),
-        )
-        .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
-        let mut transaction = connection
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
-        projection_metadata::write_rebuild_batch(&mut DbExec::Sqlite(&mut transaction), &plan)
-            .await?;
-        crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), cursor)
-            .await?;
-        transaction.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("SQLite catch-up batch failed: {error}"))
-        })?;
-        marked_seq = cursor;
-        plan.apply(applied_seq, &mut state, &mut wakeup)
-            .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
-        applied_seq = next;
-    }
-    if cursor != last {
-        return Err(corrupt(format!(
-            "projection catch-up ended at {cursor:?}, expected last_seq {last:?}"
-        )));
-    }
-    if marked_seq < last {
-        let mut transaction = connection
-            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
-            .await?;
-        crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), last)
-            .await?;
-        transaction.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
-        })?;
-    }
-    Ok((state, last))
 }
 
 /// Runs full offline event-continuity and projection verification against one
@@ -2261,7 +1964,7 @@ mod cold_read_tests {
     use crate::projection::RunScope;
     use crate::schema;
     use neha_record::state::ReadSet;
-    use neha_record::state::cold_read::{COLD_READ_CHUNK, ColdReadError, ColdReadRequest};
+    use neha_record::state::cold_read::{COLD_READ_CHUNK, ColdReadRequest};
     use std::collections::BTreeSet;
 
     const _: () = assert!(
@@ -2281,22 +1984,17 @@ mod cold_read_tests {
         pool
     }
 
-    async fn insert_markers(pool: &sqlx::SqlitePool, cursor: Option<&str>, manifest: Option<&str>) {
-        for (key, value) in [
-            ("projection_seq", cursor),
-            ("hot_state_manifest_version", manifest),
-        ] {
-            if let Some(value) = value {
-                sqlx::query(
-                    "INSERT INTO meta (key, value) VALUES (?, ?) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                )
-                .bind(key)
+    async fn insert_markers(
+        pool: &sqlx::SqlitePool,
+        last_seq: Option<&str>,
+        _retired: Option<&str>,
+    ) {
+        if let Some(value) = last_seq {
+            sqlx::query("UPDATE meta SET value = ? WHERE key = 'last_seq'")
                 .bind(value)
                 .execute(pool)
                 .await
                 .unwrap();
-            }
         }
     }
 
@@ -2598,39 +2296,6 @@ mod cold_read_tests {
             .unwrap();
         assert_eq!(batch.watermark, Seq::from_i64(7).unwrap());
         assert!(batch.cold.files.is_empty());
-    }
-
-    #[tokio::test]
-    async fn cold_read_fails_closed_without_a_projection_cursor() {
-        let pool = pool().await;
-        insert_markers(
-            &pool,
-            None,
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let reader = SqliteReader::from_pool(pool.clone());
-        let error = reader
-            .read_cold(request(0, [Id::new()], [], &[]))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("projection cursor"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn cold_read_refuses_a_manifest_that_predates_file_scopes() {
-        let pool = pool().await;
-        insert_markers(&pool, Some("5"), Some("2")).await;
-        insert_file(&pool, Id::new(), Id::new(), 1).await;
-        let reader = SqliteReader::from_pool(pool.clone());
-        let error = reader
-            .read_cold(request(5, [Id::new()], [], &[]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, ColdReadError::Untrusted),
-            "expected an untrusted manifest, got {error}"
-        );
     }
 
     #[tokio::test]
@@ -4868,7 +4533,7 @@ mod archive_tests {
 
     use super::SqliteStore;
     use crate::store::archive::WorkspaceArchiveState;
-    use crate::store::{RecordBackend, StoreError};
+    use crate::store::{ArchiveStore, RecordBackend, StoreError};
 
     async fn open_store() -> (tempfile::TempDir, SqliteStore) {
         let directory = tempfile::TempDir::new().unwrap();

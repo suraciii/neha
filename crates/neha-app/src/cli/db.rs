@@ -115,16 +115,8 @@ fn print_results(results: &[VerifiedSpaceEntry], json: bool) -> Result<()> {
     for entry in results {
         let report = &entry.report;
         println!(
-            "Space {}: status={} last_seq={} floor_seq={} events={} projection_seq={} manifest={}",
-            entry.space,
-            report.status,
-            report.last_seq,
-            report.floor_seq,
-            report.event_count,
-            report
-                .projection_seq
-                .map_or_else(|| "none".to_owned(), |seq| seq.to_string()),
-            report.manifest_version.as_deref().unwrap_or("none"),
+            "Space {}: status={} last_seq={} floor_seq={} events={}",
+            entry.space, report.status, report.last_seq, report.floor_seq, report.event_count,
         );
     }
     Ok(())
@@ -208,7 +200,7 @@ mod tests {
     use std::sync::Arc;
 
     use neha::record::{Author, EventDraft, EventKind};
-    use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+    use neha_record_sql::store::{AppendRequest, Store};
     use serde_json::json;
 
     async fn seed_home(root: &Path) {
@@ -216,7 +208,7 @@ mod tests {
         std::fs::create_dir_all(&db_dir).unwrap();
         let db_path = db_dir.join("neha.sqlite3");
         let store = Arc::new(Store::open(&db_path).await.unwrap());
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let bob = Id::new();
         let cara = Id::new();

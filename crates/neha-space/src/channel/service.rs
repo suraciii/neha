@@ -2536,7 +2536,7 @@ mod tests {
         let secrets = Arc::new(
             Secrets::load_with_kek(
                 &home,
-                store.clone(),
+                store.backend(),
                 store.space_scope().to_owned(),
                 crate::config::DeploymentMode::Local,
                 None,
@@ -2544,7 +2544,7 @@ mod tests {
             .await
             .unwrap(),
         );
-        (directory, store, secrets)
+        (directory, store.backend(), secrets)
     }
 
     fn stored_row(user: Id, status: &str, generation: i64) -> StoredChannelConnection {
@@ -2787,7 +2787,7 @@ mod tests {
         let secrets = Arc::new(
             Secrets::load_with_kek(
                 &home,
-                store.clone(),
+                store.backend(),
                 store.space_scope().to_owned(),
                 crate::config::DeploymentMode::Local,
                 None,
@@ -2819,7 +2819,7 @@ mod tests {
             .await
             .unwrap();
         let channels = Channels::open_with_enabled(
-            store.clone(),
+            store.backend(),
             Arc::clone(&secrets),
             &crate::config::SecurityPolicy::default(),
             true,

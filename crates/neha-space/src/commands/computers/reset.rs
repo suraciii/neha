@@ -453,7 +453,8 @@ pub(crate) async fn computer_reset(
         // the tracking entry: if settlement fails or this task is cancelled
         // here, recovery keeps the confirmed tracking entry, retries
         // settlement, and releases the Computer only once the row is durable.
-        if let Err(error) = settle_reset_command(context.store(), command_id, result.clone()).await
+        if let Err(error) =
+            settle_reset_command(context.store().backend(), command_id, result.clone()).await
         {
             lease.handoff();
             reset.handoff();
@@ -550,7 +551,7 @@ pub(crate) async fn computer_reset(
             // Settle the command row BEFORE releasing `resetting_computers` and
             // waking Runs: if settlement fails, keep the mark and record doubt
             // so a same-id retry cannot wipe new Run work.
-            match settle_reset_command(&store, command_id, settle_value).await {
+            match settle_reset_command(store.as_ref(), command_id, settle_value).await {
                 Ok(()) => {
                     clear.complete();
                     Ok(())

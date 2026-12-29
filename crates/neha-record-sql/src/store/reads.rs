@@ -62,7 +62,7 @@ use super::{
 };
 use neha_record::state::cold_read::{
     COLD_READ_CHUNK, COLD_READ_PAIR_CHUNK, ColdReadBatch, ColdReadError, ColdReadRequest,
-    projection_snapshot, requested_pairs,
+    requested_pairs,
 };
 
 mod automation;

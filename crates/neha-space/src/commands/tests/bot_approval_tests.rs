@@ -20,7 +20,7 @@ use neha_bot::run::{
     chat_group_refusal_for_test, group_refusal_for_test,
 };
 use neha_record::state::{SharedState, State};
-use neha_record_sql::store::{AppendRequest, ProjectedStore, RecordBackend as _, Store};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 fn history_scope() -> HistoryScope {
     HistoryScope {
@@ -48,7 +48,7 @@ async fn a_lost_group_reads_no_recorded_result() {
     });
     let mcp = McpCatalog::build(Vec::new());
 
-    let answer = answer(&store, &state, &scope, &mcp, &request)
+    let answer = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
         .await
         .unwrap();
 
@@ -60,7 +60,8 @@ async fn a_lost_group_reads_no_recorded_result() {
 async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Arc::new(Store::open(&home).await.unwrap());
+    let projected = store.open_projected().await.unwrap();
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -140,7 +141,7 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
             }),
         ),
     ];
-    store
+    projected
         .append(AppendRequest::new(
             Id::new(),
             "history:deleted-group",
@@ -148,13 +149,12 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
         ))
         .await
         .unwrap();
-    let (rebuilt, _seq) = store.rebuild_projections().await.unwrap();
     // `GroupDeleted` removes `state.groups[group]` while `messages`
     // and `state.runs[run]` remain: `HistoryScope::for_run` + `answer`
     // must still fail closed rather than falling into the 1:1 Chat branch.
-    let scope = HistoryScope::for_run(&rebuilt, run).unwrap();
+    let state = projected.shared_state();
+    let scope = HistoryScope::for_run(&state.read().unwrap(), run).unwrap();
     assert!(!scope.group);
-    let state = SharedState::from_state(rebuilt);
     let request = MemoryCall::SearchHistory(SearchHistoryCall {
         terms: vec!["harbor".to_owned()],
         thread: None,
@@ -166,12 +166,12 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
     });
     let mcp = McpCatalog::build(Vec::new());
 
-    let reply = answer(&store, &state, &scope, &mcp, &request)
+    let reply = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
         .await
         .unwrap();
     assert_eq!(reply, chat_closed_refusal_for_test());
     assert!(!reply.contains("retained harbor secret"));
-    store.close().await.unwrap();
+    drop(projected);
 }
 
 /// A Group with two Threads, a File, and one completed Board Task.
@@ -197,8 +197,12 @@ fn draft(kind: EventKind, author: Author, data: Value) -> EventDraft {
 async fn group_space() -> GroupSpace {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
-    let projected = ProjectedStore::open(Arc::new(store)).await.unwrap();
+    let projected = Store::open(&home)
+        .await
+        .unwrap()
+        .open_projected()
+        .await
+        .unwrap();
     let owner = Id::new();
     let member = Id::new();
     let computer = Id::new();
@@ -386,7 +390,7 @@ async fn ask(space: &GroupSpace, request: MemoryCall) -> Value {
 async fn ask_at(space: &GroupSpace, scope: HistoryScope, request: MemoryCall) -> Value {
     let mcp = McpCatalog::build(Vec::new());
     let answer = answer(
-        &space.projected.record(),
+        space.projected.backend(),
         &space.state,
         &scope,
         &mcp,
@@ -683,7 +687,7 @@ async fn the_group_tools_refuse_a_chat() {
         }),
     ] {
         let answer = answer(
-            &space.projected.record(),
+            space.projected.backend(),
             &space.state,
             &chat_scope,
             &mcp,

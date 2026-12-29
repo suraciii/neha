@@ -13,6 +13,7 @@
 //! once its ledger row is written. Nothing here transcodes audio, keeps a
 //! transcript, or changes a Message.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
@@ -36,6 +37,7 @@ use neha_model_client::{
 };
 use neha_record::billing::{DeploymentModelCatalog, RunUsageMeter, provider_label};
 use neha_record::state::{ModelView, ProviderView, State as RecordState, StateAccess as _};
+use neha_record::store::read::MessagePageQuery;
 use neha_space_api::voice::{
     VoiceConfig, VoiceModelOption, VoiceRoleConfig, VoiceSpeechRequest, VoiceTranscribeResult,
 };
@@ -90,11 +92,192 @@ const MAX_POLISH_NAME_TOTAL_CHARS: usize = 1200;
 /// reply without risking truncation, so it keeps its raw text.
 const MAX_POLISH_INPUT_CHARS: usize = 800;
 
+/// How many recent Chat Messages supply dictation context terms (three turns).
+const CONTEXT_HISTORY_MESSAGES: usize = 6;
+
+/// The most context terms one prompt carries.
+const MAX_CONTEXT_TERMS: usize = 30;
+
+/// The most characters the joined context terms may occupy. Whisper accepts
+/// 224 prompt tokens; 185 term characters stay within roughly 200 characters
+/// after the prompt prefixes, conservatively bounding CJK input too.
+const MAX_CONTEXT_TERMS_CHARS: usize = 185;
+
+/// The longest one quoted, extracted, or known-name context term.
+const MAX_CONTEXT_TERM_CHARS: usize = 48;
+
+/// The most words one quoted or known-name term may have.
+const MAX_CONTEXT_TERM_WORDS: usize = 5;
+
+/// Common English function words that carry no dictation hotword value.
+const CONTEXT_STOPWORDS: &[&str] = &[
+    "about",
+    "above",
+    "after",
+    "again",
+    "against",
+    "all",
+    "also",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "build",
+    "but",
+    "by",
+    "can",
+    "check",
+    "could",
+    "deploy",
+    "did",
+    "do",
+    "does",
+    "doing",
+    "down",
+    "during",
+    "each",
+    "explain",
+    "expires",
+    "few",
+    "flow",
+    "for",
+    "from",
+    "further",
+    "had",
+    "has",
+    "have",
+    "having",
+    "he",
+    "hello",
+    "her",
+    "here",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "i",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "itself",
+    "just",
+    "known",
+    "left",
+    "let",
+    "like",
+    "made",
+    "make",
+    "me",
+    "meet",
+    "more",
+    "most",
+    "my",
+    "myself",
+    "no",
+    "nor",
+    "not",
+    "now",
+    "of",
+    "off",
+    "okay",
+    "on",
+    "once",
+    "only",
+    "or",
+    "other",
+    "our",
+    "ours",
+    "ourselves",
+    "out",
+    "over",
+    "own",
+    "page",
+    "please",
+    "ready",
+    "rotate",
+    "run",
+    "said",
+    "same",
+    "set",
+    "share",
+    "she",
+    "should",
+    "so",
+    "some",
+    "soon",
+    "such",
+    "tested",
+    "than",
+    "thank",
+    "thanks",
+    "that",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "use",
+    "used",
+    "uses",
+    "using",
+    "very",
+    "version",
+    "was",
+    "we",
+    "well",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "why",
+    "will",
+    "with",
+    "would",
+    "yes",
+    "you",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves",
+];
+
 /// The static instruction for tidying a spoken transcript.
 const POLISH_SYSTEM: &str = "You tidy a spoken transcript for a chat input box. Keep the \
 speaker's language and meaning. Remove filler words and false starts, apply self-corrections, \
-fix obvious punctuation, and correct clearly intended names from the Names list. Reply with \
-only the tidied text.";
+fix obvious punctuation, and correct clearly intended names from the Names and Context terms \
+lists. Reply with only the tidied text.";
 
 /// The static instruction for turning a reply into a spoken script.
 const SPEECH_SUMMARY_SYSTEM: &str = "You rewrite a chat reply as a script to be read aloud by \
@@ -431,6 +614,12 @@ async fn execute_transcribe(
     // Models (like whisper-1) report their duration for accurate billing.
     let request_verbose = timestamps || (details && query.duration_ms.is_none());
     let language = parse_language_hint(query.language.as_deref())?;
+    let context_terms = recent_context_terms(server, acting, query.chat).await;
+    let context_prompt = context_terms_prompt(&context_terms);
+    let hints = TranscribeHints {
+        language: language.as_deref(),
+        prompt: context_prompt.as_deref(),
+    };
 
     let candidates = candidates_for_role(server, acting, SpeechRole::Transcribe).await?;
     let auto_timestamps = matches!(selection, TranscribeSelection::Auto) && timestamps;
@@ -443,7 +632,7 @@ async fn execute_transcribe(
             &selected,
             media_type,
             bytes.as_ref(),
-            language.as_deref(),
+            hints,
         )
         .await?
     } else {
@@ -462,7 +651,7 @@ async fn execute_transcribe(
             media_type,
             bytes.as_ref(),
             request_verbose,
-            language.as_deref(),
+            hints,
         )
         .await
         {
@@ -503,7 +692,7 @@ async fn execute_transcribe(
     // call is billed, and the composer decides how to ask for another take.
     let raw_text = text.trim().to_owned();
     let text = if polish && !raw_text.is_empty() {
-        polish_transcript(server, acting, query.chat, &raw_text).await
+        polish_transcript(server, acting, query.chat, &raw_text, &context_terms).await
     } else {
         raw_text.clone()
     };
@@ -682,6 +871,13 @@ async fn reserve_transcribe_attempt(
         })
 }
 
+/// Optional language and hotword prompt shared by both HTTP attempts.
+#[derive(Clone, Copy)]
+struct TranscribeHints<'a> {
+    language: Option<&'a str>,
+    prompt: Option<&'a str>,
+}
+
 /// Tries `verbose_json` across Auto-selected candidates when timestamps were
 /// requested, advancing only on format-rejection 400/422 responses, and falls
 /// back once to plain transcription on the first candidate if none accept
@@ -693,7 +889,7 @@ async fn transcribe_auto_with_timestamps(
     candidates: &[Candidate],
     media_type: &str,
     audio: &[u8],
-    language: Option<&str>,
+    hints: TranscribeHints<'_>,
 ) -> Result<
     (
         Target,
@@ -718,7 +914,8 @@ async fn transcribe_auto_with_timestamps(
             media_type,
             audio,
             timestamps: true,
-            language,
+            language: hints.language,
+            prompt: hints.prompt,
         };
         match server.model.transcribe(&request).await {
             Ok(reply) => return Ok((target, meter, reservation, reply)),
@@ -770,7 +967,8 @@ async fn transcribe_auto_with_timestamps(
         media_type,
         audio,
         timestamps: false,
-        language,
+        language: hints.language,
+        prompt: hints.prompt,
     };
     let reply = server.model.transcribe(&request).await.map_err(|error| {
         let (api_error, kind, status) = voice_error(error, TRANSCRIPTION);
@@ -798,7 +996,7 @@ async fn transcribe_with_fallback(
     media_type: &str,
     audio: &[u8],
     timestamps: bool,
-    language: Option<&str>,
+    hints: TranscribeHints<'_>,
 ) -> Result<TranscribeReply, (ApiError, &'static str, Option<u16>)> {
     let build = |with_timestamps| TranscribeRequest {
         base_url: &target.base_url,
@@ -810,7 +1008,8 @@ async fn transcribe_with_fallback(
         media_type,
         audio,
         timestamps: with_timestamps,
-        language,
+        language: hints.language,
+        prompt: hints.prompt,
     };
     match server.model.transcribe(&build(timestamps)).await {
         Ok(reply) => return Ok(reply),
@@ -903,24 +1102,36 @@ pub(super) async fn speech(
     let spoken = speech_text(&server, account.id, &request.text).await;
     let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
 
-    let provider = target.provider_id.to_string();
-    let (stream, format) =
-        match synthesize(&server, &target, &provider, &request, &spoken.text).await {
-            Ok(synthesized) => synthesized,
-            Err((api_error, kind, status)) => {
-                tracing::warn!(
-                    target: "neha::voice",
-                    event = "voice.speech",
-                    ok = false,
-                    error_kind = kind,
-                    status = status,
-                    provider_scope = target.scope.as_str(),
-                    model = %target.model_name,
-                    "voice speech failed"
-                );
-                return Err(api_error);
-            }
-        };
+    let voice = request
+        .voice
+        .as_deref()
+        .or_else(|| default_voice_for(&target.model_name));
+    let (stream, format) = match synthesize_with_format_fallback(
+        &server,
+        &target,
+        &spoken.text,
+        voice,
+        request.format,
+        true,
+    )
+    .await
+    {
+        Ok(synthesized) => synthesized,
+        Err(error) => {
+            let (api_error, kind, status) = voice_error(error, SYNTHESIS);
+            tracing::warn!(
+                target: "neha::voice",
+                event = "voice.speech",
+                ok = false,
+                error_kind = kind,
+                status = status,
+                provider_scope = target.scope.as_str(),
+                model = %target.model_name,
+                "voice speech failed"
+            );
+            return Err(api_error);
+        }
+    };
     // The Provider accepted the text: the attempt is billed now, before the
     // first byte reaches the client, so a disconnect mid-stream cannot lose
     // the row. Dropping the reservation here releases the in-flight quota;
@@ -1539,28 +1750,44 @@ pub(super) fn voice_error(
 
 /// Synthesizes one spoken script, falling back from pcm to mp3 once.
 ///
-/// The first request asks for the client's format. Some OpenAI-compatible
-/// Providers cannot answer `pcm`; when such a Provider refuses it with a 4xx
-/// that is neither an authorization nor a rate-limit refusal, the text is
-/// asked for once more as `mp3` and the response names the format that was
-/// served. A client that asked for `mp3` is never retried.
-async fn synthesize(
+/// Shared by read-aloud and the voice conversation's HTTP sentences. The
+/// first request asks for `format`; when `format` is pcm, `allow_mp3` is true,
+/// and the Provider refuses the format with a 4xx that is neither an
+/// authorization nor a rate-limit refusal, the text is asked for once more as
+/// `mp3` and the response names the format that was served. A request that
+/// already asked for mp3, or a caller that did not advertise mp3 support, is
+/// never retried.
+pub(super) async fn synthesize_with_format_fallback(
     server: &SpaceServer,
     target: &Target,
-    provider: &str,
-    request: &SpeechRequest,
     input: &str,
-) -> Result<(SynthesizeStream, SpeechAudioFormat), (ApiError, &'static str, Option<u16>)> {
-    let build = |format| synthesize_request(target, provider, request, input, format);
-    match server.model.synthesize_stream(build(request.format)).await {
+    voice: Option<&str>,
+    format: SpeechAudioFormat,
+    allow_mp3: bool,
+) -> Result<(SynthesizeStream, SpeechAudioFormat), ModelError> {
+    let provider = target.provider_id.to_string();
+    let build = |format| SynthesizeRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider: &provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        input,
+        voice,
+        format,
+    };
+    match server.model.synthesize_stream(build(format)).await {
+        Ok(stream) => return Ok((stream, format)),
         // Only a refusal of the format itself is worth a second attempt; an
         // authorization or rate-limit refusal, or a server failure, answers
         // the same way in every format.
-        Ok(stream) => return Ok((stream, request.format)),
-        Err(ModelError::Request {
-            status: 400..=499, ..
-        }) if request.format == SpeechAudioFormat::Pcm => {}
-        Err(error) => return Err(voice_error(error, SYNTHESIS)),
+        Err(ModelError::Request { status, .. })
+            if format == SpeechAudioFormat::Pcm
+                && allow_mp3
+                && (400..=499).contains(&status)
+                && !matches!(status, 401 | 403 | 429) => {}
+        Err(error) => return Err(error),
     }
     tracing::info!(
         target: "neha::voice",
@@ -1569,14 +1796,11 @@ async fn synthesize(
         model = %target.model_name,
         "the Provider refused pcm; asking for mp3 once"
     );
-    match server
+    let stream = server
         .model
         .synthesize_stream(build(SpeechAudioFormat::Mpeg))
-        .await
-    {
-        Ok(stream) => Ok((stream, SpeechAudioFormat::Mpeg)),
-        Err(error) => Err(voice_error(error, SYNTHESIS)),
-    }
+        .await?;
+    Ok((stream, SpeechAudioFormat::Mpeg))
 }
 
 /// Returns the voice a Model requires when the client asks for none.
@@ -1591,30 +1815,6 @@ pub(super) fn default_voice_for(model: &str) -> Option<&'static str> {
         "tts-1" | "tts-1-hd" | "gpt-4o-mini-tts" | "gpt-4o-tts"
     ) || (name.contains("gpt-4o") && name.contains("tts"));
     openai_tts.then_some(DEFAULT_SPEECH_VOICE)
-}
-
-/// Builds one synthesis request for `format`.
-fn synthesize_request<'a>(
-    target: &'a Target,
-    provider: &'a str,
-    request: &'a SpeechRequest,
-    input: &'a str,
-    format: SpeechAudioFormat,
-) -> SynthesizeRequest<'a> {
-    SynthesizeRequest {
-        base_url: &target.base_url,
-        api_key: &target.api_key,
-        model: &target.model_name,
-        provider,
-        provider_scope: target.scope,
-        protocol: target.protocol,
-        input,
-        voice: request
-            .voice
-            .as_deref()
-            .or_else(|| default_voice_for(&target.model_name)),
-        format,
-    }
 }
 
 /// Wraps one synthesis stream in the audio response.
@@ -2088,12 +2288,731 @@ fn flag_enabled(value: &str) -> bool {
     )
 }
 
+/// One quoted or backticked span of a Message, with the byte range to mask
+/// from identifier scanning.
+struct QuotedContextSpan {
+    start: usize,
+    end: usize,
+    term: String,
+}
+
+/// Reads the latest three turns of a Chat and extracts safe dictation
+/// hotwords. Any permission or store failure degrades to no terms.
+async fn recent_context_terms(server: &SpaceServer, account: Id, chat: Option<Id>) -> Vec<String> {
+    let Some(chat) = chat else {
+        return Vec::new();
+    };
+    let names = match server.plane.state.read() {
+        Ok(state) => {
+            if !state.reads_container(chat, account) {
+                return Vec::new();
+            }
+            polish_names(&state, account, Some(chat))
+        }
+        Err(_) => return Vec::new(),
+    };
+    let page = server
+        .store
+        .reader()
+        .message_page(MessagePageQuery {
+            chat,
+            thread: None,
+            roots_only: false,
+            after: None,
+            before: None,
+            message: None,
+            limit: CONTEXT_HISTORY_MESSAGES,
+        })
+        .await;
+    let Ok(page) = page else {
+        return context_terms_from_history(None, &names);
+    };
+    // Only ordinary Message text is context. Card content, attachment
+    // messages, and non-text Messages are never read into a hotword prompt.
+    let texts: Vec<&str> = page
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| {
+            message.card.is_none() && message.file.is_none() && message.files.is_empty()
+        })
+        .map(|message| message.text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    context_terms_from_history(Some(&texts), &names)
+}
+
+/// Extracts bounded, deterministic context terms from Messages already in
+/// newest-first order. `None` is the read-failure path and yields no terms.
+fn context_terms_from_history(history: Option<&[&str]>, known_names: &[String]) -> Vec<String> {
+    let Some(history) = history else {
+        return Vec::new();
+    };
+    let recent: Vec<&str> = history
+        .iter()
+        .take(CONTEXT_HISTORY_MESSAGES)
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if recent.is_empty() {
+        return Vec::new();
+    }
+    let mut terms = Vec::new();
+    let mut seen = HashSet::new();
+    let mut used_chars = 0_usize;
+    {
+        let mut push = |raw: &str, keep_common_english: bool| {
+            push_context_term(
+                &mut terms,
+                &mut seen,
+                &mut used_chars,
+                raw,
+                keep_common_english,
+            );
+        };
+        for text in recent {
+            let sensitive = sensitive_text_ranges(text);
+            let quoted = quoted_context_spans(text);
+            for span in &quoted {
+                if !range_overlaps(&sensitive, span.start, span.end) {
+                    push(&span.term, true);
+                }
+            }
+            let lower = text.to_lowercase();
+            let same_byte_len = lower.len() == text.len();
+            let name_ranges = known_name_ranges(text, known_names);
+            for name in known_names {
+                if name.is_empty() {
+                    continue;
+                }
+                let needle = name.to_lowercase();
+                let visible = if same_byte_len {
+                    let mut offset = 0_usize;
+                    let mut found_visible = false;
+                    while let Some(found) = lower[offset..].find(&needle) {
+                        let start = offset + found;
+                        if !range_overlaps(&sensitive, start, start + needle.len()) {
+                            found_visible = true;
+                            break;
+                        }
+                        offset = start + needle.len();
+                    }
+                    found_visible
+                } else {
+                    lower.contains(&needle)
+                };
+                if visible {
+                    push(name, true);
+                }
+            }
+            let mut blocked: Vec<(usize, usize)> =
+                quoted.iter().map(|span| (span.start, span.end)).collect();
+            blocked.extend(name_ranges);
+            blocked.extend(sensitive);
+            for token in ascii_context_tokens(text, &blocked) {
+                push(token, false);
+            }
+        }
+    }
+    terms
+}
+
+/// Byte ranges of known Bot/Board names in one Message, so their individual
+/// words are not also added as separate identifier hotwords.
+fn known_name_ranges(text: &str, known_names: &[String]) -> Vec<(usize, usize)> {
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    for name in known_names {
+        let needle = name.to_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        let mut offset = 0_usize;
+        while let Some(found) = lower[offset..].find(&needle) {
+            let start = offset + found;
+            ranges.push((start, start + needle.len()));
+            offset = start + needle.len();
+        }
+    }
+    ranges
+}
+
+/// Whether a byte range touches any masked span.
+fn range_overlaps(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
+    ranges
+        .iter()
+        .any(|(range_start, range_end)| start < *range_end && end > *range_start)
+}
+
+/// Adds one normalized term within every count, length, and safety bound.
+fn push_context_term(
+    terms: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    used_chars: &mut usize,
+    raw: &str,
+    keep_common_english: bool,
+) {
+    if terms.len() >= MAX_CONTEXT_TERMS {
+        return;
+    }
+    let Some(term) = normalize_context_term(raw) else {
+        return;
+    };
+    let chars = term.chars().count();
+    if !(2..=MAX_CONTEXT_TERM_CHARS).contains(&chars) {
+        return;
+    }
+    let words: Vec<&str> = term.split_whitespace().collect();
+    if words.len() > MAX_CONTEXT_TERM_WORDS
+        || looks_like_sentence(&term)
+        || is_pure_number(&term)
+        || sensitive_context_term(&term)
+    {
+        return;
+    }
+    if !keep_common_english {
+        let parts: Vec<&str> = term
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.is_empty()
+            || parts
+                .iter()
+                .all(|part| is_context_stopword(part) || is_pure_number(part))
+        {
+            return;
+        }
+    }
+    let key = term.to_lowercase();
+    if seen.contains(&key) {
+        return;
+    }
+    let added = chars + if terms.is_empty() { 0 } else { 2 };
+    if used_chars.saturating_add(added) > MAX_CONTEXT_TERMS_CHARS {
+        return;
+    }
+    *used_chars += added;
+    seen.insert(key);
+    terms.push(term);
+}
+
+/// Collapses whitespace and strips accidental wrapping quotes.
+fn normalize_context_term(raw: &str) -> Option<String> {
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = cleaned
+        .trim_matches(|character: char| {
+            matches!(character, '"' | '\'' | '`' | '“' | '”' | '‘' | '’')
+        })
+        .trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+/// Whether a term reads like a full sentence rather than a hotword.
+fn looks_like_sentence(term: &str) -> bool {
+    term.chars()
+        .last()
+        .is_some_and(|character| matches!(character, '.' | '!' | '?' | '。' | '！' | '？'))
+}
+
+/// Whether a term is only digits and numeric separators.
+fn is_pure_number(term: &str) -> bool {
+    let mut saw_digit = false;
+    for character in term.chars() {
+        if character.is_ascii_digit() {
+            saw_digit = true;
+        } else if !matches!(character, '.' | ',' | '-' | '_' | '+' | ':' | '/') {
+            return false;
+        }
+    }
+    saw_digit
+}
+
+/// Whether a single term is a common English function word.
+fn is_context_stopword(term: &str) -> bool {
+    let lower = term.to_lowercase();
+    CONTEXT_STOPWORDS.contains(&lower.as_str())
+}
+
+/// Whether an ASCII token has a file-name, identifier, or initialism shape.
+/// Plain English words such as "Explain" or "ready" are noise, while
+/// `kube-ops`, `voice.toml`, `config_alpha`, and `ProjectAurora` qualify.
+fn has_identifier_feature(token: &str) -> bool {
+    if token
+        .chars()
+        .any(|character| matches!(character, '_' | '.' | '-'))
+    {
+        return true;
+    }
+    if token.chars().any(|character| character.is_ascii_digit()) {
+        return true;
+    }
+    token
+        .chars()
+        .skip(1)
+        .any(|character| character.is_ascii_uppercase())
+        || (token.len() >= 2
+            && token
+                .chars()
+                .all(|character| character.is_ascii_uppercase()))
+}
+
+/// Whether a term looks like a credential or other sensitive value.
+fn sensitive_context_term(term: &str) -> bool {
+    let lower = term.to_lowercase();
+    if lower.contains("://") || lower.contains('@') || lower.contains('=') {
+        return true;
+    }
+    if [
+        "sk-",
+        "sk-ant-",
+        "pk-",
+        "rk-",
+        "glpat-",
+        "hf_",
+        "shpat_",
+        "dop_v1_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "akia",
+        "asia",
+        "aiza",
+        "eyj",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    if lower.len() >= 16 && lower.chars().all(|character| character.is_ascii_hexdigit()) {
+        return true;
+    }
+    let components: Vec<&str> = lower
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|component| !component.is_empty())
+        .collect();
+    components.iter().any(|component| {
+        matches!(
+            *component,
+            "password"
+                | "passwd"
+                | "secret"
+                | "token"
+                | "credential"
+                | "credentials"
+                | "authorization"
+                | "bearer"
+                | "vault"
+                | "passcode"
+                | "apikey"
+                | "cookie"
+                | "otp"
+        )
+    }) || components.windows(2).any(|pair| {
+        matches!(
+            (pair[0], pair[1]),
+            ("api", "key") | ("private", "key") | ("access", "key") | ("session", "id")
+        )
+    })
+}
+
+/// Whether an ASCII token introduces a credential assignment whose next
+/// tokens should not become hotwords.
+fn is_sensitive_assignment_key(token: &str) -> bool {
+    if sensitive_context_term(token) {
+        return true;
+    }
+    token
+        .to_ascii_lowercase()
+        .split(['_', '-'])
+        .filter(|component| !component.is_empty())
+        .any(|component| {
+            matches!(
+                component,
+                "password"
+                    | "passwd"
+                    | "secret"
+                    | "token"
+                    | "key"
+                    | "credential"
+                    | "credentials"
+                    | "authorization"
+                    | "bearer"
+                    | "cookie"
+                    | "otp"
+                    | "passcode"
+                    | "private"
+                    | "access"
+                    | "apikey"
+                    | "vault"
+            )
+        })
+}
+
+/// Finds quoted and backticked spans; all spans mask identifier scanning,
+/// whether or not their own content becomes a hotword.
+fn quoted_context_spans(text: &str) -> Vec<QuotedContextSpan> {
+    let characters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut spans = Vec::new();
+    let mut index = 0_usize;
+    while index < characters.len() {
+        let (start, open) = characters[index];
+        let closer = match open {
+            '"' => Some('"'),
+            '“' => Some('”'),
+            '‘' => Some('’'),
+            '`' => Some('`'),
+            _ => None,
+        };
+        let Some(closer) = closer else {
+            index += 1;
+            continue;
+        };
+        let Some(close_index) =
+            (index + 1..characters.len()).find(|&candidate| characters[candidate].1 == closer)
+        else {
+            index += 1;
+            continue;
+        };
+        let inner_start = start + open.len_utf8();
+        let inner_end = characters[close_index].0;
+        let end = inner_end + characters[close_index].1.len_utf8();
+        spans.push(QuotedContextSpan {
+            start,
+            end,
+            term: text[inner_start..inner_end].to_owned(),
+        });
+        index = close_index + 1;
+    }
+    spans
+}
+
+/// PEM blocks, URLs, email addresses, and credential assignments that must
+/// never contribute a quoted term or identifier fragment to a hotword prompt.
+fn sensitive_text_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = pem_ranges(text);
+    ranges.extend(url_or_email_ranges(text));
+    for (token_start, token_end, token) in ascii_token_spans(text) {
+        if range_overlaps(&ranges, token_start, token_end) {
+            continue;
+        }
+        let key = token.trim_end_matches('.');
+        if key.is_empty() || !is_sensitive_assignment_key(key) {
+            continue;
+        }
+        let key_end = token_start + key.len();
+        let mut after = skip_context_whitespace(text, key_end);
+        // A JSON-style `"password": "value"` has a closing quote between the
+        // key token and its separator.
+        if matches!(peek_context_char(text, after), Some('"' | '\'' | '`')) {
+            let quote_end = after + text[after..].chars().next().map_or(0, char::len_utf8);
+            let probe = skip_context_whitespace(text, quote_end);
+            if matches!(peek_context_char(text, probe), Some('=' | ':')) {
+                after = probe;
+            }
+        }
+        let value_start = if matches!(peek_context_char(text, after), Some('=' | ':')) {
+            assignment_value_start(text, after)
+        } else {
+            match skip_credential_connectors(text, after) {
+                Some(position) => assignment_value_start(text, position),
+                None => {
+                    let position = skip_context_whitespace(text, after);
+                    let starts_value = matches!(
+                        peek_context_char(text, position),
+                        Some('"' | '\'' | '`' | '“' | '‘')
+                    ) || peek_context_char(text, position)
+                        .is_some_and(|character| character.is_ascii_alphanumeric());
+                    if starts_value {
+                        position
+                    } else {
+                        continue;
+                    }
+                }
+            }
+        };
+        if let Some(value_end) = assignment_value_end(text, value_start) {
+            let value_end = extend_auth_scheme_value(text, value_start, value_end);
+            ranges.push((token_start, value_end));
+        }
+    }
+    ranges
+}
+
+/// Line ranges of PEM armor and its base64 body, including BEGIN/END lines.
+fn pem_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut offset = 0_usize;
+    let mut in_pem = false;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        let end = offset + line.len();
+        offset = end;
+        let has_begin = line.contains("-----BEGIN");
+        let has_end = line.contains("-----END");
+        if has_begin {
+            ranges.push((start, end));
+            in_pem = !has_end;
+        } else if in_pem {
+            ranges.push((start, end));
+            if has_end {
+                in_pem = false;
+            }
+        } else if has_end {
+            ranges.push((start, end));
+        }
+    }
+    ranges
+}
+
+/// Whitespace-delimited words that look like URLs or email addresses.
+fn url_or_email_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut word_start: Option<usize> = None;
+    for (index, character) in text.char_indices() {
+        if character.is_whitespace() {
+            if let Some(start) = word_start.take() {
+                let word = &text[start..index];
+                if word.contains("://") || word.contains('@') {
+                    ranges.push((start, index));
+                }
+            }
+        } else if word_start.is_none() {
+            word_start = Some(index);
+        }
+    }
+    if let Some(start) = word_start {
+        let word = &text[start..];
+        if word.contains("://") || word.contains('@') {
+            ranges.push((start, text.len()));
+        }
+    }
+    ranges
+}
+
+/// ASCII token spans with byte positions, used to find credential keys and
+/// their following values.
+fn ascii_token_spans(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut end = 0_usize;
+    for (index, character) in text.char_indices() {
+        let allowed = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
+        if allowed {
+            if start.is_none() {
+                start = Some(index);
+            }
+            end = index + character.len_utf8();
+        } else if let Some(token_start) = start.take() {
+            tokens.push((token_start, end, &text[token_start..end]));
+        }
+    }
+    if let Some(token_start) = start {
+        tokens.push((token_start, end, &text[token_start..end]));
+    }
+    tokens
+}
+
+fn peek_context_char(text: &str, position: usize) -> Option<char> {
+    text[position..].chars().next()
+}
+
+fn skip_context_whitespace(text: &str, mut position: usize) -> usize {
+    while let Some(character) = peek_context_char(text, position) {
+        if character.is_whitespace() {
+            position += character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    position
+}
+
+/// Skips `:`/`=` separators and spaces after one credential key.
+fn assignment_value_start(text: &str, mut position: usize) -> usize {
+    loop {
+        position = skip_context_whitespace(text, position);
+        if matches!(peek_context_char(text, position), Some('=' | ':')) {
+            position += 1;
+        } else {
+            return position;
+        }
+    }
+}
+
+/// Skips filler such as `is`, `are`, or `set to` between a key and its value.
+fn skip_credential_connectors(text: &str, mut position: usize) -> Option<usize> {
+    let mut consumed = false;
+    for _ in 0..3 {
+        position = skip_context_whitespace(text, position);
+        let Some((word, word_end)) = next_context_ascii_word(text, position) else {
+            break;
+        };
+        if is_credential_connector(word) {
+            consumed = true;
+            position = word_end;
+        } else {
+            break;
+        }
+    }
+    consumed.then(|| skip_context_whitespace(text, position))
+}
+
+fn next_context_ascii_word(text: &str, start: usize) -> Option<(&str, usize)> {
+    let mut end = start;
+    for (offset, character) in text[start..].char_indices() {
+        let allowed = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
+        if !allowed {
+            break;
+        }
+        end = start + offset + character.len_utf8();
+    }
+    (end > start).then(|| (&text[start..end], end))
+}
+
+fn is_credential_connector(word: &str) -> bool {
+    matches!(
+        word.trim_end_matches('.').to_ascii_lowercase().as_str(),
+        "is" | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "equals"
+            | "equal"
+            | "set"
+            | "to"
+            | "as"
+            | "the"
+            | "a"
+            | "an"
+            | "not"
+            | "no"
+            | "value"
+    )
+}
+
+/// End of the value immediately following a credential assignment. Quoted
+/// values consume the closing quote; bare values end at whitespace.
+fn assignment_value_end(text: &str, position: usize) -> Option<usize> {
+    let position = skip_context_whitespace(text, position);
+    let first = peek_context_char(text, position)?;
+    let closer = match first {
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        '`' => Some('`'),
+        '“' => Some('”'),
+        '‘' => Some('’'),
+        _ => None,
+    };
+    if let Some(closer) = closer {
+        let inner_start = position + first.len_utf8();
+        if let Some(found) = text[inner_start..].find(closer) {
+            return Some(inner_start + found + closer.len_utf8());
+        }
+        return Some(
+            text[position..]
+                .find('\n')
+                .map_or(text.len(), |newline| position + newline),
+        );
+    }
+    for (offset, character) in text[position..].char_indices() {
+        if character.is_whitespace() {
+            return Some(position + offset);
+        }
+    }
+    Some(text.len())
+}
+
+/// Includes the token after an authentication scheme such as `Bearer` or
+/// `Basic`, since the scheme word alone is not the credential value.
+fn extend_auth_scheme_value(text: &str, value_start: usize, value_end: usize) -> usize {
+    let value = text[value_start..value_end].trim();
+    if !matches!(
+        value.to_ascii_lowercase().as_str(),
+        "bearer" | "basic" | "token" | "digest"
+    ) {
+        return value_end;
+    }
+    let next = skip_context_whitespace(text, value_end);
+    assignment_value_end(text, next).unwrap_or(value_end)
+}
+
+/// Extracts ASCII identifier/path tokens not covered by a masked span.
+fn ascii_context_tokens<'a>(text: &'a str, blocked: &[(usize, usize)]) -> Vec<&'a str> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut end = 0_usize;
+    for (index, character) in text.char_indices() {
+        let allowed = character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-');
+        if allowed {
+            if start.is_none() {
+                start = Some(index);
+            }
+            end = index + character.len_utf8();
+        } else if let Some(token_start) = start.take() {
+            collect_ascii_context_token(&text[token_start..end], token_start, blocked, &mut tokens);
+        }
+    }
+    if let Some(token_start) = start {
+        collect_ascii_context_token(&text[token_start..end], token_start, blocked, &mut tokens);
+    }
+    tokens
+}
+
+/// Keeps one ASCII token when it is outside blocked spans and has an
+/// identifier shape, rejecting stopwords, pure numbers, and sensitive values.
+fn collect_ascii_context_token<'a>(
+    token: &'a str,
+    token_start: usize,
+    blocked: &[(usize, usize)],
+    tokens: &mut Vec<&'a str>,
+) {
+    // A sentence-ending period is sentence punctuation, not part of a file
+    // name or identifier token.
+    let token = token.trim_end_matches('.');
+    let token_end = token_start + token.len();
+    if token.is_empty() {
+        return;
+    }
+    if range_overlaps(blocked, token_start, token_end) {
+        return;
+    }
+    let chars = token.chars().count();
+    if !(3..=32).contains(&chars)
+        || !token
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
+        || is_context_stopword(token)
+        || is_pure_number(token)
+        || sensitive_context_term(token)
+        || !has_identifier_feature(token)
+    {
+        return;
+    }
+    tokens.push(token);
+}
+
+/// Builds the optional transcription prompt from selected context terms.
+fn context_terms_prompt(terms: &[String]) -> Option<String> {
+    (!terms.is_empty()).then(|| format!("Terms: {}", terms.join(", ")))
+}
+
 /// Tidies one transcript through the assist path, falling back to the raw text.
 async fn polish_transcript(
     server: &SpaceServer,
     account: Id,
     chat: Option<Id>,
     raw_text: &str,
+    context_terms: &[String],
 ) -> String {
     let raw_chars = raw_text.chars().count();
     if raw_chars == 0 || raw_chars > MAX_POLISH_INPUT_CHARS {
@@ -2108,7 +3027,12 @@ async fn polish_transcript(
     } else {
         names.join(", ")
     };
-    let input = format!("Names: {names_text}\nTranscript: {raw_text}");
+    let terms_text = if context_terms.is_empty() {
+        "(none)".to_owned()
+    } else {
+        context_terms.join(", ")
+    };
+    let input = format!("Names: {names_text}\nContext terms: {terms_text}\nTranscript: {raw_text}");
     let max_output = u32::try_from(raw_text.chars().count().saturating_mul(2))
         .unwrap_or(u32::MAX)
         .clamp(128, VOICE_POLISH_MAX_OUTPUT);
@@ -2222,8 +3146,9 @@ fn clean_polish_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_POLISH_NAME_CHARS, MAX_POLISH_NAMES, MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD,
-        acceptable_polish, acceptable_script, acceptable_voice, clean_polish_name,
+        MAX_CONTEXT_TERMS, MAX_CONTEXT_TERMS_CHARS, MAX_POLISH_NAME_CHARS, MAX_POLISH_NAMES,
+        MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD, acceptable_polish, acceptable_script,
+        acceptable_voice, clean_polish_name, context_terms_from_history, context_terms_prompt,
         default_voice_for, flag_enabled, is_table_separator, needs_summary, normalize_content_type,
         preference_rank, speech_markdown, strip_inline,
     };
@@ -2488,5 +3413,333 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
         assert_eq!(super::timestamp_candidate_rank("custom-stt-v2"), 1);
         assert_eq!(super::timestamp_candidate_rank("gpt-4o-transcribe"), 2);
         assert_eq!(super::timestamp_candidate_rank("gpt-4o-mini-transcribe"), 2);
+    }
+
+    #[test]
+    fn context_terms_extract_recent_terms_and_skip_old_history() {
+        let names = vec![
+            "Research Bot".to_owned(),
+            "Release Board".to_owned(),
+            "Neha".to_owned(),
+        ];
+        let texts = [
+            "Please deploy “Project Aurora” with `voice.toml` and config_alpha for Research Bot.",
+            "The second turn mentions Project_Aurora, 12345 and the.",
+            "Use “Bluebird” and beta.v2 for the Release Board; the config_alpha repeats.",
+            "Third recent turn has gamma-service.",
+            "Fourth recent turn has delta.input.",
+            "Fifth recent turn has epsilon_42.",
+            "Old history has legacyterm and excluded.toml.",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &names);
+        for expected in [
+            "Project Aurora",
+            "voice.toml",
+            "config_alpha",
+            "Research Bot",
+            "Project_Aurora",
+            "Bluebird",
+            "beta.v2",
+            "gamma-service",
+            "delta.input",
+            "epsilon_42",
+            "Release Board",
+        ] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "missing {expected}: {terms:?}"
+            );
+        }
+        for forbidden in ["legacyterm", "excluded.toml", "12345", "the", "Please"] {
+            assert!(
+                terms
+                    .iter()
+                    .all(|term| !term.eq_ignore_ascii_case(forbidden)),
+                "unexpected {forbidden}: {terms:?}"
+            );
+        }
+        assert!(
+            terms.iter().all(|term| term != "Neha"),
+            "known names only appear when the history mentions them: {terms:?}"
+        );
+        assert_eq!(
+            terms
+                .iter()
+                .filter(|term| term.eq_ignore_ascii_case("config_alpha"))
+                .count(),
+            1,
+            "case-insensitive duplicates keep the newest occurrence once"
+        );
+        assert!(
+            terms.iter().position(|term| term == "Project Aurora")
+                < terms.iter().position(|term| term == "epsilon_42"),
+            "newer terms come before older ones: {terms:?}"
+        );
+    }
+
+    #[test]
+    fn context_terms_redact_compound_credentials_and_pem_blocks() {
+        let texts = [
+            "Use AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY and AWS_SECRET_ACCESS_KEY = wJalrSecond/K7Second for the bucket.",
+            "Set DATABASE_PASSWORD is BlueDragon2024 before deploy; DATABASE_PASSWORD is \"BlueDragon2026\" stays hidden.",
+            "secret_key = abcdef123456 and client_secret: \"q8w9e7r6t5y4\" and client_id: visible-id.",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n-----END PRIVATE KEY-----",
+            "Also DATABASE_PASSWORD \"BlueDragon2025\", {\"token\":\"jwt-secret-value\"} and API_KEY hunter2 stay private; leave glpat-abc123, hf_abc123, sk-ant-abc123, shpat_abc123 and dop_v1_abc123 out.",
+            "Keep kube-ops, \"Bluebird\", voice.toml and config_alpha, plus normal_identifier.",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &[]);
+        let joined = terms.join(" ");
+        for forbidden in [
+            "wJalrXUtnFEMI",
+            "K7MDENG",
+            "bPxRfiCYEXAMPLEKEY",
+            "wJalrSecond",
+            "K7Second",
+            "BlueDragon2024",
+            "BlueDragon2025",
+            "BlueDragon2026",
+            "abcdef123456",
+            "q8w9e7r6t5y4",
+            "jwt-secret-value",
+            "hunter2",
+            "glpat-abc123",
+            "hf_abc123",
+            "sk-ant-abc123",
+            "shpat_abc123",
+            "dop_v1_abc123",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+            "PRIVATE KEY",
+            "BEGIN",
+        ] {
+            assert!(
+                !joined.contains(forbidden),
+                "credential or PEM content leaked ({forbidden}): {terms:?}"
+            );
+        }
+        for expected in [
+            "kube-ops",
+            "Bluebird",
+            "voice.toml",
+            "config_alpha",
+            "normal_identifier",
+            "client_id",
+            "visible-id",
+        ] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "missing {expected}: {terms:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_terms_ordinary_key_and_secret_sentences_keep_later_identifiers() {
+        let texts = [
+            "Set the api key. Keep kube-ops, voice.toml, config_alpha, ProjectAurora.",
+            "Make sure the secret is set before deploying kube-ops and voice.toml.",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &[]);
+        for expected in ["kube-ops", "voice.toml", "config_alpha", "ProjectAurora"] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "ordinary key/secret prose must not swallow later {expected}: {terms:?}"
+            );
+        }
+        for not_a_hotword in ["key", "secret", "before", "deploying"] {
+            assert!(
+                terms
+                    .iter()
+                    .all(|term| !term.eq_ignore_ascii_case(not_a_hotword)),
+                "plain prose word {not_a_hotword} should not be a hotword: {terms:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_terms_keep_known_names_and_quoted_common_words() {
+        let names = vec!["Build".to_owned(), "Version".to_owned()];
+        let terms = context_terms_from_history(
+            Some(&["Build and Version were named; “Explain” was quoted."]),
+            &names,
+        );
+        for expected in ["Build", "Version", "Explain"] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "known names and quoted words bypass common-English noise filtering: {terms:?}"
+            );
+        }
+        let plain = context_terms_from_history(Some(&["Explain Build Version well-known."]), &[]);
+        for noise in ["Explain", "Build", "Version", "well-known"] {
+            assert!(
+                plain.iter().all(|term| !term.eq_ignore_ascii_case(noise)),
+                "unquoted plain noise {noise} stays filtered: {plain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_terms_skip_plain_english_noise_but_keep_identifiers() {
+        let texts = [
+            "Explain ready Deploy Run Build Check rotate share expires soon said left Set flow page Meet Version well-known well-tested.",
+            "Keep kube-ops, ProjectAurora, voice.toml, config_alpha and “Quoted Term”.",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &[]);
+        let lower: Vec<String> = terms.iter().map(|term| term.to_lowercase()).collect();
+        for noise in [
+            "explain",
+            "ready",
+            "deploy",
+            "run",
+            "build",
+            "check",
+            "rotate",
+            "share",
+            "expires",
+            "soon",
+            "said",
+            "left",
+            "set",
+            "flow",
+            "page",
+            "meet",
+            "version",
+            "well-known",
+            "well-tested",
+        ] {
+            assert!(
+                lower.iter().all(|term| term != noise),
+                "ordinary English noise stayed in the terms ({noise}): {terms:?}"
+            );
+        }
+        for expected in [
+            "kube-ops",
+            "ProjectAurora",
+            "voice.toml",
+            "config_alpha",
+            "Quoted Term",
+        ] {
+            assert!(
+                terms.iter().any(|term| term == expected),
+                "missing identifier or quoted term {expected}: {terms:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_terms_skip_credentials_sentences_and_numbers() {
+        let texts = [
+            "Never include \"sk-live-secret-123\" or `ghp_abcdefghijklmnop` or password=hunter2 or Authorization: Bearer abc123 or vault://my-secret.",
+            "Also skip \"one two three four five six seven\" and 12345 and ...",
+            "Keep voice.toml and “Bluebird”.",
+        ];
+        let terms = context_terms_from_history(Some(&texts), &[]);
+        let joined = terms.join(" ");
+        for forbidden in [
+            "sk-live-secret-123",
+            "ghp_abcdefghijklmnop",
+            "hunter2",
+            "abc123",
+            "my-secret",
+            "vault",
+            "one two three",
+            "12345",
+        ] {
+            assert!(
+                !joined.contains(forbidden),
+                "sensitive or sentence text leaked ({forbidden}): {terms:?}"
+            );
+        }
+        assert!(terms.iter().any(|term| term == "voice.toml"), "{terms:?}");
+        assert!(terms.iter().any(|term| term == "Bluebird"), "{terms:?}");
+    }
+
+    #[test]
+    fn context_terms_bound_count_and_character_budget() {
+        let short_messages: Vec<String> = (0..6)
+            .map(|message| {
+                (0..8)
+                    .map(|index| format!("t{:02}", message * 8 + index))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .chain(std::iter::once("oldterm".to_owned()))
+            .collect();
+        let short_refs: Vec<&str> = short_messages.iter().map(String::as_str).collect();
+        let terms = context_terms_from_history(Some(&short_refs), &[]);
+        assert_eq!(terms.len(), MAX_CONTEXT_TERMS);
+        assert!(terms.iter().any(|term| term == "t00"), "{terms:?}");
+        assert!(
+            terms.iter().all(|term| term != "t30"),
+            "terms after the cap stay out: {terms:?}"
+        );
+        assert!(terms.iter().all(|term| term != "oldterm"));
+        let joined_chars =
+            terms.iter().map(|term| term.chars().count()).sum::<usize>() + (terms.len() - 1) * 2;
+        assert!(joined_chars <= MAX_CONTEXT_TERMS_CHARS);
+
+        let long_messages: Vec<String> = (0..6)
+            .map(|message| {
+                (0..8)
+                    .map(|index| format!("identifier{:02}{}", message * 8 + index, "x".repeat(20)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        let long_refs: Vec<&str> = long_messages.iter().map(String::as_str).collect();
+        let long_terms = context_terms_from_history(Some(&long_refs), &[]);
+        let long_joined = long_terms
+            .iter()
+            .map(|term| term.chars().count())
+            .sum::<usize>()
+            + long_terms.len().saturating_sub(1) * 2;
+        assert!(long_terms.len() <= MAX_CONTEXT_TERMS);
+        assert!(
+            long_joined <= MAX_CONTEXT_TERMS_CHARS,
+            "the character budget bounds long identifier terms: {long_joined}"
+        );
+
+        let cjk_text = (0..40)
+            .map(|index| format!("“语音识别{index:02}”"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let cjk_terms = context_terms_from_history(Some(&[cjk_text.as_str()]), &[]);
+        let cjk_joined = cjk_terms
+            .iter()
+            .map(|term| term.chars().count())
+            .sum::<usize>()
+            + cjk_terms.len().saturating_sub(1) * 2;
+        assert!(
+            cjk_terms.len() < MAX_CONTEXT_TERMS,
+            "CJK terms respect the character budget before the term cap: {cjk_terms:?}"
+        );
+        assert!(
+            cjk_joined <= MAX_CONTEXT_TERMS_CHARS,
+            "CJK terms stay within the conservative character budget: {cjk_joined}"
+        );
+        let prompt = context_terms_prompt(&cjk_terms).unwrap();
+        assert!(
+            prompt.chars().count() <= 200,
+            "CJK prompt stays within roughly 200 characters: {prompt}"
+        );
+        assert!(
+            15 + cjk_joined <= 200,
+            "the polish Context terms line also stays within roughly 200 characters"
+        );
+    }
+
+    #[test]
+    fn context_terms_empty_history_and_read_failure_yield_no_prompt() {
+        let names = vec!["Research Bot".to_owned()];
+        assert!(context_terms_from_history(None, &names).is_empty());
+        assert!(context_terms_from_history(Some(&[]), &names).is_empty());
+        assert!(
+            context_terms_from_history(Some(&["", "   "]), &names).is_empty(),
+            "empty messages do not create a names-only prompt"
+        );
+        assert!(context_terms_prompt(&[]).is_none());
+        assert_eq!(
+            context_terms_prompt(&["Project Aurora".to_owned()]),
+            Some("Terms: Project Aurora".to_owned())
+        );
     }
 }

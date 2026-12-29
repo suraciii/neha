@@ -9,7 +9,7 @@ use neha::record::{Author, EventDraft, EventKind, PageAccess};
 use neha::role::Role;
 use neha::surface::{CommandCall, Search, SearchKind, SearchResults};
 use neha::time::Timestamp;
-use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
+use neha_record_sql::store::{AppendRequest, Store};
 use neha_space::commands;
 use neha_space::identity::{Account, Session};
 use neha_space::server::ApiError;
@@ -1047,9 +1047,6 @@ async fn a_search_matches_a_readable_groups_canvas() {
 async fn an_old_nul_message_survives_restart_and_rebuild() {
     use std::sync::Arc;
 
-    use sqlx::sqlite::SqliteConnectOptions;
-    use sqlx::{Connection as _, SqliteConnection};
-
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let user = Id::new();
@@ -1101,7 +1098,8 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .append(AppendRequest::new(Id::new(), "old-nul", drafts))
         .await
         .unwrap();
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    crate::support::rebuild_projections_offline(&home).await;
+    let projected = record.open_projected().await.unwrap();
     assert_eq!(
         projected
             .reader()
@@ -1122,24 +1120,10 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .await
         .unwrap();
 
-    let mut connection = SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(home.db_path())
-            .create_if_missing(false),
-    )
-    .await
-    .unwrap();
-    sqlx::query(
-        "DELETE FROM meta WHERE key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    drop(connection);
+    crate::support::rebuild_projections_offline(&home).await;
 
     let record = Arc::new(Store::open(&home).await.unwrap());
-    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    let rebuilt = record.open_projected().await.unwrap();
     let messages = rebuilt
         .reader()
         .messages_after(chat, None, neha::seq::Seq::ZERO, None)

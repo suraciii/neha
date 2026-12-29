@@ -88,6 +88,8 @@ const chatActions = {
   "chatActions.voiceDock.hangup": "Hang up",
   "chatActions.voiceDock.mute": "Mute microphone",
   "chatActions.voiceDock.unmute": "Unmute microphone",
+  "chatActions.voiceDock.microphone": "Choose microphone",
+  "chatActions.voiceDock.defaultMicrophone": "System default",
   "chatActions.voiceDock.handsFree": "Hands-free",
   "chatActions.voiceDock.pushToTalk": "Hold to talk",
   "chatActions.voiceDock.switchToHandsFree": "Switch to hands-free",

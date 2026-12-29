@@ -43,11 +43,11 @@ pub(super) struct ContractStores {
     rebuild: RebuildMode,
 }
 
-/// The seq0 projection rebuild path a contract fixture supports. SQLite still
-/// exposes the runtime rebuild; PostgreSQL retired runtime seq0 rebuild and
-/// keeps the offline migration transaction as the parity oracle.
+/// The offline seq0 projection rebuild path a contract fixture supports. Both
+/// backends retire runtime rebuild; fixtures use the explicit offline helper as
+/// the parity oracle.
 enum RebuildMode {
-    Runtime,
+    SqliteOffline,
     #[cfg(feature = "postgres")]
     PostgresOffline {
         pool: sqlx::PgPool,
@@ -60,7 +60,28 @@ impl ContractStores {
     /// supported path and returns the replayed state and cursor.
     pub(super) async fn rebuild_projections(&self) -> (State, Seq) {
         match &self.rebuild {
-            RebuildMode::Runtime => self.store.rebuild_projections().await.unwrap(),
+            RebuildMode::SqliteOffline => {
+                let path = self
+                    .store
+                    .database_file()
+                    .expect("SQLite record path")
+                    .to_path_buf();
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .busy_timeout(std::time::Duration::from_secs(5));
+                let mut connection =
+                    <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+                        .await
+                        .unwrap();
+                let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+                let rebuilt = crate::store::projection_metadata::rebuild_projections_in_tx(
+                    &mut crate::db::DbExec::Sqlite(&mut tx),
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+                rebuilt
+            }
             #[cfg(feature = "postgres")]
             RebuildMode::PostgresOffline { pool, space_id } => {
                 let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, *space_id)
@@ -82,10 +103,9 @@ impl ContractStores {
 /// PostgreSQL.
 async fn run_backfill_memory_tombstones(fixture: &ContractStores) {
     match &fixture.rebuild {
-        RebuildMode::Runtime => {
+        RebuildMode::SqliteOffline => {
             let path = fixture
                 .store
-                .backend()
                 .database_file()
                 .expect("SQLite record path")
                 .to_path_buf();
@@ -120,10 +140,9 @@ async fn question_answer_context(
     question: Id,
 ) -> (Option<i64>, Option<String>) {
     match &fixture.rebuild {
-        RebuildMode::Runtime => {
+        RebuildMode::SqliteOffline => {
             let path = fixture
                 .store
-                .backend()
                 .database_file()
                 .expect("SQLite record path")
                 .to_path_buf();
@@ -7123,8 +7142,8 @@ async fn p2p_peers_round_trip_revocation_scope_and_restore<F: ContractFixture>()
         first.store.upsert_p2p_peer(row.clone()).await.unwrap();
     }
 
-    // Rows are ordered by creation time; the Arc<dyn RecordBackend> layer
-    // forwards the same read and keeps another Space empty.
+    // Rows are ordered by creation time; the dyn backend handle reads the
+    // same rows and keeps another Space empty.
     let listed = first.store.p2p_peers().await.unwrap();
     assert_eq!(
         listed,
@@ -7136,7 +7155,7 @@ async fn p2p_peers_round_trip_revocation_scope_and_restore<F: ContractFixture>()
         ]
     );
     assert_eq!(first.store.active_p2p_peers().await.unwrap(), listed);
-    let backend: Arc<dyn RecordBackend> = first.store.clone();
+    let backend: Arc<dyn RecordBackend> = first.store.backend();
     assert_eq!(backend.p2p_peers().await.unwrap(), listed);
     assert!(
         second.store.p2p_peers().await.unwrap().is_empty(),
@@ -9654,10 +9673,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     // projection_metadata() + rebuild_projections() parity.
     let meta = fixture.store.projection_metadata().await.unwrap();
     assert_eq!(meta.last_seq, last_seq);
-    assert_eq!(
-        meta.trust(crate::schema::build_schema_version()),
-        ProjectionTrust::Trusted
-    );
+    assert_eq!(meta.trust(), ProjectionTrust::Trusted);
 
     let (rebuilt_two, rebuilt_seq) = fixture.rebuild_projections().await;
     assert_eq!(rebuilt_seq, last_seq);
@@ -9665,12 +9681,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     assert!(rebuilt_two.questions.contains_key(&question));
     assert!(reader.approval_by_id(approval).await.unwrap().is_some());
     assert_eq!(
-        fixture
-            .store
-            .projection_metadata()
-            .await
-            .unwrap()
-            .trust(crate::schema::build_schema_version()),
+        fixture.store.projection_metadata().await.unwrap().trust(),
         ProjectionTrust::Trusted
     );
 
@@ -15503,6 +15514,94 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
     );
 }
 
+/// The canonical tables hydrated at `last_seq` must reproduce the live Hot
+/// `State` after planned writes, without replaying `events`.
+async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let projected = crate::store::ProjectedStore::open(fixture.store.backend())
+        .await
+        .unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let message = Id::new();
+    let task = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "hydrate-parity".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/hydrate",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Hydrate"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": group, "text": "hydrate"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": message,
+                        "owner": owner,
+                        "state": "ready",
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let metadata = fixture.store.projection_metadata().await.unwrap();
+    let hydrated = neha_record::entities::hydrate_hot_state(
+        metadata
+            .hot_projections
+            .as_ref()
+            .expect("the open metadata loads canonical Hot rows"),
+    )
+    .unwrap();
+    let live = projected.shared_state().read().unwrap().clone();
+    neha_record::entities::verify_hot_state_parity(&hydrated, &live).unwrap();
+    drop(projected);
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -15609,6 +15708,8 @@ macro_rules! contract_tests {
 
             contract_case!(process_event_history_snapshot_excludes_later_user_messages);
             contract_case!(projection_reads_serve_the_recorded_corpus);
+
+            contract_case!(hydrate_matches_live_state_after_writes);
 
             contract_case!(projection_reads_serve_every_file_of_a_message);
 

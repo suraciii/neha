@@ -21,6 +21,28 @@ async fn open() -> (tempfile::TempDir, PathBuf, Store) {
     (dir, db, store)
 }
 
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper, replacing the retired runtime rebuild.
+async fn rebuild_offline(store: &Store) {
+    let path = store
+        .database_file()
+        .expect("SQLite record path")
+        .to_path_buf();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    let mut connection = <SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut tx = sqlx::Connection::begin(&mut connection).await.unwrap();
+    crate::store::projection_metadata::rebuild_projections_in_tx(&mut crate::db::DbExec::Sqlite(
+        &mut tx,
+    ))
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 fn draft(kind: EventKind) -> EventDraft {
     let user = Id::new();
     match kind {
@@ -2606,7 +2628,7 @@ async fn a_message_row_without_files_json_reads_its_single_file() {
         ]))
         .await
         .unwrap();
-    store.rebuild_projections().await.unwrap();
+    rebuild_offline(&store).await;
     let mut connection = connect_raw(&home).await;
     sqlx::query("UPDATE messages SET files_json = NULL WHERE message_id = ?")
         .bind(message.to_string())
@@ -2706,7 +2728,7 @@ async fn a_message_source_channel_projects_and_a_null_row_reads_none() {
         ]))
         .await
         .unwrap();
-    store.rebuild_projections().await.unwrap();
+    rebuild_offline(&store).await;
 
     let messages = store
         .reader()
@@ -2752,7 +2774,7 @@ async fn a_message_source_channel_projects_and_a_null_row_reads_none() {
     );
 
     // Rebuilding the projection restores it from the recorded event.
-    store.rebuild_projections().await.unwrap();
+    rebuild_offline(&store).await;
     let messages = store
         .reader()
         .messages_after(chat, None, Seq::ZERO, None)

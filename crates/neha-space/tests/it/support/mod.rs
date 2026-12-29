@@ -70,6 +70,30 @@ pub(crate) async fn start(home: Home, port: u16) -> Result<Running, ServerError>
     }
 }
 
+/// Rebuilds every canonical projection table from the retained record through
+/// the explicit offline helper, certifying the projection markers. Integration
+/// tests that seed historical events through raw `Store::append` use this
+/// before reopening a Space, since runtime open no longer replays events.
+pub(crate) async fn rebuild_projections_offline(home: &Home) {
+    let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect(&format!(
+        "sqlite://{}",
+        home.db_path().display()
+    ))
+    .await
+    .expect("the Space database opens");
+    let mut transaction = sqlx::Connection::begin(&mut connection).await.unwrap();
+    neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(
+        &mut neha_record_sql::db::DbExec::Sqlite(&mut transaction),
+    )
+    .await
+    .expect("the offline projection rebuild succeeds");
+    transaction.commit().await.unwrap();
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut connection)
+        .await;
+    let _ = sqlx::Connection::close(connection).await;
+}
+
 /// Starts a fresh Space in a temporary directory.
 pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();

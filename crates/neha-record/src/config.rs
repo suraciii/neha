@@ -58,7 +58,7 @@ pub const RETENTION_DELETE_BATCH_SIZE: i64 = 5_000;
 ///
 /// When active (`retention_days > 0`), the retention task keeps the wider of
 /// `retention_days` and [`EVENT_RETENTION_MIN_EVENTS`] events behind `last_seq`
-/// (and never prunes past `projection_seq`). Setting `retention_days = 0`
+/// (and never prunes past `last_seq`). Setting `retention_days = 0`
 /// disables `events` pruning while leaving 7-day `commands` receipt TTL active.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EventRetentionPolicy {

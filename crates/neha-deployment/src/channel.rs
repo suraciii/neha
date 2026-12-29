@@ -3200,8 +3200,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_poll_task_keeps_its_connection_without_re_reading_the_sealed_token() {
-        use neha_record_sql::store::RecordBackend as _;
-
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = HostStore::open(directory.path())
             .await
@@ -3401,7 +3399,6 @@ mod tests {
     #[tokio::test]
     async fn local_delivery_reopens_a_closed_cached_runtime() {
         use neha::record::{Author, EventDraft, EventKind};
-        use neha_record_sql::store::RecordBackend as _;
 
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = HostStore::open(directory.path())
@@ -3566,7 +3563,6 @@ mod tests {
     /// window passes the poller takes the claim over and delivers it.
     #[tokio::test]
     async fn run_poll_keeps_the_cursor_for_a_live_inflight_receipt_until_takeover() {
-        use neha_record_sql::store::RecordBackend as _;
         use sqlx::Connection as _;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
