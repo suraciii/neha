@@ -411,6 +411,22 @@ impl RealtimePricing {
         let cached_rate = self
             .cached_text_input_per_million
             .unwrap_or(self.text_input_per_million);
+        let unattributed_input = usage.input_tokens.saturating_sub(
+            usage
+                .input_text_tokens
+                .saturating_add(usage.input_audio_tokens),
+        );
+        let unattributed_output = usage.output_tokens.saturating_sub(
+            usage
+                .output_text_tokens
+                .saturating_add(usage.output_audio_tokens),
+        );
+        let unattributed_input_rate = self
+            .text_input_per_million
+            .max(self.audio_input_per_million);
+        let unattributed_output_rate = self
+            .text_output_per_million
+            .max(self.audio_output_per_million);
         let numerator = u128::from(uncached_text)
             .saturating_mul(u128::from(self.text_input_per_million))
             .saturating_add(u128::from(cached_text).saturating_mul(u128::from(cached_rate)))
@@ -419,12 +435,19 @@ impl RealtimePricing {
                     .saturating_mul(u128::from(self.audio_input_per_million)),
             )
             .saturating_add(
+                u128::from(unattributed_input).saturating_mul(u128::from(unattributed_input_rate)),
+            )
+            .saturating_add(
                 u128::from(usage.output_text_tokens)
                     .saturating_mul(u128::from(self.text_output_per_million)),
             )
             .saturating_add(
                 u128::from(usage.output_audio_tokens)
                     .saturating_mul(u128::from(self.audio_output_per_million)),
+            )
+            .saturating_add(
+                u128::from(unattributed_output)
+                    .saturating_mul(u128::from(unattributed_output_rate)),
             );
         let cache_savings_micro_usd =
             if cached_text > 0 && cached_rate < self.text_input_per_million {
@@ -1886,5 +1909,43 @@ mod proptests {
         let scaled_realtime = scaled.realtime.expect("scaled realtime rates");
         assert_eq!(scaled_realtime.audio_input_per_million, 23_040_000);
         assert_eq!(scaled_realtime.audio_output_per_million, 46_080_000);
+    }
+
+    #[test]
+    fn realtime_pricing_bills_unattributed_tokens_at_the_conservative_max_rate() {
+        let pricing = RealtimePricing {
+            text_input_per_million: 4_000_000,
+            text_output_per_million: 16_000_000,
+            audio_input_per_million: 32_000_000,
+            audio_output_per_million: 64_000_000,
+            cached_text_input_per_million: Some(400_000),
+        };
+        // Provider reports only aggregate totals without text/audio breakdown.
+        let totals_only = RealtimeUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 500_000,
+            ..RealtimeUsage::default()
+        };
+        let calc = pricing.calculate(totals_only);
+        assert_eq!(calc.cost_micro_usd, 32_000_000 + 32_000_000);
+        assert_eq!(calc.cache_savings_micro_usd, 0);
+
+        // Provider reports partial breakdown (e.g., modality tokens not in text/audio):
+        // 500k unattributed input bills at max(4M, 32M) = 32M; 250k unattributed output
+        // bills at max(16M, 64M) = 64M.
+        let partial = RealtimeUsage {
+            input_tokens: 1_000_000,
+            output_tokens: 500_000,
+            input_text_tokens: 250_000,
+            input_audio_tokens: 250_000,
+            output_text_tokens: 250_000,
+            output_audio_tokens: 0,
+            cached_input_tokens: 0,
+        };
+        let partial_calc = pricing.calculate(partial);
+        assert_eq!(
+            partial_calc.cost_micro_usd,
+            1_000_000 + 8_000_000 + 16_000_000 + 4_000_000 + 16_000_000
+        );
     }
 }

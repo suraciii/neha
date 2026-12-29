@@ -1748,3 +1748,105 @@ fn endpoint_and_session_update_follow_the_ga_realtime_protocol() {
         true
     );
 }
+
+#[tokio::test]
+async fn benign_race_error_codes_keep_the_session_open_while_other_errors_remain_fatal() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "response_cancel_not_active",
+                    "message": "Cancellation failed: no active response found",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "conversation_already_has_active_response",
+                    "message": "Conversation already has an active response",
+                },
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_after_race"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.done",
+                "response": {"id": "resp_after_race", "status": "completed"},
+            }),
+        )
+        .await;
+        // Any other error code (or missing code) still fails the session.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": "invalid_value",
+                    "message": "fatal failure for sk-test",
+                },
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+    // Both benign race errors are ignored; the next event is the real response.
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseStarted { response_id } => {
+            assert_eq!(response_id, "resp_after_race");
+        }
+        other => panic!("expected response after benign race errors, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::ResponseFinished {
+            response_id,
+            status,
+        } => {
+            assert_eq!(response_id, "resp_after_race");
+            assert_eq!(status, "completed");
+        }
+        other => panic!("expected response finish, got {other:?}"),
+    }
+    match next_session_event(&mut session).await {
+        RealtimeDialogEvent::Error(ModelError::ProviderStream { message, .. }) => {
+            assert_eq!(message, "fatal failure for [redacted]");
+        }
+        other => panic!("expected fatal provider error for unknown code, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    assert!(session.is_closed());
+    no_more_session_events(&mut session).await;
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
