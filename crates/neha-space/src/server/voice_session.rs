@@ -783,7 +783,13 @@ pub(super) async fn release_screen_control(
 ) -> bool {
     let context = server.command_context();
     matches!(
-        crate::commands::resume_screen(&context, account.id, bot).await,
+        crate::commands::resume_screen(
+            &context.workspace_env(),
+            context.run_wake(),
+            account.id,
+            bot
+        )
+        .await,
         crate::commands::ScreenResumeOutcome::Resumed
     )
 }

@@ -1672,7 +1672,13 @@ impl TalkerCoordinator {
     async fn release_screen_control(&mut self) {
         let server = Arc::clone(&self.server);
         let context = server.command_context();
-        let outcome = crate::commands::resume_screen(&context, self.account.id, self.bot).await;
+        let outcome = crate::commands::resume_screen(
+            &context.workspace_env(),
+            context.run_wake(),
+            self.account.id,
+            self.bot,
+        )
+        .await;
         match outcome {
             crate::commands::ScreenResumeOutcome::Resumed => {
                 self.screen_control.paused_runs.clear();
@@ -2491,7 +2497,7 @@ impl TalkerCoordinator {
         use crate::commands::{ScreenPauseOutcome, pause_screen};
         let server = Arc::clone(&self.server);
         let context = server.command_context();
-        match pause_screen(&context, self.account.id, self.bot).await {
+        match pause_screen(&context.workspace_env(), self.account.id, self.bot).await {
             ScreenPauseOutcome::Paused { session } => {
                 self.apply_screen_control(true, Some(session), true, true)
                     .await;
@@ -2518,7 +2524,14 @@ impl TalkerCoordinator {
         use crate::commands::{ScreenResumeOutcome, resume_screen};
         let server = Arc::clone(&self.server);
         let context = server.command_context();
-        match resume_screen(&context, self.account.id, self.bot).await {
+        match resume_screen(
+            &context.workspace_env(),
+            context.run_wake(),
+            self.account.id,
+            self.bot,
+        )
+        .await
+        {
             ScreenResumeOutcome::Resumed => {
                 self.screen_control.paused_runs.clear();
                 self.apply_screen_control(false, None, false, false).await;
@@ -2694,7 +2707,7 @@ impl TalkerCoordinator {
             let started = Instant::now();
             let context = server.command_context();
             let result = crate::commands::inspect_screen(
-                &context,
+                &context.workspace_env(),
                 crate::commands::ScreenInspectRequest {
                     account,
                     chat,

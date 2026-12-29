@@ -1,13 +1,11 @@
 //! The handles one command handler reads and writes through, grouped by capability.
 //!
-//! [`CommandContext`] is the facade a handler receives. It owns [`Core`] and
-//! one narrow bundle per capability, plus the per-command values a caller sets
-//! through [`CommandContext::builder`]. Every field stays private: a handler
-//! reaches a handle through its accessor, a caller that needs only part of the
-//! context receives a bundle, and nobody hand-writes a forty-field literal.
+//! Dispatch borrows a domain environment from [`CommandContext`]. It owns
+//! [`Core`], the capability bundles and the values the caller sets through
+//! [`CommandContext::builder`]. Handlers receive only the borrowed services.
 //!
 //! A handler that needs a lock across its check and its write takes it from
-//! the context ([`CommandContext::management`], [`CommandContext::library`]).
+//! [`LentLocks`] ([`LentLocks::management`], [`LentLocks::library`]).
 //! A caller that already holds the lock moves the hold into the context
 //! beforehand, so the handler borrows a hold that exists instead of trusting a
 //! boolean that claims one does.
@@ -592,10 +590,9 @@ impl<'a> CommandContext<'a> {
         self.external_origin.as_deref()
     }
 
-    /// The pump handles a reset wakes once its mark is gone.
+    /// The pump handles a reset or a screen release wakes after recording.
     ///
-    /// Only the HTTP server's context carries them: a reset command always
-    /// enters there, and the handles are a cheap clone of the pump's own.
+    /// Only the HTTP server's context carries these handles.
     pub(crate) fn run_wake(&self) -> Option<&Arc<RunDeps>> {
         self.run_wake.as_ref()
     }

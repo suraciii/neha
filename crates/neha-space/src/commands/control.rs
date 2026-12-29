@@ -7,7 +7,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::commands::{
-    ApprovalsEnv, CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned,
+    ApprovalsEnv, Outcome, WorkspaceEnv, append, json_error, recorded_outcome, replay_owned,
     store_error,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -614,12 +614,13 @@ fn bot_is_paused_for_control(state: &State, bot: Id) -> bool {
 /// aborted. A pending Approval, Vault, or Control request is never preempted,
 /// and another account's control is never taken over.
 pub(crate) async fn pause_screen(
-    context: &CommandContext<'_>,
+    context: &WorkspaceEnv<'_>,
     account: Id,
     bot: Id,
 ) -> ScreenPauseOutcome {
+    let screens = context.computers.screens;
     let (computer, kind) = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = context.core.state.read() else {
             return ScreenPauseOutcome::Failed;
         };
         let Some(view) = state.owned_bot(bot, account) else {
@@ -639,29 +640,29 @@ pub(crate) async fn pause_screen(
     match kind.as_str() {
         "ssh" => return ScreenPauseOutcome::ScreenUnavailable,
         "hosted" => {
-            if !context.links().offers_screen(computer, "hosted") {
+            if !context.computers.links.offers_screen(computer, "hosted") {
                 return ScreenPauseOutcome::ScreenUnavailable;
             }
         }
         "local" => {
-            if !context.links().online(computer)
-                || !context.links().supports_local_control(computer)
+            if !context.computers.links.online(computer)
+                || !context.computers.links.supports_local_control(computer)
             {
                 return ScreenPauseOutcome::ScreenUnavailable;
             }
         }
         _ => return ScreenPauseOutcome::ScreenUnavailable,
     }
-    let ordering = match context.screens().lock_control(computer, bot).await {
+    let ordering = match screens.lock_control(computer, bot).await {
         Ok(ordering) => ordering,
         Err(_) => return ScreenPauseOutcome::Failed,
     };
     // A screen already held by another account, or by this account on another
     // Bot of a shared Local Computer, is the state the caller asked about.
     let local = kind == "local";
-    match context.screens().controller(computer, bot) {
+    match screens.controller(computer, bot) {
         Some(holder) if holder == account => {
-            let session = context.screens().voice_control_session(computer, bot);
+            let session = screens.voice_control_session(computer, bot);
             drop(ordering);
             return ScreenPauseOutcome::AlreadyPaused { session };
         }
@@ -672,18 +673,18 @@ pub(crate) async fn pause_screen(
         None => {}
     }
     if local {
-        if context.screens().controls_computer(computer, account) {
-            let session = context.screens().voice_control_session(computer, bot);
+        if screens.controls_computer(computer, account) {
+            let session = screens.voice_control_session(computer, bot);
             drop(ordering);
             return ScreenPauseOutcome::AlreadyPaused { session };
         }
-        if context.screens().computer_held(computer) {
+        if screens.computer_held(computer) {
             drop(ordering);
             return ScreenPauseOutcome::ScreenUnavailable;
         }
     }
     let (pending_request, paused_for_control) = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = context.core.state.read() else {
             drop(ordering);
             return ScreenPauseOutcome::Failed;
         };
@@ -697,25 +698,25 @@ pub(crate) async fn pause_screen(
         return ScreenPauseOutcome::WaitingOnScreen;
     }
     if paused_for_control {
-        let session = context.screens().voice_control_session(computer, bot);
+        let session = screens.voice_control_session(computer, bot);
         drop(ordering);
         return ScreenPauseOutcome::AlreadyPaused { session };
     }
     // The internal session exists only as the control lease's owner: it is
     // never attached to the Computer's screen relay and carries no input.
-    let viewer = context.screens().open_scoped(computer, bot, account, local);
+    let viewer = screens.open_scoped(computer, bot, account, local);
     let session = viewer.session.clone();
     drop(viewer);
-    let claim = match context.screens().claim_intent(&session) {
+    let claim = match screens.claim_intent(&session) {
         Ok(crate::screens::ControlClaim::Claimed(change)) => change,
         Ok(_) => {
-            let _ = context.screens().close(&session);
+            let _ = screens.close(&session);
             drop(ordering);
-            let session = context.screens().voice_control_session(computer, bot);
+            let session = screens.voice_control_session(computer, bot);
             return ScreenPauseOutcome::AlreadyPaused { session };
         }
         Err(_) => {
-            let _ = context.screens().close(&session);
+            let _ = screens.close(&session);
             drop(ordering);
             return ScreenPauseOutcome::ScreenUnavailable;
         }
@@ -724,7 +725,8 @@ pub(crate) async fn pause_screen(
     // hears it, the same order every claim uses; a store failure leaves the
     // screen free and ends the internal session.
     let recorded = context
-        .store()
+        .core
+        .store
         .append(AppendRequest::new(
             Id::new(),
             format!("screen.control:{}:claimed", claim.session()),
@@ -732,22 +734,20 @@ pub(crate) async fn pause_screen(
         ))
         .await;
     if recorded.is_err() {
-        let _ = context.screens().close(&session);
+        let _ = screens.close(&session);
         drop(ordering);
         return ScreenPauseOutcome::Failed;
     }
-    let applied = context.screens().claim(&session);
+    let applied = screens.claim(&session);
     if applied.is_err() {
         drop(ordering);
         return ScreenPauseOutcome::Failed;
     }
-    notify_control_change(context.links(), context.state(), &claim);
-    if let Some(worker) = context.worker() {
+    notify_control_change(context.computers.links, context.core.state, &claim);
+    if let Some(worker) = context.computers.worker {
         worker.mark_interactive(computer);
     }
-    context
-        .screens()
-        .mark_voice_control(computer, bot, &session);
+    screens.mark_voice_control(computer, bot, &session);
     drop(ordering);
     ScreenPauseOutcome::Paused { session }
 }
@@ -762,12 +762,14 @@ pub(crate) async fn pause_screen(
 /// the Computer, exactly as the viewer release does. No Approval, Vault, or
 /// Control request wait is touched.
 pub(crate) async fn resume_screen(
-    context: &CommandContext<'_>,
+    context: &WorkspaceEnv<'_>,
+    run_wake: Option<&Arc<neha_bot::run::RunDeps>>,
     account: Id,
     bot: Id,
 ) -> ScreenResumeOutcome {
+    let screens = context.computers.screens;
     let computer = {
-        let Ok(state) = context.state().read() else {
+        let Ok(state) = context.core.state.read() else {
             return ScreenResumeOutcome::Failed;
         };
         let Some(view) = state.owned_bot(bot, account) else {
@@ -775,24 +777,21 @@ pub(crate) async fn resume_screen(
         };
         view.computer
     };
-    let ordering = match context.screens().lock_control(computer, bot).await {
+    let ordering = match screens.lock_control(computer, bot).await {
         Ok(ordering) => ordering,
         Err(_) => return ScreenResumeOutcome::Failed,
     };
-    if !context.screens().holds(computer, bot, account) {
+    if !screens.holds(computer, bot, account) {
         drop(ordering);
         return ScreenResumeOutcome::NotControlling;
     }
-    let voice_session = context.screens().voice_control_session(computer, bot);
-    let Some(change) = context
-        .screens()
-        .release_held_intent(computer, bot, account)
-    else {
+    let voice_session = screens.voice_control_session(computer, bot);
+    let Some(change) = screens.release_held_intent(computer, bot, account) else {
         drop(ordering);
         return ScreenResumeOutcome::NotControlling;
     };
     let settled = match crate::screens::control_resume_drafts(
-        context.state(),
+        context.core.state,
         change.computer(),
         change.bot(),
     ) {
@@ -806,7 +805,8 @@ pub(crate) async fn resume_screen(
     let mut drafts = vec![control_change_draft(&change)];
     drafts.extend(settled.iter().cloned());
     let recorded = context
-        .store()
+        .core
+        .store
         .append(AppendRequest::new(
             Id::new(),
             format!("screen.control:{}:{}", change.session(), change.action()),
@@ -819,23 +819,21 @@ pub(crate) async fn resume_screen(
         drop(ordering);
         return ScreenResumeOutcome::Failed;
     }
-    let released = context.screens().release_held(computer, bot, account);
+    let released = screens.release_held(computer, bot, account);
     debug_assert!(
         released.is_some(),
         "the screen's guard holds the control the release planned on"
     );
-    notify_control_change(context.links(), context.state(), &change);
-    context
-        .screens()
-        .report(change.session(), computer, ScreenEvent::ControlReleased);
+    notify_control_change(context.computers.links, context.core.state, &change);
+    screens.report(change.session(), computer, ScreenEvent::ControlReleased);
     if let Some(session) = voice_session {
-        let _ = context.screens().close(&session);
+        let _ = screens.close(&session);
     }
-    context.screens().clear_voice_control(computer, bot);
+    screens.clear_voice_control(computer, bot);
     drop(ordering);
-    if let Some(deps) = context.run_wake() {
+    if let Some(deps) = run_wake {
         for bot in resumed {
-            context.runs().enqueue_deps(deps, bot);
+            context.core.runs.enqueue_deps(deps, bot);
         }
     }
     ScreenResumeOutcome::Resumed
@@ -862,11 +860,12 @@ pub(crate) async fn close_voice_control<S: crate::screens::ScreenHost + 'static>
 /// state supplies whether anyone holds the screen and which internal session
 /// a voice pause opened. Returns `None` when the account may not read the Bot.
 pub(crate) fn screen_control_snapshot(
-    context: &CommandContext<'_>,
+    context: &WorkspaceEnv<'_>,
     account: Id,
     bot: Id,
 ) -> Option<ScreenControlSnapshot> {
-    let state = context.state().read().ok()?;
+    let screens = context.computers.screens;
+    let state = context.core.state.read().ok()?;
     let view = state.can_use_bot(bot, account)?;
     let computer = view.computer;
     let paused_runs = state
@@ -883,9 +882,9 @@ pub(crate) fn screen_control_snapshot(
         .map(|run| run.id)
         .collect();
     Some(ScreenControlSnapshot {
-        controlled: context.screens().controlled(computer, bot),
+        controlled: screens.controlled(computer, bot),
         computer: Some(computer),
-        voice_session: context.screens().voice_control_session(computer, bot),
+        voice_session: screens.voice_control_session(computer, bot),
         paused_runs,
     })
 }
@@ -1162,13 +1161,13 @@ mod tests {
     async fn pause_records_control_and_resume_releases_and_resumes_the_run() {
         let (space, owner, computer, bot, chat, _link, _incoming) = screen_space().await;
         let context = space.context();
-        let paused = pause_screen(&context, owner.id, bot).await;
+        let paused = pause_screen(&context.workspace_env(), owner.id, bot).await;
         let ScreenPauseOutcome::Paused { session } = paused else {
             panic!("a free Local screen pauses: {paused:?}");
         };
         assert!(space.plane.screens.controlled(computer, bot));
         assert!(space.plane.screens.holds(computer, bot, owner.id));
-        let snapshot = screen_control_snapshot(&context, owner.id, bot).unwrap();
+        let snapshot = screen_control_snapshot(&context.workspace_env(), owner.id, bot).unwrap();
         assert!(snapshot.controlled);
         assert_eq!(snapshot.computer, Some(computer));
         assert_eq!(snapshot.voice_session.as_deref(), Some(session.as_str()));
@@ -1180,7 +1179,7 @@ mod tests {
         );
         // Pausing again is the same answer and keeps the internal session.
         assert_eq!(
-            pause_screen(&context, owner.id, bot).await,
+            pause_screen(&context.workspace_env(), owner.id, bot).await,
             ScreenPauseOutcome::AlreadyPaused {
                 session: Some(session.clone())
             }
@@ -1189,7 +1188,7 @@ mod tests {
         let run = space.queue_run_for_test(bot, chat, owner.id);
         wait_run_for_control(&space, owner.id, bot, computer, run).await;
         assert_eq!(
-            resume_screen(&context, owner.id, bot).await,
+            resume_screen(&context.workspace_env(), context.run_wake(), owner.id, bot).await,
             ScreenResumeOutcome::Resumed
         );
         assert!(!space.plane.screens.controlled(computer, bot));
@@ -1205,12 +1204,12 @@ mod tests {
         // The second resume finds no control and records nothing.
         let before = recorded.len();
         assert_eq!(
-            resume_screen(&context, owner.id, bot).await,
+            resume_screen(&context.workspace_env(), context.run_wake(), owner.id, bot).await,
             ScreenResumeOutcome::NotControlling
         );
         assert_eq!(events(&space).await.len(), before);
         assert_eq!(
-            screen_control_snapshot(&context, owner.id, bot)
+            screen_control_snapshot(&context.workspace_env(), owner.id, bot)
                 .unwrap()
                 .voice_session,
             None
@@ -1239,7 +1238,7 @@ mod tests {
         // No live control is held, so this must not reach the release path
         // that withdraws an accepted-but-unclaimed Control request.
         assert_eq!(
-            resume_screen(&context, owner.id, bot).await,
+            resume_screen(&context.workspace_env(), context.run_wake(), owner.id, bot).await,
             ScreenResumeOutcome::NotControlling
         );
         assert_eq!(events(&space).await.len(), before);
@@ -1253,7 +1252,7 @@ mod tests {
         );
         // The pending request also keeps pause from preempting it.
         assert_eq!(
-            pause_screen(&context, owner.id, bot).await,
+            pause_screen(&context.workspace_env(), owner.id, bot).await,
             ScreenPauseOutcome::WaitingOnScreen
         );
         assert!(!space.plane.screens.controlled(computer, bot));
@@ -1266,7 +1265,7 @@ mod tests {
         let run = space.queue_run_for_test(bot, chat, owner.id);
         wait_run_for_control(&space, owner.id, bot, computer, run).await;
         assert_eq!(
-            pause_screen(&context, owner.id, bot).await,
+            pause_screen(&context.workspace_env(), owner.id, bot).await,
             ScreenPauseOutcome::AlreadyPaused { session: None }
         );
 
@@ -1275,7 +1274,7 @@ mod tests {
         let viewer = space.plane.screens.open(computer, bot, other.id);
         assert!(space.plane.screens.claim(&viewer.session).is_ok());
         assert_eq!(
-            pause_screen(&context, owner.id, bot).await,
+            pause_screen(&context.workspace_env(), owner.id, bot).await,
             ScreenPauseOutcome::ScreenUnavailable
         );
     }
@@ -1287,7 +1286,8 @@ mod tests {
         space.plane.screens.use_fast_timings_for_test();
         space.plane.screens.set_grace(Duration::from_millis(30));
         let context = space.context();
-        let ScreenPauseOutcome::Paused { session } = pause_screen(&context, owner.id, bot).await
+        let ScreenPauseOutcome::Paused { session } =
+            pause_screen(&context.workspace_env(), owner.id, bot).await
         else {
             panic!("the screen pauses");
         };

@@ -74,8 +74,7 @@ pub(crate) struct AutomationEnv<'a> {
     pub(crate) quota: &'a dyn neha_bot::ports::BotQuotaPort,
 }
 
-/// The Workspace services shared by Computer creation, Bot assignment and
-/// the initial offer made after connecting a Provider.
+/// The record and Computer services shared by workspace setup and screen access.
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspaceEnv<'a> {
     pub(crate) core: &'a Core<'a>,

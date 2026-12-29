@@ -325,6 +325,7 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "board": "board",
     "page": "page",
     "computers": "computers",
+    "screen_inspect": "computers",
     "processes": "computers",
     "process_sessions_loop": "computers",
     "providers": "providers",

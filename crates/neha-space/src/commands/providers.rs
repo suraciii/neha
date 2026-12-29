@@ -1,7 +1,7 @@
 //! The commands that connect Providers, choose the Space's Models, and read
 //! the models.dev catalog.
 //!
-//! Provider writes are serialized by `CommandContext::provider_writes`; a
+//! Provider writes are serialized by `Locks::provider_writes`; a
 //! refresh reads the record's default before its HTTP call and writes after
 //! it, so each Provider write re-checks the command table under that lock.
 

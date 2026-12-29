@@ -539,7 +539,8 @@ pub(super) fn screen_control_state(
     account: Id,
 ) -> Option<ScreenControlState> {
     let context = server.command_context();
-    let snapshot = crate::commands::screen_control_snapshot(&context, account, bot)?;
+    let snapshot =
+        crate::commands::screen_control_snapshot(&context.workspace_env(), account, bot)?;
     let chat_runs: BTreeSet<Id> = {
         let state = server.state.read().ok()?;
         state

@@ -15,7 +15,8 @@ use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{Action, ActionStatus, ComputerRuntime as _, Picture};
 use neha_record::state::{RuleView, RunStatus, State, StateAccess as _};
 
-use crate::commands::CommandContext;
+use crate::commands::WorkspaceEnv;
+use crate::computer_link::ComputerLinks;
 use crate::remote::RemoteRuntime;
 use crate::screens::ScreenLeaseKey;
 
@@ -137,17 +138,17 @@ fn authorize(state: &State, account: Id, chat: Id, bot: Id) -> Option<ScreenTarg
 /// inspect the screen of the Computer it lives on now. An SSH Computer, a
 /// process-local Hosted Computer without a desktop, and a Local daemon that
 /// does not offer local viewing all answer `false`.
-fn has_screen(context: &CommandContext<'_>, target: &ScreenTarget) -> Option<bool> {
+fn has_screen(links: &ComputerLinks, target: &ScreenTarget) -> Option<bool> {
     match target.kind.as_str() {
-        "hosted" => Some(context.links().offers_screen(target.computer, "hosted")),
+        "hosted" => Some(links.offers_screen(target.computer, "hosted")),
         "local" => {
-            if !context.links().online(target.computer) {
+            if !links.online(target.computer) {
                 // The daemon declaration is live state: an offline Local
                 // Computer cannot be shown to have a screen, and the caller
                 // reports it offline rather than screenless.
                 return None;
             }
-            Some(context.links().supports_local_viewing(target.computer))
+            Some(links.supports_local_viewing(target.computer))
         }
         _ => Some(false),
     }
@@ -237,12 +238,14 @@ fn has_pending_wait(state: &State, bot: Id) -> bool {
 /// Returns whether the screen's ownership, control, and wait state still allow
 /// this request. The caller checks this before and after the capture.
 fn screen_is_free(
-    context: &CommandContext<'_>,
+    context: &WorkspaceEnv<'_>,
     request: &ScreenInspectRequest,
     target: &ScreenTarget,
 ) -> Result<(), ScreenInspectRefusal> {
+    let screens = context.computers.screens;
     let state = context
-        .state()
+        .core
+        .state
         .read()
         .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
     let Some(current) = authorize(&state, request.account, request.chat, request.bot) else {
@@ -251,11 +254,11 @@ fn screen_is_free(
     if current.computer != target.computer {
         return Err(ScreenInspectRefusal::NoScreen);
     }
-    if context.screens().controlled(target.computer, request.bot) {
+    if screens.controlled(target.computer, request.bot) {
         return Err(ScreenInspectRefusal::ScreenBusy);
     }
     let key = ScreenLeaseKey::from_screen_key(state.screen_key(target.computer, request.bot));
-    if let Some(holder) = context.screens().run_lease_holder(key)
+    if let Some(holder) = screens.run_lease_holder(key)
         && state
             .runs
             .get(&holder.run)
@@ -275,15 +278,14 @@ fn screen_is_free(
 /// sleeping Worker or a cold Hosted Computer, and it sends only the read-only
 /// `Screenshot` command with no Vault environment or credential files.
 async fn capture(
-    context: &CommandContext<'_>,
+    links: &ComputerLinks,
     target: &ScreenTarget,
     bot: Id,
 ) -> Result<Picture, ScreenInspectRefusal> {
-    let link = context
-        .links()
+    let link = links
         .link(target.computer)
         .ok_or(ScreenInspectRefusal::ScreenOffline)?;
-    let runtime = RemoteRuntime::new(link, bot, context.links().ids(), SCREENSHOT_BUDGET);
+    let runtime = RemoteRuntime::new(link, bot, links.ids(), SCREENSHOT_BUDGET);
     let captured = tokio::time::timeout(SCREENSHOT_BUDGET, async {
         let action = Action::Screen {
             command: ScreenCommand::Screenshot,
@@ -323,40 +325,42 @@ async fn capture(
 /// capture, so a screen a User takes over mid-capture is discarded instead of
 /// returned.
 pub(crate) async fn inspect_screen(
-    context: &CommandContext<'_>,
+    context: &WorkspaceEnv<'_>,
     request: ScreenInspectRequest,
 ) -> Result<ScreenInspectOutcome, ScreenInspectRefusal> {
+    let screens = context.computers.screens;
     let started = std::time::Instant::now();
     let _question = &request.question;
     let target = {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
         authorize(&state, request.account, request.chat, request.bot)
             .ok_or(ScreenInspectRefusal::NoScreen)?
     };
-    match has_screen(context, &target) {
+    match has_screen(context.computers.links, &target) {
         Some(false) => return Err(ScreenInspectRefusal::NoScreen),
         // An offline Local Computer is reported offline below; its live screen
         // declaration cannot be read without a channel.
         None => {
-            if !context.links().online(target.computer) {
+            if !context.computers.links.online(target.computer) {
                 return Err(ScreenInspectRefusal::ScreenOffline);
             }
         }
         Some(true) => {}
     }
-    if !context.links().online(target.computer) {
+    if !context.computers.links.online(target.computer) {
         return Err(ScreenInspectRefusal::ScreenOffline);
     }
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
-        let watched = context
-            .screens()
+        let watched = screens
             .watched_bots()
             .iter()
             .any(|&(computer, bot)| computer == target.computer && bot == request.bot);
@@ -367,29 +371,28 @@ pub(crate) async fn inspect_screen(
     screen_is_free(context, &request, &target)?;
     {
         let state = context
-            .state()
+            .core
+            .state
             .read()
             .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
         if approval_required(&state, &target, request.account, request.bot) {
             return Err(ScreenInspectRefusal::ApprovalRequired);
         }
     }
-    let _gate = context
-        .screens()
+    let _gate = screens
         .begin_screen_inspect(request.chat, request.bot)
         .ok_or(ScreenInspectRefusal::TooManyRequests)?;
     // Re-check under the screen's control guard right before the capture: a
     // claim or move that landed after the first look must win over a stale
     // answer.
     {
-        let _ordering = context
-            .screens()
+        let _ordering = screens
             .lock_control(target.computer, request.bot)
             .await
             .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
         screen_is_free(context, &request, &target)?;
     }
-    let picture = capture(context, &target, request.bot).await;
+    let picture = capture(context.computers.links, &target, request.bot).await;
     let outcome = match picture {
         Ok(picture) => Ok(ScreenInspectOutcome {
             picture,
@@ -400,8 +403,7 @@ pub(crate) async fn inspect_screen(
     };
     // Re-check after the capture before handing it back: a takeover, move, or
     // new wait during the capture makes the pixels someone else's or stale.
-    let _ordering = context
-        .screens()
+    let _ordering = screens
         .lock_control(target.computer, request.bot)
         .await
         .map_err(|_| ScreenInspectRefusal::CaptureFailed)?;
@@ -629,9 +631,12 @@ mod tests {
                 picture: Some(jpeg_bytes()),
             });
 
-        let outcome = inspect_screen(&space.context(), request(owner.id, chat, bot))
-            .await
-            .expect("the owner's screenshot is allowed");
+        let outcome = inspect_screen(
+            &space.context().workspace_env(),
+            request(owner.id, chat, bot),
+        )
+        .await
+        .expect("the owner's screenshot is allowed");
 
         assert_eq!(outcome.picture.media_type, "image/jpeg");
         assert!(outcome.picture.width > 0 && outcome.picture.height > 0);
@@ -647,7 +652,11 @@ mod tests {
         );
 
         // The same conversation cannot capture again inside the interval.
-        let refused = inspect_screen(&space.context(), request(owner.id, chat, bot)).await;
+        let refused = inspect_screen(
+            &space.context().workspace_env(),
+            request(owner.id, chat, bot),
+        )
+        .await;
         assert_eq!(refused.unwrap_err(), ScreenInspectRefusal::TooManyRequests);
         responder.abort();
     }
@@ -661,9 +670,12 @@ mod tests {
         allow_screen_first_use(&space, bot, owner.id, computer);
         let other = account(false);
         assert_eq!(
-            inspect_screen(&space.context(), request(other.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(other.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::NoScreen
         );
 
@@ -713,16 +725,19 @@ mod tests {
             )
             .await;
         assert_eq!(
-            inspect_screen(&foreign.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &foreign.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::NoScreen
         );
 
         // An SSH Computer has no screen.
         let (ssh, owner, _computer, bot, chat) = base("ssh").await;
         assert_eq!(
-            inspect_screen(&ssh.context(), request(owner.id, chat, bot))
+            inspect_screen(&ssh.context().workspace_env(), request(owner.id, chat, bot))
                 .await
                 .unwrap_err(),
             ScreenInspectRefusal::NoScreen
@@ -731,9 +746,12 @@ mod tests {
         // A process-local Hosted Computer offers no desktop.
         let (hosted, owner, _computer, bot, chat) = base("hosted").await;
         assert_eq!(
-            inspect_screen(&hosted.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &hosted.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::NoScreen
         );
     }
@@ -743,9 +761,12 @@ mod tests {
         // An offline Local Computer is reported offline.
         let (space, owner, _computer, bot, chat) = base("local").await;
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ScreenOffline
         );
 
@@ -755,9 +776,12 @@ mod tests {
         let (_link, _incoming) = connect_local(&space, computer);
         allow_screen_first_use(&space, bot, owner.id, computer);
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ScreenNotOpen
         );
 
@@ -768,9 +792,12 @@ mod tests {
         let viewer = space.plane.screens.open(computer, bot, owner.id);
         assert!(space.plane.screens.claim(&viewer.session).is_ok());
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ScreenBusy
         );
 
@@ -788,9 +815,12 @@ mod tests {
             .unwrap()
             .approval = Some(Id::new());
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ScreenBusy
         );
 
@@ -813,9 +843,12 @@ mod tests {
             .acquire_run_lease(computer, bot, run, chat, owner.id)
             .expect("the lease is free");
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ScreenBusy
         );
     }
@@ -827,9 +860,12 @@ mod tests {
         let (_link, _incoming) = connect_local(&space, computer);
         let _watch = space.plane.screens.open(computer, bot, owner.id);
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ApprovalRequired
         );
 
@@ -852,9 +888,12 @@ mod tests {
             computer: None,
         });
         assert_eq!(
-            inspect_screen(&space.context(), request(owner.id, chat, bot))
-                .await
-                .unwrap_err(),
+            inspect_screen(
+                &space.context().workspace_env(),
+                request(owner.id, chat, bot)
+            )
+            .await
+            .unwrap_err(),
             ScreenInspectRefusal::ApprovalRequired
         );
     }
@@ -869,7 +908,11 @@ mod tests {
             result: ActionResult::failed("/home/secret/window-title"),
             picture: None,
         });
-        let refused = inspect_screen(&space.context(), request(owner.id, chat, bot)).await;
+        let refused = inspect_screen(
+            &space.context().workspace_env(),
+            request(owner.id, chat, bot),
+        )
+        .await;
         assert_eq!(refused.unwrap_err(), ScreenInspectRefusal::CaptureFailed);
         responder.abort();
     }
@@ -881,7 +924,11 @@ mod tests {
         let _watch = space.plane.screens.open(computer, bot, owner.id);
         allow_screen_first_use(&space, bot, owner.id, computer);
         tokio::time::pause();
-        let refused = inspect_screen(&space.context(), request(owner.id, chat, bot)).await;
+        let refused = inspect_screen(
+            &space.context().workspace_env(),
+            request(owner.id, chat, bot),
+        )
+        .await;
         assert_eq!(refused.unwrap_err(), ScreenInspectRefusal::Timeout);
     }
 }
