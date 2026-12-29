@@ -46,7 +46,6 @@ export interface DictationOptions {
   chatId?: () => string | undefined;
   onInsert: (text: string, info: { rawText: string; polished: boolean }) => void;
   onStatus?: (kind: "notice" | "cleared") => void;
-  language?: () => string | undefined;
   // Test seam for the streaming dictate socket; production uses WebSocket.
   createDictateSocket?: (url: string) => StreamingDictationSocket;
 }
@@ -290,11 +289,9 @@ export function createDictation(options: DictationOptions): DictationController 
     if (createSocket === undefined && typeof WebSocket !== "function") return;
     try {
       const chat = options.chatId?.();
-      const language = options.language?.();
       const session = createStreamingDictation({
         ...(selectedProvider === undefined ? {} : { sttProvider: selectedProvider }),
         ...(selectedModel === undefined ? {} : { sttModel: selectedModel }),
-        ...(language === undefined || language === "" ? {} : { language }),
         ...(chat === undefined || chat === "" ? {} : { chat }),
         polish: options.polishEnabled(),
         ...(createSocket === undefined ? {} : { createSocket }),
@@ -318,20 +315,34 @@ export function createDictation(options: DictationOptions): DictationController 
     if (normalized === "rate_limited" || normalized === "rate-limited" || normalized === "quota") {
       return { kind: "rate-limited", retryable: true };
     }
-    if (normalized === "unauthorized" || normalized === "forbidden" || normalized === "rejected") {
+    if (
+      normalized === "unauthorized" ||
+      normalized === "forbidden" ||
+      normalized === "not_found" ||
+      normalized === "cancelled" ||
+      normalized === "rejected"
+    ) {
       return { kind: "rejected", retryable: false };
     }
     if (normalized === "unsupported") return { kind: "unsupported", retryable: false };
+    if (normalized === "invalid_argument" || normalized === "bad_request") {
+      return { kind: "rejected", retryable: false };
+    }
     if (normalized === "empty") return { kind: "empty", retryable: true };
     return { kind: "upstream", retryable: true };
   }
 
   function failStreaming(error: Extract<StreamingDictationOutcome, { kind: "error" }>) {
-    // The channel will not retry itself, but the recorded Blob stays available
-    // for one manual Retry through the existing POST path.
+    // Keep the recorded Blob only when a manual POST Retry can plausibly
+    // succeed; authorization/validation failures would be rejected again.
     const next = classifyStreamingError(error.code);
+    if (!next.retryable) {
+      setPending(null);
+      selectedProvider = undefined;
+      selectedModel = undefined;
+    }
     setPhase("failed");
-    setFailure({ ...next, retryable: true });
+    setFailure(next);
     setLocked(false);
     setLevel(0);
     setPartialSignal("");
