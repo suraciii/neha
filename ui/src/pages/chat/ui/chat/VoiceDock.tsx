@@ -129,14 +129,25 @@ function failureCanRetry(kind: VoiceSessionFailureKind): boolean {
 function microphoneSwitchResult(
   result: unknown,
   requested: string | null,
+  fallback: string | null,
 ): { ok: boolean; deviceId: string | null } {
   if (result === undefined) return { ok: true, deviceId: requested };
-  if (typeof result === "boolean") return { ok: result, deviceId: requested };
+  if (typeof result === "boolean") return { ok: result, deviceId: result ? requested : fallback };
   if (typeof result !== "object" || result === null) {
-    return { ok: false, deviceId: requested };
+    return { ok: false, deviceId: fallback };
   }
   const value = result as { ok?: unknown; deviceId?: unknown };
-  if (value.ok !== true) return { ok: false, deviceId: requested };
+  if (value.ok !== true) {
+    return {
+      ok: false,
+      deviceId:
+        typeof value.deviceId === "string"
+          ? value.deviceId
+          : value.deviceId === null
+            ? null
+            : fallback,
+    };
+  }
   return { ok: true, deviceId: typeof value.deviceId === "string" ? value.deviceId : null };
 }
 
@@ -309,12 +320,12 @@ export default function VoiceDock(props: VoiceDockProps) {
       result = null;
     }
     if (request !== microphoneSwitch) return;
-    const applied = microphoneSwitchResult(result, deviceId);
+    const applied = microphoneSwitchResult(result, deviceId, previous);
     if (!applied.ok) {
       // The old capture is still live: put the checked mark and saved choice
-      // back on the device the reader was already using.
-      setVoiceMicDeviceId(previous);
-      setSelectedMic(previous);
+      // back on the device the session is actually using.
+      setVoiceMicDeviceId(applied.deviceId);
+      setSelectedMic(applied.deviceId);
       return;
     }
     setVoiceMicDeviceId(applied.deviceId);

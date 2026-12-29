@@ -620,6 +620,39 @@ describe("the composer's voice dictation", () => {
     expect(recorderMocks.instances[0]?.stop).toHaveBeenCalledTimes(1);
   });
 
+  it("ends Cmd+D hold-to-talk when Meta is released without keyup(d) on macOS", async () => {
+    const transcribe = vi
+      .spyOn(api, "transcribeAudio")
+      .mockResolvedValue({ raw_text: "mac hold", text: "mac hold" });
+    installRecorder();
+    const screen = mount();
+    const input = need<HTMLTextAreaElement>(screen.container, ".composer__input");
+    input.focus();
+    flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
+
+    // On macOS, releasing Command swallows keyup("d") and only fires keyup("Meta").
+    flush(() => fireEvent.keyUp(window, { key: "Meta" }));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(need<HTMLTextAreaElement>(screen.container, ".composer__input").value).toBe(
+        "mac hold",
+      ),
+    );
+    expect(recorderMocks.instances[0]?.stop).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores the shortcut with a non-empty draft or extra modifiers, and cancels a quick release while starting", async () => {
     installRecorder();
     const nonEmpty = mount({ draft: "Already here" });
@@ -883,6 +916,10 @@ describe("the composer's voice dictation", () => {
     ]);
     expect(socket.jsonFrames()[0]).not.toHaveProperty("language");
     socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    const loud = new Int16Array(320).fill(Math.round(0.2 * 0x7fff)).buffer;
+    (
+      recorderMocks.create.mock.calls.at(-1)?.[0] as { onPcm?: (pcm: ArrayBuffer) => void }
+    )?.onPcm?.(loud);
     socket.message({ type: "partial", text: "live words" });
 
     const partial = await screen.view.findByText("live words");

@@ -566,7 +566,8 @@ export default function CompanionBar() {
     };
     const onGlobalKeyUp = (event: KeyboardEvent) => {
       if (!dictationHold) return;
-      if (event.key.toLowerCase() !== "d") return;
+      if (event.key.toLowerCase() !== "d" && event.key !== "Meta" && event.key !== "Control")
+        return;
       dictationHold = false;
       // A failed start (no Model, permission) leaves the phase idle with its
       // notice: releasing the key only drops the hold, never the notice.

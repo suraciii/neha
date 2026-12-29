@@ -639,6 +639,30 @@ describe("VoiceDock", () => {
     await waitFor(() => expect(dock.session.setInputDevice).toHaveBeenLastCalledWith(null));
     await Promise.resolve();
     expect(localStorage.getItem("neha.voice.mic")).toBe("mic-built-in");
+
+    // If the session already fell back to another device (e.g., system default
+    // after a mid-call unplug), a failed switch rolls back to result.deviceId
+    // instead of the stale selectedMic.
+    dock.session.setInputDevice.mockResolvedValueOnce({ ok: false, deviceId: null });
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await waitFor(() =>
+        within(document.body).getByRole("menuitemradio", { name: "USB Studio Mic" }),
+      ),
+    );
+    await waitFor(() => expect(dock.session.setInputDevice).toHaveBeenLastCalledWith("mic-usb"));
+    await Promise.resolve();
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+    fireEvent.click(trigger);
+    expect(
+      (
+        await waitFor(() =>
+          within(document.body).getByRole("menuitemradio", {
+            name: t("chatActions.voiceDock.defaultMicrophone"),
+          }),
+        )
+      ).getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   it("commits the actual device reported after a stale-device fallback", async () => {

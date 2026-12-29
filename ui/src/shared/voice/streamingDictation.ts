@@ -354,8 +354,9 @@ export function createStreamingDictation(
       finishPromise = Promise.resolve({ kind: "cancelled" });
       return finishPromise;
     }
-    if (!socket || !ready) {
-      // The Space never became ready for streaming; keep the Blob for POST.
+    if (!socket || !ready || !speechGateOpen) {
+      // The Space never became ready for streaming or no speech cleared the
+      // local gate; keep the Blob for POST.
       settle({ kind: "unavailable" });
       finishPromise = Promise.resolve({ kind: "unavailable" });
       return finishPromise;

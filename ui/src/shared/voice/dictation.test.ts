@@ -592,6 +592,7 @@ describe("the dictation controller", () => {
     });
     socket.socket.open();
     socket.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    emitRecorderPcm(pcmFrame(1, 0.2));
     const stopping = dictation.stop();
     await Promise.resolve();
     socket.socket.frame({ type: "empty" });
@@ -731,6 +732,7 @@ describe("the dictation controller", () => {
     });
     socket.socket.open();
     socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0.2));
     const stopping = dictation.stop();
     await Promise.resolve();
     socket.socket.frame({
@@ -763,6 +765,7 @@ describe("the dictation controller", () => {
       });
       socket.socket.open();
       socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+      emitRecorderPcm(pcmFrame(1, 0.2));
       const stopping = dictation.stop();
       await Promise.resolve();
       socket.socket.frame({
@@ -794,6 +797,7 @@ describe("the dictation controller", () => {
     const first = await recordingDictation({ createDictateSocket: socket.createSocket });
     socket.socket.open();
     socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0.2));
     const stopping = first.dictation.stop();
     await Promise.resolve();
     socket.socket.closeFromServer();
@@ -827,6 +831,7 @@ describe("the dictation controller", () => {
     });
     socket.socket.open();
     socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    emitRecorderPcm(pcmFrame(1, 0.2));
     socket.socket.frame({ type: "partial", text: "unfinished" });
     const stopping = dictation.stop();
     await Promise.resolve();
@@ -858,5 +863,28 @@ describe("the dictation controller", () => {
     secondSocket.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
     second.dictation.dispose();
     expect(secondSocket.socket.closeCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("falls back to HTTP POST when a non-silent take sent zero PCM over the streaming socket", async () => {
+    installRecorder();
+    const socket = installSocket();
+    const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+      raw_text: "from blob",
+      text: "From blob.",
+    });
+    const { dictation, inserted } = await recordingDictation({
+      createDictateSocket: socket.createSocket,
+    });
+    socket.socket.open();
+    socket.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+
+    await dictation.stop();
+    expect(socket.socket.jsonFrames().some((frame) => frame.type === "finish")).toBe(false);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(transcribe.mock.calls[0]?.[0]).toBeInstanceOf(Blob);
+    expect(inserted).toEqual([
+      { text: "From blob.", info: { rawText: "from blob", polished: true } },
+    ]);
+    expect(dictation.phase()).toBe("idle");
   });
 });

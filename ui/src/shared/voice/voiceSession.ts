@@ -484,6 +484,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let loopback: LoopbackAec | null = null;
   let captureReady = false;
   let captureSwitchId = 0;
+  let captureTrackCleanup: Array<() => void> = [];
 
   // Utterance state. In hands-free mode the energy gate opens and closes the
   // utterance; in hold-to-talk the pointer does.
@@ -1660,7 +1661,42 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
+  function unwatchCaptureTracks(): void {
+    const cleanups = captureTrackCleanup;
+    captureTrackCleanup = [];
+    for (const cleanup of cleanups) cleanup();
+  }
+
+  function watchCaptureTracks(mediaStream: MediaStream, gen: number): void {
+    unwatchCaptureTracks();
+    let tracks: MediaStreamTrack[];
+    try {
+      tracks = typeof mediaStream.getAudioTracks === "function" ? mediaStream.getAudioTracks() : [];
+    } catch {
+      return;
+    }
+    for (const track of tracks) {
+      if (!track || typeof track.addEventListener !== "function") continue;
+      const onEnded = () => {
+        if (stream !== mediaStream || gen !== setupGeneration || closed || !captureReady) return;
+        unwatchCaptureTracks();
+        void setInputDevice(null);
+      };
+      track.addEventListener("ended", onEnded, { once: true });
+      captureTrackCleanup.push(() => {
+        try {
+          if (typeof track.removeEventListener === "function") {
+            track.removeEventListener("ended", onEnded);
+          }
+        } catch {
+          // A released track needs no listener cleanup.
+        }
+      });
+    }
+  }
+
   function teardownCapture(): void {
+    unwatchCaptureTracks();
     const node = captureNode;
     captureNode = null;
     const source = captureSource;
@@ -1763,6 +1799,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     captureNode = capture.node;
     captureSource = capture.source;
     stream = mediaStream;
+    watchCaptureTracks(mediaStream, gen);
     if (oldNode !== null) {
       detachCapture(oldNode, oldSource);
     } else if (oldSource !== null) {
@@ -1836,6 +1873,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     captureNode = capture.node;
     captureSource = capture.source;
     captureReady = true;
+    watchCaptureTracks(mediaStream, gen);
     if (gen !== setupGeneration || closed) return;
     setPhase(displayPhaseForState(serverState ?? "listening"));
     if (settleStart !== null) {

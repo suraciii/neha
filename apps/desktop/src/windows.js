@@ -1570,7 +1570,10 @@ function createWindows({ ctx, electron, lib }) {
       // consumed, the canonical host a loopback address redirected to.
       const shown = (/** @type {any} */ _event, /** @type {unknown} */ next) =>
         ctx.notePage(entry, next);
-      contents.on("did-navigate", shown);
+      contents.on("did-navigate", (/** @type {any} */ event, /** @type {unknown} */ next) => {
+        ctx.forgetCompanionSnapshot?.(entry.key);
+        shown(event, next);
+      });
       contents.on(
         "did-navigate-in-page",
         (
@@ -1581,6 +1584,12 @@ function createWindows({ ctx, electron, lib }) {
           if (isMainFrame) shown(event, next);
         },
       );
+      const forgetIfOwned = () => {
+        const current = ctx.spaces.get(entry.key);
+        if (!current || current === entry) ctx.forgetCompanionSnapshot?.(entry.key);
+      };
+      contents.on("render-process-gone", forgetIfOwned);
+      contents.on("destroyed", forgetIfOwned);
       contents.on(
         "did-fail-load",
         (
@@ -1611,6 +1620,7 @@ function createWindows({ ctx, electron, lib }) {
         // An aborted same-document navigation is not a failed page, and a
         // subframe failure must not replace the page the reader is on.
         if (!isMainFrame || code === -3) return;
+        if (entry) ctx.forgetCompanionSnapshot?.(entry.key);
         handleLoadFailure(view, kind, entry, failedUrl);
       },
     );
