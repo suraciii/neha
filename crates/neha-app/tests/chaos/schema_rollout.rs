@@ -977,6 +977,11 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
         .start_space(&rollout.old_binary, "old-live-space")
         .await?;
     rollout.open_space(&old, space_id).await?;
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION,
+        "the live N-1 Space must keep its pre-retirement reader gate"
+    );
     let before = rollout.projection_markers(space_id).await?;
 
     // The expand Job runs while the real N-1 writer still owns the Space.
@@ -994,6 +999,11 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
     }
     let after = rollout.projection_markers(space_id).await?;
     assert_eq!(after, before, "expand changed live projection markers");
+    assert_eq!(
+        rollout.meta_min_reader(space_id).await?,
+        OLD_BINARY_SCHEMA_VERSION,
+        "expand must not retire markers while the N-1 writer is live"
+    );
     rollout.open_space(&old, space_id).await?;
     old.stop()?;
     host.stop()?;

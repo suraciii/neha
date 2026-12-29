@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::role::Role;
+use neha::seq::Seq;
 use neha_record_sql::store::Store;
 use neha_space::plugins;
 use neha_space::transfer::format::{
@@ -1175,15 +1176,16 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         .collect();
     assert_eq!(meta.get("last_seq").map(String::as_str), Some("20"));
     assert_eq!(meta.get("floor_seq").map(String::as_str), Some("20"));
-    assert_eq!(meta.get("projection_seq").map(String::as_str), Some("20"));
-    assert_eq!(
-        meta.get("hot_state_manifest_version").map(String::as_str),
-        Some("32")
-    );
-    assert_eq!(
-        meta.get("max_authority_kind_version").map(String::as_str),
-        Some("36")
-    );
+    for key in [
+        "projection_seq",
+        "hot_state_manifest_version",
+        "max_authority_kind_version",
+    ] {
+        assert!(
+            !meta.contains_key(key),
+            "a schema-78 import must not write retired marker {key}"
+        );
+    }
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
         Some(neha_record_sql::schema::SCHEMA_VERSION.to_string().as_str())
@@ -1710,6 +1712,18 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     assert_eq!(plugin_digest, fixture.plugin_digest);
     conn.close().await.unwrap();
 
+    let record = Arc::new(Store::open(&db_path).await.unwrap());
+    let projected = record.open_projected().await.unwrap();
+    assert_eq!(projected.seq(), Seq::from_i64(20).unwrap());
+    assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("the projection released its imported record")
+        .close()
+        .await
+        .unwrap();
+
     let blobs_dir = target.join("blobs");
     for (relative, expected) in [
         (
@@ -1986,9 +2000,11 @@ async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_in
     let tables = render_tables(&fixture);
     let base_manifest = render_manifest(&fixture, &tables, &fixture.blobs);
 
-    // A forward-compatible manifest 33 imports and signs the frozen marker 32.
+    // A schema-77 rolling import still signs the frozen marker 32 even when
+    // the archive carries a forward-compatible manifest 33.
     let mut forward = base_manifest.clone();
     forward.meta.hot_state_manifest_version = "33".to_owned();
+    forward.meta.min_reader_version = neha_record_sql::schema::SCHEMA_VERSION - 1;
     let archive = Box::pin(write_archive(
         &tables,
         EXPORT_TABLES,
@@ -2458,15 +2474,16 @@ mod postgres {
             .unwrap();
         let meta = scoped_meta(&mut tx).await;
         assert_eq!(meta.get("floor_seq").map(String::as_str), Some("20"));
-        assert_eq!(meta.get("projection_seq").map(String::as_str), Some("20"));
-        assert_eq!(
-            meta.get("hot_state_manifest_version").map(String::as_str),
-            Some("32")
-        );
-        assert_eq!(
-            meta.get("max_authority_kind_version").map(String::as_str),
-            Some("36")
-        );
+        for key in [
+            "projection_seq",
+            "hot_state_manifest_version",
+            "max_authority_kind_version",
+        ] {
+            assert!(
+                !meta.contains_key(key),
+                "a schema-78 PostgreSQL import must not write retired marker {key}"
+            );
+        }
         assert_eq!(
             meta.get("space_scope").map(String::as_str),
             Some(space.to_string().as_str())

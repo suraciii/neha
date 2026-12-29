@@ -865,6 +865,20 @@ async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = record.open_projected().await.unwrap();
+    // This append/retry/rollback test intentionally observes the legacy marker;
+    // represent a rolling schema-77 reader before the first append.
+    let mut gate = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '77') \
+         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(*space.as_uuid())
+    .execute(gate.conn_mut())
+    .await
+    .unwrap();
+    gate.commit().await.unwrap();
     let mut events = publisher(&projected);
     let user = Id::new();
     let request = AppendRequest::new(Id::new(), "join".to_owned(), vec![joined(user, "Ada")]);

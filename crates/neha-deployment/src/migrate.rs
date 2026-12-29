@@ -1952,6 +1952,26 @@ mod tests {
         }
     }
 
+    async fn restore_sqlite_legacy_markers(source: &mut SqliteConnection) {
+        let last_seq: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
+            .fetch_one(&mut *source)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES \
+             ('projection_seq', ?1), \
+             ('hot_state_manifest_version', ?2), \
+             ('max_authority_kind_version', ?3) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(&last_seq)
+        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+        .execute(&mut *source)
+        .await
+        .unwrap();
+    }
+
     async fn set_source_space_version(root: &Path, space: Id, version: i64) {
         let mut source = open_sqlite_rw(
             &root
@@ -1979,6 +1999,12 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
+        if version < neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION {
+            // The fixture was written by the current schema-78 build, which no
+            // longer creates these markers. Restore what the previous release's
+            // writer would have persisted before downgrading the fixture.
+            restore_sqlite_legacy_markers(&mut source).await;
+        }
         source.close().await.unwrap();
     }
 
@@ -2258,6 +2284,101 @@ mod tests {
             Instant::now(),
         )
         .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_stamps_legacy_markers_for_n_minus_one_target_from_retired_source() {
+        let Some(url) = neha_record_sql::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL marker migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        {
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            let marker_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM meta WHERE key IN \
+                 ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+            )
+            .fetch_one(&mut source)
+            .await
+            .unwrap();
+            assert_eq!(
+                marker_count, 0,
+                "the schema-78 source has no legacy markers"
+            );
+            source.close().await.unwrap();
+        }
+
+        let target = TestTarget::initialized(&url).await;
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .expect("dry-run verification accepts the derived N-1 markers");
+        let minimum: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(minimum, (SCHEMA_VERSION - 1).to_string());
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM meta WHERE space_id = $1 AND key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_all(&target.admin)
+        .await
+        .unwrap();
+        let markers: BTreeMap<String, String> = rows.into_iter().collect();
+        assert_eq!(markers.len(), 3);
+        assert_eq!(markers.get("projection_seq").map(String::as_str), Some("1"));
+        assert_eq!(
+            markers
+                .get("hot_state_manifest_version")
+                .map(String::as_str),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        );
+        assert_eq!(
+            markers
+                .get("max_authority_kind_version")
+                .map(String::as_str),
+            Some(
+                neha_record::projection::MAX_AUTHORITY_KIND_VERSION
+                    .to_string()
+                    .as_str()
+            )
+        );
+
+        // The migrated target is deliberately N-1-compatible, so its normal
+        // open must pass the schema-77 marker gate.
+        let record = Arc::new(
+            Store::open_postgres(target.runtime.clone(), seed.space)
+                .await
+                .unwrap(),
+        );
+        let projected = record.open_projected().await.unwrap();
+        assert_eq!(projected.seq(), Seq::from_i64(1).unwrap());
+        assert_eq!(projected.shared_state().read().unwrap().users.len(), 1);
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the projection released its migrated record")
+            .close()
+            .await
+            .unwrap();
+        target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3495,6 +3616,7 @@ mod tests {
                 .await
                 .unwrap();
         }
+        restore_sqlite_legacy_markers(&mut source).await;
         source.close().await.unwrap();
 
         let target = TestTarget::fresh(&url).await;
@@ -3767,6 +3889,7 @@ mod tests {
                 .execute(&mut source)
                 .await
                 .unwrap();
+            restore_sqlite_legacy_markers(&mut source).await;
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
@@ -4199,6 +4322,7 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&mut db).await.unwrap();
         }
+        restore_sqlite_legacy_markers(&mut db).await;
         db.close().await.unwrap();
 
         sqlx::query(
@@ -5179,6 +5303,7 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
+        restore_sqlite_legacy_markers(&mut source).await;
         source.close().await.unwrap();
 
         // 1. Direct copy + atomic `--resume` on a contracted v72 target.
@@ -5478,6 +5603,7 @@ mod tests {
                 .execute(&mut source)
                 .await
                 .unwrap();
+            restore_sqlite_legacy_markers(&mut source).await;
             source.close().await.unwrap();
 
             let target = TestTarget::fresh(&url).await;

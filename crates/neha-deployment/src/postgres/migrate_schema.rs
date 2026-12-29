@@ -4313,8 +4313,8 @@ mod tests {
         }
 
         // 3. Post-contract (min_reader_version == SCHEMA_VERSION): live writers
-        //    advance `projection_seq` and write new tombstones/moved
-        //    reservations into
+        //    advance the canonical cursor, leave any legacy projection marker
+        //    stale, and write new tombstones/moved reservations into
         //    `bot_workspace_dir_reservations` without updating retired
         //    `workspace_dir_table_seq` or legacy `meta.used_bot_workspace_dirs*`.
         //    A repeated `--expand` AND a Host-only `--contract` must preserve
@@ -4328,13 +4328,6 @@ mod tests {
                 .execute(tx.conn_mut())
                 .await
                 .unwrap();
-            sqlx::query(
-                "UPDATE meta SET value = '25' WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
             sqlx::query(
                 "DELETE FROM meta WHERE space_id = $1 AND key IN \
                  ('workspace_dir_table_seq', 'used_bot_workspace_dirs', \

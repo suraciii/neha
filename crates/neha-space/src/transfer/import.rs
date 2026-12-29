@@ -561,23 +561,29 @@ fn manifest_markers(
         ));
     }
     let last = manifest.meta.last_seq;
-    Ok(vec![
+    let mut markers = vec![
         ("space_scope", new_space_id.to_string()),
         (
             "min_reader_version",
             manifest.meta.min_reader_version.to_string(),
         ),
         ("floor_seq", last.to_string()),
-        ("projection_seq", last.to_string()),
-        (
-            "hot_state_manifest_version",
-            HOT_STATE_MANIFEST_VERSION.to_owned(),
-        ),
-        (
-            "max_authority_kind_version",
-            neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
-        ),
-    ])
+    ];
+    if !neha_record::projection::projection_markers_retired(Some(manifest.meta.min_reader_version))
+    {
+        markers.extend([
+            ("projection_seq", last.to_string()),
+            (
+                "hot_state_manifest_version",
+                HOT_STATE_MANIFEST_VERSION.to_owned(),
+            ),
+            (
+                "max_authority_kind_version",
+                neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string(),
+            ),
+        ]);
+    }
+    Ok(markers)
 }
 
 // ---------------------------------------------------------------------------

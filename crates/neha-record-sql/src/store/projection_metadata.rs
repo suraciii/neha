@@ -1564,8 +1564,8 @@ pub async fn rebuild_usage_totals_in_tx(exec: &mut DbExec<'_>) -> Result<(), Sto
 }
 
 /// Writes the initial `space_settings` singleton when no events were applied,
-/// stamps the projection trust marker at `last_seq`, and clears any resumable
-/// `rebuild_cursor`.
+/// stamps the legacy projection trust markers at `last_seq` while the Space's
+/// reader gate is below 78, and clears any resumable `rebuild_cursor`.
 pub async fn finalize_rebuild_in_tx(
     exec: &mut DbExec<'_>,
     state: &State,

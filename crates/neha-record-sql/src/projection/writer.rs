@@ -6,6 +6,7 @@ use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::usage::Usage;
+use neha_record::projection::projection_markers_retired;
 use sqlx::Row as _;
 use sqlx::SqliteConnection;
 use sqlx::sqlite::{Sqlite, SqliteArguments};
@@ -47,9 +48,15 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Writes the projection trust marker.
+/// Writes the legacy projection trust markers while this Space still admits
+/// pre-78 readers. Missing or malformed `meta.min_reader_version` keeps the
+/// legacy writes enabled; PostgreSQL reads the gate from this Space's scoped
+/// `meta` row, not the database-wide rollout gate.
 pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
+    if projection_markers_retired(read_min_reader_version(exec).await?) {
+        return Ok(());
+    }
     let seq_text = seq.as_i64().to_string();
     let authority_text = MAX_AUTHORITY_KIND_VERSION.to_string();
     if exec.dialect().is_postgres() {
@@ -96,6 +103,17 @@ pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreEr
         .push(" DO UPDATE SET value = excluded.value");
     exec.execute(q).await?;
     Ok(())
+}
+
+async fn read_min_reader_version(exec: &mut DbExec<'_>) -> Result<Option<i64>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'min_reader_version'");
+    let Some(value) = exec.fetch_opt_str(q).await? else {
+        return Ok(None);
+    };
+    Ok(value.parse().ok())
 }
 
 pub async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), StoreError> {

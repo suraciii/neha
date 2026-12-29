@@ -3509,6 +3509,23 @@ mod tests {
         )
         .await
         .unwrap();
+        // The current writer leaves legacy markers absent. Seed the schema-77
+        // rolling fixture explicitly before rewinding its reader gate.
+        for (key, value) in [
+            ("projection_seq", "7"),
+            ("hot_state_manifest_version", "32"),
+            ("max_authority_kind_version", "36"),
+        ] {
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(key)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
         let out_dir = tempfile::tempdir().unwrap();
         // Schema 78 retires projection_seq for current readers, while a rolling
         // schema-77 reader still depends on it. An unfinished rebuild remains
@@ -3560,7 +3577,7 @@ mod tests {
             );
             assert_no_export_leftovers(out_dir.path());
             sqlx::query(
-                "INSERT INTO meta (key, value) VALUES ('projection_seq', '7') \
+                "INSERT INTO meta (key, value) VALUES ('projection_seq', '6') \
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )
             .execute(&pool)
@@ -3575,7 +3592,8 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // Restored trust still exports normally.
+        // Restored trust still exports normally; the stale schema-77 marker is
+        // ignored at 78 and the archive synthesizes its cursor from last_seq.
         let out = out_dir.path().join("trusted.tar.gz");
         let summary = export_sqlite_snapshot(
             &fixture.db_path,
@@ -3959,7 +3977,8 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "UPDATE meta SET value = '3' WHERE space_id = $1::uuid AND key = 'projection_seq'",
+                "INSERT INTO meta (space_id, key, value) VALUES ($1::uuid, 'projection_seq', '3') \
+                 ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
             )
             .bind(*space_id.as_uuid())
             .execute(&admin)
@@ -3981,6 +4000,23 @@ mod tests {
                 .filter(|name| name != "pg-export.tar.gz")
                 .collect();
             assert!(leftovers.is_empty(), "leftover export files: {leftovers:?}");
+
+            // At 78 the same stale marker is ignored and export synthesizes the
+            // canonical cursor instead of copying the legacy value.
+            sqlx::query(
+                "UPDATE meta SET value = '78' WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            let trusted = out_dir.path().join("pg-export-retired.tar.gz");
+            let summary =
+                export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &trusted)
+                    .await
+                    .unwrap();
+            assert_eq!(summary.manifest.meta.last_seq, 4);
+            assert_eq!(summary.manifest.meta.projection_seq, 4);
             admin.close().await;
         }
     }
