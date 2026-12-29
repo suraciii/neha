@@ -5,17 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-#[cfg(feature = "postgres")]
-use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
-
-#[cfg(feature = "postgres")]
-use sqlx::Row;
 
 use super::{Hosting, HostingError, SpaceRuntime, SpaceStatus};
 
@@ -165,7 +160,6 @@ impl ControlRequest {
         }
     }
 
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     fn fenced_epoch(&self) -> Option<u64> {
         match self {
             Self::Freeze { epoch, .. } | Self::Delete { epoch, .. } => Some(*epoch),
@@ -208,7 +202,6 @@ pub(crate) enum ControlDelivery {
 }
 
 /// One queued Space notification and the Owner target captured before fencing.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct PendingControl {
     request: ControlRequest,
@@ -219,10 +212,8 @@ pub(crate) struct PendingControl {
 
 /// How long a failed notification remains worth retrying.
 /// After one hour, durable Space state and Session checks cover a cold control.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const CONTROL_RETRY_TTL_SECONDS: i64 = 60 * 60;
 /// The retry bound for a notification that never finds a live Owner.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
 /// The hard bound on Pod-local control retries.
 ///
@@ -230,14 +221,11 @@ const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
 /// never grow it without bound. When full, expired non-fenced entries go
 /// first, then advisory entries by priority; protected actions stay and an
 /// incoming retry is dropped if no advisory entry can make room.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 pub(super) const MAX_CONTROL_RETRIES: usize = 4_096;
 /// How long one retry round may spend before leaving the rest queued, so a
 /// flapping Owner Pod or Supervisor cannot stall the Cluster task.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 pub(super) const CONTROL_RETRY_ROUND_BUDGET: Duration = Duration::from_secs(10);
 
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Local { epoch: u64 },
@@ -267,26 +255,24 @@ impl Hosting {
         #[cfg(feature = "postgres")]
         {
             let owner = self.owner(space_id).await?;
-            let delivery = self
-                .deliver_control_to(
-                    ControlRequest::MemberProvision {
-                        space_id,
-                        account_id,
-                        display_name: display_name.to_owned(),
-                        invitation_id: invitation.and_then(|entry| entry.invitation_id),
-                        landing_kind: invitation
-                            .and_then(|entry| entry.landing_kind)
-                            .map(str::to_owned),
-                        landing_id: invitation.and_then(|entry| entry.landing_id),
-                        inviter_subject: invitation
-                            .and_then(|entry| entry.inviter_subject)
-                            .map(str::to_owned),
-                    },
-                    owner,
-                    false,
-                )
-                .await?;
-            Ok(delivery)
+            self.deliver_control_to(
+                ControlRequest::MemberProvision {
+                    space_id,
+                    account_id,
+                    display_name: display_name.to_owned(),
+                    invitation_id: invitation.and_then(|entry| entry.invitation_id),
+                    landing_kind: invitation
+                        .and_then(|entry| entry.landing_kind)
+                        .map(str::to_owned),
+                    landing_id: invitation.and_then(|entry| entry.landing_id),
+                    inviter_subject: invitation
+                        .and_then(|entry| entry.inviter_subject)
+                        .map(str::to_owned),
+                },
+                owner,
+                false,
+            )
+            .await
         }
         #[cfg(not(feature = "postgres"))]
         {
@@ -307,23 +293,24 @@ impl Hosting {
             return Ok(ControlDelivery::Completed);
         }
         #[cfg(feature = "postgres")]
-        let owner = match self.owner(request.space_id()).await {
-            Ok(owner) => owner,
-            Err(error) => {
-                if enqueue {
-                    self.enqueue_control(request, None).await;
-                }
-                return Err(error);
-            }
-        };
-        #[cfg(feature = "postgres")]
         {
+            let owner = match self.owner(request.space_id()).await {
+                Ok(owner) => owner,
+                Err(error) => {
+                    if enqueue {
+                        self.enqueue_control(request, None).await;
+                    }
+                    return Err(error);
+                }
+            };
             self.deliver_control_to(request, owner, enqueue).await
         }
         #[cfg(not(feature = "postgres"))]
         {
             let _ = (request, enqueue);
-            unreachable!("non-PostgreSQL deployments returned above")
+            Err(HostingError::Unavailable(
+                "the Cluster control path needs PostgreSQL".to_owned(),
+            ))
         }
     }
 
@@ -413,7 +400,6 @@ impl Hosting {
                         return Err(error);
                     }
                 };
-                #[cfg(feature = "postgres")]
                 let via_gateway = !self.compute_pool_is_local(&pool);
                 match self.post_control(&pool, pod_id, &address, &request).await {
                     Ok(()) => Ok(ControlDelivery::Completed),
@@ -422,7 +408,6 @@ impl Hosting {
                         // the cold path: the fence already cleared the lease's
                         // owner, so the durable Record and the Worker cleanup
                         // are authoritative. It must never look like success.
-                        #[cfg(feature = "postgres")]
                         if via_gateway
                             && request.fenced_epoch().is_some()
                             && let Ok(owner) = self.owner(request.space_id()).await
@@ -573,109 +558,6 @@ impl Hosting {
         }
     }
 
-    /// Returns the current Owner and the compute pool of the Node that owns it.
-    #[cfg(feature = "postgres")]
-    async fn owner_lookup(&self, space_id: Id) -> Result<(Owner, Option<String>), HostingError> {
-        let Some(pool) = &self.cp.cluster_pool else {
-            return Ok((Owner::Unavailable, None));
-        };
-        let sql = format!(
-            "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
-             cn.compute_pool AS pod_pool, \
-             (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
-             FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id \
-             WHERE sl.space_id = $1",
-            neha::cluster::CLUSTER_LEASE_TTL_SECS,
-        );
-        let row = tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, async {
-            let mut tx = neha_sql::db::ScopedPgTx::begin_read(pool, space_id)
-                .await
-                .map_err(|error| {
-                    HostingError::Message(format!("the Space Owner lookup failed: {error}"))
-                })?;
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(*space_id.as_uuid())
-                .fetch_optional(tx.conn_mut())
-                .await
-                .map_err(|error| {
-                    HostingError::Message(format!("the Space Owner lookup failed: {error}"))
-                })?;
-            tx.commit().await.map_err(|error| {
-                HostingError::Message(format!("the Space Owner lookup failed: {error}"))
-            })?;
-            Ok::<_, HostingError>(row)
-        })
-        .await
-        .map_err(|_| HostingError::Message("the Space Owner lookup timed out".to_owned()))??;
-        let Some(row) = row else {
-            return Ok((Owner::Cold { epoch: 0 }, None));
-        };
-        let owner: Option<uuid::Uuid> = row
-            .try_get("owner_pod_id")
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let Some(owner) = owner else {
-            let epoch = row
-                .try_get::<i64, _>("fencing_token")
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Ok((
-                Owner::Cold {
-                    epoch: u64::try_from(epoch).unwrap_or(0),
-                },
-                None,
-            ));
-        };
-        let pod_pool: Option<String> = row
-            .try_get("pod_pool")
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        if self
-            .placement
-            .cluster_node()
-            .is_some_and(|node| node.pod_id() == owner)
-        {
-            let epoch = row
-                .try_get::<i64, _>("fencing_token")
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Ok((
-                Owner::Local {
-                    epoch: u64::try_from(epoch).unwrap_or(0),
-                },
-                pod_pool,
-            ));
-        }
-        let address: Option<String> = row
-            .try_get("pod_addr")
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let live: Option<bool> = row
-            .try_get("live")
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        // This Pod's previous generation (fenced, not yet past its membership
-        // TTL) still owns the lease under an old `pod_id` but advertises this
-        // same address. Naming itself as a remote Owner would bounce a client
-        // with a self-`421` and make internal callers POST to themselves.
-        if address
-            .as_deref()
-            .is_some_and(|address| self.placement.pod_addr() == Some(address))
-        {
-            return Ok((Owner::Unavailable, pod_pool));
-        }
-        match address.filter(|address| !address.is_empty()) {
-            Some(address) if live == Some(true) => Ok((
-                Owner::Remote {
-                    pod_id: owner,
-                    address,
-                },
-                pod_pool,
-            )),
-            _ => Ok((Owner::Unavailable, pod_pool)),
-        }
-    }
-
-    /// Returns the current Owner without activating a cold Space.
-    #[cfg(feature = "postgres")]
-    pub(crate) async fn owner(&self, space_id: Id) -> Result<Owner, HostingError> {
-        Ok(self.owner_lookup(space_id).await?.0)
-    }
-
     /// Returns whether this process may name an Owner Pod in `owner_pool` in
     /// a misdirected `421` header.
     ///
@@ -684,7 +566,6 @@ impl Hosting {
     /// `NEHA_LOCAL_COMPUTE_POOLS` is still never disclosed for a Space this
     /// process must refuse with a bare 421. A stateless `Role::Host` names an
     /// Owner Pod only when its pool is in its local list.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     fn owner_pool_is_addressable(&self, owner_pool: Option<&str>) -> bool {
         let Some(pool) = owner_pool else {
             return false;
@@ -700,7 +581,6 @@ impl Hosting {
     ///
     /// Only an Owner Pod this process may address is named; another pool's
     /// Pod address is never handed to a misdirected caller.
-    #[cfg(feature = "postgres")]
     pub(super) async fn owner_address(&self, space_id: Id) -> Option<String> {
         let (owner, pod_pool) = self.owner_lookup(space_id).await.ok()?;
         match owner {
@@ -963,12 +843,11 @@ impl Hosting {
     /// The queue is Pod-local memory, so no cluster-wide advisory lock is held
     /// across the HTTP retries; every item keeps its own timeout under the
     /// round deadline and any unfinished item stays queued for the next round.
-    #[cfg(feature = "postgres")]
     pub(super) async fn retry_control_round(&self) -> Result<(), HostingError> {
         if self.control_retries.lock().await.is_empty() {
             return Ok(());
         }
-        if self.cp.cluster_pool.is_none() {
+        if !self.cp.cluster_pool.is_configured() {
             return Ok(());
         }
         let deadline = tokio::time::Instant::now() + self.control_retry_round_budget;
@@ -1059,7 +938,6 @@ impl Hosting {
         Ok(())
     }
 
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     async fn retry_remains_pending(
         &self,
         pending: &PendingControl,
@@ -1075,31 +953,8 @@ impl Hosting {
             | ControlRequest::Delete { space_id, epoch } => (*space_id, *epoch),
             _ => return false,
         };
-        #[cfg(not(feature = "postgres"))]
-        {
-            let _ = (space_id, epoch, deadline);
-            false
-        }
-        #[cfg(feature = "postgres")]
-        {
-            let Some(pool) = &self.cp.cluster_pool else {
-                return false;
-            };
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return true;
-            }
-            match tokio::time::timeout(
-                remaining,
-                neha_record_sql::postgres::cluster::pending_worker_cleanup(pool, space_id),
-            )
+        self.pending_worker_cleanup_still_present(space_id, epoch, deadline)
             .await
-            {
-                Ok(Ok(Some((current, _)))) => current == epoch,
-                Ok(Ok(None)) => false,
-                Ok(Err(_)) | Err(_) => true,
-            }
-        }
     }
 
     /// Handles one signed Owner-Pod control route.
@@ -1234,44 +1089,47 @@ impl Hosting {
             return Ok(self.apply_control(&control, 0).await?.into_response());
         }
         #[cfg(not(feature = "postgres"))]
-        return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        {
+            Ok(StatusCode::SERVICE_UNAVAILABLE.into_response())
+        }
         #[cfg(feature = "postgres")]
-        let space_id = control.space_id();
-        #[cfg(feature = "postgres")]
-        let (owner, pod_pool) = self.owner_lookup(space_id).await?;
-        #[cfg(feature = "postgres")]
-        match owner {
-            Owner::Cold { epoch } => {
-                // A cold Owner has no live runtime to revoke, but its rows
-                // still hold credentials. Do that here for the actions that
-                // end a connection, then let the fenced actions apply their
-                // durable status check below.
-                self.revoke_control_channels(&control).await?;
-                if control.fenced_epoch().is_some() {
+        {
+            let space_id = control.space_id();
+            let (owner, pod_pool) = self.owner_lookup(space_id).await?;
+            match owner {
+                Owner::Cold { epoch } => {
+                    // A cold Owner has no live runtime to revoke, but its rows
+                    // still hold credentials. Do that here for the actions that
+                    // end a connection, then let the fenced actions apply their
+                    // durable status check below.
+                    self.revoke_control_channels(&control).await?;
+                    if control.fenced_epoch().is_some() {
+                        Ok(self.apply_control(&control, epoch).await?.into_response())
+                    } else if matches!(control, ControlRequest::MemberProvision { .. }) {
+                        Ok(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                    } else {
+                        Ok(StatusCode::NO_CONTENT.into_response())
+                    }
+                }
+                Owner::Remote { address, .. } => {
+                    if self.owner_pool_is_addressable(pod_pool.as_deref()) {
+                        Ok((
+                            StatusCode::MISDIRECTED_REQUEST,
+                            [(
+                                neha::cluster::OWNER_ADDR_HEADER,
+                                axum::http::HeaderValue::from_str(&address)
+                                    .unwrap_or(axum::http::HeaderValue::from_static("")),
+                            )],
+                        )
+                            .into_response())
+                    } else {
+                        Ok(StatusCode::MISDIRECTED_REQUEST.into_response())
+                    }
+                }
+                Owner::Unavailable => Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+                Owner::Local { epoch } => {
                     Ok(self.apply_control(&control, epoch).await?.into_response())
-                } else if matches!(control, ControlRequest::MemberProvision { .. }) {
-                    Ok(StatusCode::SERVICE_UNAVAILABLE.into_response())
-                } else {
-                    Ok(StatusCode::NO_CONTENT.into_response())
                 }
-            }
-            Owner::Remote { address, .. } => {
-                if self.owner_pool_is_addressable(pod_pool.as_deref()) {
-                    Ok((
-                        StatusCode::MISDIRECTED_REQUEST,
-                        [(
-                            neha::cluster::OWNER_ADDR_HEADER,
-                            HeaderValue::from_str(&address).unwrap_or(HeaderValue::from_static("")),
-                        )],
-                    )
-                        .into_response())
-                } else {
-                    Ok(StatusCode::MISDIRECTED_REQUEST.into_response())
-                }
-            }
-            Owner::Unavailable => Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
-            Owner::Local { epoch } => {
-                Ok(self.apply_control(&control, epoch).await?.into_response())
             }
         }
     }
@@ -1284,7 +1142,6 @@ impl Hosting {
 /// incoming request is at least as important; a queue full of protected
 /// actions drops the incoming retry. Every eviction and drop warns so an
 /// operator can see the bound being reached.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 fn push_control(queue: &mut VecDeque<PendingControl>, pending: PendingControl, now: i64) {
     if queue
         .iter()

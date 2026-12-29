@@ -855,409 +855,6 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
     pool.close().await;
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    // This append/retry/rollback test intentionally observes the legacy marker;
-    // represent a rolling schema-77 reader before the first append.
-    let mut gate = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '77') \
-         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(*space.as_uuid())
-    .execute(gate.conn_mut())
-    .await
-    .unwrap();
-    gate.commit().await.unwrap();
-    let mut events = publisher(&projected);
-    let user = Id::new();
-    let request = AppendRequest::new(Id::new(), "join".to_owned(), vec![joined(user, "Ada")]);
-
-    let appended = projected.append(request.clone()).await.unwrap();
-    assert!(!appended.existing);
-    assert_eq!(
-        projected.shared_state().read().unwrap().user_order,
-        vec![user]
-    );
-    assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
-    let marker: Option<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(
-        marker.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let repeated = projected.append(request).await.unwrap();
-    assert!(repeated.existing);
-    assert!(repeated.events.is_empty());
-    assert_eq!(repeated.last_seq, appended.last_seq);
-    let marker_after_retry: Option<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(
-        marker_after_retry.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    projected.publish_recorded(&repeated.events);
-    assert_eq!(
-        projected.shared_state().read().unwrap().user_order,
-        vec![user]
-    );
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
-    assert!(events.try_recv().is_err());
-
-    let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
-    let before_wakeup = projected.wakeup();
-    let error = projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "join:duplicate".to_owned(),
-            vec![joined(user, "Ada again")],
-        ))
-        .await
-        .unwrap_err();
-    assert!(matches!(error, StoreError::ProjectionRejected(_)));
-    record.refuse_next_append_before_commit_for_test("join:rollback");
-    assert!(
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "join:rollback".to_owned(),
-                vec![joined(Id::new(), "Grace")],
-            ))
-            .await
-            .is_err()
-    );
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
-    let marker_after_rollback: Option<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap()
-    };
-    assert_eq!(
-        marker_after_rollback.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(
-        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
-        before_state
-    );
-    assert!(events.try_recv().is_err());
-
-    let mut tasks = Vec::new();
-    for index in 0..8 {
-        let projected = Arc::clone(&projected);
-        tasks.push(tokio::spawn(async move {
-            let user = Id::new();
-            let appended = projected
-                .append(AppendRequest::new(
-                    Id::new(),
-                    format!("join:concurrent:{index}"),
-                    vec![joined(user, &format!("User {index}"))],
-                ))
-                .await
-                .unwrap();
-            (appended.events[0].seq, user)
-        }));
-    }
-    let mut appended = Vec::new();
-    for task in tasks {
-        appended.push(task.await.unwrap());
-    }
-    appended.sort_by_key(|(seq, _)| *seq);
-    assert_eq!(
-        appended.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
-        (2..=9)
-            .map(|seq| Seq::from_i64(seq).unwrap())
-            .collect::<Vec<_>>()
-    );
-    for (seq, _) in appended {
-        assert_eq!(events.recv().await.unwrap().seq, seq);
-    }
-    assert!(events.try_recv().is_err());
-    projected.checkpoint().await.unwrap();
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let user = Id::new();
-    let request = AppendRequest::new(
-        Id::new(),
-        "entity:join".to_owned(),
-        vec![joined(user, "Ada")],
-    );
-    projected.append(request.clone()).await.unwrap();
-
-    struct CountRow {
-        count: i64,
-    }
-    impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for CountRow {
-        fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-            Ok(Self {
-                count: row.try_get("count")?,
-            })
-        }
-    }
-    let (users, settings): (i64, i64) = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let u = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        let s = sqlx::query_scalar("SELECT COUNT(*) FROM space_settings")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        (u, s)
-    };
-    assert_eq!(users, 1);
-    assert_eq!(settings, 1);
-    let wrong_space: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, Id::new())
-            .await
-            .unwrap();
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap()
-    };
-    assert_eq!(wrong_space, 0, "RLS must hide another Space's users");
-    assert!(projected.append(request).await.unwrap().existing);
-    let row: CountRow = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_as("SELECT COUNT(*) AS count FROM space_users")
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap()
-    };
-    assert_eq!(row.count, 1);
-
-    let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
-    let before_wakeup = projected.wakeup();
-    sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE FUNCTION reject_entity_write() RETURNS trigger LANGUAGE plpgsql \
-             AS $$ BEGIN RAISE EXCEPTION 'injected entity failure'; END; $$",
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE TRIGGER reject_entity_write BEFORE INSERT OR UPDATE ON space_users \
-             FOR EACH ROW EXECUTE FUNCTION reject_entity_write()",
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    let failing = AppendRequest::new(
-        Id::new(),
-        "entity:rollback".to_owned(),
-        vec![joined(Id::new(), "Grace")],
-    );
-    assert!(projected.append(failing.clone()).await.is_err());
-    assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
-    assert_eq!(projected.wakeup(), before_wakeup);
-    assert_eq!(
-        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
-        before_state
-    );
-    for (table, expected) in [
-        ("events", 1),
-        ("commands", 1),
-        ("space_users", 1),
-        ("space_settings", 1),
-    ] {
-        let count: i64 = {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-                .await
-                .unwrap();
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap()
-        };
-        assert_eq!(count, expected, "{table} changed across rollback");
-    }
-    sqlx::query("DROP TRIGGER reject_entity_write ON space_users")
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query("DROP FUNCTION reject_entity_write()")
-        .execute(&admin)
-        .await
-        .unwrap();
-    let appended = projected.append(failing).await.unwrap();
-    assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let user = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let work = Id::new();
-    let now = Timestamp::UNIX_EPOCH;
-    let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
-    let added = AutomationAdded {
-        work,
-        bot,
-        conversation: chat,
-        creator: user,
-        name: "daily".to_owned(),
-        trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
-            at: Some(due),
-            ..Default::default()
-        }),
-        prompt: "do the work".to_owned(),
-        time_zone: "UTC".to_owned(),
-    };
-    projected
-        .append(
-            AppendRequest::new(
-                Id::new(),
-                "standing:add".to_owned(),
-                vec![
-                    joined(user, "Ada"),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(user),
-                        json!({
-                            "computer": computer,
-                            "owner": user,
-                            "name": "Laptop",
-                            "kind": "local",
-                            "workspace": "/tmp/ws",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(user),
-                        json!({
-                            "bot": bot,
-                            "owner": user,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": chat,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(user),
-                        json!({
-                            "chat": chat,
-                            "owner": user,
-                            "bot": bot,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::AutomationAdded,
-                        Author::Bot(bot),
-                        serde_json::to_value(added).unwrap(),
-                    )
-                    .acting(user),
-                ],
-            )
-            .with_at(now),
-        )
-        .await
-        .unwrap();
-    projected.prepare_passivation().await.unwrap();
-    drop(projected);
-    drop(record);
-
-    let next_due: i64 = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
-            .bind(*space.as_uuid())
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap()
-    };
-    assert_eq!(next_due, due.as_microseconds());
-    let reopened = Store::open_postgres((*pool).clone(), space)
-        .await
-        .unwrap()
-        .open_projected()
-        .await
-        .unwrap();
-    assert_eq!(
-        reopened.shared_state().read().unwrap().automation[&work].next_due,
-        Some(due)
-    );
-    reopened.checkpoint().await.unwrap();
-    let (state, seq) = crate::store::postgres::load_projection(&pool, space)
-        .await
-        .unwrap();
-    assert_eq!(seq, Seq::from_i64(5).unwrap());
-    assert_eq!(state.automation[&work].next_due, Some(due));
-}
-
 #[tokio::test]
 async fn precommit_refusal_and_rollback_leave_the_record_and_projection_unchanged() {
     let (_directory, record, projected) = sqlite_store().await;
@@ -4042,243 +3639,771 @@ async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
 /// `min_reader_version` reaches 69; until `migrate-schema --contract` flips
 /// it, the legacy all-time scans stay authoritative in the same read
 /// transaction.
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallback() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let owner = Id::new();
-    let member = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
-    let usage = neha::usage::Usage {
-        uncached_input: 5,
-        ..neha::usage::Usage::default()
-    };
-
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "usage-gate:seed".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(owner),
-                    json!({"display_name": "Ada", "is_admin": true}),
-                ),
-                joined(member, "Grace"),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "hosted",
-                        "workspace": "/tmp/workspace",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": "Scout",
-                        "computer": computer,
-                        "chat": chat,
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-    let run = Id::new();
-    projected
-        .append(
-            AppendRequest::new(
-                Id::new(),
-                "usage-gate:run".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::RunQueued,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "chat": chat,
-                            "bot": bot,
-                            "command": Id::new(),
-                            "message": Id::new(),
-                            "settles_command": false,
-                        }),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::RunStarted,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "chat": chat,
-                            "bot": bot,
-                            "command": Id::new(),
-                            "message": Id::new(),
-                        }),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::RunStep,
-                        Author::Bot(bot),
-                        json!({"run": run, "step": 1, "usage": usage, "tool_calls": 0}),
-                    )
-                    .acting(owner),
-                    EventDraft::new(
-                        EventKind::RunFinished,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "status": "succeeded",
-                            "reply": null,
-                            "usage": usage,
-                            "error": null,
-                        }),
-                    )
-                    .acting(owner),
-                ],
-            )
-            .with_at(at(20)),
-        )
-        .await
-        .unwrap();
-    record
-        .record_usage(&crate::store::rows::UsageRecordRow {
-            id: Id::new(),
-            idempotency_key: "usage-gate:cost".to_owned(),
-            created_at: at(900).as_microseconds(),
-            month_key: "2026-12".to_owned(),
-            day_key: "2026-12-10".to_owned(),
-            acting_user_id: owner,
-            bot_id: Some(bot),
-            bot_name: Some("Scout".to_owned()),
-            run_id: Some(run),
-            call_kind: neha::usage::UsageCallKind::Chat,
-            provider_scope: neha::usage::ProviderScope::Space,
-            provider_id: Id::new(),
-            provider_name: "Provider".to_owned(),
-            model_name: "model".to_owned(),
-            usage: neha::usage::Usage::default(),
-            cost_micro_usd: 400,
-            cache_savings_micro_usd: 40,
-            pricing_status: neha::usage::PricingStatus::Priced,
-            deployment_synced: false,
-        })
-        .await
-        .unwrap();
-
-    let now = at(1_000);
-    let reader = projected.reader();
-    let fast = reader.bot_usage(bot, now).await.unwrap();
-    assert_eq!(fast.total.uncached_input, 5, "the schema 69 totals row");
-    assert_eq!(fast.last_30_days.uncached_input, 5);
-    assert_eq!(fast.since, Some(at(20)));
-    let costs = record
-        .bot_usage_costs(owner, Some(bot), now.as_microseconds())
-        .await
-        .unwrap();
-    assert_eq!(costs[&bot].total_cost_micro_usd, 400);
-    assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
-    assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
-
-    // Empty both summary tables and roll the schema's reader gate back to 68:
-    // the legacy scans of `runs` and `usage_records` return the same values.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM bot_usage_totals")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM bot_usage_cost_totals")
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 68")
-        .execute(&admin)
-        .await
-        .unwrap();
-    let legacy = reader.bot_usage(bot, now).await.unwrap();
-    assert_eq!(legacy.total.uncached_input, 5, "the legacy runs scan");
-    assert_eq!(legacy.last_30_days.uncached_input, 5);
-    assert_eq!(legacy.last_7_days.uncached_input, 5);
-    assert_eq!(legacy.since, Some(at(20)));
-    let costs = record
-        .bot_usage_costs(owner, Some(bot), now.as_microseconds())
-        .await
-        .unwrap();
-    assert_eq!(
-        costs[&bot].total_cost_micro_usd, 400,
-        "the legacy usage_records scan"
-    );
-    assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
-    assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
-
-    pool.close().await;
-    admin.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
 /// PostgreSQL serves the schema 77 event-fact columns and `run_steers` table
 /// only once `min_reader_version` reaches 77. Until `migrate-schema --contract`
 /// flips it, the legacy event reads stay authoritative in the same read
 /// transaction; at or above 77 a NULL fact fails closed or reads absent.
-#[cfg(feature = "postgres")]
 #[tokio::test]
-async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
+async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Store::open(&dir.path().join("record.db")).await.unwrap();
+    let user = Id::new();
+    let bot = Id::new();
+    let provider = Id::new();
+    let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let row = crate::store::rows::UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: "clamp-test".to_owned(),
+        created_at: now.as_microseconds(),
+        month_key: "2023-11".to_owned(),
+        day_key: "2023-11-14".to_owned(),
+        acting_user_id: user,
+        bot_id: Some(bot),
+        bot_name: Some("Scout".to_owned()),
+        run_id: None,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: neha::usage::ProviderScope::Space,
+        provider_id: provider,
+        provider_name: "Test".to_owned(),
+        model_name: "test-model".to_owned(),
+        usage: neha::usage::Usage::default(),
+        cost_micro_usd: u64::MAX,
+        cache_savings_micro_usd: u64::MAX,
+        pricing_status: neha::usage::PricingStatus::Priced,
+        deployment_synced: false,
     };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
+    store.record_usage(&row).await.unwrap();
+    let costs = store
+        .bot_usage_costs(user, Some(bot), now.as_microseconds())
         .await
         .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let group = Id::new();
-    let root_msg = Id::new();
-    let steer_msg = Id::new();
-    let task = Id::new();
-    let work = Id::new();
-    let other_work = Id::new();
-    let run = Id::new();
-    let check_run = Id::new();
-    let lineage_run = Id::new();
-    let old = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
-    let scheduled_at = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+    let bot_cost = costs.get(&bot).expect("bot cost totals");
+    assert_eq!(bot_cost.total_cost_micro_usd, i64::MAX as u64);
+    assert_eq!(bot_cost.cache_savings_micro_usd, i64::MAX as u64);
+    assert_eq!(
+        bot_cost.last_30_days_cost_micro_usd,
+        bot_cost.total_cost_micro_usd
+    );
+    store.close().await.unwrap();
+}
 
-    let appended = projected
+fn golden_dice_bot_events(owner: Id, computer: Id, bot: Id, chat: Id) -> Vec<EventDraft> {
+    vec![
+        joined(owner, "Ada"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/golden",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Neha Dev",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+    ]
+}
+
+fn assert_golden_dice_bot_hydrates(projected: &ProjectedStore, bot: Id) {
+    use neha::surface::{BotPicture, GummyMaterial};
+
+    let state = projected.shared_state();
+    let guard = state.read().unwrap();
+    assert_eq!(
+        guard.bots[&bot].picture,
+        Some(BotPicture::Gummy {
+            material: GummyMaterial::SeaSalt,
+        })
+    );
+}
+
+#[tokio::test]
+async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "golden-dice-bot".to_owned(),
+            golden_dice_bot_events(owner, computer, bot, chat),
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+
+    // Simulate a pre-migration database whose `bots.picture_json` column still
+    // stores the retired `dice` engine JSON.
+    let db = sqlite_db_path(directory.path());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+        .await
+        .unwrap();
+    let updated = sqlx::query("UPDATE bots SET picture_json = ? WHERE bot_id = ?")
+        .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
+        .bind(bot.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    pool.close().await;
+
+    // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
+    // avatar JSON and deterministically map it to `BotPicture::Gummy`.
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let reopened = record.open_projected().await.unwrap();
+    assert_golden_dice_bot_hydrates(&reopened, bot);
+}
+
+#[cfg(feature = "postgres")]
+mod postgres_tests {
+    use super::*;
+    #[tokio::test]
+    async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        // This append/retry/rollback test intentionally observes the legacy marker;
+        // represent a rolling schema-77 reader before the first append.
+        let mut gate = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', '77') \
+         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(gate.conn_mut())
+        .await
+        .unwrap();
+        gate.commit().await.unwrap();
+        let mut events = publisher(&projected);
+        let user = Id::new();
+        let request = AppendRequest::new(Id::new(), "join".to_owned(), vec![joined(user, "Ada")]);
+
+        let appended = projected.append(request.clone()).await.unwrap();
+        assert!(!appended.existing);
+        assert_eq!(
+            projected.shared_state().read().unwrap().user_order,
+            vec![user]
+        );
+        assert_eq!(events.recv().await.unwrap().seq, appended.events[0].seq);
+        let marker: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            marker.as_deref(),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        );
+        let repeated = projected.append(request).await.unwrap();
+        assert!(repeated.existing);
+        assert!(repeated.events.is_empty());
+        assert_eq!(repeated.last_seq, appended.last_seq);
+        let marker_after_retry: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            marker_after_retry.as_deref(),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        );
+        projected.publish_recorded(&repeated.events);
+        assert_eq!(
+            projected.shared_state().read().unwrap().user_order,
+            vec![user]
+        );
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        assert!(events.try_recv().is_err());
+
+        let before_state =
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+        let before_wakeup = projected.wakeup();
+        let error = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "join:duplicate".to_owned(),
+                vec![joined(user, "Ada again")],
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StoreError::ProjectionRejected(_)));
+        record.refuse_next_append_before_commit_for_test("join:rollback");
+        assert!(
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "join:rollback".to_owned(),
+                    vec![joined(Id::new(), "Grace")],
+                ))
+                .await
+                .is_err()
+        );
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        let marker_after_rollback: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            marker_after_rollback.as_deref(),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        );
+        assert_eq!(projected.wakeup(), before_wakeup);
+        assert_eq!(
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
+            before_state
+        );
+        assert!(events.try_recv().is_err());
+
+        let mut tasks = Vec::new();
+        for index in 0..8 {
+            let projected = Arc::clone(&projected);
+            tasks.push(tokio::spawn(async move {
+                let user = Id::new();
+                let appended = projected
+                    .append(AppendRequest::new(
+                        Id::new(),
+                        format!("join:concurrent:{index}"),
+                        vec![joined(user, &format!("User {index}"))],
+                    ))
+                    .await
+                    .unwrap();
+                (appended.events[0].seq, user)
+            }));
+        }
+        let mut appended = Vec::new();
+        for task in tasks {
+            appended.push(task.await.unwrap());
+        }
+        appended.sort_by_key(|(seq, _)| *seq);
+        assert_eq!(
+            appended.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+            (2..=9)
+                .map(|seq| Seq::from_i64(seq).unwrap())
+                .collect::<Vec<_>>()
+        );
+        for (seq, _) in appended {
+            assert_eq!(events.recv().await.unwrap().seq, seq);
+        }
+        assert!(events.try_recv().is_err());
+        projected.checkpoint().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let user = Id::new();
+        let request = AppendRequest::new(
+            Id::new(),
+            "entity:join".to_owned(),
+            vec![joined(user, "Ada")],
+        );
+        projected.append(request.clone()).await.unwrap();
+
+        struct CountRow {
+            count: i64,
+        }
+        impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for CountRow {
+            fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+                Ok(Self {
+                    count: row.try_get("count")?,
+                })
+            }
+        }
+        let (users, settings): (i64, i64) = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let u = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            let s = sqlx::query_scalar("SELECT COUNT(*) FROM space_settings")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+            (u, s)
+        };
+        assert_eq!(users, 1);
+        assert_eq!(settings, 1);
+        let wrong_space: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, Id::new())
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
+        assert_eq!(wrong_space, 0, "RLS must hide another Space's users");
+        assert!(projected.append(request).await.unwrap().existing);
+        let row: CountRow = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_as("SELECT COUNT(*) AS count FROM space_users")
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
+        assert_eq!(row.count, 1);
+
+        let before_state =
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+        let before_wakeup = projected.wakeup();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "CREATE FUNCTION reject_entity_write() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN RAISE EXCEPTION 'injected entity failure'; END; $$",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "CREATE TRIGGER reject_entity_write BEFORE INSERT OR UPDATE ON space_users \
+             FOR EACH ROW EXECUTE FUNCTION reject_entity_write()",
+        ))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let failing = AppendRequest::new(
+            Id::new(),
+            "entity:rollback".to_owned(),
+            vec![joined(Id::new(), "Grace")],
+        );
+        assert!(projected.append(failing.clone()).await.is_err());
+        assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(1).unwrap());
+        assert_eq!(projected.wakeup(), before_wakeup);
+        assert_eq!(
+            serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
+            before_state
+        );
+        for (table, expected) in [
+            ("events", 1),
+            ("commands", 1),
+            ("space_users", 1),
+            ("space_settings", 1),
+        ] {
+            let count: i64 = {
+                let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                    .await
+                    .unwrap();
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(count, expected, "{table} changed across rollback");
+        }
+        sqlx::query("DROP TRIGGER reject_entity_write ON space_users")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP FUNCTION reject_entity_write()")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let appended = projected.append(failing).await.unwrap();
+        assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let user = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let now = Timestamp::UNIX_EPOCH;
+        let due = Timestamp::from_microseconds(now.as_microseconds() + 86_400_000_000).unwrap();
+        let added = AutomationAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: user,
+            name: "daily".to_owned(),
+            trigger: AutomationTrigger::Schedule(neha::record::AutomationSchedule {
+                at: Some(due),
+                ..Default::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "standing:add".to_owned(),
+                    vec![
+                        joined(user, "Ada"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(user),
+                            json!({
+                                "computer": computer,
+                                "owner": user,
+                                "name": "Laptop",
+                                "kind": "local",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(user),
+                            json!({
+                                "bot": bot,
+                                "owner": user,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(user),
+                            json!({
+                                "chat": chat,
+                                "owner": user,
+                                "bot": bot,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::AutomationAdded,
+                            Author::Bot(bot),
+                            serde_json::to_value(added).unwrap(),
+                        )
+                        .acting(user),
+                    ],
+                )
+                .with_at(now),
+            )
+            .await
+            .unwrap();
+        projected.prepare_passivation().await.unwrap();
+        drop(projected);
+        drop(record);
+
+        let next_due: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
+        assert_eq!(next_due, due.as_microseconds());
+        let reopened = Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap()
+            .open_projected()
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.shared_state().read().unwrap().automation[&work].next_due,
+            Some(due)
+        );
+        reopened.checkpoint().await.unwrap();
+        let (state, seq) = crate::store::postgres::load_projection(&pool, space)
+            .await
+            .unwrap();
+        assert_eq!(seq, Seq::from_i64(5).unwrap());
+        assert_eq!(state.automation[&work].next_due, Some(due));
+    }
+
+    #[tokio::test]
+    async fn postgres_usage_reads_gate_on_min_reader_version_and_keep_legacy_fallback() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let owner = Id::new();
+        let member = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let at = |seconds: i64| Timestamp::from_microseconds(seconds * 1_000_000).unwrap();
+        let usage = neha::usage::Usage {
+            uncached_input: 5,
+            ..neha::usage::Usage::default()
+        };
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "usage-gate:seed".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    joined(member, "Grace"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let run = Id::new();
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "usage-gate:run".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": Id::new(),
+                                "settles_command": false,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": Id::new(),
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStep,
+                            Author::Bot(bot),
+                            json!({"run": run, "step": 1, "usage": usage, "tool_calls": 0}),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunFinished,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run,
+                                "status": "succeeded",
+                                "reply": null,
+                                "usage": usage,
+                                "error": null,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(at(20)),
+            )
+            .await
+            .unwrap();
+        record
+            .record_usage(&crate::store::rows::UsageRecordRow {
+                id: Id::new(),
+                idempotency_key: "usage-gate:cost".to_owned(),
+                created_at: at(900).as_microseconds(),
+                month_key: "2026-12".to_owned(),
+                day_key: "2026-12-10".to_owned(),
+                acting_user_id: owner,
+                bot_id: Some(bot),
+                bot_name: Some("Scout".to_owned()),
+                run_id: Some(run),
+                call_kind: neha::usage::UsageCallKind::Chat,
+                provider_scope: neha::usage::ProviderScope::Space,
+                provider_id: Id::new(),
+                provider_name: "Provider".to_owned(),
+                model_name: "model".to_owned(),
+                usage: neha::usage::Usage::default(),
+                cost_micro_usd: 400,
+                cache_savings_micro_usd: 40,
+                pricing_status: neha::usage::PricingStatus::Priced,
+                deployment_synced: false,
+            })
+            .await
+            .unwrap();
+
+        let now = at(1_000);
+        let reader = projected.reader();
+        let fast = reader.bot_usage(bot, now).await.unwrap();
+        assert_eq!(fast.total.uncached_input, 5, "the schema 69 totals row");
+        assert_eq!(fast.last_30_days.uncached_input, 5);
+        assert_eq!(fast.since, Some(at(20)));
+        let costs = record
+            .bot_usage_costs(owner, Some(bot), now.as_microseconds())
+            .await
+            .unwrap();
+        assert_eq!(costs[&bot].total_cost_micro_usd, 400);
+        assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
+        assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+
+        // Empty both summary tables and roll the schema's reader gate back to 68:
+        // the legacy scans of `runs` and `usage_records` return the same values.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM bot_usage_totals")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM bot_usage_cost_totals")
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 68")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let legacy = reader.bot_usage(bot, now).await.unwrap();
+        assert_eq!(legacy.total.uncached_input, 5, "the legacy runs scan");
+        assert_eq!(legacy.last_30_days.uncached_input, 5);
+        assert_eq!(legacy.last_7_days.uncached_input, 5);
+        assert_eq!(legacy.since, Some(at(20)));
+        let costs = record
+            .bot_usage_costs(owner, Some(bot), now.as_microseconds())
+            .await
+            .unwrap();
+        assert_eq!(
+            costs[&bot].total_cost_micro_usd, 400,
+            "the legacy usage_records scan"
+        );
+        assert_eq!(costs[&bot].last_30_days_cost_micro_usd, 400);
+        assert_eq!(costs[&bot].cache_savings_micro_usd, 40);
+
+        pool.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root_msg = Id::new();
+        let steer_msg = Id::new();
+        let task = Id::new();
+        let work = Id::new();
+        let other_work = Id::new();
+        let run = Id::new();
+        let check_run = Id::new();
+        let lineage_run = Id::new();
+        let old = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let scheduled_at = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+
+        let appended = projected
         .append(
             AppendRequest::new(
                 Id::new(),
@@ -4443,828 +4568,698 @@ async fn postgres_event_fact_reads_gate_on_min_reader_version_and_fail_closed() 
         )
         .await
         .unwrap();
-    let lineage_seq = appended
-        .events
-        .iter()
-        .find(|event| {
-            event.kind == EventKind::RunQueued && event.data.get("run") == Some(&json!(lineage_run))
-        })
-        .expect("the lineage Run's queuing event")
-        .seq;
-    let steer_seq = appended
-        .events
-        .iter()
-        .find(|event| event.kind == EventKind::RunSteered)
-        .expect("the steer event")
-        .seq;
-    let last_seq = appended.last_seq;
+        let lineage_seq = appended
+            .events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunQueued
+                    && event.data.get("run") == Some(&json!(lineage_run))
+            })
+            .expect("the lineage Run's queuing event")
+            .seq;
+        let steer_seq = appended
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunSteered)
+            .expect("the steer event")
+            .seq;
+        let last_seq = appended.last_seq;
 
-    let reader = projected.reader();
-    let since = Timestamp::from_microseconds(old.as_microseconds() - 1_000_000).unwrap();
-    let until = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
+        let reader = projected.reader();
+        let since = Timestamp::from_microseconds(old.as_microseconds() - 1_000_000).unwrap();
+        let until = Timestamp::from_microseconds(old.as_microseconds() + 1_000_000).unwrap();
 
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 77")
-        .execute(&admin)
-        .await
-        .unwrap();
-    // Seed the projection table directly so the read path is tested apart
-    // from the projection writer's own coverage.
-    sqlx::query(
-        "INSERT INTO run_steers (space_id, run_id, message_id, seq) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (space_id, run_id, message_id) DO UPDATE SET seq = EXCLUDED.seq",
-    )
-    .bind(*space.as_uuid())
-    .bind(run.to_string())
-    .bind(steer_msg.to_string())
-    .bind(steer_seq.as_i64())
-    .execute(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        reader.task_created_origin(task).await.unwrap(),
-        Some(neha_record::store::TaskCreatedOrigin {
-            origin_message: Some(root_msg),
-            external_taint: true,
-        }),
-        "schema 77 reads the Task origin columns"
-    );
-    assert_eq!(
-        reader.last_run_locale(group, owner).await.unwrap(),
-        Some("zh-CN".to_owned())
-    );
-    assert_eq!(
-        reader
-            .automation_admissions_in_window(since, until, None)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        reader
-            .run_input_messages(vec![run], Seq::ZERO, last_seq)
-            .await
-            .unwrap()
-            .get(&run)
-            .cloned()
-            .unwrap_or_default(),
-        vec![steer_msg],
-        "schema 77 reads steering facts from run_steers"
-    );
-    assert_eq!(
-        reader
-            .run_origin_automation(lineage_run, lineage_seq)
-            .await
-            .unwrap(),
-        Some(work)
-    );
-    assert_eq!(
-        record
-            .reader()
-            .run_snapshot(check_run)
-            .await
-            .unwrap()
-            .unwrap()
-            .run
-            .finished_at,
-        Some(old)
-    );
-
-    // Erase the materialized facts: at 77 the columns and table are
-    // authoritative, so missing taint fails closed and absent facts read none.
-    for statement in [
-        "UPDATE tasks SET external_taint = NULL, origin_message_id = NULL WHERE space_id = $1",
-        "UPDATE runs SET locale = NULL, queued_at = NULL, origin_automation_id = NULL,          finished_at = NULL WHERE space_id = $1",
-        "DELETE FROM run_steers WHERE space_id = $1",
-    ] {
-        sqlx::query(statement)
-            .bind(*space.as_uuid())
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 77")
             .execute(&admin)
             .await
             .unwrap();
-    }
-    assert_eq!(
-        reader.task_created_origin(task).await.unwrap(),
-        Some(neha_record::store::TaskCreatedOrigin {
-            origin_message: None,
-            external_taint: true,
-        }),
-        "a NULL Task taint fact fails closed at 77"
-    );
-    assert_eq!(reader.last_run_locale(group, owner).await.unwrap(), None);
-    assert_eq!(
-        reader
-            .automation_admissions_in_window(since, until, None)
-            .await
-            .unwrap(),
-        0
-    );
-    assert!(
-        reader
-            .run_input_messages(vec![run], Seq::ZERO, last_seq)
-            .await
-            .unwrap()
-            .is_empty(),
-        "an empty run_steers table proves no steer at 77"
-    );
-    assert_eq!(
-        reader
-            .run_origin_automation(lineage_run, lineage_seq)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        record
-            .reader()
-            .run_snapshot(check_run)
-            .await
-            .unwrap()
-            .unwrap()
-            .run
-            .finished_at,
-        None,
-        "a NULL finished_at reads as None at 77"
-    );
-
-    // Rolling back the reader gate to 76 restores the event fallbacks.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 76")
+        // Seed the projection table directly so the read path is tested apart
+        // from the projection writer's own coverage.
+        sqlx::query(
+            "INSERT INTO run_steers (space_id, run_id, message_id, seq) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (space_id, run_id, message_id) DO UPDATE SET seq = EXCLUDED.seq",
+        )
+        .bind(*space.as_uuid())
+        .bind(run.to_string())
+        .bind(steer_msg.to_string())
+        .bind(steer_seq.as_i64())
         .execute(&admin)
         .await
         .unwrap();
-    assert_eq!(
-        reader.task_created_origin(task).await.unwrap(),
-        Some(neha_record::store::TaskCreatedOrigin {
-            origin_message: Some(root_msg),
-            external_taint: true,
-        }),
-        "pre-77 readers fall back to the TaskCreated event"
-    );
-    assert_eq!(
-        reader.last_run_locale(group, owner).await.unwrap(),
-        Some("zh-CN".to_owned()),
-        "pre-77 readers fall back to the RunQueued event"
-    );
-    assert_eq!(
-        reader
-            .automation_admissions_in_window(since, until, None)
-            .await
-            .unwrap(),
-        1,
-        "pre-77 readers fall back to the events window"
-    );
-    assert_eq!(
-        reader
-            .run_input_messages(vec![run], Seq::ZERO, last_seq)
-            .await
-            .unwrap()
-            .get(&run)
-            .cloned()
-            .unwrap_or_default(),
-        vec![steer_msg],
-        "pre-77 readers fall back to RunSteered events"
-    );
-    assert_eq!(
-        reader
-            .run_origin_automation(lineage_run, lineage_seq)
-            .await
-            .unwrap(),
-        Some(work),
-        "pre-77 readers fall back to the RunQueued event"
-    );
-    assert_eq!(
-        record
-            .reader()
-            .run_snapshot(check_run)
-            .await
-            .unwrap()
-            .unwrap()
-            .run
-            .finished_at,
-        None,
-        "the removed finished_at event fallback does not return at 76"
-    );
+        assert_eq!(
+            reader.task_created_origin(task).await.unwrap(),
+            Some(neha_record::store::TaskCreatedOrigin {
+                origin_message: Some(root_msg),
+                external_taint: true,
+            }),
+            "schema 77 reads the Task origin columns"
+        );
+        assert_eq!(
+            reader.last_run_locale(group, owner).await.unwrap(),
+            Some("zh-CN".to_owned())
+        );
+        assert_eq!(
+            reader
+                .automation_admissions_in_window(since, until, None)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            reader
+                .run_input_messages(vec![run], Seq::ZERO, last_seq)
+                .await
+                .unwrap()
+                .get(&run)
+                .cloned()
+                .unwrap_or_default(),
+            vec![steer_msg],
+            "schema 77 reads steering facts from run_steers"
+        );
+        assert_eq!(
+            reader
+                .run_origin_automation(lineage_run, lineage_seq)
+                .await
+                .unwrap(),
+            Some(work)
+        );
+        assert_eq!(
+            record
+                .reader()
+                .run_snapshot(check_run)
+                .await
+                .unwrap()
+                .unwrap()
+                .run
+                .finished_at,
+            Some(old)
+        );
 
-    // A legacy writer may still fill the new column before the gate flips;
-    // a non-NULL column value wins over the event fallback.
-    sqlx::query(
-        "UPDATE runs SET origin_automation_id = $2 \
-         WHERE space_id = $1 AND run_id = $3",
-    )
-    .bind(*space.as_uuid())
-    .bind(other_work.to_string())
-    .bind(lineage_run.to_string())
-    .execute(&admin)
-    .await
-    .unwrap();
-    assert_eq!(
-        reader
-            .run_origin_automation(lineage_run, lineage_seq)
-            .await
-            .unwrap(),
-        Some(other_work),
-        "a present column value is preferred before the 77 gate"
-    );
+        // Erase the materialized facts: at 77 the columns and table are
+        // authoritative, so missing taint fails closed and absent facts read none.
+        for statement in [
+            "UPDATE tasks SET external_taint = NULL, origin_message_id = NULL WHERE space_id = $1",
+            "UPDATE runs SET locale = NULL, queued_at = NULL, origin_automation_id = NULL,          finished_at = NULL WHERE space_id = $1",
+            "DELETE FROM run_steers WHERE space_id = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(*space.as_uuid())
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            reader.task_created_origin(task).await.unwrap(),
+            Some(neha_record::store::TaskCreatedOrigin {
+                origin_message: None,
+                external_taint: true,
+            }),
+            "a NULL Task taint fact fails closed at 77"
+        );
+        assert_eq!(reader.last_run_locale(group, owner).await.unwrap(), None);
+        assert_eq!(
+            reader
+                .automation_admissions_in_window(since, until, None)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(
+            reader
+                .run_input_messages(vec![run], Seq::ZERO, last_seq)
+                .await
+                .unwrap()
+                .is_empty(),
+            "an empty run_steers table proves no steer at 77"
+        );
+        assert_eq!(
+            reader
+                .run_origin_automation(lineage_run, lineage_seq)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            record
+                .reader()
+                .run_snapshot(check_run)
+                .await
+                .unwrap()
+                .unwrap()
+                .run
+                .finished_at,
+            None,
+            "a NULL finished_at reads as None at 77"
+        );
 
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[cfg(feature = "postgres")]
-async fn pg_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
-    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
-            .bind(*space.as_uuid())
-            .bind(key)
-            .fetch_optional(tx.conn_mut())
+        // Rolling back the reader gate to 76 restores the event fallbacks.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 76")
+            .execute(&admin)
             .await
             .unwrap();
-    tx.commit().await.unwrap();
-    value
-}
+        assert_eq!(
+            reader.task_created_origin(task).await.unwrap(),
+            Some(neha_record::store::TaskCreatedOrigin {
+                origin_message: Some(root_msg),
+                external_taint: true,
+            }),
+            "pre-77 readers fall back to the TaskCreated event"
+        );
+        assert_eq!(
+            reader.last_run_locale(group, owner).await.unwrap(),
+            Some("zh-CN".to_owned()),
+            "pre-77 readers fall back to the RunQueued event"
+        );
+        assert_eq!(
+            reader
+                .automation_admissions_in_window(since, until, None)
+                .await
+                .unwrap(),
+            1,
+            "pre-77 readers fall back to the events window"
+        );
+        assert_eq!(
+            reader
+                .run_input_messages(vec![run], Seq::ZERO, last_seq)
+                .await
+                .unwrap()
+                .get(&run)
+                .cloned()
+                .unwrap_or_default(),
+            vec![steer_msg],
+            "pre-77 readers fall back to RunSteered events"
+        );
+        assert_eq!(
+            reader
+                .run_origin_automation(lineage_run, lineage_seq)
+                .await
+                .unwrap(),
+            Some(work),
+            "pre-77 readers fall back to the RunQueued event"
+        );
+        assert_eq!(
+            record
+                .reader()
+                .run_snapshot(check_run)
+                .await
+                .unwrap()
+                .unwrap()
+                .run
+                .finished_at,
+            None,
+            "the removed finished_at event fallback does not return at 76"
+        );
 
-#[cfg(feature = "postgres")]
-async fn pg_set_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str, value: &str) {
-    let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-        .bind(space.to_string())
+        // A legacy writer may still fill the new column before the gate flips;
+        // a non-NULL column value wins over the event fallback.
+        sqlx::query(
+            "UPDATE runs SET origin_automation_id = $2 \
+         WHERE space_id = $1 AND run_id = $3",
+        )
+        .bind(*space.as_uuid())
+        .bind(other_work.to_string())
+        .bind(lineage_run.to_string())
+        .execute(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            reader
+                .run_origin_automation(lineage_run, lineage_seq)
+                .await
+                .unwrap(),
+            Some(other_work),
+            "a present column value is preferred before the 77 gate"
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    async fn pg_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
+        let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
+                .bind(*space.as_uuid())
+                .bind(key)
+                .fetch_optional(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        value
+    }
+
+    async fn pg_set_bridge_meta(pool: &sqlx::PgPool, space: Id, key: &str, value: &str) {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
+         ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(key)
+        .bind(value)
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
-         ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(*space.as_uuid())
-    .bind(key)
-    .bind(value)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-}
+        tx.commit().await.unwrap();
+    }
 
-#[cfg(feature = "postgres")]
-async fn pg_workspace_rows(
-    pool: &sqlx::PgPool,
-    space: Id,
-) -> Vec<(String, String, Option<String>)> {
-    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
-        "SELECT computer_id, folder_name, owner_bot_id \
+    async fn pg_workspace_rows(
+        pool: &sqlx::PgPool,
+        space: Id,
+    ) -> Vec<(String, String, Option<String>)> {
+        let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT computer_id, folder_name, owner_bot_id \
          FROM bot_workspace_dir_reservations WHERE space_id = $1 \
          ORDER BY computer_id, folder_name",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(tx.conn_mut())
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    rows
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_message_source_channel_round_trips() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
-    let (weixin, telegram, legacy) = (Id::new(), Id::new(), Id::new());
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "source-channel:seed".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::UserJoined,
-                    Author::User(owner),
-                    json!({"display_name": "Ada", "is_admin": true}),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "managed",
-                        "workspace": "/tmp/workspace",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "name": "Scout",
-                        "computer": computer,
-                        "chat": chat,
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({
-                        "message": weixin,
-                        "chat": chat,
-                        "text": "from WeChat",
-                        "source_channel": "weixin",
-                    }),
-                )
-                .at_version(6),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({
-                        "message": telegram,
-                        "chat": chat,
-                        "text": "from Telegram",
-                        "source_channel": "telegram",
-                    }),
-                )
-                .at_version(6),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({
-                        "message": legacy,
-                        "chat": chat,
-                        "text": "typed in Neha",
-                    }),
-                ),
-            ],
-        ))
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
         .await
         .unwrap();
-    let channel_of = |messages: &[neha_record::state::MessageView], message: Id| {
-        messages
-            .iter()
-            .find(|view| view.id == message)
-            .and_then(|view| view.source_channel)
-    };
-    let messages = record
-        .reader()
-        .messages_after(chat, None, Seq::ZERO, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        channel_of(&messages, weixin),
-        Some(neha::record::MessageSourceChannel::Weixin)
-    );
-    assert_eq!(
-        channel_of(&messages, telegram),
-        Some(neha::record::MessageSourceChannel::Telegram)
-    );
-    assert_eq!(channel_of(&messages, legacy), None);
-
-    // A row whose attribution is absent reads as none.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE messages SET source_channel = NULL WHERE message_id = $1")
-            .bind(weixin.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
         tx.commit().await.unwrap();
+        rows
     }
-    let messages = record
-        .reader()
-        .messages_after(chat, None, Seq::ZERO, None)
-        .await
-        .unwrap();
-    assert_eq!(channel_of(&messages, weixin), None);
 
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (owner, computer, target, bot, chat) =
-        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "bridge:setup".to_owned(),
-            vec![
-                joined(owner, "Ada"),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({"computer": computer, "owner": owner, "kind": "local",
-                           "workspace": "/tmp/one", "name": "One", "sharing": "shared"}),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({"computer": target, "owner": owner, "kind": "local",
-                           "workspace": "/tmp/two", "name": "Two", "sharing": "shared"}),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
-                           "chat": chat, "workspace_dir": "Über"}),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        pg_workspace_rows(&pool, space).await,
-        vec![(
-            computer.to_string(),
-            "über".to_owned(),
-            Some(bot.to_string())
-        )]
-    );
-    for key in [
-        "workspace_dir_table_seq",
-        "used_bot_workspace_dirs",
-        "used_bot_workspace_dirs_by_computer",
-        "used_bot_workspace_dir_owners_by_computer",
-        "used_bot_workspace_dirs_complete_seq",
-    ] {
+    #[tokio::test]
+    async fn postgres_message_source_channel_round_trips() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (weixin, telegram, legacy) = (Id::new(), Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "source-channel:seed".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "managed",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": weixin,
+                            "chat": chat,
+                            "text": "from WeChat",
+                            "source_channel": "weixin",
+                        }),
+                    )
+                    .at_version(6),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": telegram,
+                            "chat": chat,
+                            "text": "from Telegram",
+                            "source_channel": "telegram",
+                        }),
+                    )
+                    .at_version(6),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": legacy,
+                            "chat": chat,
+                            "text": "typed in Neha",
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let channel_of = |messages: &[neha_record::state::MessageView], message: Id| {
+            messages
+                .iter()
+                .find(|view| view.id == message)
+                .and_then(|view| view.source_channel)
+        };
+        let messages = record
+            .reader()
+            .messages_after(chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
         assert_eq!(
-            pg_bridge_meta(&pool, space, key).await,
-            None,
-            "an authoritative Space writes no retired legacy bridge marker: {key}"
+            channel_of(&messages, weixin),
+            Some(neha::record::MessageSourceChannel::Weixin)
         );
+        assert_eq!(
+            channel_of(&messages, telegram),
+            Some(neha::record::MessageSourceChannel::Telegram)
+        );
+        assert_eq!(channel_of(&messages, legacy), None);
+
+        // A row whose attribution is absent reads as none.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE messages SET source_channel = NULL WHERE message_id = $1")
+                .bind(weixin.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let messages = record
+            .reader()
+            .messages_after(chat, None, Seq::ZERO, None)
+            .await
+            .unwrap();
+        assert_eq!(channel_of(&messages, weixin), None);
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "bridge:move".to_owned(),
-            vec![EventDraft::new(
-                EventKind::BotMoved,
-                Author::User(owner),
-                json!({"bot": bot, "from": computer, "to": target}),
-            )],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        pg_workspace_rows(&pool, space).await,
-        vec![
-            (
+    #[tokio::test]
+    async fn postgres_workspace_dir_table_is_authoritative_without_the_legacy_bridge() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (owner, computer, target, bot, chat) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "bridge:setup".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/one", "name": "One", "sharing": "shared"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": target, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/two", "name": "Two", "sharing": "shared"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                           "chat": chat, "workspace_dir": "Über"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg_workspace_rows(&pool, space).await,
+            vec![(
                 computer.to_string(),
                 "über".to_owned(),
                 Some(bot.to_string())
-            ),
-            (target.to_string(), "über".to_owned(), Some(bot.to_string())),
-        ]
-    );
+            )]
+        );
+        for key in [
+            "workspace_dir_table_seq",
+            "used_bot_workspace_dirs",
+            "used_bot_workspace_dirs_by_computer",
+            "used_bot_workspace_dir_owners_by_computer",
+            "used_bot_workspace_dirs_complete_seq",
+        ] {
+            assert_eq!(
+                pg_bridge_meta(&pool, space, key).await,
+                None,
+                "an authoritative Space writes no retired legacy bridge marker: {key}"
+            );
+        }
 
-    // Stale legacy meta left by an older release must never be replayed into
-    // the authoritative table, and later appends must not rewrite it.
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
-    pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs", r#"["ghost"]"#).await;
-    pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer", "{}").await;
-    pg_set_bridge_meta(
-        &pool,
-        space,
-        "used_bot_workspace_dir_owners_by_computer",
-        "{}",
-    )
-    .await;
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    assert_eq!(
-        pg_workspace_rows(&pool, space).await,
-        vec![
-            (
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "bridge:move".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::BotMoved,
+                    Author::User(owner),
+                    json!({"bot": bot, "from": computer, "to": target}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            pg_workspace_rows(&pool, space).await,
+            vec![
+                (
+                    computer.to_string(),
+                    "über".to_owned(),
+                    Some(bot.to_string())
+                ),
+                (target.to_string(), "über".to_owned(), Some(bot.to_string())),
+            ]
+        );
+
+        // Stale legacy meta left by an older release must never be replayed into
+        // the authoritative table, and later appends must not rewrite it.
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        pg_set_bridge_meta(&pool, space, "workspace_dir_table_seq", "0").await;
+        pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs", r#"["ghost"]"#).await;
+        pg_set_bridge_meta(&pool, space, "used_bot_workspace_dirs_by_computer", "{}").await;
+        pg_set_bridge_meta(
+            &pool,
+            space,
+            "used_bot_workspace_dir_owners_by_computer",
+            "{}",
+        )
+        .await;
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        assert_eq!(
+            pg_workspace_rows(&pool, space).await,
+            vec![
+                (
+                    computer.to_string(),
+                    "über".to_owned(),
+                    Some(bot.to_string())
+                ),
+                (target.to_string(), "über".to_owned(), Some(bot.to_string())),
+            ],
+            "open must not replay stale legacy folder meta"
+        );
+        assert_eq!(
+            pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+                .await
+                .as_deref(),
+            Some("[\"ghost\"]"),
+            "open never rewrites the retired legacy folder meta"
+        );
+        assert_eq!(
+            pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+            Some("0".to_owned()),
+            "open never touches the retired bridge marker"
+        );
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "bridge:post-contract".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::BotDeleted,
+                    Author::User(owner),
+                    json!({"bot": bot, "deleted_by": owner, "groups": []}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            pg_workspace_rows(&pool, space).await.contains(&(
                 computer.to_string(),
                 "über".to_owned(),
                 Some(bot.to_string())
-            ),
-            (target.to_string(), "über".to_owned(), Some(bot.to_string())),
-        ],
-        "open must not replay stale legacy folder meta"
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
-            .await
-            .as_deref(),
-        Some("[\"ghost\"]"),
-        "open never rewrites the retired legacy folder meta"
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
-        Some("0".to_owned()),
-        "open never touches the retired bridge marker"
-    );
+            )),
+            "the table still records the deleted Bot's reservation"
+        );
+        assert_eq!(
+            pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
+                .await
+                .as_deref(),
+            Some("[\"ghost\"]"),
+            "appends write no retired legacy folder meta"
+        );
+        assert_eq!(
+            pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
+            Some("0".to_owned()),
+            "appends do not advance the retired bridge marker"
+        );
 
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "bridge:post-contract".to_owned(),
-            vec![EventDraft::new(
-                EventKind::BotDeleted,
-                Author::User(owner),
-                json!({"bot": bot, "deleted_by": owner, "groups": []}),
-            )],
-        ))
-        .await
-        .unwrap();
-    assert!(
-        pg_workspace_rows(&pool, space).await.contains(&(
-            computer.to_string(),
-            "über".to_owned(),
-            Some(bot.to_string())
-        )),
-        "the table still records the deleted Bot's reservation"
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "used_bot_workspace_dirs")
-            .await
-            .as_deref(),
-        Some("[\"ghost\"]"),
-        "appends write no retired legacy folder meta"
-    );
-    assert_eq!(
-        pg_bridge_meta(&pool, space, "workspace_dir_table_seq").await,
-        Some("0".to_owned()),
-        "appends do not advance the retired bridge marker"
-    );
-
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let store = Store::open(&dir.path().join("record.db")).await.unwrap();
-    let user = Id::new();
-    let bot = Id::new();
-    let provider = Id::new();
-    let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
-    let row = crate::store::rows::UsageRecordRow {
-        id: Id::new(),
-        idempotency_key: "clamp-test".to_owned(),
-        created_at: now.as_microseconds(),
-        month_key: "2023-11".to_owned(),
-        day_key: "2023-11-14".to_owned(),
-        acting_user_id: user,
-        bot_id: Some(bot),
-        bot_name: Some("Scout".to_owned()),
-        run_id: None,
-        call_kind: neha::usage::UsageCallKind::Chat,
-        provider_scope: neha::usage::ProviderScope::Space,
-        provider_id: provider,
-        provider_name: "Test".to_owned(),
-        model_name: "test-model".to_owned(),
-        usage: neha::usage::Usage::default(),
-        cost_micro_usd: u64::MAX,
-        cache_savings_micro_usd: u64::MAX,
-        pricing_status: neha::usage::PricingStatus::Priced,
-        deployment_synced: false,
-    };
-    store.record_usage(&row).await.unwrap();
-    let costs = store
-        .bot_usage_costs(user, Some(bot), now.as_microseconds())
-        .await
-        .unwrap();
-    let bot_cost = costs.get(&bot).expect("bot cost totals");
-    assert_eq!(bot_cost.total_cost_micro_usd, i64::MAX as u64);
-    assert_eq!(bot_cost.cache_savings_micro_usd, i64::MAX as u64);
-    assert_eq!(
-        bot_cost.last_30_days_cost_micro_usd,
-        bot_cost.total_cost_micro_usd
-    );
-    store.close().await.unwrap();
-}
-
-fn golden_dice_bot_events(owner: Id, computer: Id, bot: Id, chat: Id) -> Vec<EventDraft> {
-    vec![
-        joined(owner, "Ada"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({
-                "computer": computer,
-                "owner": owner,
-                "kind": "hosted",
-                "workspace": "/tmp/golden",
-            }),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({
-                "bot": bot,
-                "owner": owner,
-                "name": "Neha Dev",
-                "computer": computer,
-                "chat": chat,
-            }),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat": chat, "owner": owner, "bot": bot}),
-        ),
-    ]
-}
-
-fn assert_golden_dice_bot_hydrates(projected: &ProjectedStore, bot: Id) {
-    use neha::surface::{BotPicture, GummyMaterial};
-
-    let state = projected.shared_state();
-    let guard = state.read().unwrap();
-    assert_eq!(
-        guard.bots[&bot].picture,
-        Some(BotPicture::Gummy {
-            material: GummyMaterial::SeaSalt,
-        })
-    );
-}
-
-#[tokio::test]
-async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
-    let (directory, _record, projected) = sqlite_store().await;
-    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "golden-dice-bot".to_owned(),
-            golden_dice_bot_events(owner, computer, bot, chat),
-        ))
-        .await
-        .unwrap();
-    drop(projected);
-
-    // Simulate a pre-migration database whose `bots.picture_json` column still
-    // stores the retired `dice` engine JSON.
-    let db = sqlite_db_path(directory.path());
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
-        .await
-        .unwrap();
-    let updated = sqlx::query("UPDATE bots SET picture_json = ? WHERE bot_id = ?")
-        .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
-        .bind(bot.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(updated.rows_affected(), 1);
-    pool.close().await;
-
-    // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
-    // avatar JSON and deterministically map it to `BotPicture::Gummy`.
-    let record = Arc::new(Store::open(&db).await.unwrap());
-    let reopened = record.open_projected().await.unwrap();
-    assert_golden_dice_bot_hydrates(&reopened, bot);
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn pg_golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(
-        Store::open_postgres((*pool).clone(), space)
-            .await
-            .expect("open postgres store"),
-    );
-    let projected = record.open_projected().await.unwrap();
-    let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "golden-dice-bot".to_owned(),
-            golden_dice_bot_events(owner, computer, bot, chat),
-        ))
-        .await
-        .unwrap();
-    drop(projected);
-
-    // Simulate a pre-migration database whose `bots.picture_json` column still
-    // stores the retired `dice` engine JSON.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
-        let updated = sqlx::query("UPDATE bots SET picture_json = $1 WHERE bot_id = $2")
-            .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
-            .bind(bot.to_string())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!(updated.rows_affected(), 1);
-        tx.commit().await.unwrap();
     }
 
-    // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
-    // avatar JSON and deterministically map it to `BotPicture::Gummy`.
-    let reopened = record.open_projected().await.unwrap();
-    assert_golden_dice_bot_hydrates(&reopened, bot);
-    drop(reopened);
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn pg_unified_group_task_writable_follows_min_reader_version() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(
-        Store::open_postgres((*pool).clone(), space)
+    #[tokio::test]
+    async fn pg_golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let (owner, computer, bot, chat) = (Id::new(), Id::new(), Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "golden-dice-bot".to_owned(),
+                golden_dice_bot_events(owner, computer, bot, chat),
+            ))
             .await
-            .expect("open postgres store"),
-    );
-    let projected = record.open_projected().await.unwrap();
-    assert!(
-        projected.unified_group_task_writable().await.unwrap(),
-        "fresh schema 73 space allows unified Group/Task writes"
-    );
+            .unwrap();
+        drop(projected);
 
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
-        .execute(&admin)
-        .await
-        .unwrap();
-    assert!(
-        !projected.unified_group_task_writable().await.unwrap(),
-        "min_reader_version < 73 must refuse schema 73 Task/Group writes"
-    );
+        // Simulate a pre-migration database whose `bots.picture_json` column still
+        // stores the retired `dice` engine JSON.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            let updated = sqlx::query("UPDATE bots SET picture_json = $1 WHERE bot_id = $2")
+                .bind(r#"{"engine":"dice","colour":"cyan","value":17}"#)
+                .bind(bot.to_string())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            assert_eq!(updated.rows_affected(), 1);
+            tx.commit().await.unwrap();
+        }
 
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 73")
-        .execute(&admin)
-        .await
-        .unwrap();
-    assert!(
-        projected.unified_group_task_writable().await.unwrap(),
-        "min_reader_version == 73 re-enables schema 73 writes"
-    );
+        // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
+        // avatar JSON and deterministically map it to `BotPicture::Gummy`.
+        let reopened = record.open_projected().await.unwrap();
+        assert_golden_dice_bot_hydrates(&reopened, bot);
+        drop(reopened);
+        pool.close().await;
+    }
 
-    drop(projected);
-    let record = Arc::try_unwrap(record).ok().expect("single record handle");
-    record.close().await.unwrap();
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
+    #[tokio::test]
+    async fn pg_unified_group_task_writable_follows_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        assert!(
+            projected.unified_group_task_writable().await.unwrap(),
+            "fresh schema 73 space allows unified Group/Task writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 72")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            !projected.unified_group_task_writable().await.unwrap(),
+            "min_reader_version < 73 must refuse schema 73 Task/Group writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 73")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            projected.unified_group_task_writable().await.unwrap(),
+            "min_reader_version == 73 re-enables schema 73 writes"
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
 }

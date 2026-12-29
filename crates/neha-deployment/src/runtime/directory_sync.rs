@@ -8,7 +8,6 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 use neha_host::store::HostSpace;
-#[cfg(feature = "postgres")]
 use neha_host::types::DIRECTORY_DRIFT_CLUSTER_INTERVAL;
 use neha_host::types::{DIRECTORY_DRIFT_SCAN_LIMIT, DIRECTORY_DRIFT_SYNC_LIMIT, HostingError};
 
@@ -58,7 +57,6 @@ impl DeploymentRuntime {
             || self.placement.is_node_draining()
     }
 
-    #[cfg(feature = "postgres")]
     pub(crate) fn cluster_drift_reconcile_due(&self) -> bool {
         self.directory_drift
             .lock()
@@ -67,7 +65,6 @@ impl DeploymentRuntime {
             .is_none_or(|last| last.elapsed() >= DIRECTORY_DRIFT_CLUSTER_INTERVAL)
     }
 
-    #[cfg(feature = "postgres")]
     pub(crate) fn mark_cluster_drift_reconcile_ran(&self) {
         self.directory_drift
             .lock()

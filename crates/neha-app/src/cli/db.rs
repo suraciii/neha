@@ -49,7 +49,7 @@ pub(super) async fn run(command: DbCommand) -> Result<()> {
 
 async fn verify(data: Option<&Path>, space: Option<Id>, json: bool) -> Result<()> {
     if data.is_none()
-        && let Some(url) = postgres_url()?
+        && let Some(url) = super::deployment::postgres_url()?
     {
         return verify_postgres(&url, space, json).await;
     }
@@ -75,9 +75,8 @@ async fn verify(data: Option<&Path>, space: Option<Id>, json: bool) -> Result<()
     Ok(())
 }
 
-#[cfg(feature = "postgres")]
 async fn verify_postgres(url: &str, space: Option<Id>, json: bool) -> Result<()> {
-    let outcomes = neha_record_sql::store::postgres::verify_database(url, space)
+    let outcomes = neha_record_sql::store::verify_postgres_database(url, space)
         .await
         .context("PostgreSQL database verification failed")?;
     let mut results = Vec::with_capacity(outcomes.len());
@@ -98,11 +97,6 @@ async fn verify_postgres(url: &str, space: Option<Id>, json: bool) -> Result<()>
     Ok(())
 }
 
-#[cfg(not(feature = "postgres"))]
-async fn verify_postgres(_url: &str, _space: Option<Id>, _json: bool) -> Result<()> {
-    bail!("this build does not include PostgreSQL support")
-}
-
 fn print_results(results: &[VerifiedSpaceEntry], json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(results)?);
@@ -120,20 +114,6 @@ fn print_results(results: &[VerifiedSpaceEntry], json: bool) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn postgres_url() -> Result<Option<String>> {
-    let Ok(value) = std::env::var("NEHA_DATABASE_URL") else {
-        return Ok(None);
-    };
-    let value = value.trim();
-    if value.is_empty() || value == "sqlite://" || value.starts_with("sqlite:") {
-        return Ok(None);
-    }
-    if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
-        bail!("NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL");
-    }
-    Ok(Some(value.to_owned()))
 }
 
 fn resolve_sqlite_target(data: Option<&Path>) -> Result<PathBuf> {

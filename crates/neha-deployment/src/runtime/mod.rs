@@ -2,6 +2,7 @@
 //! reconciliation, routing, and Control Plane adapters.
 
 mod authority;
+pub(crate) mod cluster;
 pub(crate) mod control;
 mod delegated_models;
 mod deployment_flags;
@@ -12,8 +13,6 @@ mod directory_sync;
 pub use direct::DirectOptions;
 mod dispatch;
 mod lifecycle;
-#[cfg(feature = "postgres")]
-pub(crate) use lifecycle::ClusterRejoin;
 mod membership;
 mod placement;
 mod push_relay;
@@ -42,7 +41,6 @@ use neha_space::config::{AddressMode, Storage};
 pub(in crate::runtime) use neha_space::identity::SessionClient;
 use neha_space::server::ServerError;
 use neha_space::server::SpaceServer;
-use neha_space::space_backend::{SpaceBackend, SqliteSpaceBackend};
 use neha_space::transport::SharedTransport;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -66,7 +64,6 @@ pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 #[derive(Default)]
 pub(super) struct DirectoryDriftState {
     pub(super) next_cursor: Option<Id>,
-    #[cfg(feature = "postgres")]
     pub(super) last_cluster_run: Option<std::time::Instant>,
 }
 
@@ -84,7 +81,6 @@ pub struct RunningHosting {
     channel_task: Option<JoinHandle<()>>,
     /// The one-time setup URL, before the first Account exists.
     setup_url: Option<String>,
-    #[cfg(feature = "postgres")]
     cluster_task: Option<JoinHandle<()>>,
     /// The Push Relay maintenance and PostgreSQL listener task.
     push_relay_task: Option<JoinHandle<()>>,
@@ -124,14 +120,6 @@ pub struct DeploymentRuntime {
     /// Per-Space wake activations the cluster task spawned instead of blocking
     /// fencing and maintenance behind a slow cold open.
     pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
-    /// The last due Space a wake scan spawned, so a full concurrency budget
-    /// rotates through pending Spaces instead of retrying only the oldest.
-    #[cfg(feature = "postgres")]
-    pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
-    /// Cached probe for the additive cross-Space wakeup scan function for this
-    /// deployment's compute pool. `None` probes before the next scan.
-    #[cfg(feature = "postgres")]
-    pub(crate) wake_scan_fast_path: std::sync::Mutex<Option<bool>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Per-Space gates serializing runtime publication against orphan-opening
@@ -160,16 +148,12 @@ pub struct DeploymentRuntime {
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
     /// The overall wait for a cold Cluster Owner to provision a Member (in ms).
-    #[cfg(feature = "postgres")]
     member_provision_wait_ms: std::sync::atomic::AtomicU64,
     /// The pause between retried Cluster Member provisioning attempts.
-    #[cfg(feature = "postgres")]
     pub(crate) member_provision_retry: Duration,
     /// The interval between wakes of a still-cold Owner while entry waits.
-    #[cfg(feature = "postgres")]
     pub(crate) member_provision_rewake: Duration,
     /// The interval between Cluster maintenance rounds.
-    #[cfg(feature = "postgres")]
     pub(crate) cluster_round_interval: Duration,
     /// This process's compute pool (`NEHA_COMPUTE_POOL`).
     pub(crate) compute_pool: String,
@@ -181,9 +165,7 @@ pub struct DeploymentRuntime {
     /// How long one control request through the Gateway may take.
     pub(crate) gateway_control_timeout: Duration,
     /// How long one control-retry round may spend before leaving the rest queued.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) control_retry_round_budget: Duration,
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) passivation_idle: Duration,
     pub(crate) gateway_url: std::sync::OnceLock<String>,
     /// Cached root-domain (Host) router.
@@ -197,8 +179,6 @@ pub struct DeploymentRuntime {
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
     /// Per-deployment channel manager and endpoint configuration.
     pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
-    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-    pub(crate) cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) default_reservation_pause: std::sync::Mutex<Option<OpenPause>>,
 }
@@ -213,16 +193,12 @@ struct RuntimeTimers {
     /// How long a cross-pool unfreeze waits for the Space Pod to activate.
     unfreeze_timeout: Duration,
     /// The overall wait for a cold Cluster Owner to provision a Member.
-    #[cfg(feature = "postgres")]
     member_provision_wait: Duration,
     /// The pause between retried Cluster Member provisioning attempts.
-    #[cfg(feature = "postgres")]
     member_provision_retry: Duration,
     /// The interval between wakes of a still-cold Owner while entry waits.
-    #[cfg(feature = "postgres")]
     member_provision_rewake: Duration,
     /// The interval between Cluster maintenance rounds.
-    #[cfg(feature = "postgres")]
     cluster_round_interval: Duration,
     /// Argon2id cost parameters for Control Plane password hashing.
     password_hash_params: neha_host::password::PasswordHashParams,
@@ -233,13 +209,9 @@ impl RuntimeTimers {
     /// timeout while leaving a cold Owner room to open.
     const PRODUCTION: Self = Self {
         unfreeze_timeout: Duration::from_secs(10),
-        #[cfg(feature = "postgres")]
         member_provision_wait: Duration::from_secs(10),
-        #[cfg(feature = "postgres")]
         member_provision_retry: Duration::from_millis(200),
-        #[cfg(feature = "postgres")]
         member_provision_rewake: Duration::from_secs(1),
-        #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_secs(1),
         password_hash_params: neha_host::password::PasswordHashParams::PRODUCTION,
     };
@@ -256,13 +228,9 @@ impl RuntimeTimers {
         // 1 s still timed out in hosted CI and eight-way local runs when
         // `cluster_cold_invitation_entry_waits_out_a_slow_owner_open` opened
         // the Owner Pod under load; keep a bounded budget below production.
-        #[cfg(feature = "postgres")]
         member_provision_wait: Duration::from_secs(5),
-        #[cfg(feature = "postgres")]
         member_provision_retry: Duration::from_millis(25),
-        #[cfg(feature = "postgres")]
         member_provision_rewake: Duration::from_millis(50),
-        #[cfg(feature = "postgres")]
         cluster_round_interval: Duration::from_millis(25),
         password_hash_params: neha_host::password::PasswordHashParams::FAST_FOR_TEST,
     };
@@ -712,12 +680,6 @@ const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
 /// drop its offline SQLite handles before aborting it.
 const CHANNEL_TASK_GRACE: Duration = Duration::from_secs(4);
 
-/// How long shutdown lets the Cluster task finish a rejoin drain already in
-/// progress before aborting it, so a fresh identity is not left `draining =
-/// false` in `cluster_nodes`.
-#[cfg(feature = "postgres")]
-const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(3);
-
 /// How long one control request relayed through the Gateway may take.
 ///
 /// A cross-cluster control request traverses the Edge Gateway and the target
@@ -727,7 +689,6 @@ pub(in crate::runtime) const GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_
 
 /// How long one same-cluster control request through the local Gateway may
 /// take. The shorter budget keeps the cold-Space wake retry loop responsive.
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const LOCAL_GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Reports an unexpected exit of a critical background task as an internal
@@ -1032,7 +993,6 @@ impl DeploymentRuntime {
     }
 
     /// Returns the cold-Owner Member provisioning wait budget.
-    #[cfg(feature = "postgres")]
     pub(crate) fn member_provision_wait(&self) -> Duration {
         Duration::from_millis(
             self.member_provision_wait_ms
@@ -1427,14 +1387,12 @@ impl RunningHosting {
         enum Winner {
             Listener,
             Maintenance,
-            #[cfg(feature = "postgres")]
             Cluster,
         }
         let winner = {
             let Self {
                 task,
                 maintenance,
-                #[cfg(feature = "postgres")]
                 cluster_task,
                 ..
             } = self;
@@ -1454,7 +1412,6 @@ impl RunningHosting {
                     None => std::future::pending::<()>().await,
                 }
             };
-            #[cfg(feature = "postgres")]
             let cluster = async move {
                 match cluster_task.as_mut() {
                     Some(cluster_task) => {
@@ -1463,21 +1420,10 @@ impl RunningHosting {
                     None => std::future::pending::<()>().await,
                 }
             };
-            #[cfg(not(feature = "postgres"))]
-            let cluster = std::future::pending::<()>();
             tokio::select! {
                 _ = listener => Winner::Listener,
                 _ = maint => Winner::Maintenance,
-                _ = cluster => {
-                    #[cfg(feature = "postgres")]
-                    {
-                        Winner::Cluster
-                    }
-                    #[cfg(not(feature = "postgres"))]
-                    {
-                        unreachable!()
-                    }
-                }
+                _ = cluster => Winner::Cluster,
             }
         };
         match winner {
@@ -1489,7 +1435,6 @@ impl RunningHosting {
                 self.maintenance = None;
                 "the hosting maintenance task exited"
             }
-            #[cfg(feature = "postgres")]
             Winner::Cluster => {
                 self.cluster_task = None;
                 "the Cluster task exited"
@@ -1640,17 +1585,7 @@ impl RunningHosting {
             let _ = maintenance.await;
         }
         self.hosting.abort_all_background_wakes().await;
-        #[cfg(feature = "postgres")]
-        if let Some(node) = self.hosting.placement.cluster_node()
-            && let Err(error) = node.drain().await
-        {
-            tracing::warn!(
-                target: "neha::cluster",
-                event = "cluster.drain_failed",
-                error = %error,
-                "the Pod could not persist its draining marker"
-            );
-        }
+        self.hosting.drain_cluster_node_marker().await;
         // Wake the channel manager so pollers stop, draining Cluster leases are
         // released, and offline SQLite pools close before Spaces finish draining.
         let _ = self.channel_stop.send(true);
@@ -1761,26 +1696,8 @@ impl RunningHosting {
         // The fencing monitor ran through the drain; the scans stop last. A
         // rejoin drain already in flight gets a short grace to persist its
         // marker before the task is aborted.
-        #[cfg(feature = "postgres")]
-        if let Some(mut task) = self.cluster_task.take() {
-            if !task.is_finished()
-                && tokio::time::timeout(CLUSTER_TASK_GRACE, &mut task)
-                    .await
-                    .is_err()
-            {
-                task.abort();
-                if !task.is_finished() {
-                    let _ = task.await;
-                }
-            }
-            // A rejoin that published a fresh identity just before the task
-            // stopped may not have reached its own drain; repeat the idempotent
-            // draining marker for the active generation.
-            if let Some(node) = self.hosting.placement.cluster_node()
-                && !node.is_draining()
-            {
-                let _ = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, node.drain()).await;
-            }
+        if let Some(task) = self.cluster_task.take() {
+            self.hosting.finish_cluster_task(task).await;
         }
         if let Some(mut task) = self.push_relay_task.take()
             && !task.is_finished()
@@ -1817,7 +1734,6 @@ impl Drop for RunningHosting {
         if let Some(push_relay_task) = self.push_relay_task.take() {
             push_relay_task.abort();
         }
-        #[cfg(feature = "postgres")]
         if let Some(cluster_task) = self.cluster_task.take() {
             cluster_task.abort();
         }
@@ -2035,7 +1951,9 @@ impl DeploymentRuntime {
                 config,
                 host_schema_version: store.schema_version(),
                 store,
-                space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
+                space_backend: Arc::new(neha_space::space_backend::SqliteSpaceBackend::new(
+                    std::path::PathBuf::new(),
+                )),
                 key,
                 plugin_seed: Default::default(),
                 auth_state,
@@ -2061,8 +1979,7 @@ impl DeploymentRuntime {
                 billing_support_url: None,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
-                #[cfg(feature = "postgres")]
-                cluster_pool: None,
+                cluster_pool: neha_host::control_plane::ClusterPool::Local,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2079,10 +1996,6 @@ impl DeploymentRuntime {
             local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2104,15 +2017,11 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -2123,8 +2032,6 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
             default_reservation_pause: std::sync::Mutex::new(None),
         });
@@ -2625,71 +2532,18 @@ impl DeploymentRuntime {
         if hosts_spaces {
             Self::check_deployment_storage(&storage).await?;
         }
-        #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database_with_plan(&database_plan, deployment)
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        #[cfg(not(feature = "postgres"))]
-        if database_plan.is_postgres() {
-            return Err(HostingError::Message(
-                "this build has no PostgreSQL backend; rebuild with the postgres feature"
-                    .to_owned(),
-            ));
-        }
+        let backend = crate::runtime::cluster::open_backend(
+            &database_plan,
+            deployment,
+            role,
+            &config,
+            &pool_config,
+            hosts_spaces,
+            addr,
+        )
+        .await?;
         let key = key::HostKeyStore::from_env(&config.root, deployment)?.load_or_create()?;
-        #[cfg(feature = "postgres")]
-        let mut cluster_node = None;
-        #[cfg(feature = "postgres")]
-        let mut cluster_pool = None;
-        #[cfg(feature = "postgres")]
-        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
-            neha_record_sql::postgres::Database::Postgres(pools) => {
-                if hosts_spaces {
-                    cluster_node = Some(
-                        neha_record_sql::postgres::cluster::ClusterNode::start(
-                            (*pools.heartbeat).clone(),
-                            addr.to_string(),
-                            &pool_config.compute_pool,
-                        )
-                        .await
-                        .map_err(|error| HostingError::Message(error.to_string()))?,
-                    );
-                }
-                cluster_pool = Some((*pools.business).clone());
-                let store = HostStore::open_postgres_with_control(
-                    (*pools.business).clone(),
-                    (*pools.control).clone(),
-                )
-                .await?;
-                let space_backend: Arc<dyn SpaceBackend> =
-                    Arc::new(neha_space::space_backend::postgres::PgSpaceBackend::new(
-                        (*pools.business).clone(),
-                        (*pools.control).clone(),
-                    ));
-                (store, space_backend)
-            }
-            neha_record_sql::postgres::Database::Sqlite => {
-                let store = HostStore::open(&config.root).await?;
-                let space_backend: Arc<dyn SpaceBackend> =
-                    Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
-                (store, space_backend)
-            }
-        };
-        #[cfg(not(feature = "postgres"))]
-        let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = {
-            let store = HostStore::open(&config.root).await?;
-            let space_backend: Arc<dyn SpaceBackend> =
-                Arc::new(SqliteSpaceBackend::new(config.root.join("spaces")));
-            (store, space_backend)
-        };
-        store.set_subject_key(key);
-        #[cfg(feature = "postgres")]
-        let auth_state = match &cluster_pool {
-            Some(pool) => auth_state::postgres(pool.clone()),
-            None => auth_state::local(),
-        };
-        #[cfg(not(feature = "postgres"))]
-        let auth_state = auth_state::local();
+        backend.store.set_subject_key(key);
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
         let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
@@ -2701,34 +2555,26 @@ impl DeploymentRuntime {
         if let Some(url) = plan_gateway_url {
             let _ = gateway_url.set(url);
         }
-        #[cfg(feature = "postgres")]
-        let placement = if deployment.is_cluster() {
-            SpacePlacement::cluster(role, cluster_node)
-        } else if let Some(node) = cluster_node {
-            SpacePlacement::in_process_with_node(node)
-        } else {
-            SpacePlacement::in_process()
-        };
-        #[cfg(not(feature = "postgres"))]
-        let placement = SpacePlacement::in_process();
-        let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
+        let passkeys = security::passkeys(&config.origin, Arc::clone(&backend.auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
-            security::passkeys(origin, Arc::clone(&auth_state), "host-external")
+            security::passkeys(origin, Arc::clone(&backend.auth_state), "host-external")
         });
-        let authenticators =
-            neha_host::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
+        let authenticators = neha_host::authenticator::Challenges::with_backend(
+            Arc::clone(&backend.auth_state),
+            "host",
+        );
         let security = policy.security.clone();
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
                 storage,
                 config,
-                host_schema_version: store.schema_version(),
-                store,
-                space_backend,
+                host_schema_version: backend.store.schema_version(),
+                store: backend.store,
+                space_backend: backend.space_backend,
                 key,
                 plugin_seed,
-                auth_state,
+                auth_state: backend.auth_state,
                 reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
                 external: external_sign_in,
@@ -2751,8 +2597,7 @@ impl DeploymentRuntime {
                 billing_support_url,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads,
-                #[cfg(feature = "postgres")]
-                cluster_pool,
+                cluster_pool: backend.cluster_pool,
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -2762,17 +2607,13 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags,
-            placement,
+            placement: backend.placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             default_local_space_name,
             local_push_relay_url,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -2794,15 +2635,11 @@ impl DeploymentRuntime {
             containerized,
             database_plan,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -2813,8 +2650,6 @@ impl DeploymentRuntime {
             gateway_url,
             host_router: std::sync::RwLock::new(None),
             channel_config,
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
             default_reservation_pause: std::sync::Mutex::new(None),
         });
@@ -2886,8 +2721,6 @@ impl DeploymentRuntime {
         // instead of being reset by an abort. The runtime owns this signal; the
         // Control Plane only records draining and wakes Push Relay streams.
         let (shutdown_sender, mut shutdown) = tokio::sync::watch::channel(false);
-        #[cfg(feature = "postgres")]
-        let mut cluster_stop = shutdown.clone();
         let task = tokio::spawn(async move {
             use axum::serve::ListenerExt as _;
             let listener = listener.tap_io(|stream| {
@@ -3053,55 +2886,7 @@ impl DeploymentRuntime {
         } else {
             None
         };
-        #[cfg(feature = "postgres")]
-        let cluster_task = if self.placement.needs_cluster_task() {
-            let cluster_round_interval = self.cluster_round_interval;
-            let cluster_hosting = Arc::downgrade(&self);
-            let cluster_guard = BackgroundTaskGuard(cluster_hosting.clone());
-            Some(tokio::spawn(async move {
-                let _fatal = cluster_guard;
-                let mut ticks = 0_u8;
-                let mut rejoin = ClusterRejoin::default();
-                loop {
-                    if *cluster_stop.borrow() {
-                        break;
-                    }
-                    let Some(hosting) = cluster_hosting.upgrade() else {
-                        break;
-                    };
-                    let result = hosting
-                        .cluster_round(ticks.is_multiple_of(5), &mut rejoin)
-                        .await;
-                    let fatal = hosting.is_internally_fatal();
-                    if let Err(error) = result
-                        && !fatal
-                    {
-                        tracing::warn!(
-                            target: "neha::cluster",
-                            event = "cluster.maintenance_failed",
-                            error = %error,
-                            "Cluster maintenance will be retried"
-                        );
-                    }
-                    drop(hosting);
-                    if fatal || *cluster_stop.borrow() {
-                        break;
-                    }
-                    ticks = ticks.wrapping_add(1);
-                    tokio::select! {
-                        biased;
-                        changed = cluster_stop.changed() => {
-                            if changed.is_err() || *cluster_stop.borrow() {
-                                break;
-                            }
-                        }
-                        _ = tokio::time::sleep(cluster_round_interval) => {}
-                    }
-                }
-            }))
-        } else {
-            None
-        };
+        let cluster_task = Self::spawn_cluster_task(&self, shutdown_sender.subscribe());
 
         // The channel manager polls this deployment's Spaces from one process
         // task. It holds only a Weak runtime and wakes immediately on shutdown.
@@ -3118,7 +2903,6 @@ impl DeploymentRuntime {
             shutdown: shutdown_sender,
             channel_task: Some(channel_task),
             setup_url,
-            #[cfg(feature = "postgres")]
             cluster_task,
             push_relay_task,
         })
@@ -3321,7 +3105,7 @@ impl DeploymentRuntime {
         };
         let store = HostStore::open_postgres_with_control(pool.clone(), control.clone()).await?;
         store.set_subject_key(host_key);
-        let space_backend: Arc<dyn SpaceBackend> = Arc::new(
+        let space_backend: Arc<dyn neha_space::space_backend::SpaceBackend> = Arc::new(
             neha_space::space_backend::postgres::PgSpaceBackend::new(pool.clone(), control.clone()),
         );
         let mail_http = mail::build_http_client()
@@ -3350,6 +3134,8 @@ impl DeploymentRuntime {
             0
         };
         let timers = RuntimeTimers::FOR_TEST;
+        let placement = SpacePlacement::cluster(role, node);
+        placement.set_cluster_test_pool(pool.clone(), control.clone());
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {
                 policy,
@@ -3383,7 +3169,7 @@ impl DeploymentRuntime {
                 billing_support_url: None,
                 account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
                 client_downloads: neha_host::client_downloads::ClientDownloads::default(),
-                cluster_pool: Some(pool.clone()),
+                cluster_pool: neha_host::control_plane::ClusterPool::Postgres(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
@@ -3393,17 +3179,13 @@ impl DeploymentRuntime {
                 ),
             })),
             feature_flags: Arc::new(neha::flags::FlagRuleSet::default()),
-            placement: SpacePlacement::cluster(role, node),
+            placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             default_local_space_name: None,
             local_push_relay_url: None,
             spaces: tokio::sync::RwLock::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
-            #[cfg(feature = "postgres")]
-            wake_cursor: std::sync::Mutex::new(None),
-            #[cfg(feature = "postgres")]
-            wake_scan_fast_path: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
@@ -3425,15 +3207,11 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: timers.unfreeze_timeout,
-            #[cfg(feature = "postgres")]
             member_provision_wait_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(timers.member_provision_wait.as_millis()).unwrap_or(u64::MAX),
             ),
-            #[cfg(feature = "postgres")]
             member_provision_retry: timers.member_provision_retry,
-            #[cfg(feature = "postgres")]
             member_provision_rewake: timers.member_provision_rewake,
-            #[cfg(feature = "postgres")]
             cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
@@ -3444,8 +3222,6 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config,
-            #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-            cluster_test_pool: Some((pool, control)),
             #[cfg(any(test, feature = "test-support"))]
             default_reservation_pause: std::sync::Mutex::new(None),
         });

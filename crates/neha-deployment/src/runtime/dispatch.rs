@@ -20,7 +20,6 @@ use neha_net::authority::same_authority;
 use neha_space::channel::ChannelInbound;
 use tower::ServiceExt as _;
 
-#[cfg(feature = "postgres")]
 use crate::runtime::control::Owner;
 use neha_host::types::HostingError;
 
@@ -31,6 +30,12 @@ use super::*;
 /// One message names at most a few attachments; their bytes are downloaded by
 /// the Space itself, never carried by the poller's request.
 const CHANNEL_INBOUND_BODY_LIMIT: usize = 1024 * 1024;
+
+/// One host lookup a stateless Host answers with a redirect instead of serving.
+enum HostQuery<'a> {
+    Subdomain(&'a str),
+    Custom(&'a str),
+}
 
 impl DeploymentRuntime {
     /// Returns the root domain's router: Control Plane endpoints plus the
@@ -537,8 +542,7 @@ impl DeploymentRuntime {
         // this Pod must not deliver on a lease it does not hold. Local and
         // Standalone deployments never reach the internal route; a Pod without
         // a Cluster control pool (unit fixtures) has no lease to check.
-        #[cfg(feature = "postgres")]
-        if self.cp.cluster_pool.is_some() {
+        if self.cp.cluster_pool.is_configured() {
             match self.owner(id).await {
                 Ok(Owner::Local { .. }) | Ok(Owner::Cold { .. }) => {}
                 Ok(Owner::Remote { .. }) => return self.owner_moved_response(id).await,
@@ -738,41 +742,51 @@ impl DeploymentRuntime {
             .is_some_and(|origin| single_origin_host(host, &origin))
     }
 
+    /// Answers one stateless Host lookup with a redirect to the Space Owner.
+    async fn stateless_host_response(&self, query: HostQuery<'_>) -> Response {
+        if !self.cp.cluster_pool.is_configured() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+
+        let space = match &query {
+            HostQuery::Subdomain(address) => self.cp.spaces().space_by_address(address).await,
+            HostQuery::Custom(host) => self.cp.spaces().space_by_custom_host(host).await,
+        };
+        let space = match space {
+            Ok(space) => space,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        // When a Space has an Operator-configured custom domain, that custom
+        // domain is its sole authoritative host; the built-in subdomain must
+        // stop serving it (404, never 421).
+        let space = match &query {
+            HostQuery::Subdomain(_) => space.filter(|s| s.custom_host.is_none()),
+            HostQuery::Custom(_) => space,
+        };
+        let owner = if let Some(space) = space.as_ref() {
+            self.owner_address(space.id).await
+        } else {
+            None
+        };
+        if space.is_some() {
+            // A known Owner moves the request there; a Space that was just
+            // released answers bare 421 until the new Owner claims it, never
+            // 503.
+            DeploymentRuntime::owner_moved_response_with(owner)
+        } else {
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
+
     async fn dispatch_subdomain_space(
         self: &Arc<Self>,
         address: &str,
         request: Request<Body>,
     ) -> Response {
         if !self.placement.hosts_spaces() {
-            #[cfg(feature = "postgres")]
-            {
-                let space = match self.cp.spaces().space_by_address(address).await {
-                    Ok(space) => space,
-                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
-                // When a Space has an Operator-configured custom domain, that
-                // custom domain is its sole authoritative host; the built-in
-                // subdomain must stop serving it (404, never 421).
-                let space = space.filter(|s| s.custom_host.is_none());
-                let owner = if let Some(space) = space.as_ref() {
-                    self.owner_address(space.id).await
-                } else {
-                    None
-                };
-                return if space.is_some() {
-                    // A known Owner moves the request there; a Space that was
-                    // just released answers bare 421 until the new Owner
-                    // claims it, never 503.
-                    Self::owner_moved_response_with(owner)
-                } else {
-                    StatusCode::NOT_FOUND.into_response()
-                };
-            }
-            #[cfg(not(feature = "postgres"))]
-            {
-                let _ = (address, request);
-                return StatusCode::NOT_FOUND.into_response();
-            }
+            return self
+                .stateless_host_response(HostQuery::Subdomain(address))
+                .await;
         }
         let space = match self.space_row_by_address(address).await {
             Ok(space) => space,
@@ -790,28 +804,9 @@ impl DeploymentRuntime {
         request: Request<Body>,
     ) -> Response {
         if !self.placement.hosts_spaces() {
-            #[cfg(feature = "postgres")]
-            {
-                let space = match self.cp.spaces().space_by_custom_host(host_name).await {
-                    Ok(space) => space,
-                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
-                let owner = if let Some(space) = space.as_ref() {
-                    self.owner_address(space.id).await
-                } else {
-                    None
-                };
-                return if space.is_some() {
-                    Self::owner_moved_response_with(owner)
-                } else {
-                    StatusCode::NOT_FOUND.into_response()
-                };
-            }
-            #[cfg(not(feature = "postgres"))]
-            {
-                let _ = (host_name, request);
-                return StatusCode::NOT_FOUND.into_response();
-            }
+            return self
+                .stateless_host_response(HostQuery::Custom(host_name))
+                .await;
         }
         let space = match self.space_row_by_custom_host(host_name).await {
             Ok(space) => space,
@@ -828,7 +823,6 @@ impl DeploymentRuntime {
         let runtime = match self.space_for(&space).await {
             Ok(runtime) => runtime,
             Err(status) => {
-                #[cfg(feature = "postgres")]
                 if status == StatusCode::MISDIRECTED_REQUEST {
                     let owner = self.owner_address(space.id).await;
                     return Self::owner_moved_response_with(owner);
@@ -892,13 +886,7 @@ impl DeploymentRuntime {
 
     /// Builds the canonical 421 answer for an internal activation request.
     async fn owner_moved_response(&self, space_id: Id) -> Response {
-        #[cfg(feature = "postgres")]
-        return Self::owner_moved_response_with(self.owner_address(space_id).await);
-        #[cfg(not(feature = "postgres"))]
-        {
-            let _ = space_id;
-            Self::owner_moved_response_with(None)
-        }
+        Self::owner_moved_response_with(self.owner_address(space_id).await)
     }
 
     /// Builds the standard `421` that moves a Space request to its Owner.
@@ -907,7 +895,7 @@ impl DeploymentRuntime {
     /// released has no Owner yet and answers bare `421`. `503` is never the
     /// fallback here: the Space is not failing, the request is at the wrong
     /// Pod, and the Gateway retries it at the new Owner.
-    fn owner_moved_response_with(owner: Option<String>) -> Response {
+    pub(in crate::runtime) fn owner_moved_response_with(owner: Option<String>) -> Response {
         match owner {
             Some(address) => (
                 StatusCode::MISDIRECTED_REQUEST,
@@ -1006,19 +994,6 @@ mod channel_inbound_route_tests {
         (hosting, space)
     }
 
-    /// Makes one Hosting answer the signed internal surface as a Space Pod.
-    #[cfg(feature = "postgres")]
-    fn serve_internal_control(hosting: &mut Arc<DeploymentRuntime>) {
-        crate::runtime::with_runtime_mut(hosting, |runtime| {
-            runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
-        });
-        crate::runtime::with_control_plane_mut(hosting, |cp| {
-            cp.proxy =
-                neha_net::proxy::ProxyConfig::cluster_for_test("gateway-secret", "127.0.0.1/32")
-                    .expect("the Cluster proxy policy");
-        });
-    }
-
     fn inbound_body(connection: Id) -> Body {
         Body::from(
             serde_json::json!({
@@ -1093,58 +1068,78 @@ mod channel_inbound_route_tests {
     }
 
     #[cfg(feature = "postgres")]
-    #[tokio::test]
-    async fn a_cluster_space_pod_checks_the_signature_and_maps_channel_inbound_statuses() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let (mut hosting, space) = hosting_with_space(directory.path()).await;
-        serve_internal_control(&mut hosting);
-        let path = format!("/internal/spaces/{}/channel-inbound", space.id);
+    mod postgres_tests {
+        use super::*;
+        use crate::runtime::SpacePlacement;
+        use neha_host::types::Role;
 
-        // Without the Gateway signature every internal path is forbidden.
-        assert_eq!(
-            send_with_signature(&hosting, &path, inbound_body(Id::new()), false).await,
-            StatusCode::FORBIDDEN,
-        );
-        // Parameters and bodies that can never become a delivery are refused.
-        assert_eq!(
-            send(
-                &hosting,
-                "/internal/spaces/not-an-id/channel-inbound",
-                Body::empty(),
-            )
-            .await,
-            StatusCode::BAD_REQUEST,
-        );
-        assert_eq!(
-            send(&hosting, &path, Body::from("{")).await,
-            StatusCode::BAD_REQUEST,
-        );
-        let unknown = format!("/internal/spaces/{}/channel-inbound", Id::new());
-        assert_eq!(
-            send(&hosting, &unknown, inbound_body(Id::new())).await,
-            StatusCode::NOT_FOUND,
-        );
+        /// Makes one Hosting answer the signed internal surface as a Space Pod.
+        fn serve_internal_control(hosting: &mut Arc<DeploymentRuntime>) {
+            crate::runtime::with_runtime_mut(hosting, |runtime| {
+                runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+            });
+            crate::runtime::with_control_plane_mut(hosting, |cp| {
+                cp.proxy = neha_net::proxy::ProxyConfig::cluster_for_test(
+                    "gateway-secret",
+                    "127.0.0.1/32",
+                )
+                .expect("the Cluster proxy policy");
+            });
+        }
 
-        // An already-open Space on this Pod takes the message; an unknown
-        // connection is acknowledged without action, exactly as the local
-        // delivery path reports it.
-        hosting
-            .open_runtime("cluster-space")
-            .await
-            .expect("the Space opens on this Pod");
-        assert_eq!(
-            send(&hosting, &path, inbound_body(Id::new())).await,
-            StatusCode::NO_CONTENT,
-        );
+        #[tokio::test]
+        async fn a_cluster_space_pod_checks_the_signature_and_maps_channel_inbound_statuses() {
+            let directory = tempfile::tempdir().expect("a temporary directory");
+            let (mut hosting, space) = hosting_with_space(directory.path()).await;
+            serve_internal_control(&mut hosting);
+            let path = format!("/internal/spaces/{}/channel-inbound", space.id);
 
-        // A drain that began after the runtime was released moves the
-        // request to the next Owner instead of retrying here.
-        hosting.stop_space_runtime(space.id).await;
-        hosting.cp.begin_shutdown();
-        assert_eq!(
-            send(&hosting, &path, inbound_body(Id::new())).await,
-            StatusCode::MISDIRECTED_REQUEST,
-        );
+            // Without the Gateway signature every internal path is forbidden.
+            assert_eq!(
+                send_with_signature(&hosting, &path, inbound_body(Id::new()), false).await,
+                StatusCode::FORBIDDEN,
+            );
+            // Parameters and bodies that can never become a delivery are refused.
+            assert_eq!(
+                send(
+                    &hosting,
+                    "/internal/spaces/not-an-id/channel-inbound",
+                    Body::empty(),
+                )
+                .await,
+                StatusCode::BAD_REQUEST,
+            );
+            assert_eq!(
+                send(&hosting, &path, Body::from("{")).await,
+                StatusCode::BAD_REQUEST,
+            );
+            let unknown = format!("/internal/spaces/{}/channel-inbound", Id::new());
+            assert_eq!(
+                send(&hosting, &unknown, inbound_body(Id::new())).await,
+                StatusCode::NOT_FOUND,
+            );
+
+            // An already-open Space on this Pod takes the message; an unknown
+            // connection is acknowledged without action, exactly as the local
+            // delivery path reports it.
+            hosting
+                .open_runtime("cluster-space")
+                .await
+                .expect("the Space opens on this Pod");
+            assert_eq!(
+                send(&hosting, &path, inbound_body(Id::new())).await,
+                StatusCode::NO_CONTENT,
+            );
+
+            // A drain that began after the runtime was released moves the
+            // request to the next Owner instead of retrying here.
+            hosting.stop_space_runtime(space.id).await;
+            hosting.cp.begin_shutdown();
+            assert_eq!(
+                send(&hosting, &path, inbound_body(Id::new())).await,
+                StatusCode::MISDIRECTED_REQUEST,
+            );
+        }
     }
 }
 

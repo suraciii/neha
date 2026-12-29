@@ -8,8 +8,6 @@
 //! `channel-inbound` route, the Space handler, and the poller leases are the
 //! real ones.
 
-#![cfg(feature = "postgres")]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

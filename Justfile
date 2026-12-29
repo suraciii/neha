@@ -106,6 +106,10 @@ check-postgres-build:
 # this proves the shipped configuration compiles without warnings.
 [group('check')]
 clippy-default-features:
+    @tree="$(cargo tree --locked -p neha-app --edges normal --prefix none)" || exit 1; \
+        if printf '%s\n' "$tree" | grep -q '^sqlx-postgres '; then \
+            echo 'The default desktop build must not link sqlx-postgres.' >&2; exit 1; \
+        fi
     cargo clippy --locked --workspace -- -D warnings
 
 # Regenerate the client's wire types from the Rust definitions and fail when

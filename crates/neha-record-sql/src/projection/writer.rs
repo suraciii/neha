@@ -37,14 +37,11 @@ const BOT_USAGE_TOTAL_COUNTERS: [&str; 6] = [
 ];
 
 fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
-    #[cfg(feature = "postgres")]
     if exec.dialect().is_postgres() && exec.space_id().is_none() {
         return Err(StoreError::Corrupt(
             "PostgreSQL projection writes require a Space-scoped transaction".to_owned(),
         ));
     }
-    #[cfg(not(feature = "postgres"))]
-    let _ = exec;
     Ok(())
 }
 
@@ -72,36 +69,33 @@ pub(crate) async fn write_marker_with_min_reader(
     let seq_text = seq.as_i64().to_string();
     let authority_text = MAX_AUTHORITY_KIND_VERSION.to_string();
     if exec.dialect().is_postgres() {
-        #[cfg(feature = "postgres")]
-        {
-            let Some(space_id) = exec.space_id() else {
-                return Err(StoreError::Corrupt(
-                    "PostgreSQL projection writes require a Space-scoped transaction".to_owned(),
-                ));
-            };
-            let mut q = exec.sql();
-            q.push(
-                "INSERT INTO meta (space_id, key, value) \
-                 SELECT v.space_id, v.key, v.value FROM (VALUES (",
-            )
-            .bind(space_id)
-            .push("::uuid, 'projection_seq', ")
-            .bind(seq_text.as_str())
-            .push("::text), (")
-            .bind(space_id)
-            .push("::uuid, 'hot_state_manifest_version', ")
-            .bind(HOT_STATE_MANIFEST_VERSION)
-            .push("::text), (")
-            .bind(space_id)
-            .push("::uuid, 'max_authority_kind_version', ")
-            .bind(authority_text.as_str())
-            .push(
-                "::text)) AS v(space_id, key, value) \
-                  ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
-            );
-            exec.execute(q).await?;
-            return Ok(());
-        }
+        let Some(space_id) = exec.space_id() else {
+            return Err(StoreError::Corrupt(
+                "PostgreSQL projection writes require a Space-scoped transaction".to_owned(),
+            ));
+        };
+        let mut q = exec.sql();
+        q.push(
+            "INSERT INTO meta (space_id, key, value) \
+             SELECT v.space_id, v.key, v.value FROM (VALUES (",
+        )
+        .bind(space_id)
+        .push("::uuid, 'projection_seq', ")
+        .bind(seq_text.as_str())
+        .push("::text), (")
+        .bind(space_id)
+        .push("::uuid, 'hot_state_manifest_version', ")
+        .bind(HOT_STATE_MANIFEST_VERSION)
+        .push("::text), (")
+        .bind(space_id)
+        .push("::uuid, 'max_authority_kind_version', ")
+        .bind(authority_text.as_str())
+        .push(
+            "::text)) AS v(space_id, key, value) \
+              ON CONFLICT (space_id, key) DO UPDATE SET value = EXCLUDED.value",
+        );
+        exec.execute(q).await?;
+        return Ok(());
     }
     let mut q = exec.sql();
     q.push("INSERT INTO meta (key, value) VALUES ('projection_seq', ")

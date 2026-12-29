@@ -663,11 +663,7 @@ impl HostStore {
                 return Err(HostError::Invalid("unknown Space role".to_owned()));
             }
         }
-        let is_sqlite = match &self.pool {
-            StorePool::Sqlite(_) => true,
-            #[cfg(feature = "postgres")]
-            StorePool::Postgres { .. } => false,
-        };
+        let is_sqlite = matches!(&self.pool, StorePool::Sqlite(_));
         if is_sqlite {
             // Fast read-only diff check so steady-state syncs perform zero writes
             // and avoid acquiring a SQLite write lock.

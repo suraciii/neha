@@ -30,15 +30,7 @@ use neha_record_sql::store::StoreError;
 
 /// Returns whether this Space's cluster node has self-fenced.
 fn server_is_fenced(server: &SpaceServer) -> bool {
-    #[cfg(feature = "postgres")]
-    {
-        server.cluster_node().is_some_and(|node| node.is_fenced())
-    }
-    #[cfg(not(feature = "postgres"))]
-    {
-        let _ = server;
-        false
-    }
+    server.is_fenced()
 }
 
 /// Stops billing admissions, closes the server, drains runs and background

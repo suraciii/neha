@@ -1,5 +1,7 @@
 //! Backend-neutral HostStore storage contracts (SQLite and PostgreSQL).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,35 +18,26 @@ use neha_host::store::{
 use neha_host::test_support::security_tests;
 use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave, SpaceStatus};
 
+type CleanupFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+type Cleanup = Box<dyn FnOnce() -> CleanupFuture + Send>;
+
 struct ContractStores {
     host: Arc<HostStore>,
-    #[cfg(feature = "postgres")]
-    postgres: Option<PostgresCleanup>,
     _directory: TempDir,
-}
-
-#[cfg(feature = "postgres")]
-struct PostgresCleanup {
-    url: String,
-    schema: String,
-    pool: Arc<sqlx::PgPool>,
-    drop_schema: bool,
+    cleanup: Option<Cleanup>,
 }
 
 impl ContractStores {
     async fn finish(self) {
-        #[cfg(feature = "postgres")]
-        let cleanup = self.postgres;
-        drop(self.host);
-        drop(self._directory);
-        #[cfg(feature = "postgres")]
+        let Self {
+            host,
+            _directory,
+            cleanup,
+        } = self;
+        drop(host);
+        drop(_directory);
         if let Some(cleanup) = cleanup {
-            cleanup.pool.close().await;
-            if cleanup.drop_schema {
-                neha_record_sql::postgres::drop_test_schema(&cleanup.url, &cleanup.schema)
-                    .await
-                    .unwrap();
-            }
+            cleanup().await;
         }
     }
 }
@@ -94,72 +87,8 @@ impl ContractFixture for SqliteFixture {
         ContractStores {
             _directory: directory,
             host,
-            #[cfg(feature = "postgres")]
-            postgres: None,
+            cleanup: None,
         }
-    }
-}
-
-#[cfg(feature = "postgres")]
-struct PostgresFixture;
-
-#[cfg(feature = "postgres")]
-struct PostgresIsolatedFixture;
-
-#[cfg(feature = "postgres")]
-fn postgres_skip_reason() -> Option<&'static str> {
-    if neha_sql::postgres::test_database_url().is_none() {
-        Some("NEHA_TEST_DATABASE_URL is not set")
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "postgres")]
-async fn open_postgres_contract(isolated: bool) -> ContractStores {
-    let url = neha_sql::postgres::test_database_url().unwrap();
-    let (pool, schema) = if isolated {
-        neha_deployment::test_support::postgres::test_pool(&url)
-            .await
-            .unwrap()
-    } else {
-        neha_deployment::test_support::postgres::test_pool_shared_host(&url)
-            .await
-            .unwrap()
-    };
-    let directory = tempdir().unwrap();
-    let host = Arc::new(HostStore::open_postgres((*pool).clone()).await.unwrap());
-    ContractStores {
-        _directory: directory,
-        host,
-        postgres: Some(PostgresCleanup {
-            url,
-            schema,
-            pool: Arc::clone(&pool),
-            drop_schema: isolated,
-        }),
-    }
-}
-
-#[cfg(feature = "postgres")]
-impl ContractFixture for PostgresFixture {
-    fn skip_reason() -> Option<&'static str> {
-        postgres_skip_reason()
-    }
-
-    async fn open() -> ContractStores {
-        open_postgres_contract(false).await
-    }
-}
-
-#[cfg(feature = "postgres")]
-impl ContractFixture for PostgresIsolatedFixture {
-    fn skip_reason() -> Option<&'static str> {
-        postgres_skip_reason()
-    }
-
-    async fn open() -> ContractStores {
-        open_postgres_contract(true).await
     }
 }
 
@@ -4851,52 +4780,5 @@ mod sqlite {
 }
 
 #[cfg(feature = "postgres")]
-mod postgres {
-    // Deployment-global/singleton tests keep an isolated schema so first-Operator
-    // claims, the deployment config row, and global listings stay deterministic.
-    contract_test!(
-        super::PostgresIsolatedFixture,
-        hosting_enforces_accounts_memberships_quota_and_retention
-    );
-    contract_test!(
-        super::PostgresIsolatedFixture,
-        host_provider_and_model_default_updates_are_atomic_and_preserve_config
-    );
-    contract_test!(
-        super::PostgresIsolatedFixture,
-        compute_and_deployment_billing_contract
-    );
-    contract_test!(
-        super::PostgresIsolatedFixture,
-        operator_claim_invitations_and_email_lifecycle_contract
-    );
-    contract_test!(
-        super::PostgresIsolatedFixture,
-        spaces_invitations_and_memberships_contract
-    );
-    // Row-isolated tests share the deterministic read-only Host schema.
-    contract_test!(
-        super::PostgresFixture,
-        security_passkey_authenticator_and_device_login_contract
-    );
-    contract_test!(
-        super::PostgresFixture,
-        sessions_handoffs_and_offline_recovery_contract
-    );
-    contract_test!(
-        super::PostgresFixture,
-        received_direct_invitations_are_recipient_scoped_and_one_use
-    );
-    contract_test!(
-        super::PostgresFixture,
-        direct_invitations_enforce_active_state_and_per_space_limits
-    );
-    contract_test!(
-        super::PostgresFixture,
-        received_direct_invitations_filter_member_state_and_token_rows
-    );
-    contract_test!(
-        super::PostgresFixture,
-        spaces_carry_their_compute_pool_without_leaking_it
-    );
-}
+#[path = "host_contract/postgres.rs"]
+mod postgres;

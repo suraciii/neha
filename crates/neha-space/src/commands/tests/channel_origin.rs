@@ -3,7 +3,6 @@
 
 use super::super::*;
 use super::test_support::*;
-use crate::home::Home;
 use crate::identity::Session;
 use neha::record::{Event, EventKind, MessageSourceChannel};
 use neha::surface::MessageSend;
@@ -323,6 +322,8 @@ async fn a_channel_answer_carries_the_attribution_and_a_native_answer_does_not()
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_channel_message_records_the_session_channel() {
+    use crate::home::Home;
+
     let Some(url) = crate::test_support::postgres::test_database_url() else {
         return;
     };

@@ -89,7 +89,7 @@ impl Fixture {
                 crate::runtime::SpacePlacement::cluster_for_test(neha_host::Role::All);
         });
         crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
-            cp.cluster_pool = Some((*pool).clone());
+            cp.cluster_pool = neha_host::control_plane::ClusterPool::Postgres((*pool).clone());
             cp.proxy =
                 ProxyConfig::cluster_for_test("control-test-secret", "127.0.0.1/32").unwrap();
         });
@@ -580,7 +580,10 @@ async fn host_role_without_a_node_still_retries_controls() {
         .await;
     fixture
         .hosting
-        .cluster_round(false, &mut crate::runtime::ClusterRejoin::default())
+        .cluster_round(
+            false,
+            &mut crate::runtime::cluster::ClusterRejoin::default(),
+        )
         .await
         .unwrap();
     assert_eq!(owner.state.calls.lock().unwrap().len(), 1);

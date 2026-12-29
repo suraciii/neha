@@ -354,8 +354,7 @@ impl ControlPlaneFixture {
             account_reservations: Arc::new(neha::billing::QuotaReservations::default()),
             client_downloads: crate::client_downloads::ClientDownloads::default(),
             push_relay: Arc::new(super::push_relay::PushRelay::for_test()),
-            #[cfg(feature = "postgres")]
-            cluster_pool: None,
+            cluster_pool: super::ClusterPool::Local,
             space_control: Mutex::new(None),
             direct_access: std::sync::RwLock::new(None),
             desktop_ticket_path: Mutex::new(None),

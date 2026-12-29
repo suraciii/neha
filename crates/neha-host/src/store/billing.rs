@@ -1694,6 +1694,14 @@ mod tests {
 
     use super::{DeploymentUsageDebit, HostDeploymentConfig, HostStore};
 
+    fn sqlite_pool(store: &HostStore) -> &sqlx::SqlitePool {
+        match &store.pool {
+            crate::store::StorePool::Sqlite(pool) => pool,
+            #[cfg(feature = "postgres")]
+            crate::store::StorePool::Postgres { .. } => unreachable!("SQLite test store"),
+        }
+    }
+
     #[tokio::test]
     async fn deployment_web_search_config_key_and_usage_round_trip_without_exposing_ciphertext() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1937,11 +1945,7 @@ mod tests {
         assert_eq!(repeated, 0);
 
         // Fail the second price update after the config and the first price.
-        let pool = match &store.pool {
-            crate::store::StorePool::Sqlite(pool) => pool,
-            #[cfg(feature = "postgres")]
-            crate::store::StorePool::Postgres { .. } => unreachable!("SQLite test store"),
-        };
+        let pool = sqlite_pool(&store);
         sqlx::query(
             "CREATE TRIGGER _fail_price_sync BEFORE UPDATE OF pricing_json ON host_models \
              WHEN OLD.name = 'beta' BEGIN SELECT RAISE(ABORT, 'price sync failure'); END",
@@ -2053,11 +2057,7 @@ mod tests {
             .unwrap();
         assert!(!updated, "updating a nonexistent Model must return false");
 
-        let pool = match &store.pool {
-            crate::store::StorePool::Sqlite(pool) => pool,
-            #[cfg(feature = "postgres")]
-            crate::store::StorePool::Postgres { .. } => unreachable!("SQLite test store"),
-        };
+        let pool = sqlite_pool(&store);
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM host_deployment_config WHERE config_key = 'default'",
         )

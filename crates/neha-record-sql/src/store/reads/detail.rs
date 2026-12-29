@@ -158,7 +158,6 @@ pub(super) async fn read_waiting_dependents(
 ) -> Result<Vec<TaskView>, StoreError> {
     let need_source = match exec.dialect() {
         Dialect::Sqlite => "json_each(d.needs_json) AS need",
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => "json_array_elements_text(d.needs_json::json) AS need(value)",
     };
     let mut q = exec.sql();
@@ -241,7 +240,6 @@ pub(super) async fn read_bot_affected_groups(
                 .bind(&bot_id)
                 .push(")");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             handoff_q
                 .push(

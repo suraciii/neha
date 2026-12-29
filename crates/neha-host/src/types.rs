@@ -95,7 +95,6 @@ pub const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// here so the next round retries instead of wedging forever.
 pub const BACKGROUND_STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Minimum interval between Cluster directory drift sweeps on the wakeup loop.
-#[cfg(feature = "postgres")]
 pub const DIRECTORY_DRIFT_CLUSTER_INTERVAL: Duration = Duration::from_secs(60);
 /// Maximum active Spaces scanned per directory drift recovery round.
 pub const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
