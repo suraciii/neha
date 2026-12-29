@@ -415,7 +415,8 @@ async fn a_failed_connect_keeps_the_working_credential() {
             "an uncommitted credential must not be exposed during the probe"
         );
         space
-            .record(
+            .record_as(
+                user.id,
                 command,
                 "another command",
                 vec![EventDraft::new(

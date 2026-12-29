@@ -519,6 +519,27 @@ impl TestSpace {
             .await;
     }
 
+    pub(crate) async fn record_as(
+        &self,
+        actor: Id,
+        command: Id,
+        fingerprint: &str,
+        drafts: Vec<EventDraft>,
+        result: serde_json::Value,
+    ) {
+        let appended = self
+            .plane
+            .store
+            .append(
+                AppendRequest::new(command, fingerprint.to_owned(), drafts)
+                    .with_actor(actor)
+                    .with_result(result),
+            )
+            .await
+            .unwrap();
+        assert!(!appended.existing);
+    }
+
     /// Records one append and returns the events it committed, so a test can
     /// read the cursor of an event whose Hot row was evicted right after.
     pub(crate) async fn record_events(
