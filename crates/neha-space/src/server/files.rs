@@ -33,35 +33,16 @@ use super::{ApiError, Authed, SpaceServer, bearer};
 
 #[cfg(any(test, feature = "test-support"))]
 mod image_read_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, LazyLock, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
+    static PAUSES: neha_record::pause::PauseMap<(Id, Id)> = neha_record::pause::PauseMap::new();
 
-    static PAUSES: LazyLock<Mutex<HashMap<(Id, Id), Pause>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    pub(super) fn pause(run: Id, action: Id) -> Pause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        PAUSES
-            .lock()
-            .expect("action image pause lock")
-            .insert((run, action), pause.clone());
-        pause
+    pub(super) fn pause(run: Id, action: Id) -> neha_record::pause::PauseGuard<(Id, Id)> {
+        PAUSES.arm((run, action))
     }
 
     pub(super) async fn reached(run: Id, action: Id) {
-        let pause = PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.remove(&(run, action)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
+        PAUSES.hit(&(run, action)).await;
     }
 }
 
@@ -69,10 +50,7 @@ mod image_read_pause {
 pub(super) fn pause_action_image_after_snapshot_for_test(
     run: Id,
     action: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
+) -> neha_record::pause::PauseGuard<(Id, Id)> {
     image_read_pause::pause(run, action)
 }
 

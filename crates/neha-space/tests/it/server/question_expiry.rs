@@ -119,8 +119,8 @@ async fn restart_fixture_pausing(mut fixture: Fixture, pause_bot: Option<Id>) ->
 
     let pause = pause_bot.map(neha_space::test_support::server::pause_work_for_test);
     let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
-    if let Some((reached, _)) = &pause {
-        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    if let Some(guard) = &pause {
+        tokio::time::timeout(Duration::from_secs(5), guard.reached())
             .await
             .expect("the restarted Bot pump pauses before the Computer reconnects");
     }
@@ -133,9 +133,7 @@ async fn restart_fixture_pausing(mut fixture: Fixture, pause_bot: Option<Id>) ->
     wait_online_yield(&mut socket, computer).await;
     let mut events = open_socket_with(&running, &token, &[]).await;
     subscribe(&mut events).await;
-    if let Some((_, release)) = pause {
-        release.notify_one();
-    }
+    drop(pause);
     Fixture {
         _directory: directory,
         running,
@@ -841,17 +839,16 @@ async fn two_devices_answering_one_question_record_one_decision_and_replay() {
     let token = fixture.local.token.clone();
     let mut first = open_socket_with(&fixture.running, &token, &[]).await;
     let mut second = open_socket_with(&fixture.running, &token, &[]).await;
-    let (reached, release) =
-        neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
+    let pause = neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
     let first_task =
         tokio::spawn(async move { submit(&mut first, chat, "first device", None).await });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .unwrap();
     let answered = submit(&mut second, chat, "second device", None).await;
     assert_eq!(answered["status"], "answered");
     next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
-    release.notify_one();
+    pause.release();
     let queued = first_task.await.unwrap();
     assert_eq!(queued["status"], "queued");
     let replacement: Id = run_of(&queued);
@@ -918,11 +915,10 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
     let token = fixture.local.token.clone();
     let mut first_device = open_socket_with(&fixture.running, &token, &[]).await;
     let mut second_device = open_socket_with(&fixture.running, &token, &[]).await;
-    let (reached, release) =
-        neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
+    let pause = neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
     let first_task =
         tokio::spawn(async move { submit(&mut first_device, chat, "second device", None).await });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .unwrap();
     let answered = submit(&mut second_device, chat, "first device", None).await;
@@ -930,7 +926,7 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
     let second = next_event(&mut fixture.events, EventKind::QuestionRequested, Some(run)).await;
     let second_question: Id = serde_json::from_value(second.data["question"].clone()).unwrap();
     assert_ne!(first_question, second_question);
-    release.notify_one();
+    pause.release();
     let answered = first_task.await.unwrap();
     assert_eq!(answered["status"], "answered");
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
@@ -2357,10 +2353,9 @@ async fn a_mixed_question_then_approval_resumes_once_across_a_restart() {
     let approval_event =
         next_event(&mut fixture.events, EventKind::ApprovalRequested, Some(run)).await;
     let approval: Id = serde_json::from_value(approval_event.data["approval"].clone()).unwrap();
-    let (reached, _release) =
-        neha_space::test_support::server::pause_work_for_test(fixture.local.bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(fixture.local.bot);
     neha_space::test_support::server::wake_for_test(&fixture.running, fixture.local.bot);
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .unwrap();
     decide_approval(&mut fixture.local.socket, approval, true, false).await;

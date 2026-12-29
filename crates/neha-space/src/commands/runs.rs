@@ -114,78 +114,36 @@ use crate::commands::{Outcome, RunsEnv, json_error, replay_owned, store_error};
 
 #[cfg(any(test, feature = "test-support"))]
 mod read_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, LazyLock, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
+    use neha_record::pause::PauseMap;
 
-    type Pause = (Arc<Notify>, Arc<Notify>);
-
-    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-    pub(crate) enum Point {
-        Show,
-        Stop,
-        QuietFinish,
-    }
-
-    static PAUSES: LazyLock<Mutex<HashMap<(Point, Id), Pause>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    pub(crate) fn pause(point: Point, run: Id) -> Pause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        PAUSES
-            .lock()
-            .expect("Run read pause lock")
-            .insert((point, run), pause.clone());
-        pause
-    }
-
-    pub(crate) async fn reached(point: Point, run: Id) {
-        let pause = PAUSES
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.remove(&(point, run)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
-    }
+    pub(super) static SHOW: PauseMap<Id> = PauseMap::new();
+    pub(super) static STOP: PauseMap<Id> = PauseMap::new();
+    pub(super) static QUIET_FINISH: PauseMap<Id> = PauseMap::new();
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_run_show_after_snapshot_for_test(
     run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::Show, run)
+) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::SHOW.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_run_stop_after_identity_for_test(
     run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::Stop, run)
+) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::STOP.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_quiet_finish_for_test(
-    run: Id,
-) -> (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-) {
-    read_pause::pause(read_pause::Point::QuietFinish, run)
+pub(crate) fn pause_quiet_finish_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
+    read_pause::QUIET_FINISH.arm(run)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub(super) async fn pause_quiet_finish_reached(run: Id) {
-    read_pause::reached(read_pause::Point::QuietFinish, run).await;
+    read_pause::QUIET_FINISH.hit(&run).await;
 }
 
 /// Whether the account may stop the Run.
@@ -596,7 +554,7 @@ async fn stop_target(
         .await
         .map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
-    read_pause::reached(read_pause::Point::Stop, run).await;
+    read_pause::STOP.hit(&run).await;
     let active_task = context
         .core
         .store
@@ -879,7 +837,7 @@ pub(crate) async fn run_show(
         .await
         .map_err(store_error)?;
     #[cfg(any(test, feature = "test-support"))]
-    read_pause::reached(read_pause::Point::Show, run).await;
+    read_pause::SHOW.hit(&run).await;
     let reread = {
         let state = context
             .core

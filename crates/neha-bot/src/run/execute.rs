@@ -1555,78 +1555,36 @@ pub fn restore_loaded_tools(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type WaitPause = (
-    std::sync::Arc<tokio::sync::Notify>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+static WAIT_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause after a run stood aside and before its wait is recorded.
 #[cfg(any(test, feature = "test-support"))]
-static WAIT_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WaitPause>>> =
-    std::sync::Mutex::new(None);
-
-/// Installs a pause after a run stood aside and before its wait is recorded;
-/// returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    WAIT_PAUSES
-        .lock()
-        .expect("wait pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub fn pause_wait_before_record_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    WAIT_PAUSES.arm(bot)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-static RECOVERED_FINAL_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, WaitPause>>> =
-    std::sync::Mutex::new(None);
+static RECOVERED_FINAL_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
 /// Installs a pause after a recovered final answer is planned and before its
-/// gated end is written; returns (reached, release).
+/// gated end is written.
 #[cfg(any(test, feature = "test-support"))]
-pub fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
-    let pause = (
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-        std::sync::Arc::new(tokio::sync::Notify::new()),
-    );
-    RECOVERED_FINAL_PAUSES
-        .lock()
-        .expect("recovered final pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub fn pause_recovered_final_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    RECOVERED_FINAL_PAUSES.arm(bot)
 }
 
 /// Waits before a recovered final answer's end is written, when a test
 /// installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn pause_recovered_final(bot: Id) {
-    let pause = RECOVERED_FINAL_PAUSES
-        .lock()
-        .expect("recovered final pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RECOVERED_FINAL_PAUSES.hit(&bot).await;
 }
 
 /// Waits before a run records its wait, when a test installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_wait_before_record(bot: Id) {
-    let pause = WAIT_PAUSES
-        .lock()
-        .expect("wait pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    WAIT_PAUSES.hit(&bot).await;
 }
 
 /// Finishes a recovered continuation that cannot continue.

@@ -24,6 +24,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::channel::SyncedProcessSession;
 
 use super::LocalRuntime;
+#[cfg(target_os = "linux")]
+use super::process::IdentityProbe;
 use super::process::{BoxedRead, Identity};
 
 #[cfg(target_os = "macos")]
@@ -134,43 +136,63 @@ fn snapshot_budgets(stdout: &Ring, stderr: &Ring) -> (usize, usize) {
     }
 }
 
-/// What one session's streams and process state look like right now.
 /// A test-only pause between recording an exit and publishing its event.
+///
+/// The pause lives on the manager's `EventHub` and is keyed by session id,
+/// so a concurrent session never pauses and a test's hold dies with its own
+/// manager.
 #[cfg(test)]
 mod exit_publish_pause {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
     use tokio::sync::Notify;
 
-    static ENABLED: AtomicBool = AtomicBool::new(false);
-    static SESSION: Mutex<Option<String>> = Mutex::new(None);
-    pub(super) static REACHED: Notify = Notify::const_new();
-    pub(super) static RELEASE: Notify = Notify::const_new();
+    use super::session::EventHub;
 
-    pub(super) fn arm(session: &str) {
-        *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = Some(session.to_owned());
-        ENABLED.store(true, Ordering::SeqCst);
+    pub(super) struct Pause {
+        session: String,
+        reached: Arc<Notify>,
+        release: Arc<Notify>,
     }
 
-    pub(super) fn disarm() {
-        ENABLED.store(false, Ordering::SeqCst);
-        *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
-    }
+    impl EventHub {
+        /// Arms one session's exit publish and returns its reached and release
+        /// signals. Tests only.
+        pub(super) fn pause_exit_publish_for_test(
+            &self,
+            session: &str,
+        ) -> (Arc<Notify>, Arc<Notify>) {
+            let reached = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            *self
+                .exit_publish_pause
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(Pause {
+                session: session.to_owned(),
+                reached: Arc::clone(&reached),
+                release: Arc::clone(&release),
+            });
+            (reached, release)
+        }
 
-    pub(super) async fn pause(session: &str) {
-        if !ENABLED.load(Ordering::SeqCst) {
-            return;
+        /// Holds one armed session between recording its exit and publishing
+        /// its event.
+        pub(super) async fn pause_before_exit_publish(&self, session: &str) {
+            let pause = {
+                let mut slot = self
+                    .exit_publish_pause
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                match slot.as_ref() {
+                    Some(pause) if pause.session == session => slot.take(),
+                    _ => None,
+                }
+            };
+            if let Some(pause) = pause {
+                pause.reached.notify_one();
+                pause.release.notified().await;
+            }
         }
-        let matches = SESSION
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_deref()
-            .is_some_and(|armed| armed == session);
-        if !matches {
-            return;
-        }
-        REACHED.notify_waiters();
-        RELEASE.notified().await;
     }
 }
 

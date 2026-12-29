@@ -3,43 +3,20 @@
 
 use super::*;
 
-/// A pause between a process frame's last awaited preparation and its send.
-///
-/// A test uses it to revoke a Grant, stop the Run, or start a drain while the
-/// frame is ready to leave but not yet sent.
 #[cfg(feature = "test-support")]
-pub(crate) type DispatchPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static PROCESS_DISPATCH_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
+/// Installs a pause before the next process frame leaves.
 #[cfg(feature = "test-support")]
-static PROCESS_DISPATCH_PAUSES: Mutex<Option<HashMap<Id, DispatchPause>>> = Mutex::new(None);
-
-/// Installs a pause before the next process frame leaves; returns (reached, release).
-#[cfg(feature = "test-support")]
-pub(crate) fn pause_process_dispatch_for_test(run: Id) -> DispatchPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    PROCESS_DISPATCH_PAUSES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(run, pause.clone());
-    pause
+pub(crate) fn pause_process_dispatch_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
+    PROCESS_DISPATCH_PAUSES.arm(run)
 }
 
 /// Waits before one process frame leaves, when a test installed a pause.
 #[cfg(feature = "test-support")]
 async fn pause_process_dispatch(run: Id) {
-    let pause = PROCESS_DISPATCH_PAUSES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&run));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    PROCESS_DISPATCH_PAUSES.hit(&run).await;
 }
 
 /// No pause outside a test build.

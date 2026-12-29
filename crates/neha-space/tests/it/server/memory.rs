@@ -474,13 +474,13 @@ async fn a_restart_before_a_memory_call_runs_it_once() {
 
     // The Space stops after the reply was recorded but before the first call
     // ran: the record holds the calls and no evidence that any of them ran.
-    let (reached, release) = neha_space::test_support::commands::pause_memory_write_for_test(bot);
+    let pause = neha_space::test_support::commands::pause_memory_write_for_test(bot);
     let queued = submit(&mut socket, chat, "remember A", None).await;
-    reached.notified().await;
+    pause.reached().await;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    release.notify_one();
+    pause.release();
 
     // The restart replays the reply, stops at the call without evidence, and
     // runs the memory call: A is written once with its real answer.
@@ -559,14 +559,13 @@ async fn a_restart_after_a_memory_answer_replays_it_once() {
 
     // The Space stops after the answer committed but before the step was
     // recorded: the entry and its answer are in the record, the step is not.
-    let (reached, release) =
-        neha_space::test_support::commands::pause_after_memory_write_for_test(bot);
+    let pause = neha_space::test_support::commands::pause_after_memory_write_for_test(bot);
     let queued = submit(&mut socket, chat, "remember A", None).await;
-    reached.notified().await;
+    pause.reached().await;
     let root = running.server_home();
     socket.close(None).await.unwrap();
     running.shutdown().await;
-    release.notify_one();
+    pause.release();
 
     // The restart replays the recorded answer instead of running the memory
     // call again: A stays written once.
@@ -718,9 +717,9 @@ async fn a_command_removal_and_a_run_forget_do_not_both_write() {
     let memory: Id = serde_json::from_value(listed["entries"][0]["memory"].clone()).unwrap();
 
     // Pause the next run's memory write once it has planned the removal.
-    let (reached, release) = neha_space::test_support::commands::pause_memory_write_for_test(bot);
+    let pause = neha_space::test_support::commands::pause_memory_write_for_test(bot);
     let queued = submit(&mut socket, chat, "forget that the build uses nix", None).await;
-    reached.notified().await;
+    pause.reached().await;
 
     // A command that removes the same entry waits for the same write lock
     // instead of planning from the state the run is about to change.
@@ -735,7 +734,7 @@ async fn a_command_removal_and_a_run_forget_do_not_both_write() {
     });
     // Let the command reach the write lock the paused run holds.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    release.notify_one();
+    pause.release();
     let finished = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         finish(&mut socket, chat, queued),

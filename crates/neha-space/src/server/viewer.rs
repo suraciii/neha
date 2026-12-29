@@ -1979,43 +1979,20 @@ fn viewer_write_limit(bot: Id) -> std::time::Duration {
     SCREEN_WRITE_LIMIT
 }
 
-/// A pause installed before a watch tears down, for a delayed-teardown test.
 #[cfg(any(test, feature = "test-support"))]
-type ViewerTeardownPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static VIEWER_TEARDOWN_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
 
+/// Installs a pause after a watch's loop ends and before its teardown starts.
 #[cfg(any(test, feature = "test-support"))]
-static VIEWER_TEARDOWN_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, ViewerTeardownPause>>,
-> = std::sync::Mutex::new(None);
-
-/// Installs a pause after a watch's loop ends and before its teardown starts;
-/// returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_viewer_teardown_for_test(bot: Id) -> ViewerTeardownPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    VIEWER_TEARDOWN_PAUSES
-        .lock()
-        .expect("viewer teardown pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub(crate) fn pause_viewer_teardown_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    VIEWER_TEARDOWN_PAUSES.arm(bot)
 }
 
 /// Waits before one watch's teardown when a test installed a pause there.
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_viewer_teardown(bot: Id) {
-    let pause = VIEWER_TEARDOWN_PAUSES
-        .lock()
-        .expect("viewer teardown pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    VIEWER_TEARDOWN_PAUSES.hit(&bot).await;
 }
 
 /// Returns one test-scripted picture write duration for this Bot, when set.

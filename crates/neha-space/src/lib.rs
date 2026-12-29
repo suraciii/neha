@@ -135,20 +135,17 @@ pub mod test_support {
 
     /// The composed-write seams a lost-finish test pauses between.
     pub mod management {
-        use std::sync::Arc;
-
         use neha::id::Id;
-        use tokio::sync::Notify;
 
         /// Pauses a Bot's next Local Computer claim after its add step
         /// committed and before its optional rename step.
-        pub fn pause_after_add_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_after_add_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
             super::super::commands::management::management_pause::pause_after_add_for_test(bot)
         }
 
         /// Pauses a Bot's next SSH Computer create after its authenticated
         /// probe and before it takes the management and approvals locks.
-        pub fn pause_after_ssh_probe_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_after_ssh_probe_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
             super::super::commands::management::management_pause::pause_after_ssh_probe_for_test(
                 bot,
             )
@@ -156,13 +153,13 @@ pub mod test_support {
 
         /// Pauses a Bot's next composed write after its steps committed and
         /// before its composite answer records.
-        pub fn pause_after_steps_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_after_steps_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
             super::super::commands::management::management_pause::pause_after_steps_for_test(bot)
         }
 
         /// Pauses a Bot's next composed write after its composite answer
         /// records.
-        pub fn pause_after_record_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_after_record_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
             super::super::commands::management::management_pause::pause_after_record_for_test(bot)
         }
     }
@@ -174,10 +171,7 @@ pub mod test_support {
     /// missing.
     pub fn pause_subagent_call_for_test(
         bot: neha::id::Id,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
+    ) -> neha_record::pause::PauseGuard<neha::id::Id> {
         neha_bot::run::journal::subagent_pause::pause_for_test(bot)
     }
 
@@ -196,10 +190,7 @@ pub mod test_support {
 
     /// The clock and startup-gate seams used by expiry tests.
     pub mod expiry {
-        use std::sync::Arc;
-
         use neha::id::Id;
-        use tokio::sync::Notify;
 
         pub use neha_record::clock::{Clock, ManualClock};
 
@@ -211,11 +202,11 @@ pub mod test_support {
             neha_bot::expiry::force_watcher_enqueue_for_test(space, bot);
         }
 
-        pub fn pause_startup_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_startup_enqueue_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
             neha_bot::expiry::pause_startup_enqueue_for_test(space)
         }
 
-        pub fn pause_watcher_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_watcher_enqueue_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
             neha_bot::expiry::pause_watcher_enqueue_for_test(space)
         }
 
@@ -230,16 +221,13 @@ pub mod test_support {
 
     /// Startup-gate seams used by Automation automation tests.
     pub mod automation {
-        use std::sync::Arc;
-
         use neha::id::Id;
-        use tokio::sync::Notify;
 
         pub fn force_startup_wake_for_test(space: Id, bot: Id) {
             super::super::commands::automation_loop::force_startup_wake_for_test(space, bot);
         }
 
-        pub fn pause_startup_wake_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+        pub fn pause_startup_wake_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
             super::super::commands::automation_loop::pause_startup_wake_for_test(space)
         }
 

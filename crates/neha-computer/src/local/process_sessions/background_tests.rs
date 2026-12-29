@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{
     Cursors, MAX_OFFLINE_EVENTS, MAX_READ_BYTES, Owner, ProcessManager, Session, SessionEvent,
-    SessionOwner, StartRequest, WatchRequest, WatchUpdate, exit_publish_pause, render_screen,
+    SessionOwner, StartRequest, WatchRequest, WatchUpdate, render_screen,
 };
 use crate::channel::ProcessReadView as View;
 use crate::channel::WatchReason;
@@ -1629,8 +1629,8 @@ async fn a_sync_between_exit_and_publish_reports_a_pending_exit() {
         )
         .await
         .expect("the session starts");
-    exit_publish_pause::arm(&started.session);
-    let reached = exit_publish_pause::REACHED.notified();
+    let (reached, release) = manager.pause_exit_publish_for_test(&started.session);
+    let reached = reached.notified();
     tokio::pin!(reached);
     reached.as_mut().enable();
     std::fs::write(directory.path().join("ready"), b"go").expect("release the command");
@@ -1649,7 +1649,7 @@ async fn a_sync_between_exit_and_publish_reports_a_pending_exit() {
         "the recorded exit's event is not published yet: {sync:?}"
     );
 
-    exit_publish_pause::RELEASE.notify_waiters();
+    release.notify_one();
     let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
         .await
         .expect("the exit event arrives")
@@ -1665,7 +1665,6 @@ async fn a_sync_between_exit_and_publish_reports_a_pending_exit() {
             .is_some_and(|snapshot| snapshot.contains("exit snapshot")),
         "the real snapshot, not an empty one, carries the exit: {ended:?}"
     );
-    exit_publish_pause::disarm();
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 

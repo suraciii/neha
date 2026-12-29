@@ -1558,17 +1558,17 @@ async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
         runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::Space, node);
         runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
     });
-    let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
+    let pause = hosting.pause_open_for_test(space);
     let mut rejoin = crate::runtime::cluster::ClusterRejoin::default();
     let scan = hosting.cluster_round(true, &mut rejoin);
     tokio::time::timeout(Duration::from_secs(1), scan)
         .await
         .expect("wake scanning never waits for a cold open")
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+    tokio::time::timeout(Duration::from_secs(2), pause.reached())
         .await
         .expect("the cold wake activation started");
-    release.notify_one();
+    pause.release();
     hosting.wait_for_background_wakes_for_test().await;
     assert!(
         hosting.spaces.read().await.contains_key(&space),
@@ -1672,10 +1672,10 @@ async fn a_fenced_rejoin_cancels_a_paused_wake_and_retries_next_scan() {
             SpacePlacement::cluster_with_node_for_test(Role::Space, Arc::clone(&node));
         runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
     });
-    let (reached, release) = crate::runtime::pause_before_publish_for_test(space);
+    let pause = hosting.pause_before_publish_for_test(space);
     let mut rejoin = crate::runtime::cluster::ClusterRejoin::default();
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the wake activation reaches its publish pause");
     node.expire_watchdog_for_test();
@@ -1689,7 +1689,7 @@ async fn a_fenced_rejoin_cancels_a_paused_wake_and_retries_next_scan() {
         1,
         "the cancelled wake released its captured fenced generation"
     );
-    release.notify_one();
+    pause.release();
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     hosting.wait_for_background_wakes_for_test().await;
     assert!(
@@ -1718,8 +1718,8 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
             )
             .await;
         seed_due_wakeup(&fixture.pool, space).await;
-        let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
-        pauses.push((space, reached, release));
+        let pause = fixture.hosting.pause_open_for_test(space);
+        pauses.push((space, Some(pause)));
         spaces.push(space);
     }
     let node = neha_record_sql::postgres::cluster::ClusterNode::start(
@@ -1737,10 +1737,13 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
     let mut rejoin = crate::runtime::cluster::ClusterRejoin::default();
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     let mut started = Vec::new();
-    for (space, reached, _) in &pauses {
-        if tokio::time::timeout(Duration::from_secs(1), reached.notified())
-            .await
-            .is_ok()
+    for (space, pause) in &pauses {
+        if tokio::time::timeout(
+            Duration::from_secs(1),
+            pause.as_ref().expect("armed stay pause").reached(),
+        )
+        .await
+        .is_ok()
         {
             started.push(*space);
         }
@@ -1751,9 +1754,10 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
         "only the capped number of activations start"
     );
     assert_eq!(hosting.background_wakes.lock().await.len(), max);
-    for (space, _, release) in &pauses {
+    for (space, pause) in &mut pauses {
         if started.contains(space) {
-            release.notify_one();
+            let pause = pause.take().expect("the started pause guard");
+            pause.release();
         }
     }
     hosting.wait_for_background_wakes_for_test().await;
@@ -1763,18 +1767,22 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
     }
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     let mut remaining = Vec::new();
-    for (space, reached, _) in &pauses {
+    for (space, pause) in &pauses {
         if !started.contains(space) {
-            tokio::time::timeout(Duration::from_secs(5), reached.notified())
-                .await
-                .expect("the remaining due wake starts on the next scan");
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                pause.as_ref().expect("the remaining pause guard").reached(),
+            )
+            .await
+            .expect("the remaining due wake starts on the next scan");
             remaining.push(*space);
         }
     }
     assert_eq!(remaining.len(), total - max);
-    for (space, _, release) in &pauses {
+    for (space, pause) in &mut pauses {
         if remaining.contains(space) {
-            release.notify_one();
+            let pause = pause.take().expect("the remaining pause guard");
+            pause.release();
         }
     }
     hosting.wait_for_background_wakes_for_test().await;
@@ -1812,8 +1820,8 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
             .await
             .unwrap();
         seed_due_wakeup(&fixture.pool, space).await;
-        let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
-        pauses.push((space, reached, release));
+        let pause = fixture.hosting.pause_open_for_test(space);
+        pauses.push((space, Some(pause)));
     }
     let node = neha_record_sql::postgres::cluster::ClusterNode::start(
         fixture.control.clone(),
@@ -1831,10 +1839,13 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     let wakes_after = hosting.background_wakes.lock().await.len();
     let mut started = Vec::new();
-    for (space, reached, _) in &pauses {
-        if tokio::time::timeout(Duration::from_secs(1), reached.notified())
-            .await
-            .is_ok()
+    for (space, pause) in &pauses {
+        if tokio::time::timeout(
+            Duration::from_secs(1),
+            pause.as_ref().expect("armed stay pause").reached(),
+        )
+        .await
+        .is_ok()
         {
             started.push(*space);
         }
@@ -1849,22 +1860,26 @@ async fn wake_budget_rotates_past_cancelled_due_spaces() {
     assert!(hosting.background_wakes.lock().await.is_empty());
     let remaining: Vec<Id> = pauses
         .iter()
-        .map(|(space, _, _)| *space)
+        .map(|(space, _)| *space)
         .filter(|space| !started.contains(space))
         .collect();
     assert_eq!(remaining.len(), total - max);
     hosting.cluster_round(true, &mut rejoin).await.unwrap();
     for space in &remaining {
-        let (_, reached, _) = pauses.iter().find(|(id, _, _)| id == space).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), reached.notified())
-            .await
-            .expect("the rotation reaches a later due Space after failures");
+        let (_, pause) = pauses.iter().find(|(id, _)| id == space).unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            pause.as_ref().expect("the rotated pause guard").reached(),
+        )
+        .await
+        .expect("the rotation reaches a later due Space after failures");
     }
     // Release every pause: `open_runtime_for` is cancellation-safe, so the
     // earlier openings stay in flight until released when the next scan
     // wraps around and attaches to them.
-    for (_, _, release) in &pauses {
-        release.notify_one();
+    for (_, pause) in &mut pauses {
+        let pause = pause.take().expect("the rotating pause guard");
+        pause.release();
     }
     hosting.wait_for_background_wakes_for_test().await;
     let open = hosting.spaces.read().await;

@@ -666,7 +666,7 @@ impl DeploymentRuntime {
             // caller may already hold the map while waiting for this cell to
             // initialize (a deletion drains the open that way).
             #[cfg(test)]
-            pause_before_recovery(space.id).await;
+            self.pause_before_recovery(space.id).await;
             if let Some(error) = stopped_opening() {
                 return Err(error);
             }
@@ -706,7 +706,7 @@ impl DeploymentRuntime {
             // there must refuse this runtime before the queue wake can start a
             // Run or Model attempt on a Space this Pod is no longer opening.
             #[cfg(test)]
-            pause_before_publish(space.id).await;
+            self.pause_before_publish(space.id).await;
             if let Some(error) = stopped_opening() {
                 return Err(error);
             }
@@ -1095,7 +1095,7 @@ impl DeploymentRuntime {
             }
         }
         #[cfg(test)]
-        pause_opening_admission(space.id).await;
+        self.pause_opening_admission(space.id).await;
         // Publication and orphan reclamation share this per-Space gate. Opens
         // hold the shared side from before the opening cell is used through
         // the serving-map insertion, so concurrent requests for one cold Space
@@ -1139,7 +1139,7 @@ impl DeploymentRuntime {
             .start_or_wait(|open_cell| async move {
                 let opened = async {
                     #[cfg(any(test, feature = "test-support"))]
-                    pause_open(space_for_open.id).await;
+                    hosting_for_open.pause_open(space_for_open.id).await;
                     let current = match tokio::time::timeout(
                         BACKGROUND_STEP_TIMEOUT,
                         hosting_for_open.cp.spaces().space(space_for_open.id),
@@ -1223,7 +1223,7 @@ impl DeploymentRuntime {
         match result {
             Ok(runtime) => {
                 #[cfg(test)]
-                super::pause_after_open_init(space.id).await;
+                self.pause_after_open_init(space.id).await;
                 self.publish_opened_runtime(space.id, &cell, &runtime)
                     .await
                     .map_err(OpenFailure::Status)
@@ -1480,7 +1480,7 @@ impl DeploymentRuntime {
         };
         for (id, cell) in candidates {
             #[cfg(test)]
-            super::pause_reclaim_orphan_before_lock(id).await;
+            self.pause_reclaim_orphan_before_lock(id).await;
             let gate = self.publish_gate(id).await;
             let Ok(_gate) = gate.try_write() else {
                 // A live open still holds the shared gate while it uses or
@@ -1738,7 +1738,7 @@ impl DeploymentRuntime {
             return Err(HostingError::OwnerMoved);
         }
         #[cfg(any(test, feature = "test-support"))]
-        let _done = UnfreezeDoneGuard(take_unfreeze_done(id));
+        let _done = UnfreezeDoneGuard(self.take_unfreeze_done(id));
         let runtime = self.open_runtime_for(&space).await.map_err(|status| {
             if status == StatusCode::MISDIRECTED_REQUEST {
                 HostingError::OwnerMoved
@@ -1748,7 +1748,7 @@ impl DeploymentRuntime {
         })?;
         runtime.wake();
         #[cfg(any(test, feature = "test-support"))]
-        pause_unfreeze_cleanup(id).await;
+        self.pause_unfreeze_cleanup(id).await;
         if let Err(error) = self.cleanup_pending_members(id, &runtime).await {
             self.stop_space_runtime(id).await;
             if let Some(current) = self.cp.spaces().space(id).await?
@@ -1807,7 +1807,7 @@ impl DeploymentRuntime {
     ) -> Result<(), HostingError> {
         let _ = id;
         #[cfg(any(test, feature = "test-support"))]
-        let held_timeout = super::take_unfreeze_timeout(id);
+        let held_timeout = self.take_unfreeze_timeout(id);
         #[cfg(any(test, feature = "test-support"))]
         let request_timeout = if held_timeout.is_some() {
             Duration::from_secs(60)

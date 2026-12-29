@@ -1779,7 +1779,7 @@ async fn package_removal_serializes_with_rule_removal() {
     let plugins = context.plugins_env();
     let approvals = context.approvals_env();
     let command = Id::new();
-    let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
+    let pause = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
         &plugins,
         &admin,
@@ -1788,7 +1788,7 @@ async fn package_removal_serializes_with_rule_removal() {
         plugin,
     ));
     tokio::select! {
-        _ = reached.notified() => {}
+        _ = pause.reached() => {}
         _ = &mut remove => panic!("the package removal did not pause"),
     }
     assert!(
@@ -1803,7 +1803,7 @@ async fn package_removal_serializes_with_rule_removal() {
         rule,
     ));
     assert!(futures_util::poll!(&mut rule_remove).is_pending());
-    release.notify_one();
+    pause.release();
     let (removed, rule_result) = tokio::join!(remove, rule_remove);
     removed.unwrap();
     assert_eq!(refused(rule_result).code(), ErrorCode::NotFound);
@@ -1847,7 +1847,7 @@ async fn package_removal_serializes_with_rule_addition() {
     let plugins = context.plugins_env();
     let approvals = context.approvals_env();
     let command = Id::new();
-    let (reached, release) = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
+    let pause = super::super::plugins::rule_cleanup_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
         &plugins,
         &admin,
@@ -1856,7 +1856,7 @@ async fn package_removal_serializes_with_rule_addition() {
         plugin,
     ));
     tokio::select! {
-        _ = reached.notified() => {}
+        _ = pause.reached() => {}
         _ = &mut remove => panic!("the package removal did not pause"),
     }
     assert!(space.plane.locks.approvals_held_for_test());
@@ -1880,7 +1880,7 @@ async fn package_removal_serializes_with_rule_addition() {
         },
     ));
     assert!(futures_util::poll!(&mut rule_add).is_pending());
-    release.notify_one();
+    pause.release();
     let (removed, rule_result) = tokio::join!(remove, rule_add);
     removed.unwrap();
     refused(rule_result);
@@ -1943,7 +1943,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
     let context = space.context();
     let plugins = context.plugins_env();
     let command = Id::new();
-    let (reached, release) = super::super::plugins::remove_role_pause::pause_for_test(command);
+    let pause = super::super::plugins::remove_role_pause::pause_for_test(command);
     let mut remove = Box::pin(super::super::plugin_remove(
         &plugins,
         &admin,
@@ -1952,7 +1952,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
         plugin,
     ));
     tokio::select! {
-        _ = reached.notified() => {}
+        _ = pause.reached() => {}
         _ = &mut remove => panic!("the package removal did not pause"),
     }
     super::super::user_set_role(
@@ -1965,7 +1965,7 @@ async fn package_removal_rechecks_the_admins_role_after_waiting() {
     )
     .await
     .unwrap();
-    release.notify_one();
+    pause.release();
     assert_eq!(refused(remove.await).code(), ErrorCode::Forbidden);
 
     let page = space

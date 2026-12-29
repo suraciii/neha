@@ -1631,9 +1631,9 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
     // Park the quiet check right after `ActionFinished` + `RunStep` commit and
     // before `quiet.finish` appends `RunFinished`, keeping `_release` un-notified
     // so `restart_after` shuts the pump down before any terminal Run event lands.
-    let (reached, _release) = neha_space::test_support::commands::pause_quiet_finish_for_test(run);
+    let pause = neha_space::test_support::commands::pause_quiet_finish_for_test(run);
     answer_shell(&mut fixture.local.device, 0, "finished", "").await;
-    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+    tokio::time::timeout(Duration::from_secs(10), pause.reached())
         .await
         .expect("the Action result is recorded before the terminal append");
 
@@ -2072,7 +2072,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         neha_computer::channel::HostFrame::Action { id, .. } => id,
         other => panic!("expected the second action, got {other:?}"),
     };
-    let (reached, release) = neha_space::test_support::pause_check_handoff_for_test(second);
+    let pause = neha_space::test_support::pause_check_handoff_for_test(second);
     reply_shell_frame(&mut fixture.local.device, request, 0, "new", "").await;
     fixture
         .wait_for_full("the second check finishes", |state| {
@@ -2081,7 +2081,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
                 .is_some_and(|run| run.status != RunStatus::Running)
         })
         .await;
-    tokio::time::timeout(Duration::from_secs(10), reached.wait())
+    tokio::time::timeout(Duration::from_secs(10), pause.reached())
         .await
         .expect("the handoff reaches its admission boundary");
     let mut owner_socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
@@ -2103,7 +2103,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         !removal.is_finished(),
         "member removal must wait for the handoff gate"
     );
-    release.wait().await;
+    pause.release();
     removal.await.unwrap();
     let history = fixture.full_state().await.automation_history(work, 20);
     assert!(matches!(

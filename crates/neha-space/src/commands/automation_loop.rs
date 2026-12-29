@@ -33,15 +33,9 @@ static FORCED_STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<I
 static STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
     std::sync::Mutex::new(None);
 
-/// One installed startup wake pause.
-#[cfg(feature = "test-support")]
-type StartupWakePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
 /// Test-only pauses at the startup wake gate.
 #[cfg(feature = "test-support")]
-static STARTUP_WAKE_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, StartupWakePause>>,
-> = std::sync::Mutex::new(None);
+static STARTUP_WAKE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Forces the next startup wake to carry one Bot into the wake gate.
 #[cfg(feature = "test-support")]
@@ -57,17 +51,8 @@ pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
 
 /// Pauses the next startup wake at its gate for one Space.
 #[cfg(feature = "test-support")]
-pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    STARTUP_WAKE_PAUSES
-        .lock()
-        .expect("startup wake pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(space, pause.clone());
-    pause
+pub(crate) fn pause_startup_wake_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
+    STARTUP_WAKE_PAUSES.arm(space)
 }
 
 /// Returns the Bots the startup scan woke for one Space, and clears them.
@@ -84,14 +69,8 @@ pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
 /// Pauses at the startup wake gate, when a test installed a pause.
 #[cfg(feature = "test-support")]
 async fn pause_startup_wake(space: Option<Id>) {
-    let Some(space) = space else { return };
-    let pause = STARTUP_WAKE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
+    if let Some(space) = space {
+        STARTUP_WAKE_PAUSES.hit(&space).await;
     }
 }
 

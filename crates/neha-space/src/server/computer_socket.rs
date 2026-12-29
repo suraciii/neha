@@ -7,8 +7,6 @@
 //! with a structured rejection or a readable close. A Hosted Worker never
 //! enters the maintenance channel.
 
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
@@ -2052,156 +2050,66 @@ async fn restate_controls(
     }
 }
 
-/// A pause installed before a reconnection reads one screen's control state,
-/// for a reconnect-versus-release test.
 #[cfg(any(test, feature = "test-support"))]
-type RestatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static RESTATE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause before a reconnection restates one Computer's screens.
 #[cfg(any(test, feature = "test-support"))]
-static RESTATE_PAUSES: Mutex<Option<HashMap<Id, RestatePause>>> = Mutex::new(None);
-
-/// Installs a pause before a reconnection restates one Computer's screens;
-/// returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_restate_for_test(computer: Id) -> RestatePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    RESTATE_PAUSES
-        .lock()
-        .expect("restate pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_restate_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    RESTATE_PAUSES.arm(computer)
 }
 
 /// Waits before a reconnection reads one screen's control state, when a test
 /// installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_restate(computer: Id) {
-    let pause = RESTATE_PAUSES
-        .lock()
-        .expect("restate pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RESTATE_PAUSES.hit(&computer).await;
 }
 
-/// A pause installed right before a watch waits for its Computer's channel,
-/// for a test that ends the sign-in while the wait is the only thing running.
 #[cfg(any(test, feature = "test-support"))]
-type AttachPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static ATTACH_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause before the attach wait.
 #[cfg(any(test, feature = "test-support"))]
-static ATTACH_PAUSES: Mutex<Option<HashMap<Id, AttachPause>>> = Mutex::new(None);
-
-/// Installs a pause before the attach wait; returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_attach_for_test(bot: Id) -> AttachPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    ATTACH_PAUSES
-        .lock()
-        .expect("attach pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub(crate) fn pause_attach_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    ATTACH_PAUSES.arm(bot)
 }
 
 /// Waits at the attach boundary when a test installed a pause there.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) async fn pause_attach(bot: Id) {
-    let pause = ATTACH_PAUSES
-        .lock()
-        .expect("attach pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    ATTACH_PAUSES.hit(&bot).await;
 }
 
-/// A pause installed after a viewer reconnection inherited one screen's
-/// control, before the Computer is told, for a reconnect-versus-release test.
 #[cfg(any(test, feature = "test-support"))]
-type InheritPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static INHERIT_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause after a reconnection inherits one screen's control.
 #[cfg(any(test, feature = "test-support"))]
-static INHERIT_PAUSES: Mutex<Option<HashMap<Id, InheritPause>>> = Mutex::new(None);
-
-/// Installs a pause after a reconnection inherits one screen's control;
-/// returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_inherit_for_test(computer: Id) -> InheritPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    INHERIT_PAUSES
-        .lock()
-        .expect("inherit pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_inherit_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    INHERIT_PAUSES.arm(computer)
 }
 
-/// A pause installed after a claim took one screen and before it records
-/// what the claim binds, for a claim-versus-withdrawal test.
 #[cfg(any(test, feature = "test-support"))]
-type ClaimPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static CLAIM_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause after a claim took one screen.
 #[cfg(any(test, feature = "test-support"))]
-static CLAIM_PAUSES: Mutex<Option<HashMap<Id, ClaimPause>>> = Mutex::new(None);
-
-/// Installs a pause after a claim took one screen; returns (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_claim_for_test(computer: Id) -> ClaimPause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    CLAIM_PAUSES
-        .lock()
-        .expect("claim pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(computer, pause.clone());
-    pause
+pub(crate) fn pause_claim_for_test(computer: Id) -> neha_record::pause::PauseGuard<Id> {
+    CLAIM_PAUSES.arm(computer)
 }
 
 /// Waits after a claim took one screen, when a test installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) async fn pause_claim(computer: Id) {
-    let pause = CLAIM_PAUSES
-        .lock()
-        .expect("claim pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    CLAIM_PAUSES.hit(&computer).await;
 }
 
 /// Waits after a reconnection inherited one screen's control, when a test
 /// installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) async fn pause_inherit(computer: Id) {
-    let pause = INHERIT_PAUSES
-        .lock()
-        .expect("inherit pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&computer));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    INHERIT_PAUSES.hit(&computer).await;
 }
 
 #[cfg(all(test, feature = "test-support"))]

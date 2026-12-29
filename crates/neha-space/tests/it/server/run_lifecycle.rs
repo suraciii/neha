@@ -460,10 +460,10 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
 
     // Hold the Bot's pump before it takes the admit lock, so the first
     // request stays queued and the Chat can receive another one behind it.
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let first = submit(&mut socket, chat, "first", None).await;
     let first_run = run_of(&first);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     assert_eq!(first["status"], "queued");
@@ -487,7 +487,7 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
 
     // The pump resumes: the queue drains in the record's order, and each
     // request asks the Provider once.
-    release.notify_one();
+    pause.release();
     assert_eq!(
         wait_run(&mut socket, first_run).await["status"],
         "succeeded"
@@ -518,10 +518,10 @@ async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
 
     // The pump is held before it takes the admit lock, so the Run only waits
     // in the queue: it has not started, and a stop has nothing to end.
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(bot);
     let queued = submit(&mut socket, chat, "first", None).await;
     let run = run_of(&queued);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
     assert_eq!(queued["status"], "queued");
@@ -541,7 +541,7 @@ async fn a_stop_refuses_a_run_that_only_waits_in_the_queue() {
     );
 
     // The pump resumes, and the Run the stop refused starts and answers.
-    release.notify_one();
+    pause.release();
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     device.close(None).await.unwrap();
@@ -751,8 +751,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
         wait_status(&mut socket, first, "running").await;
 
         let send = Id::new();
-        let (reached, release) =
-            neha_space::test_support::commands::send_pause::pause_for_test(send);
+        let pause = neha_space::test_support::commands::send_pause::pause_for_test(send);
         let mut send_socket = open_socket(&running, &token).await;
         let sending = tokio::spawn(async move {
             let sent = command(
@@ -776,7 +775,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
             .await;
             (send_socket, sent)
         });
-        reached.notified().await;
+        pause.reached().await;
 
         // The held Model reply arrives, and its writer parks on the Bot's gate,
         // which the paused send holds until its transaction commits. Wait until
@@ -802,7 +801,7 @@ async fn a_send_holds_the_bot_gate_until_its_transaction_commits() {
             "attempt {attempt}: the paused send writes nothing before its transaction"
         );
 
-        release.notify_one();
+        pause.release();
         let (mut send_socket, second) = sending.await.unwrap();
         let second_run = run_of(&second);
         assert_eq!(second["status"], "queued", "attempt {attempt}: {second}");
@@ -2020,9 +2019,9 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
 
     // Hold the recovery after it planned the recorded answer's end and before
     // its gated write, then commit a steer in that interval.
-    let (reached, release) = neha_space::test_support::server::pause_recovered_final_for_test(bot);
+    let pause = neha_space::test_support::server::pause_recovered_final_for_test(bot);
     let running = crate::start(home, 0).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the pump plans the recovered final answer");
     let mut socket = open_socket(
@@ -2041,7 +2040,7 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
         0,
         "planning a recovered final answer asks the Provider nothing"
     );
-    release.notify_one();
+    pause.release();
 
     for _ in 0..500 {
         let done = running

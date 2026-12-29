@@ -8,11 +8,7 @@
 //! the same ordering guard. The record takes a planned change before the live
 //! lease moves, and the Bot wakes only after the record holds its resume.
 
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -1090,42 +1086,19 @@ impl Screens {
     }
 }
 
-/// A pause installed before one Bot's move locks its screens, for a
-/// claim-versus-move test.
 #[cfg(any(test, feature = "test-support"))]
-type MovePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static MOVE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause before a Bot's next move orders its screens.
 #[cfg(any(test, feature = "test-support"))]
-static MOVE_PAUSES: Mutex<Option<HashMap<Id, MovePause>>> = Mutex::new(None);
-
-/// Installs a pause before a Bot's next move orders its screens; returns
-/// (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_move_for_test(bot: Id) -> MovePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    MOVE_PAUSES
-        .lock()
-        .expect("move pause lock")
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub(crate) fn pause_move_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    MOVE_PAUSES.arm(bot)
 }
 
 /// Waits before one Bot's move, when a test installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_move(bot: Id) {
-    let pause = MOVE_PAUSES
-        .lock()
-        .expect("move pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    MOVE_PAUSES.hit(&bot).await;
 }
 
 /// The record event that ends one run's wait and lets it continue.
@@ -2391,42 +2364,19 @@ where
     inherit_control_with(server, session, Some(pause)).await
 }
 
-/// Where the tests hold a free-screen resume, per Bot: (reached, release).
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) type ResumeFreePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static RESUME_FREE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause before one Bot's free screen resumes its runs.
 #[cfg(any(test, feature = "test-support"))]
-static RESUME_FREE_PAUSES: Mutex<Option<std::collections::HashMap<Id, ResumeFreePause>>> =
-    Mutex::new(None);
-
-/// Installs a pause before one Bot's free screen resumes its runs; returns
-/// (reached, release).
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_resume_free_for_test(bot: Id) -> ResumeFreePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    RESUME_FREE_PAUSES
-        .lock()
-        .expect("resume free pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(bot, pause.clone());
-    pause
+pub(crate) fn pause_resume_free_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    RESUME_FREE_PAUSES.arm(bot)
 }
 
 /// Waits before a free screen resumes its runs, when a test installed a pause.
 #[cfg(any(test, feature = "test-support"))]
 async fn pause_resume_free(bot: Id) {
-    let pause = RESUME_FREE_PAUSES
-        .lock()
-        .expect("resume free pause lock")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&bot));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RESUME_FREE_PAUSES.hit(&bot).await;
 }
 
 #[cfg(test)]

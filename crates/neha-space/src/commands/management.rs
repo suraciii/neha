@@ -2026,83 +2026,53 @@ async fn recover_add_computer(
 /// before the action records the composite answer, or right after it does.
 #[cfg(feature = "test-support")]
 pub(crate) mod management_pause {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
     use neha::id::Id;
-    use tokio::sync::Notify;
 
-    pub(crate) type ManagementPause = (Arc<Notify>, Arc<Notify>);
-
-    static AFTER_STEPS: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
-    static AFTER_RECORD: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
-    static AFTER_ADD: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
-    static AFTER_SSH_PROBE: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
-
-    fn install(
-        pauses: &'static Mutex<Option<HashMap<Id, ManagementPause>>>,
-        bot: Id,
-    ) -> ManagementPause {
-        let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        pauses
-            .lock()
-            .expect("management pause lock")
-            .get_or_insert_with(HashMap::new)
-            .insert(bot, pause.clone());
-        pause
-    }
+    static AFTER_STEPS: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
+    static AFTER_RECORD: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
+    static AFTER_ADD: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
+    static AFTER_SSH_PROBE: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
     /// Pauses the Bot's next composed write after its last step committed.
-    pub(crate) fn pause_after_steps_for_test(bot: Id) -> ManagementPause {
-        install(&AFTER_STEPS, bot)
+    pub(crate) fn pause_after_steps_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        AFTER_STEPS.arm(bot)
     }
 
     /// Pauses the Bot's next Local Computer claim after its add step committed
     /// and before its optional rename step.
-    pub(crate) fn pause_after_add_for_test(bot: Id) -> ManagementPause {
-        install(&AFTER_ADD, bot)
+    pub(crate) fn pause_after_add_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        AFTER_ADD.arm(bot)
     }
 
     /// Pauses the Bot's next SSH Computer create after its authenticated probe
     /// and before it takes the management and approvals locks.
-    pub(crate) fn pause_after_ssh_probe_for_test(bot: Id) -> ManagementPause {
-        install(&AFTER_SSH_PROBE, bot)
+    pub(crate) fn pause_after_ssh_probe_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        AFTER_SSH_PROBE.arm(bot)
     }
 
     /// Pauses the Bot's next composed write after its composite answer recorded.
-    pub(crate) fn pause_after_record_for_test(bot: Id) -> ManagementPause {
-        install(&AFTER_RECORD, bot)
+    pub(crate) fn pause_after_record_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+        AFTER_RECORD.arm(bot)
     }
 
     /// Waits for the test to release a write whose steps all committed.
     pub(crate) async fn after_steps(bot: Id) {
-        pause(&AFTER_STEPS, bot).await;
+        AFTER_STEPS.hit(&bot).await;
     }
 
     /// Waits for the test to release a claim paused before its rename step.
     pub(crate) async fn after_add(bot: Id) {
-        pause(&AFTER_ADD, bot).await;
+        AFTER_ADD.hit(&bot).await;
     }
 
     /// Waits for the test to release an SSH create paused after its probe.
     pub(crate) async fn after_ssh_probe(bot: Id) {
-        pause(&AFTER_SSH_PROBE, bot).await;
+        AFTER_SSH_PROBE.hit(&bot).await;
     }
 
     /// Waits for the test to release a write that recorded its answer.
     pub(crate) async fn after_record(bot: Id) {
-        pause(&AFTER_RECORD, bot).await;
-    }
-
-    async fn pause(pauses: &'static Mutex<Option<HashMap<Id, ManagementPause>>>, bot: Id) {
-        let pause = pauses
-            .lock()
-            .ok()
-            .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-        if let Some((reached, release)) = pause {
-            reached.notify_one();
-            release.notified().await;
-        }
+        AFTER_RECORD.hit(&bot).await;
     }
 }
 

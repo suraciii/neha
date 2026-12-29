@@ -542,7 +542,7 @@ async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
 
     // Hold the old watch's teardown after its hard-lag frame so the close of
     // its socket is delayed past the point where the Space names why.
-    let (reached, release) = neha_space::test_support::server::pause_viewer_teardown_for_test(bot);
+    let pause = neha_space::test_support::server::pause_viewer_teardown_for_test(bot);
     neha_space::test_support::server::script_viewer_lag_for_test(
         bot,
         vec![FLOW_HARD_WRITE_LATENCY],
@@ -560,7 +560,7 @@ async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
         told,
         json!({"type": "flow", "action": "reconnect", "code": "lagging"})
     );
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the watch reached its teardown");
     // While teardown is held, the old socket has not closed and the old
@@ -582,7 +582,7 @@ async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
         "the old session still holds control while teardown is held"
     );
 
-    release.notify_one();
+    pause.release();
     expect_held_through_grace(&mut device, &session).await;
     let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
         .await
@@ -2008,8 +2008,7 @@ async fn a_full_computer_queue_refuses_a_new_screen() {
 
     // The writer is paused, so the Space-side queue fills to the bound. The
     // watch is accepted; only the request for the picture is refused.
-    let (reached, release_writer) =
-        neha_space::test_support::server::pause_writer_for_test(computer);
+    let writer_pause = neha_space::test_support::server::pause_writer_for_test(computer);
     let link = running
         .test_fields()
         .links
@@ -2031,7 +2030,7 @@ async fn a_full_computer_queue_refuses_a_new_screen() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), writer_pause.reached())
         .await
         .expect("the writer waits on the Action");
     while link.notify(HostFrame::Ping) {}
@@ -2045,7 +2044,7 @@ async fn a_full_computer_queue_refuses_a_new_screen() {
         json!({"error": "the Computer is not taking new work", "code": "not_taking_work"})
     );
 
-    release_writer.notify_one();
+    writer_pause.release();
     waiting.abort();
     viewer.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
@@ -2177,11 +2176,10 @@ async fn a_viewer_reconnect_that_races_a_release_leaves_the_worker_free() {
     // The same account reconnects. Its inherited control is decided, and the
     // Computer is told, while the screen's guard is held; a terminal release
     // that lands in between waits for the whole step.
-    let (reached, release_inherit) =
-        neha_space::test_support::server::pause_inherit_for_test(computer);
+    let inherit_pause = neha_space::test_support::server::pause_inherit_for_test(computer);
     let mut second = open_viewer(&running, bot, &owner).await;
     next_screen_open(&mut device).await;
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), inherit_pause.reached())
         .await
         .expect("the reconnection waits before it states the control");
 
@@ -2202,7 +2200,7 @@ async fn a_viewer_reconnect_that_races_a_release_leaves_the_worker_free() {
             .map(|value| value.to_string())
             .map_err(|error| error.to_string()))
     );
-    release_inherit.notify_one();
+    inherit_pause.release();
     let released = releasing.await.expect("the release task ends");
     assert_eq!(released["action"], "released", "{released}");
 
@@ -2260,10 +2258,9 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
 
     // Both transitions are installed before the run: the pump reads the free
     // screen after the run stands aside, and a release reads the same wait.
-    let (release_reached, release_wait) =
+    let wait_pause =
         neha_space::test_support::server::pause_release_before_resume_for_test(computer);
-    let (resume_reached, resume_wait) =
-        neha_space::test_support::server::pause_resume_control_if_free_for_test(bot);
+    let resume_pause = neha_space::test_support::server::pause_resume_control_if_free_for_test(bot);
 
     let mut viewer = open_viewer(&running, bot, &owner).await;
     next_screen_open(&mut device).await;
@@ -2276,7 +2273,7 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
 
     let run = run_of(&submit(&mut socket, chat, "run true", None).await);
     wait_status(&mut socket, run, "waiting").await;
-    tokio::time::timeout(Duration::from_secs(5), resume_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), resume_pause.reached())
         .await
         .expect("the free-screen resume waits");
 
@@ -2289,14 +2286,14 @@ async fn a_release_that_races_the_free_screen_resume_records_one_resume() {
         )
         .await
     });
-    tokio::time::timeout(Duration::from_secs(5), release_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), wait_pause.reached())
         .await
         .expect("the release waits before recording its resume");
 
     // Both paths read the wait. The resume waits for the release's guard; the
     // release records the one resume.
-    resume_wait.notify_one();
-    release_wait.notify_one();
+    resume_pause.release();
+    wait_pause.release();
     let released = releasing.await.expect("the release task ends");
     assert_eq!(released["action"], "released", "{released}");
 

@@ -76,21 +76,8 @@ UNKEYED_TEST_STATIC_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("crates/neha-record-sql/src/store/contract/postgres_fixture.rs", "PG_CONTRACT_LOCK"),
         ("crates/neha-space/src/store_contract/postgres_tests.rs", "PG_CONTRACT_LOCK"),
         ("crates/neha-sql/src/postgres.rs", "TEST_CONFIG_LOCK"),
-        # Deferred follow-ups (`startup.rs` and `metrics.rs::TEST_TOKEN` are
-        # coupled through `startup.rs`'s direct `metrics::token()` reads).
-        ("crates/neha-space/src/server/startup.rs", "FAIL_WORKSPACE_ARCHIVE_PRELOAD"),
+        # The telemetry registry serves a process-wide metrics endpoint.
         ("crates/neha-telemetry/src/metrics.rs", "TEST_TOKEN"),
-        # Remaining `neha-computer` unit-test pause/probe statics.
-        ("crates/neha-computer/src/daemon/process.rs", "PAUSE"),
-        ("crates/neha-computer/src/local/mcp/mod.rs", "AFTER_BEGIN_PAUSE"),
-        ("crates/neha-computer/src/local/mcp/mod.rs", "BEGIN_REQUEST_PAUSE"),
-        ("crates/neha-computer/src/local/mcp/mod.rs", "CALL_WAIT_NOTIFY"),
-        ("crates/neha-computer/src/local/mcp/mod.rs", "WRITE_PAUSE"),
-        ("crates/neha-computer/src/local/process.rs", "UNREADABLE_QUERIES"),
-        ("crates/neha-computer/src/local/process_sessions.rs", "ENABLED"),
-        ("crates/neha-computer/src/local/process_sessions.rs", "REACHED"),
-        ("crates/neha-computer/src/local/process_sessions.rs", "RELEASE"),
-        ("crates/neha-computer/src/local/process_sessions.rs", "SESSION"),
     }
 )
 
@@ -136,6 +123,8 @@ MUTABLE_TYPE_RE = re.compile(
     r"\b(?:"
     r"[A-Za-z0-9_]*Mutex|[A-Za-z0-9_]*RwLock|Atomic[A-Z]\w*|Cell|RefCell|UnsafeCell|"
     r"Notify|Barrier|Semaphore|Once|"
+    # A unit key only isolates pauses when each instance owns its map.
+    r"PauseMap(?=\s*<\s*\(\s*\)\s*>)|"
     r"(?:broadcast|watch|mpsc)\s*::\s*Sender"
     r")\b"
 )

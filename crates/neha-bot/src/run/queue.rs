@@ -2772,102 +2772,50 @@ pub fn gate_waiters(bot: Id) -> usize {
         .unwrap_or(0)
 }
 
-/// A test seam: when a test pauses a Bot, its pump waits between snapshotting
-/// the run's Computer and recording `RunStarted`, so a move can be
-/// interleaved deterministically.
 #[cfg(feature = "test-support")]
-type StartPause = (Arc<Notify>, Arc<Notify>);
+static START_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause for one Bot's next start.
 #[cfg(feature = "test-support")]
-static START_PAUSES: Mutex<Option<HashMap<Id, StartPause>>> = Mutex::new(None);
-
-/// Installs a pause for one Bot's next start; returns (reached, release).
-#[cfg(feature = "test-support")]
-pub fn pause_start_for_test(bot: Id) -> StartPause {
-    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let mut pauses = START_PAUSES.lock().expect("start pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-
-    pause
+pub fn pause_start_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    START_PAUSES.arm(bot)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_before_start(bot: Id) {
-    let pause = START_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    START_PAUSES.hit(&bot).await;
 }
 
 /// A test seam: when a test pauses a Bot, its pump waits after a resume took
 /// the Bot's execution place and before its execution starts, so a stop can
 /// land between them deterministically.
 #[cfg(feature = "test-support")]
-static RESUME_PAUSES: Mutex<Option<HashMap<Id, StartPause>>> = Mutex::new(None);
+static RESUME_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Installs a pause for one Bot's next resume, between its execution place
-/// and its execution; returns (reached, release).
+/// and its execution.
 #[cfg(feature = "test-support")]
-pub fn pause_resume_for_test(bot: Id) -> StartPause {
-    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let mut pauses = RESUME_PAUSES.lock().expect("resume pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-
-    pause
+pub fn pause_resume_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    RESUME_PAUSES.arm(bot)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_before_resume(bot: Id) {
-    let pause = RESUME_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RESUME_PAUSES.hit(&bot).await;
 }
 
-/// A test seam: when a test pauses a Bot, its pump waits before taking the
-/// Bot's admit lock, so commands that take the same lock are still admitted
-/// and recorded while the pump waits.
 #[cfg(feature = "test-support")]
-type WorkPause = (Arc<Notify>, Arc<Notify>);
+static WORK_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
+/// Installs a pause for one Bot's pump before it takes the Bot's admit lock.
 #[cfg(feature = "test-support")]
-static WORK_PAUSES: Mutex<Option<HashMap<Id, WorkPause>>> = Mutex::new(None);
-
-/// Installs a pause for one Bot's pump before it takes the Bot's admit lock;
-/// returns (reached, release).
-#[cfg(feature = "test-support")]
-pub fn pause_work_for_test(bot: Id) -> WorkPause {
-    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let mut pauses = WORK_PAUSES.lock().expect("work pause lock");
-    pauses
-        .get_or_insert_with(HashMap::new)
-        .insert(bot, pause.clone());
-
-    pause
+pub fn pause_work_for_test(bot: Id) -> neha_record::pause::PauseGuard<Id> {
+    WORK_PAUSES.arm(bot)
 }
 
 #[cfg(feature = "test-support")]
 async fn pause_work(bot: Id) {
-    let pause = WORK_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    WORK_PAUSES.hit(&bot).await;
 }
 
 /// The injected lane-read failures by Bot, consumed once per failed read.

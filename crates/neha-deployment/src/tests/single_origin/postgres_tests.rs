@@ -107,11 +107,10 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     .await
     .unwrap();
 
-    let (reached, release) =
-        crate::runtime::test_support::pause_offline_directory_for_test(space_id);
+    let pause = second.hosting.pause_offline_directory_for_test(space_id);
     let refreshing = Arc::clone(&second.hosting);
     let refresh = tokio::spawn(async move { refreshing.sync_space_id(space_id).await });
-    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+    tokio::time::timeout(Duration::from_secs(2), pause.reached())
         .await
         .expect("the second Host reads the old Record and reaches its write pause");
 
@@ -161,7 +160,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
             .is_err(),
         "the transfer must wait for the other Host's directory transaction"
     );
-    release.notify_one();
+    pause.release();
     refresh
         .await
         .unwrap()
@@ -376,7 +375,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         .fragment()
         .unwrap()
         .to_owned();
-    let (reached, release) = first.hosting.pause_default_reservation_for_test();
+    let pause = first.hosting.pause_default_reservation_for_test();
     let setup_hosting = Arc::clone(&first.hosting);
     let setup = tokio::spawn(async move {
         setup_hosting
@@ -390,7 +389,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+    tokio::time::timeout(Duration::from_secs(2), pause.reached())
         .await
         .expect("the first Host committed the default-Space reservation");
 
@@ -425,7 +424,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         space.space_server_for_test(space_id).await.is_none(),
         "Host recovery must not open a Space runtime"
     );
-    release.notify_one();
+    pause.release();
     setup
         .await
         .unwrap()
@@ -496,7 +495,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         .fragment()
         .unwrap()
         .to_owned();
-    let (reserved, resume) = first.hosting.pause_default_reservation_for_test();
+    let reservation = first.hosting.pause_default_reservation_for_test();
     // Concurrent PostgreSQL suites can spend several seconds provisioning a
     // cold schema. Keep a bounded headroom and surface a setup failure instead
     // of waiting for the full timeout.
@@ -514,10 +513,8 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             )
             .await
     });
-    let reserved = tokio::time::timeout(setup_timeout, reserved.notified());
-    tokio::pin!(reserved);
     tokio::select! {
-        result = &mut reserved => {
+        result = tokio::time::timeout(setup_timeout, reservation.reached()) => {
             result.expect("the default Space reservation commits");
         }
         result = &mut setup => {
@@ -525,13 +522,10 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         }
     }
     let space_id = first.hosting.cp.store().all_space_rows().await.unwrap()[0].id;
-    let (provisioned, activate) =
-        crate::runtime::test_support::pause_cold_provision_for_test(space_id);
-    resume.notify_one();
-    let provisioned = tokio::time::timeout(setup_timeout, provisioned.notified());
-    tokio::pin!(provisioned);
+    let provisioned = first.hosting.pause_cold_provision_for_test(space_id);
+    reservation.release();
     tokio::select! {
-        result = &mut provisioned => {
+        result = tokio::time::timeout(setup_timeout, provisioned.reached()) => {
             result.expect("the cold Record is provisioned");
         }
         result = &mut setup => {
@@ -583,7 +577,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             .is_err(),
         "the second Host waits for the cold provisioning lease"
     );
-    activate.notify_one();
+    provisioned.release();
     setup
         .await
         .unwrap()

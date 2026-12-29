@@ -19,6 +19,8 @@ use neha::seq::Seq;
 use neha::space_backend::{SpaceBackend, SpaceBackendError};
 use neha::time::Timestamp;
 use neha_net::proxy::ProxyConfig;
+#[cfg(any(test, feature = "test-support"))]
+use neha_record::pause::PauseMap;
 
 mod accounts;
 pub mod address;
@@ -303,6 +305,18 @@ pub struct ControlPlane {
     /// Readiness answers `503` from the first stop request on, so a Service
     /// removes this Pod before its Spaces release their leases.
     pub draining: std::sync::atomic::AtomicBool,
+    /// Test-only pauses scoped to this Control Plane.
+    #[cfg(any(test, feature = "test-support"))]
+    barriers: Arc<ControlPlaneTestBarriers>,
+}
+
+/// The test-only pauses one Control Plane owns.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub(crate) struct ControlPlaneTestBarriers {
+    connect_bind: PauseMap<String>,
+    connect_status: PauseMap<String>,
+    offline_directory: PauseMap<Id>,
 }
 
 impl ControlPlane {
@@ -343,6 +357,8 @@ impl ControlPlane {
             direct_access: init.direct_access,
             desktop_ticket_path: init.desktop_ticket_path,
             draining: init.draining,
+            #[cfg(any(test, feature = "test-support"))]
+            barriers: Arc::new(ControlPlaneTestBarriers::default()),
         }
     }
 

@@ -674,12 +674,12 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
             .placement
             .set_cluster_test_pool((*pool).clone(), control.clone());
     });
-    let (reached, release) = pause_before_publish_for_test(space.id);
+    let pause = hosting.pause_before_publish_for_test(space.id);
     let opener = tokio::spawn({
         let hosting = Arc::clone(&hosting);
         async move { hosting.open_runtime("racing").await }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its publish boundary");
 
@@ -698,7 +698,7 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
         "fencing forgets the stalled open"
     );
 
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the stalled open finishes")
@@ -745,12 +745,12 @@ async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() 
             .placement
             .set_cluster_test_pool((*pool).clone(), control.clone());
     });
-    let (reached, release) = pause_before_recovery_for_test(space.id);
+    let pause = hosting.pause_before_recovery_for_test(space.id);
     let opener = tokio::spawn({
         let hosting = Arc::clone(&hosting);
         async move { hosting.open_runtime("captured-fence").await }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its pre-recovery pause");
 
@@ -764,7 +764,7 @@ async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() 
         .cluster_node()
         .expect("a fresh identity registered");
     assert_ne!(next.pod_id(), old_pod_id);
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the stalled open finishes")

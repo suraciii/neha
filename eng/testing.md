@@ -36,7 +36,7 @@ Tests must catch meaningful regressions, not serve as formalities.
 ## Testability and test-support
 
 - Prefer injecting time, timeouts, configuration, environment inputs, and narrow dependency ports at real boundaries over adding test-only hooks or self-forking test processes to pass environment variables.
-- Do not add unkeyed process-global test `static` state. Scope any test hook or pause barrier to an instance or request identifier so tests remain safe even without per-test process isolation.
+- Do not add unkeyed process-global test `static` state. Scope any test hook or pause barrier to an instance or request identifier so tests remain safe even without per-test process isolation. For a one-shot async pause, use `neha_record::pause::PauseMap` on the owning instance when possible. Keep the guard until the operation reaches the pause; releasing or dropping it resumes the operation or cancels an unused pause.
 - Do not fork production behavior or durability semantics with `#[cfg(test)]` or `#[cfg(not(test))]`; make timing or retry thresholds configurable instead.
 - Keep `test-support` off in default builds (`required-features = ["test-support"]` on integration targets) and minimal: expose only the constructors, instance-scoped hooks, and protocol-level fakes cross-crate integration tests genuinely need.
 

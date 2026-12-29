@@ -401,10 +401,10 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
     // Leave the initialized runtime only in its opening cell: a client that
     // went away before publication produced this state.
     assert!(hosting.spaces.write().await.remove(&space.id).is_some());
-    let (reached, release) = crate::runtime::pause_reclaim_orphan_for_test(space.id);
+    let pause = hosting.pause_reclaim_orphan_for_test(space.id);
     let reclaim_hosting = Arc::clone(&hosting);
     let reclaim = tokio::spawn(async move { reclaim_hosting.reclaim_orphaned_opening().await });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the reclamation snapshot pauses before claiming the publication gate");
     // The open publishes the runtime after the reclamation snapshot but before
@@ -414,7 +414,7 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
         .await
         .expect("the open publishes the runtime");
     assert!(Arc::ptr_eq(&runtime, &published));
-    release.notify_one();
+    pause.release();
     tokio::time::timeout(Duration::from_secs(5), reclaim)
         .await
         .expect("the reclamation finishes")
@@ -436,12 +436,12 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
 #[tokio::test]
 async fn reclamation_waits_for_an_in_flight_open_to_publish() {
     let (directory, hosting, space) = deployment_with_space("reclaim-inflight").await;
-    let (reached, release) = crate::runtime::pause_after_open_init_for_test(space.id);
+    let pause = hosting.pause_after_open_init_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("reclaim-inflight").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open initializes its runtime and holds the shared publication gate");
     let cell = hosting
@@ -469,7 +469,7 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
         "reclamation must not abort a live open"
     );
     assert!(hosting.opening.lock().await.contains_key(&space.id));
-    release.notify_one();
+    pause.release();
     let opened = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -496,12 +496,12 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
 #[tokio::test]
 async fn concurrent_cold_opens_share_one_opening_cell() {
     let (directory, hosting, space) = deployment_with_space("shared-open").await;
-    let (reached, release) = crate::runtime::pause_after_open_init_for_test(space.id);
+    let pause = hosting.pause_after_open_init_for_test(space.id);
     let first = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("shared-open").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the first request initializes the shared opening cell");
     // The second request joins the same in-flight open while the first holds
@@ -511,7 +511,7 @@ async fn concurrent_cold_opens_share_one_opening_cell() {
         .await
         .expect("a concurrent cold open is not serialized behind the publication gate")
         .expect("the second request publishes the runtime");
-    release.notify_one();
+    pause.release();
     let first_published = tokio::time::timeout(Duration::from_secs(5), first)
         .await
         .expect("the first open finishes")
@@ -541,12 +541,12 @@ async fn concurrent_cold_opens_share_one_opening_cell() {
 #[tokio::test]
 async fn cancelling_first_caller_does_not_abort_in_flight_open_space() {
     let (directory, hosting, space) = deployment_with_space("cancel-safe-open").await;
-    let (reached, release) = crate::runtime::pause_before_recovery_for_test(space.id);
+    let pause = hosting.pause_before_recovery_for_test(space.id);
     let first = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("cancel-safe-open").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the first caller reaches open_space recovery");
 
@@ -564,7 +564,7 @@ async fn cancelling_first_caller_does_not_abort_in_flight_open_space() {
     };
     // Give the second caller a turn to attach to the in-flight cell before releasing.
     tokio::task::yield_now().await;
-    release.notify_one();
+    pause.release();
 
     let runtime = tokio::time::timeout(Duration::from_secs(5), second)
         .await
@@ -598,12 +598,12 @@ async fn cancelling_first_caller_does_not_abort_in_flight_open_space() {
 #[tokio::test]
 async fn cancelling_only_caller_still_finishes_and_publishes_open_space() {
     let (directory, hosting, space) = deployment_with_space("cancel-detached-open").await;
-    let (reached, release) = crate::runtime::pause_before_recovery_for_test(space.id);
+    let pause = hosting.pause_before_recovery_for_test(space.id);
     let first = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("cancel-detached-open").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the caller reaches open_space recovery");
 
@@ -614,7 +614,7 @@ async fn cancelling_only_caller_still_finishes_and_publishes_open_space() {
         matches!(first.await, Err(error) if error.is_cancelled()),
         "caller future must be cancelled"
     );
-    release.notify_one();
+    pause.release();
 
     let published = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -695,19 +695,19 @@ async fn aborting_opening_cell_before_first_poll_and_fencing_before_start_resolv
 #[tokio::test]
 async fn slow_open_does_not_block_the_maintenance_round() {
     let (directory, hosting, space) = deployment_with_space("maintenance-skip").await;
-    let (reached, release) = crate::runtime::pause_before_publish_for_test(space.id);
+    let pause = hosting.pause_before_publish_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("maintenance-skip").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its publish boundary");
     tokio::time::timeout(Duration::from_millis(500), hosting.maintenance_round())
         .await
         .expect("maintenance skips the live open without blocking behind it")
         .expect("the maintenance round succeeds");
-    release.notify_one();
+    pause.release();
     let opened = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -765,18 +765,18 @@ async fn a_draining_pod_serves_its_held_spaces_and_answers_a_released_one_with_b
 #[tokio::test]
 async fn a_drain_that_begins_during_an_open_aborts_the_late_runtime() {
     let (directory, hosting, space) = deployment_with_space("racing").await;
-    let (reached, release) = crate::runtime::test_support::pause_open_for_test(space.id);
+    let pause = hosting.pause_open_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("racing").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its pause");
     // The drain begins while the open is still running: its result must be
     // aborted instead of inserted after the Pod stopped taking Spaces.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -799,19 +799,19 @@ async fn a_drain_that_begins_during_an_open_aborts_the_late_runtime() {
 #[tokio::test]
 async fn an_open_admitted_before_shutdown_stops_at_the_opening_lock() {
     let (directory, hosting, space) = deployment_with_space("admission-race").await;
-    let (reached, release) = pause_opening_admission_for_test(space.id);
+    let pause = hosting.pause_opening_admission_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("admission-race").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the request passes admission");
     // Readiness flips while the request is descheduled before it registers
     // in `opening`: the opening-lock check must refuse it, so shutdown
     // cannot see both maps empty and break with this open still pending.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the request finishes")
@@ -827,18 +827,18 @@ async fn an_open_admitted_before_shutdown_stops_at_the_opening_lock() {
 #[tokio::test]
 async fn a_drain_that_begins_before_recovery_aborts_the_open_without_starting_work() {
     let (directory, hosting, space) = deployment_with_space("late-race").await;
-    let (reached, release) = pause_before_recovery_for_test(space.id);
+    let pause = hosting.pause_before_recovery_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("late-race").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its last pause");
     // The drain begins after the lease is acquired but before recovery and
     // the Run pump wake: no Model attempt may start on the aborted runtime.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -856,18 +856,18 @@ async fn a_drain_that_begins_before_recovery_aborts_the_open_without_starting_wo
 #[tokio::test]
 async fn a_shutdown_during_platform_startup_refuses_the_open_before_the_wake() {
     let (directory, hosting, space) = deployment_with_space("publish-race").await;
-    let (reached, release) = pause_before_publish_for_test(space.id);
+    let pause = hosting.pause_before_publish_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("publish-race").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches the publish boundary");
     // The shutdown begins after the platform startup awaits but before the
     // runtime is published: the queue wake must not start any Run.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -892,19 +892,18 @@ async fn a_shutdown_during_platform_startup_refuses_the_open_before_the_wake() {
 async fn a_stop_during_the_expiry_startup_scan_enqueues_nothing() {
     let (directory, hosting, space) = deployment_with_space("expiry-gate").await;
     neha_space::test_support::expiry::force_startup_expiry_for_test(space.id, Id::new());
-    let (reached, release) =
-        neha_space::test_support::expiry::pause_startup_enqueue_for_test(space.id);
+    let pause = neha_space::test_support::expiry::pause_startup_enqueue_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("expiry-gate").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the expiry startup scan reaches its enqueue gate");
     // The shutdown begins after the scan started but before it enqueues:
     // the durable expiry event stays, but no Run pump may start here.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -924,19 +923,18 @@ async fn a_stop_during_the_expiry_startup_scan_enqueues_nothing() {
 async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
     let (directory, hosting, space) = deployment_with_space("automation-gate").await;
     neha_space::test_support::automation::force_startup_wake_for_test(space.id, Id::new());
-    let (reached, release) =
-        neha_space::test_support::automation::pause_startup_wake_for_test(space.id);
+    let pause = neha_space::test_support::automation::pause_startup_wake_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("automation-gate").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the automation startup scan reaches its wake gate");
     // The shutdown begins before the queued Automation is woken: no Run
     // pump may start on the unpublished runtime.
     hosting.cp.begin_shutdown();
-    release.notify_one();
+    pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -956,24 +954,23 @@ async fn a_stop_during_the_automation_startup_scan_wakes_nothing() {
 async fn a_stop_interleaved_with_the_expiry_watcher_enqueues_nothing() {
     let (directory, hosting, space) = deployment_with_space("expiry-watcher-gate").await;
     neha_space::test_support::expiry::force_watcher_enqueue_for_test(space.id, Id::new());
-    let (watcher_reached, watcher_release) =
-        neha_space::test_support::expiry::pause_watcher_enqueue_for_test(space.id);
-    let (publish_reached, publish_release) = pause_before_publish_for_test(space.id);
+    let watcher_pause = neha_space::test_support::expiry::pause_watcher_enqueue_for_test(space.id);
+    let publish_pause = hosting.pause_before_publish_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("expiry-watcher-gate").await })
     };
     // The watcher spawned by the open is already running while the rest of
     // the startup awaits; it stops at its own enqueue gate.
-    tokio::time::timeout(Duration::from_secs(5), watcher_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), watcher_pause.reached())
         .await
         .expect("the running expiry watcher reaches its enqueue gate");
     hosting.cp.begin_shutdown();
-    watcher_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), publish_reached.notified())
+    watcher_pause.release();
+    tokio::time::timeout(Duration::from_secs(5), publish_pause.reached())
         .await
         .expect("the open reaches its publish boundary");
-    publish_release.notify_one();
+    publish_pause.release();
     let result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
@@ -1420,12 +1417,12 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
 #[tokio::test]
 async fn concurrent_open_runtime_and_unload_runtime_during_drain_never_double_teardown() {
     let (directory, hosting, space) = deployment_with_space("concurrent-teardown").await;
-    let (reached, release) = pause_before_publish_for_test(space.id);
+    let pause = hosting.pause_before_publish_for_test(space.id);
     let opener = {
         let hosting = Arc::clone(&hosting);
         tokio::spawn(async move { hosting.open_runtime("concurrent-teardown").await })
     };
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the open reaches its publish boundary");
     // Release the open without starting shutdown yet, then immediately
@@ -1443,7 +1440,7 @@ async fn concurrent_open_runtime_and_unload_runtime_during_drain_never_double_te
                 .await
         })
     };
-    release.notify_one();
+    pause.release();
     let open_result = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("open_runtime finishes")

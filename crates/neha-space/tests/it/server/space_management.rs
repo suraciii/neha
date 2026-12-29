@@ -266,11 +266,14 @@ impl Fixture {
 
     /// Stops the Space while a pause holds, releases it after the stop, and
     /// starts a fresh process on the same home.
-    async fn restart_after_pause(mut self, release: std::sync::Arc<tokio::sync::Notify>) -> Self {
+    async fn restart_after_pause(
+        mut self,
+        pause: neha_record::pause::PauseGuard<neha::id::Id>,
+    ) -> Self {
         let home = self.running.test_fields().home.clone();
         let _ = self.socket.close(None).await;
         self.running.shutdown().await;
-        release.notify_one();
+        pause.release();
         let running = crate::start(home, 0).await.unwrap();
         let token = login_client(&running, "Ada", "cli", "management-restart").await["token"]
             .as_str()
@@ -1992,8 +1995,7 @@ async fn space_add_computer_asks_once_renames_the_claim_and_recovers_after_resta
             text("added"),
         ])
         .await;
-    let (reached, release) =
-        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
+    let pause = neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add my laptop", None).await);
     let card = approval_for_run(&mut fixture.socket, run).await;
     assert_eq!(card["reason"], "space_management");
@@ -2016,8 +2018,8 @@ async fn space_add_computer_asks_once_renames_the_claim_and_recovers_after_resta
     );
     let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
     decide_approval(&mut fixture.socket, approval, true, false).await;
-    reached.notified().await;
-    let mut fixture = fixture.restart_after_pause(release).await;
+    pause.reached().await;
+    let mut fixture = fixture.restart_after_pause(pause).await;
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
@@ -3173,11 +3175,10 @@ async fn a_restart_after_the_last_board_step_replays_the_composite() {
         text("done"),
     ])
     .await;
-    let (reached, release) =
-        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
+    let pause = neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
-    reached.notified().await;
-    let mut fixture = fixture.restart_after_pause(release).await;
+    pause.reached().await;
+    let mut fixture = fixture.restart_after_pause(pause).await;
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
@@ -3220,11 +3221,10 @@ async fn a_restart_after_the_composite_answer_replays_it_once() {
         text("done"),
     ])
     .await;
-    let (reached, release) =
-        neha_space::test_support::management::pause_after_record_for_test(fixture.bot);
+    let pause = neha_space::test_support::management::pause_after_record_for_test(fixture.bot);
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
-    reached.notified().await;
-    let mut fixture = fixture.restart_after_pause(release).await;
+    pause.reached().await;
+    let mut fixture = fixture.restart_after_pause(pause).await;
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"
@@ -3962,10 +3962,9 @@ async fn space_add_ssh_computer_refuses_a_vault_rotation_after_its_probe() {
     let entry: Id = serde_json::from_value(submitted["entry"].clone()).unwrap();
     let card = approval_for_run(&mut fixture.socket, run).await;
     let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
-    let (reached, release) =
-        neha_space::test_support::management::pause_after_ssh_probe_for_test(fixture.bot);
+    let pause = neha_space::test_support::management::pause_after_ssh_probe_for_test(fixture.bot);
     decide_approval(&mut fixture.socket, approval, true, false).await;
-    reached.notified().await;
+    pause.reached().await;
 
     // Rotate the sealed value after the authenticated probe succeeded. The
     // execution holds no global lock here, so this replacement commits; the
@@ -3984,7 +3983,7 @@ async fn space_add_ssh_computer_refuses_a_vault_rotation_after_its_probe() {
     )
     .await;
     assert_eq!(replaced["entry"], json!(entry));
-    release.notify_one();
+    pause.release();
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
         "succeeded"

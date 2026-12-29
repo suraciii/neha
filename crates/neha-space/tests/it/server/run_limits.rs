@@ -478,15 +478,15 @@ async fn a_single_reply_cannot_exceed_the_action_budget() {
 #[tokio::test(flavor = "multi_thread")]
 async fn queueing_does_not_spend_the_runs_wall_clock_budget() {
     let mut fixture = fixture("", vec![text("done")]).await;
-    let (reached, release) = neha_space::test_support::server::pause_work_for_test(fixture.bot);
+    let pause = neha_space::test_support::server::pause_work_for_test(fixture.bot);
     let queued_at = fixture.clock.now();
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "run", None).await);
-    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+    tokio::time::timeout(Duration::from_secs(10), pause.reached())
         .await
         .expect("the pump reaches its pre-admission pause");
 
     fixture.clock.advance(Duration::from_secs(2 * 60 * 60));
-    release.notify_one();
+    pause.release();
     assert_eq!(
         wait_finished(&mut fixture.socket, run).await["status"],
         "succeeded"

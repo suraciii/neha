@@ -1700,8 +1700,7 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
     });
     let page_command = Id::new();
-    let (reached, release) =
-        neha_space::commands::test_support::pause_bot_page_save_for_test(page_command);
+    let pause = neha_space::commands::test_support::pause_bot_page_save_for_test(page_command);
     let url = running.url();
     let request = tokio::spawn(async move {
         crate::server::http_client()
@@ -1718,11 +1717,11 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
             .unwrap()
     });
 
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the Page save passed bearer auth and waited before its Hot re-check");
     command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
-    release.notify_one();
+    pause.release();
     let refused = request.await.unwrap();
     assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN);
 

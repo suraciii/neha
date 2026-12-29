@@ -8,8 +8,6 @@
 //! `neha-space::commands::automation_loop`.
 
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
@@ -128,39 +126,12 @@ impl AutomationControl {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type CheckHandoffPause = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
-
-#[cfg(any(test, feature = "test-support"))]
-static CHECK_HANDOFF_PAUSES: Mutex<Option<std::collections::HashMap<Id, CheckHandoffPause>>> =
-    Mutex::new(None);
+static CHECK_HANDOFF_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 /// Pauses one Watcher after admission and before its handoff append.
 #[cfg(any(test, feature = "test-support"))]
-pub fn pause_check_handoff_for_test(
-    check: Id,
-) -> (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>) {
-    let reached = Arc::new(tokio::sync::Barrier::new(2));
-    let release = Arc::new(tokio::sync::Barrier::new(2));
-    CHECK_HANDOFF_PAUSES
-        .lock()
-        .expect("check handoff pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(check, (reached.clone(), release.clone()));
-    (reached, release)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn check_handoff_pause(check: Id) {
-    let pause = CHECK_HANDOFF_PAUSES
-        .lock()
-        .expect("check handoff pauses")
-        .as_ref()
-        .and_then(|pauses| pauses.get(&check))
-        .cloned();
-    if let Some((reached, release)) = pause {
-        reached.wait().await;
-        release.wait().await;
-    }
+pub fn pause_check_handoff_for_test(check: Id) -> neha_record::pause::PauseGuard<Id> {
+    CHECK_HANDOFF_PAUSES.arm(check)
 }
 
 /// The record seams Automation operations share.
@@ -1511,7 +1482,7 @@ impl<'a> AutomationOps<'a> {
             return Ok(());
         }
         #[cfg(any(test, feature = "test-support"))]
-        check_handoff_pause(check).await;
+        CHECK_HANDOFF_PAUSES.hit(&check).await;
         let run = automation_run_id(work_id, scheduled_at, false);
         let drafts = vec![
             self.queued_draft_with_instruction(

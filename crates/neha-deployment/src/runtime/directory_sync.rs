@@ -184,7 +184,7 @@ impl DeploymentRuntime {
         let mut cold_ids = Vec::new();
         for space in &window {
             #[cfg(any(test, feature = "test-support"))]
-            if has_offline_directory_pause(space.id) {
+            if self.cp.has_offline_directory_pause_for_test(space.id) {
                 continue;
             }
             if !open_seqs.contains_key(&space.id) {
@@ -224,7 +224,7 @@ impl DeploymentRuntime {
         let mut drifted = Vec::new();
         for space in &window {
             #[cfg(any(test, feature = "test-support"))]
-            if has_offline_directory_pause(space.id) {
+            if self.cp.has_offline_directory_pause_for_test(space.id) {
                 continue;
             }
             if let Some(&roster_seq) = open_seqs.get(&space.id) {
@@ -491,7 +491,9 @@ impl DeploymentRuntime {
 
         for (idx, space) in spaces.iter().enumerate() {
             #[cfg(any(test, feature = "test-support"))]
-            if has_directory_sync_failure(space.id) || has_offline_directory_pause(space.id) {
+            if has_directory_sync_failure(space.id)
+                || self.cp.has_offline_directory_pause_for_test(space.id)
+            {
                 needs_sync.push(idx);
                 continue;
             }

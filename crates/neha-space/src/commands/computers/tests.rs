@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::super::fixtures::{TestSpace, account};
@@ -336,7 +337,7 @@ async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
     let (space, account) = computer_space().await;
     let space = Arc::new(space);
     let command = Id::new();
-    let (reached, release) = crate::commands::pause_hosted_create_for_test(command);
+    let pause = crate::commands::pause_hosted_create_for_test(command);
     let first_space = Arc::clone(&space);
     let first_account = account.clone();
     let first = tokio::spawn(async move {
@@ -350,7 +351,7 @@ async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
         .await
     });
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the first create installed its runtime root");
     let first_computer = space
@@ -379,7 +380,7 @@ async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
         .await
         .unwrap();
 
-    release.notify_one();
+    pause.release();
     first.await.unwrap().unwrap();
 
     let runtime = space.plane.runtime.lock().unwrap();

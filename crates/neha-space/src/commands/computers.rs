@@ -70,8 +70,6 @@ pub(crate) use self::update_apply::{
 
 use self::hosted::derived_hosted_workspace;
 use self::pairing::replay_owned_computer;
-#[cfg(test)]
-use self::ssh::SshPause;
 use crate::commands::computer_views::viewed_computer;
 use crate::computer::roster::{bots_on, computer_users, fill_computer_roster};
 

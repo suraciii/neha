@@ -594,32 +594,66 @@ pub(super) fn process_start_time(pid: u32) -> Option<u64> {
     process_parent_and_start(pid).map(|(_, start_time)| start_time)
 }
 
-/// How many identity queries answer `Unknown` next, for the tests.
+/// Reads the identity of the processes one manager and its sessions own.
 ///
-/// nextest runs each test in its own process, so one test's injections never
-/// reach another test's queries.
-#[cfg(all(test, target_os = "linux"))]
-static UNREADABLE_QUERIES: AtomicUsize = AtomicUsize::new(0);
+/// A test can make this reader answer `Unknown` for its next queries, scoped
+/// to the manager it belongs to: another manager's sessions never see the
+/// injected failures.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Default)]
+pub(super) struct IdentityProbe {
+    #[cfg(test)]
+    unreadable: std::sync::Arc<AtomicUsize>,
+}
 
-/// Resets [`UNREADABLE_QUERIES`] when dropped so a panicking test cannot leak
-/// injected identity failures into the process.
-#[cfg(all(test, target_os = "linux"))]
-#[must_use]
-pub(super) struct IdentityQueryFailureGuard;
+#[cfg(target_os = "linux")]
+impl IdentityProbe {
+    /// Returns a process's start time, or why `/proc` could not give it.
+    ///
+    /// A missing entry means the process is gone; any other failure means this
+    /// Computer cannot say, and the caller must neither signal it nor forget
+    /// it.
+    pub(super) fn read(&self, pid: u32) -> Identity<u64> {
+        #[cfg(test)]
+        {
+            let mut current = self.unreadable.load(Ordering::SeqCst);
+            while let Some(remaining) = current.checked_sub(1) {
+                match self.unreadable.compare_exchange_weak(
+                    current,
+                    remaining,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => return Identity::Unknown,
+                    Err(actual) => current = actual,
+                }
+            }
+        }
+        process_identity(pid)
+    }
 
-#[cfg(all(test, target_os = "linux"))]
-impl Drop for IdentityQueryFailureGuard {
-    fn drop(&mut self) {
-        UNREADABLE_QUERIES.store(0, Ordering::SeqCst);
+    /// Makes the next `count` identity reads answer `Unknown`. Tests only.
+    /// Dropping the returned guard resets the counter to zero.
+    #[cfg(test)]
+    pub(super) fn fail_next(&self, count: usize) -> IdentityQueryFailureGuard<'_> {
+        self.unreadable.store(count, Ordering::SeqCst);
+        IdentityQueryFailureGuard { probe: self }
     }
 }
 
-/// Makes the next `count` identity queries answer `Unknown`. Tests only.
-/// Dropping the returned guard resets the counter to zero.
+/// Resets [`IdentityProbe`]'s injected failures when dropped so a panicking
+/// test cannot leave an unreadable identity behind.
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn fail_next_identity_queries(count: usize) -> IdentityQueryFailureGuard {
-    UNREADABLE_QUERIES.store(count, Ordering::SeqCst);
-    IdentityQueryFailureGuard
+#[must_use]
+pub(super) struct IdentityQueryFailureGuard<'a> {
+    probe: &'a IdentityProbe,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for IdentityQueryFailureGuard<'_> {
+    fn drop(&mut self) {
+        self.probe.unreadable.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Returns a process's start time, or why `/proc` could not give it.
@@ -628,21 +662,6 @@ pub(super) fn fail_next_identity_queries(count: usize) -> IdentityQueryFailureGu
 /// Computer cannot say, and the caller must neither signal it nor forget it.
 #[cfg(target_os = "linux")]
 pub(super) fn process_identity(pid: u32) -> Identity<u64> {
-    #[cfg(test)]
-    {
-        let mut current = UNREADABLE_QUERIES.load(Ordering::SeqCst);
-        while let Some(remaining) = current.checked_sub(1) {
-            match UNREADABLE_QUERIES.compare_exchange_weak(
-                current,
-                remaining,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return Identity::Unknown,
-                Err(actual) => current = actual,
-            }
-        }
-    }
     let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Identity::Gone,

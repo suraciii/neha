@@ -1208,22 +1208,21 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     }
 
     let running = std::sync::Arc::new(running);
-    let (started, release_start) = neha_space::test_support::server::pause_member_leave(member.id);
-    let (reached, release_computers) =
-        neha_space::test_support::server::pause_member_leave_computers(member.id);
+    let start_pause = neha_space::test_support::server::pause_member_leave(member.id);
+    let computers_pause = neha_space::test_support::server::pause_member_leave_computers(member.id);
     let leaving_running = std::sync::Arc::clone(&running);
     let leaving_member = member.clone();
     let leaving = tokio::spawn(async move {
         neha_space::test_support::server::remove_account(&leaving_running, &leaving_member, 1).await
     });
-    tokio::time::timeout(Duration::from_secs(5), started.notified())
+    tokio::time::timeout(Duration::from_secs(5), start_pause.reached())
         .await
         .expect("the leave stops the Member's existing Runs");
     let run = run_of(&submit(&mut member_socket, member_chat, "list the windows", None).await);
     let waiting = wait_status(&mut member_socket, run, "waiting").await;
     assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
-    release_start.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    start_pause.release();
+    tokio::time::timeout(Duration::from_secs(5), computers_pause.reached())
         .await
         .expect("the leave pauses before Computer cleanup");
 
@@ -1275,7 +1274,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
         "succeeded"
     );
 
-    release_computers.notify_one();
+    computers_pause.release();
     leaving.await.unwrap().unwrap();
     viewer.close(None).await.ok();
     device.close(None).await.ok();
@@ -1360,12 +1359,12 @@ async fn a_viewer_registration_during_delete_cannot_attach_after_it() {
     let mut device = local_daemon(&running, &machine, computer, true, false).await;
     wait_online(&mut socket, computer).await;
 
-    let (reached, release_delete) = neha_space::test_support::server::pause_move_for_test(bot);
+    let delete_pause = neha_space::test_support::server::pause_move_for_test(bot);
     let mut deleter = open_socket(&running, &owner).await;
     let deleting = tokio::spawn(async move {
         command(&mut deleter, Id::new(), CommandCall::BotDelete { bot }).await
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), delete_pause.reached())
         .await
         .expect("the delete waits after inspecting its screen");
     assert!(
@@ -1381,7 +1380,7 @@ async fn a_viewer_registration_during_delete_cannot_attach_after_it() {
         .insert("authorization", format!("Bearer {owner}").parse().unwrap());
     let attaching = tokio::spawn(async move { tokio_tungstenite::connect_async(request).await });
     tokio::task::yield_now().await;
-    release_delete.notify_one();
+    delete_pause.release();
     deleting.await.unwrap();
     match attaching.await.unwrap() {
         Ok((mut viewer, _)) => {

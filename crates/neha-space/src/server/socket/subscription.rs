@@ -116,15 +116,10 @@ fn snapshot_text(cursor: neha::seq::Seq, encoded_events: &[String]) -> Result<Ar
 }
 
 #[cfg(any(test, feature = "test-support"))]
-type LivePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+static LIVE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(any(test, feature = "test-support"))]
-static LIVE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(any(test, feature = "test-support"))]
-static RECOVERY_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, LivePause>>> =
-    std::sync::Mutex::new(None);
+static RECOVERY_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
 
 #[cfg(any(test, feature = "test-support"))]
 static RECOVERY_CALLS: std::sync::Mutex<Option<std::collections::HashMap<Id, usize>>> =
@@ -155,54 +150,24 @@ fn take_subscription_read_failure(account: Id) -> bool {
 
 /// Pauses the next live loop for one Account after its initial catch-up.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_live_for_test(account: Id) -> LivePause {
-    let reached = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    LIVE_PAUSES
-        .lock()
-        .expect("live subscription pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, (Arc::clone(&reached), Arc::clone(&release)));
-    (reached, release)
+pub(crate) fn pause_live_for_test(account: Id) -> neha_record::pause::PauseGuard<Id> {
+    LIVE_PAUSES.arm(account)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 async fn live_pause(account: Id) {
-    let pause = LIVE_PAUSES
-        .lock()
-        .expect("live subscription pauses")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&account));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    LIVE_PAUSES.hit(&account).await;
 }
 
 /// Pauses the next recovery send for one Account before its liveness check.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_recovery_for_test(account: Id) -> LivePause {
-    let reached = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    RECOVERY_PAUSES
-        .lock()
-        .expect("recovery pauses")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(account, (Arc::clone(&reached), Arc::clone(&release)));
-    (reached, release)
+pub(crate) fn pause_recovery_for_test(account: Id) -> neha_record::pause::PauseGuard<Id> {
+    RECOVERY_PAUSES.arm(account)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 async fn recovery_pause(account: Id) {
-    let pause = RECOVERY_PAUSES
-        .lock()
-        .expect("recovery pauses")
-        .as_mut()
-        .and_then(|pauses| pauses.remove(&account));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
+    RECOVERY_PAUSES.hit(&account).await;
 }
 
 /// Returns the number of record recoveries started for one Account.
@@ -3014,7 +2979,7 @@ mod tests {
             .register(connection, account.id, session.id);
         let queue = running.server.fanout.subscribe(connection).unwrap();
         let (out, mut frames) = mpsc::channel::<OutboundFrame>(1_024);
-        let (live_reached, live_release) = pause_live_for_test(account.id);
+        let live_pause = pause_live_for_test(account.id);
         let forwarder = spawn_forwarder(
             queue,
             Arc::clone(&running.server),
@@ -3026,7 +2991,7 @@ mod tests {
             },
             (account.id, session.clone()),
         );
-        tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+        tokio::time::timeout(Duration::from_secs(5), live_pause.reached())
             .await
             .expect("the forwarder did not reach its live loop");
 
@@ -3051,9 +3016,9 @@ mod tests {
             .unwrap();
         assert!(recovery_count_for_test(account.id) == 0);
 
-        let (recovery_reached, recovery_release) = pause_recovery_for_test(account.id);
-        live_release.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), recovery_reached.notified())
+        let recovery_pause = pause_recovery_for_test(account.id);
+        live_pause.release();
+        tokio::time::timeout(Duration::from_secs(5), recovery_pause.reached())
             .await
             .expect("the overflowing queue did not recover from the record");
         running
@@ -3084,7 +3049,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        recovery_release.notify_one();
+        recovery_pause.release();
 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -3151,7 +3116,7 @@ mod tests {
                 authenticator: false,
             },
         );
-        let (live_reached, live_release) = pause_live_for_test(account);
+        let live_pause = pause_live_for_test(account);
         let mut request = format!("ws://{}/api/socket", running.addr)
             .into_client_request()
             .unwrap();
@@ -3201,7 +3166,7 @@ mod tests {
             matches!(snapshot, ServerFrame::Snapshot { .. }),
             "{snapshot:?}"
         );
-        tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+        tokio::time::timeout(Duration::from_secs(5), live_pause.reached())
             .await
             .expect("the live loop reaches its pause");
 
@@ -3227,7 +3192,7 @@ mod tests {
             running.server.state.write().unwrap().apply(event).unwrap();
         }
         crate::server::test_support::broadcast(&running, &appended.events);
-        live_release.notify_one();
+        live_pause.release();
 
         let mut saw_error = false;
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -3433,7 +3398,7 @@ mod tests {
             .acquire_many(crate::server::CATCHUP_RECOVERY_PERMITS as u32)
             .await
             .unwrap();
-        let (pause_reached, pause_release) = pause_recovery_for_test(account.id);
+        let pause = pause_recovery_for_test(account.id);
         let (out, mut frames) = mpsc::channel(8);
         let server = Arc::clone(&running.server);
         let task = tokio::spawn(async move {
@@ -3466,7 +3431,7 @@ mod tests {
         // Release all permits; the catch-up performs its DB reads, drops its permit,
         // and reaches pause_recovery_for_test inside send_checked with ALL permits free.
         drop(permits);
-        tokio::time::timeout(Duration::from_secs(5), pause_reached.notified())
+        tokio::time::timeout(Duration::from_secs(5), pause.reached())
             .await
             .expect("catch-up reaches send_checked pause");
         assert_eq!(
@@ -3475,7 +3440,7 @@ mod tests {
             "catchup_work permit must be released before send_checked so slow clients never starve DB reads"
         );
 
-        pause_release.notify_one();
+        pause.release();
         let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv())
             .await
             .expect("snapshot arrives")

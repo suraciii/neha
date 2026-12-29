@@ -1369,7 +1369,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         .account
         .id;
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
+    let pause = neha_space::test_support::server::pause_live_for_test(account);
     let mut subscriber = open_socket_with(&running, &token, &[]).await;
     subscriber
         .send(Message::Text(
@@ -1389,7 +1389,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     };
     assert_eq!(cursor, before);
     assert!(events.is_empty());
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the live loop reaches its pause");
 
@@ -1418,7 +1418,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
             .unwrap();
     }
     neha_space::test_support::server::broadcast(&running, &appended.events);
-    release.notify_one();
+    pause.release();
 
     let last = running.test_fields().store.last_seq().await.unwrap();
     let mut seen = Vec::new();
@@ -1449,7 +1449,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         "overflow recovery repeats or skips an event"
     );
 
-    let (reached, release) = neha_space::test_support::server::pause_live_for_test(account);
+    let pause = neha_space::test_support::server::pause_live_for_test(account);
     subscriber
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Subscribe {
@@ -1467,7 +1467,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         panic!("the socket resubscribes after recovery");
     };
     assert_eq!(cursor, last);
-    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause.reached())
         .await
         .expect("the replacement live loop reaches its pause");
     let drafts = (0..2001)
@@ -1495,7 +1495,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
             .unwrap();
     }
     neha_space::test_support::server::broadcast(&running, &appended.events);
-    release.notify_one();
+    pause.release();
     assert!(matches!(
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1645,15 +1645,14 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     let authenticated = neha_space::test_support::server::authenticated(&running, token).await;
     let account = authenticated.account.id;
     let session = authenticated.session.id;
-    let (live_reached, live_release) =
-        neha_space::test_support::server::pause_live_for_test(account);
+    let live_pause = neha_space::test_support::server::pause_live_for_test(account);
     let mut socket = open_socket_with(&running, token, &[]).await;
     let cursor = running.test_fields().store.last_seq().await.unwrap();
     assert!(subscribe_events(&mut socket, cursor).await.is_empty());
-    tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), live_pause.reached())
         .await
         .expect("the live loop reaches its pause");
-    let (reached, release) = neha_space::test_support::server::pause_recovery_for_test(account);
+    let pause = neha_space::test_support::server::pause_recovery_for_test(account);
     let drafts = (0..if overflow { 300 } else { 2 })
         .map(|_| {
             EventDraft::new(
@@ -1684,8 +1683,8 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
         &appended.events[1..]
     };
     neha_space::test_support::server::broadcast(&running, published);
-    live_release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    live_pause.release();
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("recovery reaches its pre-send pause");
 
@@ -1693,7 +1692,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     // recovery path must re-check liveness itself rather than rely on the
     // socket's revocation branch to cancel it.
     neha_space::test_support::server::revoke_session(&running, session, false).await;
-    release.notify_one();
+    pause.release();
     tokio::time::timeout(Duration::from_secs(5), async {
         while running.active_connection_count() != 0 {
             tokio::task::yield_now().await;

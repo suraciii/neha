@@ -22,10 +22,7 @@ use super::exec::{kill_channel_for_test, test_cleanup::CleanupStall};
 use super::mock::test_support::{
     ChannelRefusal, ExecAnswer, ExecHook, MockHooks, MockSshServer, StallGate,
 };
-use super::pool::{
-    CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE,
-    pause_before_publish_for_test,
-};
+use super::pool::{CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE};
 use super::runtime::{MAX_LIST_ENTRIES, MAX_SFTP_WRITE};
 use super::{
     SshEgress, SshPool, SshProbeInput, SshRuntime, SshStatus, SshTarget, read_only_refusal,
@@ -2619,7 +2616,7 @@ async fn a_dial_that_signed_in_before_a_change_is_never_published() {
     let target = fixture.target(&server, false, "").await;
     let computer = target.computer;
     let runtime = Arc::new(fixture.runtime(target.clone()));
-    let (reached, release) = pause_before_publish_for_test(computer);
+    let pause = fixture.pool.publish_pauses.arm(computer);
     let action = tokio::spawn({
         let runtime = Arc::clone(&runtime);
         async move {
@@ -2630,7 +2627,7 @@ async fn a_dial_that_signed_in_before_a_change_is_never_published() {
                 .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(5), pause.reached())
         .await
         .expect("the dial reached the publish step");
 
@@ -2638,7 +2635,7 @@ async fn a_dial_that_signed_in_before_a_change_is_never_published() {
     // the connection was made for settings that no longer exist, so it is
     // never inserted, cached, or reported as connected.
     fixture.pool.evict(computer);
-    release.notify_one();
+    pause.release();
     let result = action.await.unwrap();
     assert_eq!(result.status, ActionStatus::Failed);
     assert_eq!(result.error.as_deref(), Some(CHANGED_WHILE_REACHING));
