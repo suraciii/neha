@@ -665,12 +665,13 @@ fn plan_approval_bound_with_taint(
                 false,
             ));
         }
-        // An externally tainted, shared, or unwatched process wake writes on
-        // the strength of untrusted output, so it keeps a one-time Review card
+        // A shared, non-owner, or Watcher/unwatched process wake writes on the
+        // strength of untrusted output, so it keeps a one-time Review card
         // (reviewable by Auto review in solo containers, human-only in shared
-        // or non-owner containers). Clean owner-watched and clean
-        // owner-scheduled solo space-owned wakes fall through to the standard
-        // Local/Hosted execution gate below.
+        // or non-owner containers). Owner-watched and owner-scheduled solo
+        // space-owned wakes fall through to the standard Local/Hosted
+        // execution gate below; a Run's own external read alone never raises
+        // a hard card for the owner's work.
         let hosted_watched = !local
             && !ssh
             && run.origin_attended
@@ -679,7 +680,7 @@ fn plan_approval_bound_with_taint(
             );
         if call.tool == neha_loop::tools::PROCESS_WRITE
             && run.origin == neha::record::RunOrigin::ProcessEvent
-            && (external || !(watched || scheduled || hosted_watched))
+            && !(watched || scheduled || hosted_watched)
         {
             let solo = if local {
                 tier != neha_record::state::LocalTrustTier::Shared

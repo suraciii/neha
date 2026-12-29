@@ -394,33 +394,6 @@ impl RedactingRuntime<'_> {
                 // without a watch.
                 return ActionResult::failed(reason);
             }
-            // If an externally tainted Run writes input or a signal into an
-            // existing background process, durably mark that process as
-            // externally tainted before dispatching the write so a subsequent
-            // wake cannot launder taint across the process boundary.
-            let writes_session = matches!(
-                &call,
-                neha_computer::ProcessCall::Write { input, signal, .. }
-                    if input.as_deref().is_some_and(|text| !text.is_empty()) || signal.is_some()
-            );
-            if writes_session && !row.externally_tainted {
-                let writer_tainted = neha_record::state::taint::run_external_tainted_reader(
-                    &self.store.reader(),
-                    self.state,
-                    self.run,
-                )
-                .await;
-                if writer_tainted
-                    && let Err(error) = self
-                        .store
-                        .mark_background_process_externally_tainted(target, row.session_id.clone())
-                        .await
-                {
-                    return ActionResult::failed(format!(
-                        "could not record background process taint before writing: {error}"
-                    ));
-                }
-            }
             // Stretch the upper wait bound progressively across repeated
             // automatic wakes without human input so multi-hour background
             // tasks stay monitored within the fixed wake budget.

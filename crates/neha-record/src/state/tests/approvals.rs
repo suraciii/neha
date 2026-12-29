@@ -2232,6 +2232,12 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
         .get_mut(&computer)
         .expect("the Computer")
         .owner = owner;
+    state
+        .hot
+        .computers
+        .get_mut(&computer)
+        .expect("the Computer")
+        .kind = "local".to_owned();
 
     // A 1:1 User message is attended only while the derived attended set holds
     // the Run: a Bot handoff or a removed mark never receives owner trust.
@@ -2840,7 +2846,7 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
     let watcher_wake = Id::new();
     let mut data = run_data(chat, bot, watcher_wake);
     data["origin"] = serde_json::json!("process_event");
-    data["external_taint"] = serde_json::json!(false);
+    data["external_taint"] = serde_json::json!(true);
     data["origin_automation"] = serde_json::json!(watcher_work);
     state
         .apply(&acted_event(
@@ -2852,6 +2858,7 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
         ))
         .unwrap();
     assert_eq!(state.hot.runs[&watcher_wake].origin_automation, None);
+    assert!(!state.hot.runs[&watcher_wake].origin_attended);
     assert_eq!(
         tier(&state, watcher_wake),
         LocalTrustTier::UnattendedExternal
@@ -2928,6 +2935,64 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
         ))
         .unwrap();
     assert_eq!(tier(&state, board_wake), LocalTrustTier::Shared);
+}
+
+#[test]
+fn member_bot_on_a_shared_hosted_home_keeps_watched_trust_for_its_granted_local() {
+    use crate::state::LocalTrustTier;
+
+    let (mut state, space_owner, bot, chat) = replay_bot_state(1);
+    let member = Id::new();
+    a_user(&mut state, member, 4);
+    let home = state.hot.bots[&bot].computer;
+    // The Bot lives on a shared Hosted Home owned by another User, inside the
+    // Member's own Chat; its Granted Local Computer is owned by the Member.
+    state
+        .hot
+        .computers
+        .get_mut(&home)
+        .expect("the Hosted Home")
+        .owner = space_owner;
+    assert_eq!(state.hot.computers[&home].kind, "hosted");
+    state.hot.bots.get_mut(&bot).expect("the Bot").owner = member;
+    state.hot.chats.get_mut(&chat).expect("the Chat").owner = member;
+
+    let user_run = Id::new();
+    let mut data = run_data(chat, bot, user_run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            member,
+            data.clone(),
+            10,
+        ))
+        .unwrap();
+    state.hot.attended_runs.insert(user_run);
+    assert_eq!(
+        state.hot.local_trust_tier(&state.hot.runs[&user_run]),
+        LocalTrustTier::OwnerWatched,
+        "a Member's attended solo Run on a shared Hosted Home is watched"
+    );
+
+    let wake = Id::new();
+    data = run_data(chat, bot, wake);
+    data["origin"] = serde_json::json!("process_event");
+    data["external_taint"] = serde_json::json!(false);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            member,
+            data,
+            11,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.hot.local_trust_tier(&state.hot.runs[&wake]),
+        LocalTrustTier::OwnerWatched,
+        "a clean solo wake on a shared Hosted Home stays watched"
+    );
 }
 
 #[test]

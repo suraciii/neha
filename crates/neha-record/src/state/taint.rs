@@ -754,15 +754,14 @@ fn scan_hot_taint_inner<C: ColdAccess>(
     }
     // A process wake reads a terminal snapshot or process output the Bot did
     // not write, so it is always aggregate-tainted (like own-Computer reads).
-    // At the external axis, a clean wake from the user's own Hosted or Local
-    // Computer in a solo container starts external-clean (`Some(false)`), while
-    // legacy records (`None`) and externally tainted wakes (`Some(true)`) fail
-    // closed to external.
+    // At the external axis, only an explicitly tainted wake (`Some(true)`) or
+    // this Run's own external reads taint it; history without the field
+    // (`None`) is not a taint source.
     if run.origin == neha::record::RunOrigin::ProcessEvent {
         match axis {
             Axis::Tainted => tainted = true,
             Axis::External => {
-                if run.external_taint != Some(false) {
+                if run.external_taint == Some(true) {
                     tainted = true;
                 }
             }
@@ -910,6 +909,9 @@ fn scan_hot_taint_inner<C: ColdAccess>(
     // starting flag is `Some(false)` (such as a clean ProcessEvent wake) must
     // still fall through to check any cold evidence it accumulated while live.
     if run.status.is_terminal() {
+        if run.origin == neha::record::RunOrigin::ProcessEvent && axis == Axis::External {
+            return TaintScan::Known(false);
+        }
         return TaintScan::Known(axis.recorded(run).unwrap_or(true));
     }
     if cold.flags.is_empty() && cold.turns.is_none() && cold.transfers.is_empty() {
@@ -1478,14 +1480,22 @@ mod tests {
         state.runs.get_mut(&clean_id).unwrap().actions.push(action);
         assert!(super::run_external_tainted_hot(&state, clean_id));
 
-        // Legacy (`None`) and explicitly tainted (`Some(true)`) wakes fail closed to external.
-        for flag in [None, Some(true)] {
-            let wake = make_wake(flag);
-            let id = wake.id;
-            state.runs.insert(id, wake);
-            assert!(super::run_tainted_hot(&state, id), "{flag:?}");
-            assert!(super::run_external_tainted_hot(&state, id), "{flag:?}");
-        }
+        // An explicitly tainted wake stays external.
+        let tainted = make_wake(Some(true));
+        let tainted_id = tainted.id;
+        state.runs.insert(tainted_id, tainted);
+        assert!(super::run_tainted_hot(&state, tainted_id));
+        assert!(super::run_external_tainted_hot(&state, tainted_id));
+
+        // A legacy (`None`) wake is not a cross-process taint source on its
+        // own, active or terminal; only its own external reads could taint it.
+        let legacy = make_wake(None);
+        let legacy_id = legacy.id;
+        state.runs.insert(legacy_id, legacy);
+        assert!(super::run_tainted_hot(&state, legacy_id));
+        assert!(!super::run_external_tainted_hot(&state, legacy_id));
+        state.runs.get_mut(&legacy_id).unwrap().status = crate::state::RunStatus::Succeeded;
+        assert!(!super::run_external_tainted_hot(&state, legacy_id));
     }
 
     #[test]

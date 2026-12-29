@@ -930,7 +930,10 @@ impl State {
         let owned = self
             .computers
             .get(&home)
-            .is_some_and(|computer| computer.owner == run.acting);
+            // A Hosted Computer is Space-managed: a Member's Bot on a shared
+            // Hosted Home still reaches its own Granted Local Computer, whose
+            // owner check lives at the approval boundary.
+            .is_some_and(|computer| computer.kind == "hosted" || computer.owner == run.acting);
         if !owned || !self.is_solo_owner_container(run.chat, run.acting) {
             return LocalTrustTier::Shared;
         }

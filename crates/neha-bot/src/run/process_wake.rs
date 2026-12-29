@@ -493,27 +493,13 @@ pub async fn enqueue(
 /// Resolves `(external_taint, origin_automation)` for a queued
 /// `ProcessEvent` wake.
 ///
-/// Returns whether `run` is a `ProcessEvent` wake explicitly belonging to a
-/// different background session than `session_id`.
-///
-/// A `ProcessEvent` run without a recognizable marker returns `false` so
-/// callers fail closed and still inspect it.
-fn belongs_to_other_session(run: &neha_record::state::RunView, session_id: &str) -> bool {
-    run.origin == RunOrigin::ProcessEvent
-        && wake_session_id(run.input.as_deref()).is_some_and(|other| other != session_id)
-}
-
-/// Resolves whether one `ProcessEvent` wake starts clean (`Some(false)`) or
-/// externally tainted (`Some(true)`), and whether it carries a verified owner
-/// Schedule Automation lineage.
-///
-/// A wake is clean only when the background process runs on a Space-owned
-/// Hosted or owner-owned Local Computer inside a solo owner container, has not
-/// been externally tainted by a `process_write`, its starting Run (or bound
-/// parent / anchor) proves owner-watched, solo Board Task, or clean owner
-/// Schedule lineage, and no causal ancestor or prior wake of this same session
-/// is externally tainted or a Watcher. Every other wake fails closed to
-/// `Some(true)`.
+/// A wake is clean (`Some(false)`) when the background process runs on a
+/// Space-owned Hosted or owner-owned Local Computer inside a solo owner
+/// container, unless its starting Run (or a Subagent's parent) is a Watcher
+/// trigger. The starting Run is checked once, hot or cold, and old external
+/// reads never propagate across process wakes. Owner Schedule lineages keep
+/// their verified Automation id; every wake outside that solo Space-owned
+/// scope fails closed to `Some(true)`.
 async fn resolve_wake_trust(
     plane: &PlaneHolder,
     row: &BackgroundProcessRow,
@@ -522,414 +508,54 @@ async fn resolve_wake_trust(
     space_owned_computer: bool,
     solo_owner: bool,
 ) -> (Option<bool>, Option<Id>) {
-    if !space_owned_computer || !solo_owner || row.externally_tainted {
+    if !space_owned_computer || !solo_owner {
         return (Some(true), None);
     }
-    let anchor_is_owner_user =
-        anchor.author == Author::User(row.acting_user_id) && anchor.acting.is_none();
-
-    if let Some(origin_run_id) = row.origin_run_id {
-        return resolve_wake_trust_by_origin_run(
-            plane,
-            row,
-            origin_run_id,
-            anchor_is_owner_user,
-            subagent_parent,
-        )
-        .await;
-    }
-
-    let (hot_parent, hot_origins, hot_ids, anchor_cold_ids) = {
-        let Ok(state) = plane.state.read() else {
-            return (Some(true), None);
-        };
-        let hot_parent = subagent_parent.and_then(|id| state.runs.get(&id).cloned());
-        let hot_origins: Vec<neha_record::state::RunView> = state
-            .runs
-            .values()
-            .filter(|run| {
-                run.chat == row.chat_id
-                    && run.bot == row.bot_id
-                    && run.acting == row.acting_user_id
-                    && run.message == row.origin_message_id
-                    && Some(run.id) != subagent_parent
-            })
-            .cloned()
-            .collect();
-        let mut hot_ids: std::collections::HashSet<Id> =
-            hot_origins.iter().map(|run| run.id).collect();
-        if let Some(parent) = &hot_parent {
-            hot_ids.insert(parent.id);
-        }
-        let mut anchor_cold_ids = Vec::new();
-        if let Some(parent_id) = subagent_parent
-            && hot_parent.is_none()
-        {
-            anchor_cold_ids.push(parent_id);
-        }
-        for id in anchor.run.into_iter().chain(anchor.runs.iter().copied()) {
-            if !state.runs.contains_key(&id) && !anchor_cold_ids.contains(&id) {
-                anchor_cold_ids.push(id);
-            }
-        }
-        (hot_parent, hot_origins, hot_ids, anchor_cold_ids)
+    let start_id = row.origin_run_id.or(subagent_parent).or(anchor.run);
+    let Some(start_id) = start_id else {
+        return (Some(false), None);
     };
-
-    // Legacy row without `origin_run_id`: inspect every projected Run anchored
-    // to `row.origin_message_id` for this `(chat, bot, acting)` scope, because
-    // a legacy row cannot prove which Run started it.
-    let mut cold_runs: std::collections::HashMap<Id, neha_record::state::RunView> = match plane
-        .store
-        .reader()
-        .runs_for_anchor_message(
-            row.chat_id,
-            row.bot_id,
-            row.acting_user_id,
-            row.origin_message_id,
-        )
-        .await
+    let Some(run) = load_run_for_trust(plane, start_id).await else {
+        return (Some(false), None);
+    };
+    if neha_record::state::taint::watcher_trigger(&run) {
+        return (Some(true), None);
+    }
+    // A Subagent never nests, so one parent hop keeps a Watcher's derived
+    // background process unattended without restoring the removed walk.
+    if let Some(parent_id) = run.subagent_parent
+        && let Some(parent) = load_run_for_trust(plane, parent_id).await
+        && neha_record::state::taint::watcher_trigger(&parent)
     {
-        Ok(batch) => batch
-            .runs
-            .into_iter()
-            .map(|snapshot| (snapshot.run.id, snapshot.run))
-            .collect(),
-        Err(_) => return (Some(true), None),
-    };
-
-    // Also load any cold `subagent_parent` (which may anchor to a different
-    // Message in a Board Task thread) and any cold id named on `anchor` that
-    // was not returned above (for example another Bot's Run on the same
-    // Message, or a missing row that must fail closed).
-    let missing_ids: Vec<Id> = anchor_cold_ids
-        .iter()
-        .copied()
-        .filter(|id| !cold_runs.contains_key(id))
-        .collect();
-    if !missing_ids.is_empty() {
-        match plane.store.reader().runs_by_ids(&missing_ids).await {
-            Ok(batch) => {
-                for snapshot in batch.runs {
-                    cold_runs.insert(snapshot.run.id, snapshot.run);
-                }
-            }
-            Err(_) => return (Some(true), None),
-        }
-    }
-    // Every referenced cold Run must resolve cleanly: a missing origin row
-    // cannot prove itself clean, so fail closed to external taint.
-    if anchor_cold_ids.iter().any(|id| !cold_runs.contains_key(id)) {
         return (Some(true), None);
     }
-
-    let mut origin_automation: Option<Id> = None;
-    let mut parent_trusted = false;
-
-    if let Some(parent_id) = subagent_parent {
-        let (parent, parent_is_hot) = match hot_parent {
-            Some(view) => (view, true),
-            None => match cold_runs.get(&parent_id).cloned() {
-                Some(view) => (view, false),
-                None => return (Some(true), None),
-            },
-        };
-        if neha_record::state::taint::watcher_trigger(&parent) {
-            return (Some(true), None);
-        }
-        let parent_tainted = if parent_is_hot || !parent.status.is_terminal() {
-            neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, parent_id)
-                .await
-        } else {
-            parent.external_taint != Some(false)
-        };
-        if parent_tainted {
-            return (Some(true), None);
-        }
-        let Ok(state) = plane.state.read() else {
-            return (Some(true), None);
-        };
-        if let Some(work_id) = verified_owner_schedule(&state, &parent, row) {
-            origin_automation = Some(work_id);
-        } else {
-            parent_trusted =
-                run_proves_watched(&state, &parent, row, parent_is_hot, anchor_is_owner_user);
-        }
-    }
-
-    for origin in &hot_origins {
-        if neha_record::state::taint::watcher_trigger(origin) {
-            return (Some(true), None);
-        }
-        if neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, origin.id)
-            .await
-        {
-            return (Some(true), None);
-        }
-        if origin_automation.is_none()
-            && let Ok(state) = plane.state.read()
-        {
-            origin_automation = verified_owner_schedule(&state, origin, row);
-        }
-    }
-
-    for origin in cold_runs.values().filter(|run| {
-        run.chat == row.chat_id
-            && run.bot == row.bot_id
-            && run.acting == row.acting_user_id
-            && Some(run.id) != subagent_parent
-            && !hot_ids.contains(&run.id)
-    }) {
-        if neha_record::state::taint::watcher_trigger(origin) {
-            return (Some(true), None);
-        }
-        let origin_tainted = if !origin.status.is_terminal() {
-            neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, origin.id)
-                .await
-        } else {
-            origin.external_taint != Some(false)
-        };
-        if origin_tainted {
-            return (Some(true), None);
-        }
-        if origin_automation.is_none()
-            && let Ok(state) = plane.state.read()
-        {
-            origin_automation = verified_owner_schedule(&state, origin, row);
-        }
-    }
-
-    if anchor_is_owner_user || parent_trusted || origin_automation.is_some() {
-        (Some(false), origin_automation)
-    } else {
-        (Some(true), None)
-    }
+    let origin_automation = plane
+        .state
+        .read()
+        .ok()
+        .and_then(|state| verified_owner_schedule(&state, &run, row));
+    (Some(false), origin_automation)
 }
 
-/// Returns whether a single clean Run proves owner-watched origin trust.
-fn run_proves_watched(
-    state: &neha_record::state::State,
-    run: &neha_record::state::RunView,
-    row: &BackgroundProcessRow,
-    is_hot: bool,
-    anchor_is_owner_user: bool,
-) -> bool {
-    match run.origin {
-        RunOrigin::BoardTask => true,
-        RunOrigin::User => {
-            if is_hot {
-                state.attended_runs.contains(&run.id)
-            } else {
-                run.message == row.origin_message_id && anchor_is_owner_user
-            }
-        }
-        RunOrigin::Subagent | RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent => {
-            run.origin_attended
-        }
-        RunOrigin::Automation => false,
-    }
-}
-
-/// Loads a Run from Hot state or the projected store, returning `(run, is_hot)`.
+/// Loads a Run from Hot state or the projected store.
 async fn load_run_for_trust(
     plane: &PlaneHolder,
     run_id: Id,
-) -> Option<(neha_record::state::RunView, bool)> {
+) -> Option<neha_record::state::RunView> {
     if let Some(hot) = plane
         .state
         .read()
         .ok()
         .and_then(|state| state.runs.get(&run_id).cloned())
     {
-        return Some((hot, true));
+        return Some(hot);
     }
     let batch = plane.store.reader().runs_by_ids(&[run_id]).await.ok()?;
     batch
         .runs
         .into_iter()
         .find(|snapshot| snapshot.run.id == run_id)
-        .map(|snapshot| (snapshot.run, false))
-}
-
-/// Checks whether one causal Run is free of Watcher triggers and external taint.
-async fn causal_run_is_clean(
-    plane: &PlaneHolder,
-    run: &neha_record::state::RunView,
-    is_hot: bool,
-) -> bool {
-    if neha_record::state::taint::watcher_trigger(run) {
-        return false;
-    }
-    let tainted = if is_hot || !run.status.is_terminal() {
-        neha_record::state::taint::run_external_tainted(&plane.store, &plane.state, run.id).await
-    } else {
-        run.external_taint != Some(false)
-    };
-    !tainted
-}
-
-/// Walks a causal Run and its `subagent_parent` ancestor chain up to
-/// `MAX_ANCESTOR_DEPTH`, verifying `(chat, bot, acting)` scope and cleanliness
-/// at every step. Returns `false` (fail closed) on missing rows, scope
-/// mismatch, cycle/depth overflow, Watcher trigger, or external taint.
-async fn walk_causal_ancestors(
-    plane: &PlaneHolder,
-    row: &BackgroundProcessRow,
-    start_id: Id,
-    anchor_is_owner_user: bool,
-    visited: &mut std::collections::HashSet<Id>,
-    origin_automation: &mut Option<Id>,
-    origin_trusted: &mut bool,
-) -> bool {
-    const MAX_ANCESTOR_DEPTH: usize = 16;
-
-    let mut path = std::collections::HashSet::new();
-    let mut cursor = Some(start_id);
-    let mut depth = 0usize;
-    while let Some(id) = cursor {
-        if depth >= MAX_ANCESTOR_DEPTH || !path.insert(id) {
-            return false;
-        }
-        if !visited.insert(id) {
-            // Already verified cleanly by an earlier walk.
-            return true;
-        }
-        depth += 1;
-        let Some((run, is_hot)) = load_run_for_trust(plane, id).await else {
-            return false;
-        };
-        if run.chat != row.chat_id || run.bot != row.bot_id || run.acting != row.acting_user_id {
-            return false;
-        }
-        if !causal_run_is_clean(plane, &run, is_hot).await {
-            return false;
-        }
-        let Ok(state) = plane.state.read() else {
-            return false;
-        };
-        if origin_automation.is_none() {
-            *origin_automation = verified_owner_schedule(&state, &run, row);
-        }
-        if id == start_id && !*origin_trusted {
-            *origin_trusted = run_proves_watched(&state, &run, row, is_hot, anchor_is_owner_user);
-        }
-        cursor = run.subagent_parent;
-    }
-    true
-}
-
-/// Narrowed causal trust check used when `BackgroundProcessRow::origin_run_id`
-/// is recorded (schema v75+).
-///
-/// Inspects only:
-/// 1. The starting Run `origin_run_id` and its `subagent_parent` ancestor chain;
-/// 2. Any active Board Task binding `subagent_parent` and its ancestor chain;
-/// 3. Prior `ProcessEvent` wakes of THIS SAME `row.session_id` anchored to
-///    `row.origin_message_id` (plus `row.externally_tainted` for cross-Run
-///    `process_write` calls, checked by the caller).
-async fn resolve_wake_trust_by_origin_run(
-    plane: &PlaneHolder,
-    row: &BackgroundProcessRow,
-    origin_run_id: Id,
-    anchor_is_owner_user: bool,
-    subagent_parent: Option<Id>,
-) -> (Option<bool>, Option<Id>) {
-    let mut visited = std::collections::HashSet::new();
-    let mut origin_automation: Option<Id> = None;
-    let mut origin_trusted = false;
-
-    // 1. Walk `origin_run_id` and any `subagent_parent` ancestors.
-    if !walk_causal_ancestors(
-        plane,
-        row,
-        origin_run_id,
-        anchor_is_owner_user,
-        &mut visited,
-        &mut origin_automation,
-        &mut origin_trusted,
-    )
-    .await
-    {
-        return (Some(true), None);
-    }
-
-    // 2. Walk the active Board Task binding parent and its ancestors, if set.
-    if let Some(parent_id) = subagent_parent
-        && !walk_causal_ancestors(
-            plane,
-            row,
-            parent_id,
-            anchor_is_owner_user,
-            &mut visited,
-            &mut origin_automation,
-            &mut origin_trusted,
-        )
-        .await
-    {
-        return (Some(true), None);
-    }
-
-    // 3. Check prior `ProcessEvent` wakes of THIS SAME `row.session_id` on
-    // `row.origin_message_id` (hot + cold) so a tainted earlier wake of this
-    // session cannot launder taint into a later wake via `process_write`.
-    let hot_session_wakes: Vec<neha_record::state::RunView> = {
-        let Ok(state) = plane.state.read() else {
-            return (Some(true), None);
-        };
-        state
-            .runs
-            .values()
-            .filter(|run| {
-                run.chat == row.chat_id
-                    && run.bot == row.bot_id
-                    && run.acting == row.acting_user_id
-                    && run.message == row.origin_message_id
-                    && run.origin == RunOrigin::ProcessEvent
-                    && !belongs_to_other_session(run, &row.session_id)
-            })
-            .cloned()
-            .collect()
-    };
-    for wake in &hot_session_wakes {
-        if !visited.insert(wake.id) {
-            continue;
-        }
-        if !causal_run_is_clean(plane, wake, true).await {
-            return (Some(true), None);
-        }
-    }
-
-    let cold_anchor_runs = match plane
-        .store
-        .reader()
-        .runs_for_anchor_message(
-            row.chat_id,
-            row.bot_id,
-            row.acting_user_id,
-            row.origin_message_id,
-        )
-        .await
-    {
-        Ok(batch) => batch.runs,
-        Err(_) => return (Some(true), None),
-    };
-    for snapshot in cold_anchor_runs {
-        let wake = snapshot.run;
-        if wake.origin != RunOrigin::ProcessEvent
-            || belongs_to_other_session(&wake, &row.session_id)
-            || !visited.insert(wake.id)
-        {
-            continue;
-        }
-        if !causal_run_is_clean(plane, &wake, false).await {
-            return (Some(true), None);
-        }
-    }
-
-    if origin_trusted || origin_automation.is_some() {
-        (Some(false), origin_automation)
-    } else {
-        (Some(true), None)
-    }
+        .map(|snapshot| snapshot.run)
 }
 
 /// Returns the verified owner Schedule Automation id carried by `run`, if
