@@ -57,6 +57,8 @@ Tests must catch meaningful regressions, not serve as formalities.
 
 ## Cost
 
+Use `just bench-live-commit` to compare live Record writes, not startup replay. Each of five fresh SQLite databases receives one Run with 100 action pairs and 100 steps. The benchmark reports total append time and per-commit p50 and p99. Compare the same workload on the same filesystem and report variation across samples. These numbers do not measure PostgreSQL or model calls.
+
 A test that takes minutes has no value: an assertion nobody runs protects nothing. Measure a test's cost before adding it, and delete a slow test rather than quarantining it.
 
 A change that adds more than 30 seconds to `just ci` reports the measured cost in its pull request.

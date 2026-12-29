@@ -88,7 +88,7 @@ struct AutomationHarness {
     links: TestLinks,
     expiry: Expiry,
     control: AutomationControl,
-    events: tokio::sync::broadcast::Sender<Event>,
+    events: tokio::sync::broadcast::Sender<Arc<Event>>,
     user: Id,
     bot: Id,
     chat: Id,

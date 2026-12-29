@@ -202,6 +202,53 @@ fn web_search_view(
     WebSearchConfigView::from_stored(config, has_api_key).with_dedicated_key(has_dedicated_key)
 }
 
+/// The credential an admitted hosted search backend needs when a call runs.
+enum WebSearchCredential {
+    /// SearXNG needs no key.
+    Keyless,
+    /// The Deployment's sealed standalone search key.
+    SearchKey(Vec<u8>),
+    /// One enabled official DeepSeek Deployment Provider's sealed key.
+    ProviderKey {
+        /// The Provider whose key serves standalone search.
+        id: Id,
+        /// The Provider's sealed key, opened only when a call runs.
+        sealed: Vec<u8>,
+    },
+}
+
+/// One hosted standalone search backend admitted for a call, before its
+/// credential is opened.
+struct AdmittedWebSearch {
+    provider: WebSearchProviderKind,
+    base_url: String,
+    provider_name: String,
+    price_per_1k_micro_usd: Option<u64>,
+    credential: WebSearchCredential,
+}
+
+impl AdmittedWebSearch {
+    /// Opens the credential this admitted backend needs for one call.
+    fn open(self, cp: &ControlPlane) -> Result<ResolvedDeploymentWebSearch, String> {
+        let api_key = match self.credential {
+            WebSearchCredential::Keyless => String::new(),
+            WebSearchCredential::SearchKey(sealed) => cp
+                .open_web_search_key(&sealed)
+                .map_err(|error| error.to_string())?,
+            WebSearchCredential::ProviderKey { id, sealed } => cp
+                .open_provider_key(id, &sealed)
+                .map_err(|error| error.to_string())?,
+        };
+        Ok(ResolvedDeploymentWebSearch {
+            provider: self.provider,
+            base_url: self.base_url,
+            api_key,
+            provider_name: self.provider_name,
+            price_per_1k_micro_usd: self.price_per_1k_micro_usd,
+        })
+    }
+}
+
 /// Validates an Operator-configured Deployment Provider endpoint URL.
 ///
 /// Deployment Providers are Operator-configured infrastructure, so they are
@@ -2220,105 +2267,104 @@ impl ControlPlane {
         sealed: Option<Vec<u8>>,
         catalog_credits_per_usd: u64,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
+        let Some(admitted) = self
+            .admit_web_search_config(configured, sealed, catalog_credits_per_usd)
+            .await?
+        else {
+            return Ok(None);
+        };
+        admitted.open(self).map(Some)
+    }
+
+    /// Decides which hosted standalone search backend one saved configuration
+    /// admits, without opening its credential.
+    async fn admit_web_search_config(
+        &self,
+        configured: Option<StoredWebSearchConfig>,
+        sealed: Option<Vec<u8>>,
+        catalog_credits_per_usd: u64,
+    ) -> Result<Option<AdmittedWebSearch>, String> {
         let config = configured.unwrap_or_default();
         if config.mode == WebSearchMode::Off {
             return Ok(None);
         }
         config.validate(true).map_err(|error| error.to_string())?;
         let sealed = sealed.filter(|key| !key.is_empty());
-        if matches!(
-            config.provider,
-            WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave
-        ) && sealed.is_none()
-        {
-            return Ok(None);
-        }
-        if config.provider == WebSearchProviderKind::Searxng {
-            let Some(base_url) = config.base_url else {
-                return Ok(None);
-            };
-            let Some(price) = config.price_per_1k_micro_usd else {
-                return Err("a hosted SearXNG backend needs a price".to_owned());
-            };
-            return Ok(Some(ResolvedDeploymentWebSearch {
-                provider: WebSearchProviderKind::Searxng,
-                base_url,
-                api_key: String::new(),
-                provider_name: web_search_provider_name(WebSearchProviderKind::Searxng).to_owned(),
-                price_per_1k_micro_usd: Some(price),
-            }));
-        }
-        if matches!(
-            config.provider,
-            WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave
-        ) {
-            let Some(sealed) = sealed else {
-                return Ok(None);
-            };
-            let Some(price) = config.price_per_1k_micro_usd else {
-                return Err("a dedicated hosted search backend needs a price".to_owned());
-            };
-            let api_key = self
-                .open_web_search_key(&sealed)
-                .map_err(|error| error.to_string())?;
-            let base_url = match config.provider {
-                WebSearchProviderKind::Tavily => TAVILY_SEARCH_BASE_URL,
-                WebSearchProviderKind::Brave => BRAVE_SEARCH_BASE_URL,
-                _ => unreachable!("dedicated backend matched above"),
-            };
-            return Ok(Some(ResolvedDeploymentWebSearch {
-                provider: config.provider,
-                base_url: base_url.to_owned(),
-                api_key,
-                provider_name: web_search_provider_name(config.provider).to_owned(),
-                price_per_1k_micro_usd: Some(price),
-            }));
-        }
-        if config.provider == WebSearchProviderKind::DeepSeek
-            && let Some(sealed) = sealed
-        {
-            let api_key = self
-                .open_web_search_key(&sealed)
-                .map_err(|error| error.to_string())?;
-            return Ok(Some(ResolvedDeploymentWebSearch {
-                provider: WebSearchProviderKind::DeepSeek,
-                base_url: DEEPSEEK_SEARCH_BASE_URL.to_owned(),
-                api_key,
-                provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
-                price_per_1k_micro_usd: Some(config.price_per_1k_micro_usd.unwrap_or_else(|| {
-                    scale_micro_usd_to_milli_credits(
-                        DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
-                        catalog_credits_per_usd,
-                    )
-                })),
-            }));
-        }
-        let providers = self
-            .store
-            .list_host_providers()
-            .await
-            .map_err(|error| error.to_string())?;
-        let Some(provider) = providers
-            .into_iter()
-            .find(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
-        else {
-            return Ok(None);
-        };
-        let api_key = self
-            .open_provider_key(provider.id, &provider.sealed_api_key)
-            .map_err(|error| error.to_string())?;
-        Ok(Some(ResolvedDeploymentWebSearch {
-            provider: WebSearchProviderKind::DeepSeek,
-            base_url: provider.base_url,
-            api_key,
-            provider_name: web_search_provider_name(WebSearchProviderKind::DeepSeek).to_owned(),
-            price_per_1k_micro_usd: Some(config.price_per_1k_micro_usd.unwrap_or_else(|| {
+        let provider_name =
+            |provider: WebSearchProviderKind| web_search_provider_name(provider).to_owned();
+        let reuse_price = || {
+            config.price_per_1k_micro_usd.unwrap_or_else(|| {
                 scale_micro_usd_to_milli_credits(
                     DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
                     catalog_credits_per_usd,
                 )
+            })
+        };
+        match (config.provider, sealed) {
+            (WebSearchProviderKind::Searxng, _) => {
+                let Some(base_url) = config.base_url else {
+                    return Ok(None);
+                };
+                let Some(price) = config.price_per_1k_micro_usd else {
+                    return Err("a hosted SearXNG backend needs a price".to_owned());
+                };
+                Ok(Some(AdmittedWebSearch {
+                    provider: WebSearchProviderKind::Searxng,
+                    base_url,
+                    provider_name: provider_name(WebSearchProviderKind::Searxng),
+                    price_per_1k_micro_usd: Some(price),
+                    credential: WebSearchCredential::Keyless,
+                }))
+            }
+            (WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave, Some(sealed)) => {
+                let Some(price) = config.price_per_1k_micro_usd else {
+                    return Err("a dedicated hosted search backend needs a price".to_owned());
+                };
+                let base_url = match config.provider {
+                    WebSearchProviderKind::Tavily => TAVILY_SEARCH_BASE_URL,
+                    WebSearchProviderKind::Brave => BRAVE_SEARCH_BASE_URL,
+                    _ => unreachable!("dedicated backend matched above"),
+                };
+                Ok(Some(AdmittedWebSearch {
+                    provider: config.provider,
+                    base_url: base_url.to_owned(),
+                    provider_name: provider_name(config.provider),
+                    price_per_1k_micro_usd: Some(price),
+                    credential: WebSearchCredential::SearchKey(sealed),
+                }))
+            }
+            (WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave, None) => Ok(None),
+            (WebSearchProviderKind::DeepSeek, Some(sealed)) => Ok(Some(AdmittedWebSearch {
+                provider: WebSearchProviderKind::DeepSeek,
+                base_url: DEEPSEEK_SEARCH_BASE_URL.to_owned(),
+                provider_name: provider_name(WebSearchProviderKind::DeepSeek),
+                price_per_1k_micro_usd: Some(reuse_price()),
+                credential: WebSearchCredential::SearchKey(sealed),
             })),
-        }))
+            (WebSearchProviderKind::Auto | WebSearchProviderKind::DeepSeek, _) => {
+                let providers = self
+                    .store
+                    .list_host_providers()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let Some(provider) = providers
+                    .into_iter()
+                    .find(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(AdmittedWebSearch {
+                    provider: WebSearchProviderKind::DeepSeek,
+                    base_url: provider.base_url,
+                    provider_name: provider_name(WebSearchProviderKind::DeepSeek),
+                    price_per_1k_micro_usd: Some(reuse_price()),
+                    credential: WebSearchCredential::ProviderKey {
+                        id: provider.id,
+                        sealed: provider.sealed_api_key,
+                    },
+                }))
+            }
+        }
     }
 
     /// Builds the Space-facing Deployment Model catalog for one User in one Space.
@@ -2374,6 +2420,30 @@ impl ControlPlane {
         ))
     }
 
+    /// Reads the Deployment's hosted web search configuration view without the
+    /// Model catalog or any secret.
+    pub async fn delegated_web_search_config(&self) -> Result<WebSearchConfigView, String> {
+        self.current_web_search_view()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Decides whether the Deployment admits a hosted standalone web search
+    /// supply for one Space and Account, without opening any sealed key.
+    pub async fn delegated_web_search_supply(
+        &self,
+        space_id: Id,
+        subject: Option<&str>,
+    ) -> Result<Option<neha_record::billing::DeploymentWebSearchSupply>, String> {
+        Ok(self
+            .admit_delegated_web_search(space_id, subject)
+            .await?
+            .map(|admitted| neha_record::billing::DeploymentWebSearchSupply {
+                provider: admitted.provider,
+                base_url: admitted.base_url,
+            }))
+    }
+
     /// Resolves the Deployment's hosted standalone web search backend, if any.
     ///
     /// Explicit backends use their saved key (SearXNG uses none); Auto reuses
@@ -2388,6 +2458,20 @@ impl ControlPlane {
         space_id: Id,
         subject: Option<&str>,
     ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
+        let Some(admitted) = self.admit_delegated_web_search(space_id, subject).await? else {
+            return Ok(None);
+        };
+        admitted.open(self).map(Some)
+    }
+
+    /// Applies the Deployment's hosted web search admission (pause,
+    /// suspension, credit, configured backend, and key presence) and returns
+    /// the admitted backend before its credential is opened.
+    async fn admit_delegated_web_search(
+        &self,
+        space_id: Id,
+        subject: Option<&str>,
+    ) -> Result<Option<AdmittedWebSearch>, String> {
         let config = self
             .store
             .deployment_config()
@@ -2444,7 +2528,7 @@ impl ControlPlane {
             .sealed_web_search_api_key()
             .await
             .map_err(|error| error.to_string())?;
-        self.resolve_web_search_config(configured, sealed, config.catalog_credits_per_usd)
+        self.admit_web_search_config(configured, sealed, config.catalog_credits_per_usd)
             .await
     }
 

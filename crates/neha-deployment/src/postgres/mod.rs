@@ -21,6 +21,7 @@ pub(crate) use schema::{
     HOST_SCHEMA, HOST_V16_SCHEMA, host_v15_schema_present, host_v16_schema_present,
     host_v17_schema_present, host_v18_schema_present, host_v19_schema_present,
     host_v20_schema_present, host_v21_schema_present, host_v22_schema_present,
+    host_v23_schema_present, host_v24_schema_present,
 };
 pub(crate) use schema::{
     backfill_account_credits_from_spaces_pg, host_rollout_objects_present, initialize_with_outcome,

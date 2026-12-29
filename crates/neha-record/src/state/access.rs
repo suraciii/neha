@@ -1088,9 +1088,11 @@ macro_rules! define_state_access {
 
         impl StateDelta {
             /// Applies the validated touched changes to the committed State.
-            /// No reducer runs here and no complete collection is cloned.
-            pub fn apply_to(&self, state: &mut State) {
-                $(self.$field.apply_to(&mut state.$field);)*
+            ///
+            /// Map values are moved in without cloning them; every other
+            /// collection keeps its borrow-based application.
+            pub fn into_apply(self, state: &mut State) {
+                $(self.$field.into_apply(&mut state.$field);)*
                 $(self.$bfield.apply_to(&mut state.$bfield);)*
                 $(
                     if !self.$vfield.is_empty() {

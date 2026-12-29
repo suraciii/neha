@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use neha::id::Id;
-use neha::surface::AccountCreditSummary;
+use neha::surface::{AccountCreditSummary, WebSearchConfigView};
 use neha::usage::{ModelPricing, ProviderScope, Usage, UsageCallKind};
 use neha::vault::SecretString;
 use neha_computer::{ActionResult, ActionStatus};
@@ -334,6 +334,10 @@ impl DelegatedModels for FailingCatalogDeployment {
 
     fn resolve_runtime(&self, _: Id, _: Id) -> BoxFuture<'_, RuntimeResult> {
         Box::pin(async { Ok(None) })
+    }
+
+    fn web_search_config(&self) -> BoxFuture<'_, Result<WebSearchConfigView, String>> {
+        Box::pin(async { Err("control plane unavailable".to_owned()) })
     }
 
     fn account_credit(&self, _: Id, _: Option<String>) -> BoxFuture<'_, CreditResult> {

@@ -970,18 +970,15 @@ pub struct SpaceSession {
     pub host_session_id: Id,
 }
 
-/// One live Space credential resolved with its Host Session and Account.
-///
-/// This is the single JOIN resolution [`HostStore::resolve_space_session_full`]
-/// returns: every liveness condition (Space active and undeleted, Membership
-/// present, Host Session live, Account active) is part of the same query, so
-/// callers never assemble a partial answer from separate reads.
+/// The live Account, Session and Membership admitted to a Space by one query.
 #[derive(Clone, Debug)]
 pub struct ResolvedSpaceSession {
     /// The live Host Account the credential signs in.
     pub account: HostAccount,
     /// The live Host Session that admitted the Space credential.
     pub session: HostSession,
+    /// The Host directory role, used only to provision a missing local Member.
+    pub role: String,
 }
 
 /// The Sessions and derived Space credentials one revocation transaction closed.

@@ -332,7 +332,7 @@ fn picture_answer(picture: &neha_computer::Picture, text: &str) -> Answer {
         result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(text)),
         picture: Some(crate::computer_link::PictureBytes {
             media_type: picture.media_type.to_owned(),
-            bytes: picture.bytes.clone(),
+            bytes: picture.bytes.to_vec(),
             width: picture.width,
             height: picture.height,
             display_width: picture.display_width,

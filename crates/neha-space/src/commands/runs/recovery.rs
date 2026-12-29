@@ -6,6 +6,7 @@
 //! is [`super::execution`]'s.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use neha::id::Id;
@@ -435,7 +436,7 @@ async fn resume_run_inner(
     let picture_computer: &dyn neha_bot::ports::BotComputerPort = deps.plane.computer.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let _events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
     let links: &ComputerLinks = &plane.links;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;

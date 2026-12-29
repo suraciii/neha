@@ -3144,7 +3144,8 @@ async fn never_funded_free_model_user_gets_deployment_paused_refusal_during_glob
             match events.recv().await {
                 Ok(event) => {
                     if event.kind == EventKind::RunFinished
-                        && let Ok(finished) = serde_json::from_value::<RunFinished>(event.data)
+                        && let Ok(finished) =
+                            <RunFinished as serde::Deserialize>::deserialize(&event.data)
                         && finished.status == RunStatus::Failed
                     {
                         return finished.error.unwrap_or_default();

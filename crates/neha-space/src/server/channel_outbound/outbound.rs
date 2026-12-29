@@ -160,7 +160,7 @@ impl OutboundState {
 
 async fn process_batch(
     server: &Arc<SpaceServer>,
-    events: Vec<Event>,
+    events: Vec<Arc<Event>>,
     cursor: &mut Seq,
     outbound: &mut OutboundState,
 ) {
@@ -199,7 +199,13 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq, outbound: &mut Ou
             Err(_) => return,
         };
         if !page.events.is_empty() {
-            process_batch(server, page.events, cursor, outbound).await;
+            process_batch(
+                server,
+                page.events.into_iter().map(Arc::new).collect(),
+                cursor,
+                outbound,
+            )
+            .await;
         }
         if page.next <= before {
             return;

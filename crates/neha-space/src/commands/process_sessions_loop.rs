@@ -58,6 +58,9 @@ pub(crate) fn spawn(
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
+                        if event.kind != neha::record::EventKind::RunFinished {
+                            continue;
+                        }
                         if let Ok(neha::record::EventData::RunFinished(finished)) =
                             event.kind.decode(&event.data)
                             && let neha::record::Author::Bot(bot) = event.author

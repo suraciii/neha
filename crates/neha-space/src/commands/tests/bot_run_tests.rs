@@ -6469,7 +6469,7 @@ mod journal {
             .await
             .unwrap();
         for event in appended.events {
-            let _ = space.plane.events.send(event);
+            let _ = space.plane.events.send(std::sync::Arc::new(event));
         }
 
         tokio::time::timeout(Duration::from_secs(5), seen_wait)
@@ -6699,7 +6699,7 @@ mod journal {
             .await
             .unwrap();
         for event in waiting.events {
-            let _ = space.plane.events.send(event);
+            let _ = space.plane.events.send(std::sync::Arc::new(event));
         }
 
         tokio::time::timeout(Duration::from_secs(5), enqueue)

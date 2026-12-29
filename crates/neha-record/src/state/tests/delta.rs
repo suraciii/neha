@@ -1000,7 +1000,7 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
 
     let delta = overlay.into_delta();
     let mut applied = base.clone();
-    delta.apply_to(&mut applied);
+    delta.clone().into_apply(&mut applied);
     assert_state_eq_ignoring_ephemeral(&applied, &delta.materialize(&base));
     assert_eq!(applied.user_order, vec![new]);
     assert_eq!(applied.handoff_runs, HashSet::from([new]));
@@ -2323,7 +2323,7 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     );
     let mut patched_hot = hot.clone();
     probes::reset();
-    delta.apply_to(&mut patched_hot);
+    delta.into_apply(&mut patched_hot);
     assert_eq!(probes::vec_apply_calls(), 0);
     assert_eq!(probes::order_apply_calls(), 0);
     assert_eq!(patched_hot, hot);
@@ -2919,7 +2919,7 @@ fn evict_removes_hot_keys_and_carries_the_final_value_for_projection() {
         other => panic!("expected an evicted Question after-image, got {other:?}"),
     }
     let mut applied = base;
-    delta.apply_to(&mut applied);
+    delta.into_apply(&mut applied);
     assert!(!applied.runs.contains_key(&run));
     assert!(!applied.questions.contains_key(&question));
 }

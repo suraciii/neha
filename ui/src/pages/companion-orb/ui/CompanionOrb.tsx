@@ -8,20 +8,34 @@ import { watchSystemTheme } from "@/shared/lib/interaction";
 import { createVermilionOrbMotion } from "./vermilionOrbMotion";
 import "./CompanionOrb.css";
 
-const DRAG_THRESHOLD_PX = 5;
+const DRAG_THRESHOLD_PX = 8;
+const CLICK_SUPPRESS_MS = 400;
 const FALLBACK_BRAND_PICTURE: BotPicture = { engine: "vermilion" };
 
 export default function CompanionOrb() {
   const bridge = companionBridge();
   const [state, setState] = createSignal<CompanionState | null>(null);
   const [dragging, setDragging] = createSignal(false);
-  let cleanupDrag: (() => void) | null = null;
+  let detachDrag: (() => void) | null = null;
+  let cancelActiveDrag: (() => void) | null = null;
+  let suppressNextClick = false;
+  let suppressClickTimer: number | null = null;
+
+  function clearSuppressClick() {
+    suppressNextClick = false;
+    if (suppressClickTimer !== null) {
+      window.clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+  }
 
   onSettled(() => watchSystemTheme());
 
   onCleanup(() => {
-    cleanupDrag?.();
-    cleanupDrag = null;
+    detachDrag?.();
+    detachDrag = null;
+    cancelActiveDrag = null;
+    clearSuppressClick();
   });
 
   createEffect(
@@ -115,20 +129,34 @@ export default function CompanionOrb() {
 
   function handlePointerDown(event: PointerEvent) {
     if (event.button !== 0 || !bridge) return;
-    event.preventDefault();
-    cleanupDrag?.();
-    cleanupDrag = null;
+    clearSuppressClick();
+    cancelActiveDrag?.();
+    cancelActiveDrag = null;
+    detachDrag = null;
     const startX = event.screenX;
     const startY = event.screenY;
     let lastX = startX;
     let lastY = startY;
     let moved = false;
+    let settled = false;
+    let captured = false;
     const target = event.currentTarget as HTMLElement;
     try {
       target.setPointerCapture(event.pointerId);
+      captured = true;
     } catch {
       // Synthetic pointer events in tests may not have an active pointer id.
     }
+    void bridge.act({ type: "startOrbDrag" });
+
+    const markPointerHandled = () => {
+      clearSuppressClick();
+      suppressNextClick = true;
+      suppressClickTimer = window.setTimeout(() => {
+        suppressNextClick = false;
+        suppressClickTimer = null;
+      }, CLICK_SUPPRESS_MS);
+    };
 
     const onMove = (moveEvent: PointerEvent) => {
       const totalDx = moveEvent.screenX - startX;
@@ -149,13 +177,27 @@ export default function CompanionOrb() {
 
     const detach = () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
-      if (cleanupDrag === detach) cleanupDrag = null;
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      target.removeEventListener("lostpointercapture", onCancel);
+      if (captured) {
+        captured = false;
+        try {
+          target.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore if capture was already released.
+        }
+      }
+      if (detachDrag === detach) detachDrag = null;
+      if (cancelActiveDrag === onCancel) cancelActiveDrag = null;
     };
 
-    const finish = (endEvent: PointerEvent) => {
+    const onUp = (endEvent: PointerEvent) => {
+      if (settled) return;
+      settled = true;
       detach();
+      markPointerHandled();
       if (moved) {
         const stepDx = endEvent.screenX - lastX;
         const stepDy = endEvent.screenY - lastY;
@@ -166,10 +208,34 @@ export default function CompanionOrb() {
       }
     };
 
-    cleanupDrag = detach;
+    const onCancel = () => {
+      if (settled) return;
+      settled = true;
+      detach();
+      if (moved) {
+        markPointerHandled();
+        setDragging(false);
+        void bridge.act({ type: "saveOrbPosition", dx: 0, dy: 0 });
+      }
+    };
+
+    detachDrag = detach;
+    cancelActiveDrag = onCancel;
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    target.addEventListener("lostpointercapture", onCancel);
+  }
+
+  function handleClick(event: MouseEvent) {
+    if (!bridge) return;
+    if (event.detail !== 0 && suppressNextClick) {
+      clearSuppressClick();
+      return;
+    }
+    clearSuppressClick();
+    void bridge.act({ type: "toggleBarFromOrb" });
   }
 
   function handleContextMenu(event: MouseEvent) {
@@ -187,6 +253,7 @@ export default function CompanionOrb() {
         class={`companion-orb__btn${dragging() ? " is-dragging" : ""}${workingPulse() ? " is-working" : ""}`}
         aria-label={label()}
         onPointerDown={handlePointerDown}
+        onClick={handleClick}
         onContextMenu={handleContextMenu}
       >
         <BotAvatar

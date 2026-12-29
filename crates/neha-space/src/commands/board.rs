@@ -19,8 +19,8 @@ use crate::identity::Account;
 use neha_record::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
-    CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
-    replay_owned, store_error,
+    CommandContext, CommandEnvelope, Outcome, append, json_error, read, read_json,
+    recorded_outcome, replay_owned, store_error,
 };
 
 mod boards;
@@ -33,8 +33,7 @@ mod tasks;
 // and the command tests reach these through `board`.
 pub(crate) use self::boards::{
     BoardCreateInput, board_archive, board_canvas_save, board_create, board_delete,
-    board_file_delete, board_grant, board_grant_landing, board_update, listed_board,
-    stop_container_and_append,
+    board_file_delete, board_grant, board_grant_landing, board_update, stop_container_and_append,
 };
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{

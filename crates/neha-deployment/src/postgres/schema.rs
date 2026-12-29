@@ -17,7 +17,7 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use neha_host::HOST_SCHEMA_VERSION;
-use neha_host::store::schema::PUSH_RELAY_INDEXES;
+use neha_host::store::schema::{PUSH_RELAY_INDEXES, SESSION_INDEXES};
 
 // Re-export the Host-owned catalog, versions, probes, and Host-only operations
 // at their historical deployment paths.
@@ -27,12 +27,13 @@ pub(crate) use neha_host::store::schema::postgres::{
     HOST_V17_SCHEMA, HOST_V18_SCHEMA, HOST_V19_SCHEMA, HOST_V20_INITIAL_SEED_LOCKS,
     HOST_V20_SCHEMA, HOST_V21_SCHEMA, HOST_V22_SCHEMA, OLDEST_MIGRATABLE_HOST_VERSION,
     OLDEST_STARTUP_HOST_VERSION, OLDEST_SUPPORTED_HOST_VERSION,
-    backfill_account_credits_from_spaces_pg, ensure_host_cluster_schema, ensure_host_schema,
-    grant_gateway_host_role, host_rollout_objects_present, host_schema_converged_in_tx,
-    host_v15_schema_present, host_v16_schema_present, host_v17_schema_present,
-    host_v18_schema_present, host_v19_schema_present, host_v20_schema_present,
-    host_v21_schema_present, host_v22_schema_present, host_v23_schema_present,
-    reconcile_v20_account_credits_delta_pg, relay_index_status,
+    backfill_account_credits_from_spaces_pg, ensure_concurrent_host_indexes,
+    ensure_host_cluster_schema, ensure_host_schema, grant_gateway_host_role,
+    host_rollout_objects_present, host_schema_converged_in_tx, host_v15_schema_present,
+    host_v16_schema_present, host_v17_schema_present, host_v18_schema_present,
+    host_v19_schema_present, host_v20_schema_present, host_v21_schema_present,
+    host_v22_schema_present, host_v23_schema_present, host_v24_schema_present,
+    reconcile_v20_account_credits_delta_pg,
 };
 
 use super::migrate_schema::{self, SchemaMigration};
@@ -42,32 +43,12 @@ pub(super) async fn ensure_concurrent_indexes(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
     space_schema::ensure_concurrent_space_indexes(connection).await?;
-    let indexes = relay_index_status(connection).await?;
-    for (name, target) in PUSH_RELAY_INDEXES {
-        if let Some((_, valid)) = indexes.iter().find(|(index, _)| index == name) {
-            if *valid {
-                continue;
-            }
-            // A failed concurrent build leaves an INVALID index behind.
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP INDEX CONCURRENTLY {name}"
-            )))
-            .execute(&mut *connection)
-            .await
-            .map_err(schema_database)?;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {target}"
-        )))
-        .execute(&mut *connection)
-        .await
-        .map_err(schema_database)?;
-    }
-    Ok(())
+    ensure_concurrent_host_indexes(connection, &PUSH_RELAY_INDEXES).await?;
+    ensure_concurrent_host_indexes(connection, &SESSION_INDEXES).await
 }
 
 async fn repair_concurrent_indexes(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if host_v23_schema_present(connection).await? {
+    if host_v23_schema_present(connection).await? && host_v24_schema_present(connection).await? {
         return space_schema::ensure_concurrent_space_indexes_locked(connection).await;
     }
     let lock = space_schema::acquire_schema_session_lock(

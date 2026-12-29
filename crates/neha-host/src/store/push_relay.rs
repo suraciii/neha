@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha_sql::db::{DbExec, LockKey};
+use neha_sql::db::{DbExec, LockKey, batch_chunks};
 use subtle::ConstantTimeEq as _;
 
 use super::sessions::sqlite_table_exists;
@@ -778,43 +778,40 @@ async fn prune_channel_messages(
 async fn delete_push_relay_channels_where(
     exec: &mut DbExec<'_>,
     column: &'static str,
-    value: &str,
+    values: &[String],
     extra_column: Option<(&'static str, &str)>,
 ) -> Result<usize, HostError> {
-    if !sqlite_table_exists(exec, "push_relay_channels").await? {
+    if values.is_empty() || !sqlite_table_exists(exec, "push_relay_channels").await? {
         return Ok(0);
     }
-    let mut select = exec.sql();
-    select
-        .push("SELECT id FROM push_relay_channels WHERE ")
-        .push(column)
-        .push(" = ")
-        .bind(value);
-    if let Some((extra, extra_value)) = extra_column {
-        select
-            .push(" AND ")
-            .push(extra)
-            .push(" = ")
-            .bind(extra_value);
-    }
-    let ids: Vec<String> = exec
-        .fetch_all(select)
-        .await?
-        .into_iter()
-        .map(|row| row.col_str(0))
-        .collect::<Result<_, _>>()?;
+    // An expiry sweep can remove many Sessions, most with no channels.
+    // Only fetch the channel IDs whose messages need to be removed.
     let mut removed = 0;
-    for channel_id in &ids {
-        let mut messages = exec.sql();
-        messages
-            .push("DELETE FROM push_relay_messages WHERE channel_id = ")
-            .bind(channel_id.as_str());
-        exec.execute(messages).await?;
-        let mut channel = exec.sql();
-        channel
-            .push("DELETE FROM push_relay_channels WHERE id = ")
-            .bind(channel_id.as_str());
-        removed += usize::try_from(exec.execute(channel).await?).unwrap_or(usize::MAX);
+    for chunk in batch_chunks(exec.dialect(), values) {
+        let mut channels = exec.sql();
+        channels
+            .push("DELETE FROM push_relay_channels WHERE ")
+            .push(column)
+            .push(" ")
+            .in_strings(chunk);
+        if let Some((extra, value)) = extra_column {
+            channels.push(" AND ").push(extra).push(" = ").bind(value);
+        }
+        channels.push(" RETURNING id");
+        let ids = exec
+            .fetch_all(channels)
+            .await?
+            .iter()
+            .map(|row| row.col_str(0))
+            .collect::<Result<Vec<_>, _>>()?;
+        removed += ids.len();
+        for batch in batch_chunks(exec.dialect(), &ids) {
+            let mut messages = exec.sql();
+            messages
+                .push("DELETE FROM push_relay_messages WHERE channel_id ")
+                .in_strings(batch);
+            exec.execute(messages).await?;
+        }
     }
     Ok(removed)
 }
@@ -878,16 +875,8 @@ pub(crate) async fn delete_push_relay_channels_for_host_sessions<T: std::fmt::Di
     exec: &mut DbExec<'_>,
     host_session_ids: &[T],
 ) -> Result<usize, HostError> {
-    if host_session_ids.is_empty() || !sqlite_table_exists(exec, "push_relay_channels").await? {
-        return Ok(0);
-    }
-    let mut removed = 0;
-    for session in host_session_ids {
-        removed +=
-            delete_push_relay_channels_where(exec, "host_session_id", &session.to_string(), None)
-                .await?;
-    }
-    Ok(removed)
+    let sessions: Vec<_> = host_session_ids.iter().map(ToString::to_string).collect();
+    delete_push_relay_channels_where(exec, "host_session_id", &sessions, None).await
 }
 
 /// Deletes Push Relay channels owned by one Account.
@@ -895,7 +884,7 @@ pub(crate) async fn delete_push_relay_channels_for_account(
     exec: &mut DbExec<'_>,
     account: Id,
 ) -> Result<usize, HostError> {
-    delete_push_relay_channels_where(exec, "account_id", &account.to_string(), None).await
+    delete_push_relay_channels_where(exec, "account_id", &[account.to_string()], None).await
 }
 
 /// Deletes Push Relay channels registered by one Space.
@@ -903,7 +892,7 @@ pub(crate) async fn delete_push_relay_channels_for_space(
     exec: &mut DbExec<'_>,
     space: Id,
 ) -> Result<usize, HostError> {
-    delete_push_relay_channels_where(exec, "space_id", &space.to_string(), None).await
+    delete_push_relay_channels_where(exec, "space_id", &[space.to_string()], None).await
 }
 
 /// Deletes Push Relay channels one Member registered in one Space.
@@ -915,7 +904,7 @@ pub(crate) async fn delete_push_relay_channels_for_space_account(
     delete_push_relay_channels_where(
         exec,
         "space_id",
-        &space.to_string(),
+        &[space.to_string()],
         Some(("account_id", &account.to_string())),
     )
     .await
@@ -930,7 +919,7 @@ pub(crate) async fn delete_push_relay_channels_for_space_session(
     delete_push_relay_channels_where(
         exec,
         "space_id",
-        &space.to_string(),
+        &[space.to_string()],
         Some(("host_session_id", &host_session.to_string())),
     )
     .await

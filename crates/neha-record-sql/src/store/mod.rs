@@ -18,7 +18,7 @@ pub use neha_record::store::{
     WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
 };
 
-pub mod append;
+pub(crate) mod append;
 pub mod archive;
 pub mod auxiliary;
 pub mod background;

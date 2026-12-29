@@ -856,7 +856,7 @@ async fn verify_contract_objects_present(
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -5554,7 +5554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_v21_to_v22_expand_and_contract_install_catalog_credits_per_usd() {
+    async fn host_v21_requires_offline_to_install_catalog_credits_per_usd() {
         use super::run_migrate_schema_on_connection_with_role;
 
         let Some(base_url) = test_database_url() else {
@@ -5584,15 +5584,22 @@ mod tests {
                 .unwrap()
         );
 
-        let expand = run_migrate_schema_on_connection_with_role(
+        let refused = run_migrate_schema_on_connection_with_role(
             &mut conn,
             SchemaMigration::Expand,
             Some("neha_runtime"),
         )
         .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("--offline"), "{refused}");
+        let offline = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Offline,
+            Some("neha_runtime"),
+        )
+        .await
         .unwrap();
-        assert_eq!(expand.host_version, 21);
-        assert_eq!(expand.host_min_reader_version, 21);
+        assert_eq!(offline.host_version, HOST_SCHEMA_VERSION);
         assert!(
             super::super::host_v22_schema_present(&mut conn)
                 .await
@@ -5628,6 +5635,117 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(persisted, Some(720));
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&iso_url, &schema).await.unwrap();
+        isolated.drop_database().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_v23_to_v24_expand_and_contract_install_session_indexes() {
+        use super::run_migrate_schema_on_connection_with_role;
+
+        let Some(base_url) = test_database_url() else {
+            return;
+        };
+        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
+            .await
+            .unwrap();
+        let iso_url = isolated.url().to_owned();
+        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
+        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO host_sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES ('session-v23', $1, 'account-v23', 'browser', 'Web', 1, 2)",
+        )
+        .bind([3_u8; 32].as_slice())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_sessions \
+             (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
+             VALUES ('space-session-v23', $1, 'space-v23', 'account-v23', 'session-v23', 1, 2)",
+        )
+        .bind([4_u8; 32].as_slice())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // A v23 Host reads and writes while `--expand` builds the new indexes
+        // without advancing either marker.
+        for (name, _) in neha_host::store::schema::SESSION_INDEXES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {name}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE host_schema SET version = 23, min_reader_version = 23")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(
+            !super::super::host_v24_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+
+        let expand = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Expand,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(expand.host_version, 23);
+        assert_eq!(expand.host_min_reader_version, 23);
+        assert!(
+            super::super::host_v24_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+
+        let contract = run_migrate_schema_on_connection_with_role(
+            &mut conn,
+            SchemaMigration::Contract,
+            Some("neha_runtime"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(contract.host_version, HOST_SCHEMA_VERSION);
+        assert_eq!(contract.host_min_reader_version, HOST_SCHEMA_VERSION);
+        assert!(
+            super::super::host_v23_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+        assert!(
+            super::super::host_v24_schema_present(&mut conn)
+                .await
+                .unwrap()
+        );
+
+        let host_sessions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM host_sessions WHERE id = 'session-v23'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(host_sessions, 1, "contract keeps existing Sessions");
+        let space_sessions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM space_sessions WHERE id = 'space-session-v23'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            space_sessions, 1,
+            "contract keeps existing Space credentials"
+        );
 
         drop(conn);
         admin.close().await;

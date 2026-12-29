@@ -13,7 +13,7 @@ use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use neha::id::Id;
@@ -84,15 +84,28 @@ fn max_space_semaphore_permits(max_connections: u32) -> usize {
     max_connections.saturating_sub(1).max(1) as usize
 }
 
-/// Reads the optional `NEHA_PG_SPACE_MAX_CONCURRENCY` override with the same
-/// lenient parsing as `pool_max_connections()` and clamps it to the pool.
-fn space_semaphore_permits_for(max_connections: u32, configured: Option<&str>) -> usize {
-    let ceiling = max_space_semaphore_permits(max_connections);
+/// Parses the optional `NEHA_PG_SPACE_MAX_CONCURRENCY` override leniently.
+fn parse_space_semaphore_override(configured: Option<&str>) -> Option<usize> {
     configured
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|permits| *permits > 0)
+}
+
+/// Clamps a parsed override to the pool-derived permit range.
+fn space_semaphore_permits_for(max_connections: u32, configured: Option<usize>) -> usize {
+    let ceiling = max_space_semaphore_permits(max_connections);
+    configured
         .map(|permits| permits.clamp(1, ceiling))
         .unwrap_or_else(|| default_space_semaphore_permits(max_connections).min(ceiling))
+}
+
+/// Parses `NEHA_PG_SPACE_MAX_CONCURRENCY` once per process.
+fn configured_space_semaphore_permits() -> Option<usize> {
+    static CONFIGURED: OnceLock<Option<usize>> = OnceLock::new();
+    *CONFIGURED.get_or_init(|| {
+        let value = std::env::var("NEHA_PG_SPACE_MAX_CONCURRENCY").ok();
+        parse_space_semaphore_override(value.as_deref())
+    })
 }
 
 fn space_semaphore_permits() -> usize {
@@ -102,8 +115,7 @@ fn space_semaphore_permits() -> usize {
     } else {
         pool_max_connections()
     };
-    let override_value = std::env::var("NEHA_PG_SPACE_MAX_CONCURRENCY").ok();
-    space_semaphore_permits_for(max_connections, override_value.as_deref())
+    space_semaphore_permits_for(max_connections, configured_space_semaphore_permits())
 }
 
 /// Returns the process-wide fairness permit for one Space id.
@@ -845,13 +857,20 @@ mod tests {
 
     #[test]
     fn space_semaphore_permits_clamp_and_ignore_invalid_overrides() {
-        assert_eq!(super::space_semaphore_permits_for(10, Some(" 7 ")), 7);
-        assert_eq!(super::space_semaphore_permits_for(10, Some("99")), 9);
-        assert_eq!(super::space_semaphore_permits_for(2, Some("9")), 1);
-        assert_eq!(super::space_semaphore_permits_for(10, Some("0")), 5);
-        assert_eq!(super::space_semaphore_permits_for(10, Some("abc")), 5);
-        assert_eq!(super::space_semaphore_permits_for(10, Some("-3")), 5);
-        assert_eq!(super::space_semaphore_permits_for(10, Some("")), 5);
+        let permits = |max_connections, configured| {
+            super::space_semaphore_permits_for(
+                max_connections,
+                super::parse_space_semaphore_override(configured),
+            )
+        };
+        assert_eq!(permits(10, Some(" 7 ")), 7);
+        assert_eq!(permits(10, Some("99")), 9);
+        assert_eq!(permits(2, Some("9")), 1);
+        assert_eq!(permits(10, Some("0")), 5);
+        assert_eq!(permits(10, Some("abc")), 5);
+        assert_eq!(permits(10, Some("-3")), 5);
+        assert_eq!(permits(10, Some("")), 5);
+        assert_eq!(permits(10, None), 5);
     }
 
     #[test]

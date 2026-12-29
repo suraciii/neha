@@ -8,6 +8,7 @@
 //! adapters (such as the SSH Computer) implement the seam outside the domain.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -446,8 +447,8 @@ pub trait ComputerRuntime {
 pub struct Picture {
     /// The media type, always `image/jpeg`.
     pub media_type: &'static str,
-    /// The JPEG bytes.
-    pub bytes: Vec<u8>,
+    /// The JPEG bytes, shared cheaply when the picture is cloned.
+    pub bytes: Arc<[u8]>,
     /// The picture's width.
     pub width: u32,
     /// The picture's height.
@@ -3313,7 +3314,7 @@ mod tests {
         let _ = (bytes, format);
         Ok(Picture {
             media_type: "image/jpeg",
-            bytes: Vec::new(),
+            bytes: Vec::new().into(),
             width: 8,
             height: 8,
             display_width: 64,

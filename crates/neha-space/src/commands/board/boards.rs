@@ -1197,36 +1197,21 @@ pub(crate) async fn board_delete(
     Ok(outcome)
 }
 
-/// Strips the Board's Canvas body for list responses while setting `canvas_present`.
-pub(crate) fn listed_board(mut board: BoardView) -> BoardView {
-    if board.standalone {
-        board.canvas_present = Some(
-            board
-                .canvas
-                .as_ref()
-                .is_some_and(|canvas| !canvas.content.trim().is_empty()),
-        );
-    }
-    board.canvas = None;
-    board
-}
-
 pub(in crate::commands) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
     archived: bool,
 ) -> Result<Outcome, ApiError> {
-    read(context.state(), |state| {
+    read_json(context.state(), |state| {
         let mut boards = state
             .boards
             .values()
             .filter(|board| board.archived == archived)
             .filter(|board| crate::board::readable(state, board, account.id, account.administers()))
-            .cloned()
-            .map(listed_board)
+            .map(BoardView::listed)
             .collect::<Vec<_>>();
         boards.sort_by_key(|board| (board.created, board.board));
-        Ok(json!(boards))
+        Ok(boards)
     })
 }
 

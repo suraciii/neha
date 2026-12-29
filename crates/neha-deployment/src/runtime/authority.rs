@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use neha::id::Id;
+use neha_space::identity::DelegatedCredentialSource;
 use neha_space::server::{DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 
 use neha_host::control_plane::seam::{self, SpaceControl};
@@ -99,91 +100,51 @@ impl SessionAuthority for DeploymentRuntime {
                 return Ok(None);
             };
             let token_hash = store::hash_token(token);
-            // A Space subdomain credential is resolved by one JOIN that proves
-            // the Space credential, its root Host Session, the Account, the
-            // active Space, and the live Membership together. SingleOrigin
-            // never accepts a derived Space credential, so only Subdomain
-            // tries this first; a native bearer token misses it and falls
-            // through to the Host Session path below.
-            if !self.cp.single_origin()
-                && let Some(resolved) = self
-                    .cp
-                    .store()
+            let store = self.cp.store();
+            // Only a subdomain accepts a derived credential. Native clients
+            // present a root Session on either origin. Each lookup proves the
+            // Account, Session, active Space and Membership in one snapshot.
+            let derived = if self.cp.single_origin() {
+                None
+            } else {
+                store
                     .resolve_space_session_full(space, &token_hash)
                     .await
                     .map_err(|error| error.to_string())?
-            {
-                if self.placement.is_cluster() {
-                    self.ensure_cluster_identity(
-                        space,
-                        resolved.account.id,
-                        &resolved.account.display_name,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
-                }
-                return Ok(Some(DelegatedIdentity {
-                    host_account_id: resolved.account.id,
-                    subject: self.cp.subject(space, resolved.account.id),
-                    display_name: resolved.account.display_name,
-                    host_session_id: resolved.session.id,
-                    kind: resolved.session.kind,
-                    name: resolved.session.name,
-                    created_at: resolved.session.created_at,
-                    last_seen: resolved.session.last_seen,
-                    credential_source:
-                        neha_space::identity::DelegatedCredentialSource::SpaceSession,
-                }));
-            }
-            // Native clients keep one Host Session and send it to both planes.
-            // Browsers on Space subdomains still use the one-use /__auth
-            // handoff below, so their Origin and cookie isolation is unchanged.
-            if let Some((account, session)) = self
-                .cp
-                .store()
-                .authenticate(&token_hash)
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                let Some(space) = self
-                    .cp
-                    .store()
-                    .space(space)
+            };
+            let (resolved, credential_source) = if let Some(derived) = derived {
+                (derived, DelegatedCredentialSource::SpaceSession)
+            } else {
+                let Some(root) = store
+                    .resolve_host_session_full(space, &token_hash)
                     .await
                     .map_err(|error| error.to_string())?
                 else {
                     return Ok(None);
                 };
-                if space.status != SpaceStatus::Active
-                    || space.deleted_at.is_some()
-                    || self
-                        .cp
-                        .store()
-                        .space_membership(space.id, account.id)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .is_none()
-                {
-                    return Ok(None);
-                }
-                if self.placement.is_cluster() {
-                    self.ensure_cluster_identity(space.id, account.id, &account.display_name)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                return Ok(Some(DelegatedIdentity {
-                    host_account_id: account.id,
-                    subject: self.cp.subject(space.id, account.id),
-                    display_name: account.display_name,
-                    host_session_id: session.id,
-                    kind: session.kind,
-                    name: session.name,
-                    created_at: session.created_at,
-                    last_seen: session.last_seen,
-                    credential_source: neha_space::identity::DelegatedCredentialSource::HostSession,
-                }));
+                (root, DelegatedCredentialSource::HostSession)
+            };
+            let store::ResolvedSpaceSession {
+                account,
+                session,
+                role,
+            } = resolved;
+            if self.placement.is_cluster() {
+                self.provision_cluster_identity(space, account.id, &account.display_name, &role)
+                    .await
+                    .map_err(|error| error.to_string())?;
             }
-            Ok(None)
+            Ok(Some(DelegatedIdentity {
+                host_account_id: account.id,
+                subject: self.cp.subject(space, account.id),
+                display_name: account.display_name,
+                host_session_id: session.id,
+                kind: session.kind,
+                name: session.name,
+                created_at: session.created_at,
+                last_seen: session.last_seen,
+                credential_source,
+            }))
         })
     }
 
@@ -924,9 +885,43 @@ mod tests {
         assert_eq!(native.host_account_id, fixture.member.id);
         assert_eq!(
             fixture.hosting.cp.store().read_count_for_test(),
-            4,
-            "a native bearer token misses the Space query, then authenticates, reads its Space, and checks Membership"
+            2,
+            "a native bearer token misses the Space query, then resolves in one Host JOIN"
         );
+    }
+
+    #[tokio::test]
+    async fn cluster_identity_repairs_a_departed_admin_as_a_returning_member() {
+        let f = subdomain_fixture().await;
+        let runtime = f.hosting.open_runtime(&f.space.address).await.unwrap();
+        let subject = f.hosting.cp.subject(f.space.id, f.member.id);
+        let server = &runtime.server;
+        // After departure the old identity remains, but UserRemoved has
+        // removed the roster entry. The new invitation grants only Member.
+        let old = server
+            .identity
+            .create_delegated_account(
+                neha_space::server::DELEGATED_ISSUER,
+                &subject,
+                "Member",
+                neha::role::Role::Admin,
+            )
+            .await
+            .unwrap();
+        assert!(!server.state.read().unwrap().users.contains_key(&old.id));
+        f.hosting
+            .ensure_cluster_identity(f.space.id, f.member.id, "Member")
+            .await
+            .unwrap();
+        let current = server
+            .identity
+            .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.role, neha::role::Role::Member);
+        assert!(server.state.read().unwrap().users.contains_key(&old.id));
+        f.hosting.stop_space_runtime(f.space.id).await;
     }
 
     /// Revocation, Membership departure, a disabled Space, and a disabled

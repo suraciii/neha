@@ -393,13 +393,15 @@ impl Drop for ClusterNode {
 }
 
 /// Writes the earliest Automation or Request expiry for one Space.
+///
+/// The transaction must already be Space-scoped: [`ScopedPgTx`] sets
+/// `neha.space_id` once at begin, so this write reuses that transaction-local
+/// configuration instead of issuing another `set_config` round trip.
 pub async fn write_next_wakeup(
-    transaction: &mut PgConnection,
-    space_id: Id,
+    transaction: &mut ScopedPgTx,
     next_due_at: Option<Timestamp>,
 ) -> Result<(), StoreError> {
-    let space_uuid = *space_id.as_uuid();
-    set_space_config(transaction, space_uuid).await?;
+    let space_uuid = *transaction.space_id().as_uuid();
     match next_due_at {
         Some(at) => {
             sqlx::query(
@@ -408,13 +410,13 @@ pub async fn write_next_wakeup(
             )
             .bind(space_uuid)
             .bind(at.as_microseconds())
-            .execute(transaction)
+            .execute(transaction.conn_mut())
             .await?;
         }
         None => {
             sqlx::query("DELETE FROM space_next_wakeups WHERE space_id = $1")
                 .bind(space_uuid)
-                .execute(transaction)
+                .execute(transaction.conn_mut())
                 .await?;
         }
     }
@@ -1225,11 +1227,11 @@ mod tests {
             .await
             .unwrap();
 
-        let mut tx = pool.begin().await.unwrap();
         for space in [unowned_space, owned_space, expired_space] {
-            write_next_wakeup(&mut tx, space, Some(past)).await.unwrap();
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            write_next_wakeup(&mut tx, Some(past)).await.unwrap();
+            tx.commit().await.unwrap();
         }
-        tx.commit().await.unwrap();
 
         let mut scanner = try_wake_scanner_lock(&pool, &scanner_pool)
             .await

@@ -19,8 +19,8 @@ use super::super::{Outcome, execute};
 use super::test_support::*;
 use crate::identity::{Account, Session};
 use crate::model::web_search::{
-    ClientSearchScope, ClientSearchSource, WebSearchScope, effective_web_search,
-    resolve_client_search, resolve_client_search_for_test,
+    ClientSearchPurpose, ClientSearchResolution, ClientSearchScope, ClientSearchSource,
+    WebSearchScope, effective_web_search, resolve_client_search,
 };
 use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};
 
@@ -574,6 +574,11 @@ impl DelegatedModels for HostedSearch {
         Box::pin(async { Ok(None) })
     }
 
+    fn web_search_config(&self) -> BoxFuture<'_, Result<WebSearchConfigView, String>> {
+        let view = self.view.clone();
+        Box::pin(async move { Ok(view) })
+    }
+
     fn resolve_web_search_runtime(
         &self,
         _space_id: Id,
@@ -582,6 +587,22 @@ impl DelegatedModels for HostedSearch {
     {
         let runtime = self.runtime.clone();
         Box::pin(async move { Ok(runtime) })
+    }
+
+    fn web_search_supply(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<neha_record::billing::DeploymentWebSearchSupply>, String>>
+    {
+        let supply =
+            self.runtime
+                .as_ref()
+                .map(|runtime| neha_record::billing::DeploymentWebSearchSupply {
+                    provider: runtime.provider,
+                    base_url: runtime.base_url.clone(),
+                });
+        Box::pin(async move { Ok(supply) })
     }
 
     fn account_credit(
@@ -636,8 +657,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         false,
         WebSearchScope::Default,
         &auto,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("the hosted supply resolves");
     assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
     assert_eq!(resolved.provider_name, "DeepSeek Search");
@@ -658,10 +681,11 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         false,
         WebSearchScope::Default,
         &auto,
+        ClientSearchPurpose::Execute,
     )
     .await;
     assert!(cooling.is_none(), "Automatic skips a cooling candidate");
-    let tested = resolve_client_search_for_test(
+    let tested = resolve_client_search(
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -670,8 +694,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         false,
         WebSearchScope::Default,
         &auto,
+        ClientSearchPurpose::Test,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("a diagnostic Test still resolves a cooling Automatic candidate");
     assert_eq!(tested.provider, WebSearchProviderKind::DeepSeek);
     neha_model_client::web::cooldown::clear(SearchBackend::DeepSeek, hosted_url);
@@ -693,8 +719,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         false,
         WebSearchScope::Space,
         &searxng,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("SearXNG resolves from its base URL");
     assert_eq!(resolved.provider, WebSearchProviderKind::Searxng);
     assert_eq!(resolved.provider_name, "SearXNG");
@@ -717,8 +745,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         false,
         WebSearchScope::Space,
         &searxng,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("an explicit provider stays selected while cooling");
     assert_eq!(still.provider, WebSearchProviderKind::Searxng);
     neha_model_client::web::cooldown::clear(SearchBackend::Searxng, "https://searxng.example");
@@ -992,8 +1022,10 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         false,
         scope,
         &stored,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("the hosted backend resolves");
     assert_eq!(resolved.provider, WebSearchProviderKind::Tavily);
     assert_eq!(resolved.scope, ProviderScope::Deployment);
@@ -1026,8 +1058,10 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         false,
         scope,
         &stored,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("the local DeepSeek Provider resolves first");
     assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
     assert_eq!(resolved.scope, ProviderScope::Space);
@@ -1069,8 +1103,10 @@ async fn inherited_automatic_deployment_reuses_a_hosted_deepseek_backend() {
         false,
         scope,
         &stored,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("the hosted Automatic backend resolves");
     assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
     assert_eq!(resolved.scope, ProviderScope::Deployment);
@@ -1122,8 +1158,10 @@ async fn space_default_automatic_config_still_reuses_a_solo_personal_deepseek_pr
         true,
         scope,
         &stored,
+        ClientSearchPurpose::Execute,
     )
     .await
+    .and_then(ClientSearchResolution::into_resolved)
     .expect("the Personal DeepSeek Provider is reused");
     assert_eq!(resolved.provider, WebSearchProviderKind::DeepSeek);
     assert_eq!(resolved.scope, ProviderScope::Personal);
@@ -1284,7 +1322,14 @@ async fn an_inherited_hosted_backend_does_not_suppress_free_deepseek_auxiliary_s
         .unwrap();
     let tools = space
         .plane
-        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), Id::new())
+        .resolve_run_web_tools(
+            &space.plane.state,
+            &provider,
+            &model,
+            Id::new(),
+            Id::new(),
+            ClientSearchPurpose::Execute,
+        )
         .await
         .expect("the Space plans a step");
     assert_eq!(
@@ -2079,7 +2124,14 @@ async fn local_search_survives_a_closed_identity_while_default_inheritance_fails
     space.plane.state.write().unwrap().space_web_search = Some(searxng);
     let tools = space
         .plane
-        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .resolve_run_web_tools(
+            &space.plane.state,
+            &provider,
+            &model,
+            Id::new(),
+            acting,
+            ClientSearchPurpose::Execute,
+        )
         .await
         .expect("local search survives the closed Identity pool");
     assert!(tools.plan.offer_web_search && tools.plan.offer_web_fetch);
@@ -2192,6 +2244,10 @@ impl DelegatedModels for FailingCatalogDeployment {
         Box::pin(async { Ok(None) })
     }
 
+    fn web_search_config(&self) -> BoxFuture<'_, Result<WebSearchConfigView, String>> {
+        Box::pin(async { Err("control plane unavailable".to_owned()) })
+    }
+
     fn account_credit(
         &self,
         _: Id,
@@ -2243,7 +2299,14 @@ async fn delegated_catalog_failure_fails_closed_for_default_scope_while_local_co
     // Default scope (inheriting from Deployment): catalog failure must fail closed.
     let err = space
         .plane
-        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .resolve_run_web_tools(
+            &space.plane.state,
+            &provider,
+            &model,
+            Id::new(),
+            acting,
+            ClientSearchPurpose::Execute,
+        )
         .await
         .err()
         .expect("default scope must fail closed when delegated catalog fails");
@@ -2265,7 +2328,14 @@ async fn delegated_catalog_failure_fails_closed_for_default_scope_while_local_co
     space.plane.state.write().unwrap().space_web_search = Some(Default::default());
     let tools = space
         .plane
-        .resolve_run_web_tools(&space.plane.state, &provider, &model, Id::new(), acting)
+        .resolve_run_web_tools(
+            &space.plane.state,
+            &provider,
+            &model,
+            Id::new(),
+            acting,
+            ClientSearchPurpose::Execute,
+        )
         .await
         .expect("explicit Space config does not depend on Deployment catalog");
     assert!(tools.plan.native_web_search.is_some());

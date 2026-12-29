@@ -76,7 +76,7 @@ pub fn from_encoded(
 
     Some(Picture {
         media_type: MEDIA_TYPE,
-        bytes,
+        bytes: bytes.into(),
         width,
         height,
         display_width,
@@ -96,7 +96,7 @@ pub fn from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
 
     Some(Picture {
         media_type: MEDIA_TYPE,
-        bytes,
+        bytes: bytes.into(),
         width,
         height,
         display_width: width,
@@ -269,7 +269,7 @@ pub fn encode_picture_owned(
     }
     Ok(Picture {
         media_type: MEDIA_TYPE,
-        bytes,
+        bytes: bytes.into(),
         width: target_width,
         height: target_height,
         display_width: width,
@@ -482,7 +482,7 @@ fn encode_vision_jpeg(
             if bytes.len() <= VISION_MAX_PICTURE_BYTES {
                 return Ok(Picture {
                     media_type: MEDIA_TYPE,
-                    bytes,
+                    bytes: bytes.into(),
                     width,
                     height,
                     display_width,
@@ -615,7 +615,7 @@ pub fn vision_from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
     if orientation == image::metadata::Orientation::NoTransforms {
         return Some(Picture {
             media_type: MEDIA_TYPE,
-            bytes,
+            bytes: bytes.into(),
             width,
             height,
             display_width: width,
@@ -677,7 +677,7 @@ pub fn vision_from_jpeg_header(bytes: Vec<u8>) -> Option<Picture> {
     }
     Some(Picture {
         media_type: MEDIA_TYPE,
-        bytes,
+        bytes: bytes.into(),
         width,
         height,
         display_width: width,
@@ -875,7 +875,7 @@ mod tests {
         let picture = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a picture");
         let accepted = from_encoded(
             "image/jpeg",
-            picture.bytes.clone(),
+            picture.bytes.to_vec(),
             picture.width,
             picture.height,
             picture.display_width,
@@ -886,7 +886,7 @@ mod tests {
 
         // A media type this build does not make is not a picture.
         assert!(
-            from_encoded("image/png", picture.bytes.clone(), 2, 2, 2, 2).is_none(),
+            from_encoded("image/png", picture.bytes.to_vec(), 2, 2, 2, 2).is_none(),
             "the media type must name a JPEG"
         );
         // The JPEG start of image is not a picture: the bytes must decode.
@@ -896,11 +896,11 @@ mod tests {
         );
         // A declared size outside the bounds is refused before any decode.
         assert!(
-            from_encoded("image/jpeg", picture.bytes.clone(), MAX_EDGE + 1, 2, 2, 2).is_none(),
+            from_encoded("image/jpeg", picture.bytes.to_vec(), MAX_EDGE + 1, 2, 2, 2).is_none(),
             "an oversized picture is refused"
         );
         assert!(
-            from_encoded("image/jpeg", picture.bytes, 0, 0, 2, 2).is_none(),
+            from_encoded("image/jpeg", picture.bytes.to_vec(), 0, 0, 2, 2).is_none(),
             "a picture with no pixels is refused"
         );
     }
@@ -938,7 +938,7 @@ mod tests {
         assert!(
             from_encoded(
                 "image/jpeg",
-                picture.bytes,
+                picture.bytes.to_vec(),
                 picture.width,
                 picture.height,
                 picture.display_width,
@@ -1226,7 +1226,11 @@ mod tests {
             let picture = vision_from_jpeg_header(header.clone()).expect("the header is enough");
             assert_eq!((picture.width, picture.height), (32, 64));
             assert_eq!((picture.display_width, picture.display_height), (32, 64));
-            assert_eq!(picture.bytes, header, "a cache hit keeps the cached bytes");
+            assert_eq!(
+                picture.bytes.as_ref(),
+                header.as_slice(),
+                "a cache hit keeps the cached bytes"
+            );
         }
     }
 
@@ -1290,7 +1294,7 @@ mod tests {
     #[test]
     fn a_recorded_picture_decodes_to_its_own_size() {
         let picture = encode_picture(&with_red_pixel(3, 2, 1, 1), 3, 2).expect("a picture");
-        let recorded = from_jpeg(picture.bytes.clone()).expect("the record's JPEG decodes");
+        let recorded = from_jpeg(picture.bytes.to_vec()).expect("the record's JPEG decodes");
         assert_eq!((recorded.width, recorded.height), (3, 2));
         assert_eq!(recorded.bytes, picture.bytes);
         assert!(

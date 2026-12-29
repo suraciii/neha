@@ -90,6 +90,105 @@ describe("CompanionOrb", () => {
     expect(actions).toContainEqual({ type: "openOrbMenu" });
   });
 
+  it("treats slight pointer jitter as a single click, supports keyboard and fallback click, and drags cleanly past the threshold", () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => sampleState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "win32",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionOrb />);
+    const btn = view.getByRole("button");
+    const captureSpy = vi.fn();
+    Object.defineProperty(btn, "setPointerCapture", { value: captureSpy, configurable: true });
+
+    // 6px jitter stays under the 8px drag threshold and deduplicates the trailing synthetic click.
+    fireEvent.pointerDown(btn, { button: 0, screenX: 100, screenY: 100, pointerId: 1 });
+    fireEvent.pointerMove(window, { screenX: 106, screenY: 100, pointerId: 1 });
+    fireEvent.pointerUp(window, { screenX: 106, screenY: 100, pointerId: 1 });
+    fireEvent.click(btn, { detail: 1 });
+    expect(captureSpy).toHaveBeenCalledWith(1);
+    expect(actions).toEqual([{ type: "startOrbDrag" }, { type: "toggleBarFromOrb" }]);
+
+    // Keyboard activation (detail === 0) works even immediately after a pointer click.
+    actions.length = 0;
+    fireEvent.click(btn, { detail: 0 });
+    expect(actions).toEqual([{ type: "toggleBarFromOrb" }]);
+
+    // Dragging past 8px moves from the press anchor and suppresses the trailing pointer click.
+    actions.length = 0;
+    fireEvent.pointerDown(btn, { button: 0, screenX: 100, screenY: 100, pointerId: 2 });
+    fireEvent.pointerMove(window, { screenX: 120, screenY: 105, pointerId: 2 });
+    fireEvent.pointerUp(window, { screenX: 120, screenY: 105, pointerId: 2 });
+    fireEvent.click(btn, { detail: 1 });
+    expect(actions).toEqual([
+      { type: "startOrbDrag" },
+      { type: "moveOrb", dx: 20, dy: 5 },
+      { type: "saveOrbPosition", dx: 0, dy: 0 },
+    ]);
+  });
+
+  it("finalizes dragging cleanly on blur, pointercancel, and re-entrant pointerdown without sticking", () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => sampleState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "win32",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionOrb />);
+    const btn = view.getByRole("button");
+
+    // Blur mid-drag saves the orb position and clears the dragging state.
+    flush(() => {
+      fireEvent.pointerDown(btn, { button: 0, screenX: 100, screenY: 100, pointerId: 1 });
+      fireEvent.pointerMove(window, { screenX: 120, screenY: 100, pointerId: 1 });
+    });
+    expect(btn.classList.contains("is-dragging")).toBe(true);
+    flush(() => fireEvent.blur(window));
+    expect(btn.classList.contains("is-dragging")).toBe(false);
+    expect(actions).toEqual([
+      { type: "startOrbDrag" },
+      { type: "moveOrb", dx: 20, dy: 0 },
+      { type: "saveOrbPosition", dx: 0, dy: 0 },
+    ]);
+
+    // A re-entrant pointerdown mid-drag settles the first drag cleanly and clears is-dragging.
+    actions.length = 0;
+    flush(() => {
+      fireEvent.pointerDown(btn, { button: 0, screenX: 100, screenY: 100, pointerId: 2 });
+      fireEvent.pointerMove(window, { screenX: 120, screenY: 100, pointerId: 2 });
+    });
+    expect(btn.classList.contains("is-dragging")).toBe(true);
+    flush(() =>
+      fireEvent.pointerDown(btn, { button: 0, screenX: 120, screenY: 100, pointerId: 3 }),
+    );
+    expect(btn.classList.contains("is-dragging")).toBe(false);
+    fireEvent.pointerUp(window, { screenX: 120, screenY: 100, pointerId: 3 });
+    expect(actions).toEqual([
+      { type: "startOrbDrag" },
+      { type: "moveOrb", dx: 20, dy: 0 },
+      { type: "saveOrbPosition", dx: 0, dy: 0 },
+      { type: "startOrbDrag" },
+      { type: "toggleBarFromOrb" },
+    ]);
+  });
+
   it("defaults to the vermilion brand die when disconnected and disables scale breathing for vermilion", async () => {
     const listeners: Array<(next: CompanionState) => void> = [];
     const bridge: CompanionBridge = {

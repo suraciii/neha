@@ -497,7 +497,7 @@ impl CommitPlan {
                 actual: current_seq,
             });
         }
-        self.state_delta.apply_to(state);
+        self.state_delta.into_apply(state);
         if let Some(next_wakeup) = self.wakeup {
             *wakeup = next_wakeup;
         }
@@ -2623,6 +2623,115 @@ mod tests {
         assert!(!applied.bots.contains_key(&bot));
         assert_run_usage_cleared(&applied, run);
     }
+
+    #[test]
+    fn action_events_skip_the_runs_row_and_a_private_chat_needs_no_thread_work() {
+        let owner = Id::new();
+        let (computer, home, bot, chat, run) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let mut state = State::default();
+        let mut wakeup = WakeupState::from_state(&state, &ColdStore::complete()).unwrap();
+        let plan = CommitPlan::build(
+            &state,
+            Seq::ZERO,
+            vec![
+                joined_with_role(owner, 1, true),
+                computer_created(owner, computer, 2),
+                bot_created(owner, bot, computer, home, 3),
+                chat_created(owner, chat, owner, bot, 4),
+                run_queued(bot, owner, chat, run, 5),
+                run_started(bot, owner, chat, run, 6),
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        assert!(
+            !plan.projection_mutations().iter().any(|mutation| matches!(
+                mutation,
+                ProjectionMutation::ResolveRunThread { .. }
+                    | ProjectionMutation::RefreshThreadRunStatus { .. }
+            )),
+            "a 1:1 Chat queued in the same batch has no Thread to resolve"
+        );
+        plan.apply(Seq::ZERO, &mut state, &mut wakeup).unwrap();
+
+        let action = Id::new();
+        let plan = CommitPlan::build(
+            &state,
+            at(6),
+            vec![
+                acted_event(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    owner,
+                    7,
+                    serde_json::json!({
+                        "run": run, "step": 1, "action": action, "tool": "read_file",
+                        "server": null, "arguments": {}, "skill": null, "script": null,
+                        "script_sha256": null,
+                    }),
+                ),
+                acted_event(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    owner,
+                    8,
+                    serde_json::json!({
+                        "run": run, "step": 1, "action": action, "tool": "read_file",
+                        "server": null, "status": "succeeded", "output": "ok",
+                        "truncated": false, "omitted_bytes": 0, "error": null, "image": null,
+                    }),
+                ),
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mutations = plan.projection_mutations();
+        assert!(
+            !mutations.iter().any(|mutation| matches!(
+                mutation,
+                ProjectionMutation::RunUpsert(_)
+                    | ProjectionMutation::ResolveRunThread { .. }
+                    | ProjectionMutation::RefreshThreadRunStatus { .. }
+            )),
+            "actions change only the action row: {:?}",
+            sorted_debug(mutations)
+        );
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::ActionUpsert(row)
+                if row.action_id == action.to_string() && row.finished == 1
+        )));
+        plan.apply(at(6), &mut state, &mut wakeup).unwrap();
+
+        let waiting = acted_event(
+            EventKind::RunWaiting,
+            Author::Bot(bot),
+            owner,
+            9,
+            serde_json::json!({"run": run, "reason": "control"}),
+        );
+        let plan = CommitPlan::build(&state, at(8), vec![waiting], &wakeup, Timestamp::UNIX_EPOCH)
+            .unwrap();
+        let mutations = plan.projection_mutations();
+        assert!(
+            !mutations.iter().any(|mutation| matches!(
+                mutation,
+                ProjectionMutation::ResolveRunThread { .. }
+                    | ProjectionMutation::RefreshThreadRunStatus { .. }
+            )),
+            "a 1:1 Chat Run status change needs no Thread work: {:?}",
+            sorted_debug(mutations)
+        );
+        assert!(mutations.iter().any(|mutation| matches!(
+            mutation,
+            ProjectionMutation::RunUpsert(row)
+                if row.run_id == run.to_string() && row.status == "waiting"
+        )));
+    }
+
     #[test]
     fn run_finished_evicts_run_and_questions_without_a_sql_run_delete() {
         let owner = Id::new();

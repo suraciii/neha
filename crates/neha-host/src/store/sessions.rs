@@ -22,6 +22,31 @@ const TOUCH_REFRESH: Duration = Duration::from_secs(60);
 /// The largest number of Sessions the in-memory touch memo holds.
 const TOUCH_CACHE_LIMIT: usize = 16_384;
 
+const SESSION_SELECT: &str = "SELECT a.id, a.email, a.username, a.display_name, a.password_hash, a.is_operator, \
+            a.space_quota, a.status, a.email_verified, a.created_at, \
+            s.id AS session_id, s.created_at AS session_created_at, \
+            s.last_seen AS session_last_seen, s.kind AS session_kind, \
+            s.name AS session_name, s.passkey_id AS session_passkey_id";
+
+fn account_and_session(row: &DbRow) -> Result<(HostAccount, HostSession), HostError> {
+    let account = account_from_row(row)?;
+    let session = HostSession {
+        id: row.get_id("session_id")?,
+        account_id: account.id,
+        kind: row.get_str("session_kind")?,
+        name: row.get_str("session_name")?,
+        passkey_id: row.get_opt_bytes("session_passkey_id")?,
+        created_at: row.get_i64("session_created_at")?,
+        last_seen: row.get_i64("session_last_seen")?,
+    };
+    Ok((account, session))
+}
+
+enum Credential {
+    Host,
+    Space,
+}
+
 /// Bounded in-memory memo of Host Sessions touched within the last minute.
 ///
 /// `touch_session` updates `last_seen` at most once a minute per Session, but
@@ -78,7 +103,8 @@ impl TouchCache {
         {
             self.order_retains += 1;
         }
-        self.order.retain(|session| !sessions.contains(session));
+        self.order
+            .retain(|session| self.entries.contains_key(session));
     }
 }
 
@@ -353,52 +379,29 @@ impl HostStore {
             let mut read = self.begin_read().await?;
             let mut exec = read.exec();
             let mut q = exec.sql();
-            q.push(
-                "SELECT a.id, a.email, a.username, a.display_name, a.password_hash, a.is_operator, \
-                        a.space_quota, a.status, a.email_verified, a.created_at, \
-                        s.id AS session_id, s.created_at AS session_created_at, \
-                        s.last_seen AS session_last_seen, s.kind AS session_kind, \
-                        s.name AS session_name, s.passkey_id AS session_passkey_id \
-                 FROM host_sessions s JOIN host_accounts a ON a.id = s.account_id \
+            q.push(SESSION_SELECT)
+                .push(
+                    " FROM host_sessions s JOIN host_accounts a ON a.id = s.account_id \
                  WHERE s.token_hash = ",
-            )
-            .bind(token_hash)
-            .push(" AND s.last_seen > ")
-            .bind(idle)
-            .push(" AND s.created_at > ")
-            .bind(aged)
-            .push(" AND a.status = 'active'");
+                )
+                .bind(token_hash)
+                .push(" AND s.last_seen > ")
+                .bind(idle)
+                .push(" AND s.created_at > ")
+                .bind(aged)
+                .push(" AND a.status = 'active'");
             exec.fetch_optional(q).await?
         };
         let Some(row) = row else {
             return Ok(None);
         };
-        let account = account_from_row(&row)?;
-        let session = HostSession {
-            id: row.get_id("session_id")?,
-            account_id: account.id,
-            kind: row.get_str("session_kind")?,
-            name: row.get_str("session_name")?,
-            passkey_id: row.get_opt_bytes("session_passkey_id")?,
-            created_at: row.get_i64("session_created_at")?,
-            last_seen: row.get_i64("session_last_seen")?,
-        };
-        let touch_now = Timestamp::now().as_microseconds();
-        if session.last_seen < touch_now.saturating_sub(60_000_000) {
-            let mut tx = self.begin_write().await?;
-            {
-                let mut exec = tx.exec();
-                let mut update = exec.sql();
-                update
-                    .push("UPDATE host_sessions SET last_seen = ")
-                    .bind(touch_now)
-                    .push(" WHERE id = ")
-                    .bind(session.id)
-                    .push(" AND last_seen < ")
-                    .bind(touch_now.saturating_sub(60_000_000));
-                exec.execute(update).await?;
-            }
-            tx.commit().await?;
+        let (account, session) = account_and_session(&row)?;
+        if session.last_seen
+            < Timestamp::now()
+                .as_microseconds()
+                .saturating_sub(60_000_000)
+        {
+            self.touch_session(session.id).await?;
         }
         Ok(Some((account, session)))
     }
@@ -1073,53 +1076,68 @@ impl HostStore {
         space: Id,
         token_hash: &[u8; 32],
     ) -> Result<Option<ResolvedSpaceSession>, HostError> {
+        self.resolve_member_session(space, token_hash, Credential::Space)
+            .await
+    }
+
+    /// Resolves a native bearer without touching it. The Space records use
+    /// after the local identity has also been resolved.
+    pub async fn resolve_host_session_full(
+        &self,
+        space: Id,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<ResolvedSpaceSession>, HostError> {
+        self.resolve_member_session(space, token_hash, Credential::Host)
+            .await
+    }
+
+    async fn resolve_member_session(
+        &self,
+        space: Id,
+        token_hash: &[u8; 32],
+        credential: Credential,
+    ) -> Result<Option<ResolvedSpaceSession>, HostError> {
         let (idle, aged) = liveness_cutoffs(Timestamp::now().as_microseconds());
-        let row = {
-            let mut read = self.begin_read().await?;
-            let mut exec = read.exec();
-            let mut q = exec.sql();
-            q.push(
-                "SELECT a.id, a.email, a.username, a.display_name, a.password_hash, a.is_operator, \
-                        a.space_quota, a.status, a.email_verified, a.created_at, \
-                        s.id AS session_id, s.created_at AS session_created_at, \
-                        s.last_seen AS session_last_seen, s.kind AS session_kind, \
-                        s.name AS session_name, s.passkey_id AS session_passkey_id \
-                 FROM space_sessions ss \
-                 JOIN host_sessions s ON s.id = ss.host_session_id \
-                                    AND s.account_id = ss.account_id \
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(SESSION_SELECT);
+        match credential {
+            // Like space_membership_in, admit the original Owner of a Space
+            // predating the directory. A derived credential always needs a row.
+            Credential::Host => q.push(
+                ", COALESCE(m.role, 'owner') AS role \
+                 FROM host_sessions s JOIN host_accounts a ON a.id = s.account_id \
+                 JOIN host_spaces sp ON sp.id = ",
+            ).bind(space).push(
+                " LEFT JOIN space_members m ON m.space_id = sp.id AND m.account_id = a.id \
+                                            AND m.left_at IS NULL \
+                  WHERE (m.account_id IS NOT NULL OR sp.owner_account_id = a.id) AND s.token_hash = ",
+            ),
+            Credential::Space => q.push(
+                ", m.role FROM space_sessions ss \
+                 JOIN host_sessions s ON s.id = ss.host_session_id AND s.account_id = ss.account_id \
                  JOIN host_accounts a ON a.id = ss.account_id \
                  JOIN host_spaces sp ON sp.id = ss.space_id \
-                 JOIN space_members m ON m.space_id = ss.space_id \
-                                     AND m.account_id = ss.account_id \
-                 WHERE ss.token_hash = ",
-            )
-            .bind(token_hash)
-            .push(" AND ss.space_id = ")
-            .bind(space)
-            .push(
-                " AND m.left_at IS NULL AND sp.status = 'active' AND sp.deleted_at IS NULL \
-                   AND s.last_seen > ",
-            )
+                 JOIN space_members m ON m.space_id = sp.id AND m.account_id = a.id \
+                 WHERE m.left_at IS NULL AND ss.space_id = ",
+            ).bind(space).push(" AND ss.token_hash = "),
+        };
+        q.bind(token_hash)
+            .push(" AND sp.status = 'active' AND sp.deleted_at IS NULL AND s.last_seen > ")
             .bind(idle)
             .push(" AND s.created_at > ")
             .bind(aged)
             .push(" AND a.status = 'active'");
-            exec.fetch_optional(q).await?
-        };
-        let Some(row) = row else {
+        let Some(row) = exec.fetch_optional(q).await? else {
             return Ok(None);
         };
-        let account = account_from_row(&row)?;
-        let session = HostSession {
-            id: row.get_id("session_id")?,
-            account_id: account.id,
-            kind: row.get_str("session_kind")?,
-            name: row.get_str("session_name")?,
-            passkey_id: row.get_opt_bytes("session_passkey_id")?,
-            created_at: row.get_i64("session_created_at")?,
-            last_seen: row.get_i64("session_last_seen")?,
-        };
-        Ok(Some(ResolvedSpaceSession { account, session }))
+        let (account, session) = account_and_session(&row)?;
+        Ok(Some(ResolvedSpaceSession {
+            account,
+            session,
+            role: row.get_str("role")?,
+        }))
     }
 
     /// Ends every credential for one host session in one Space, leaving the
@@ -1153,6 +1171,44 @@ impl HostStore {
         )
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Deletes expired root Sessions, their derived Space credentials,
+    /// orphaned Space credentials, and expired handoffs.
+    ///
+    /// Keep consumed handoffs until expiry: issuing a Space credential
+    /// rechecks that row. Only the derived credentials need an orphan sweep.
+    pub async fn prune_expired_sessions(&self, now: i64) -> Result<(), HostError> {
+        let (idle, aged) = liveness_cutoffs(now);
+        let mut tx = self.begin_write().await?;
+        let sessions = {
+            let mut exec = tx.exec();
+            let mut expired = exec.sql();
+            expired
+                .push("DELETE FROM host_sessions WHERE last_seen <= ")
+                .bind(idle)
+                .push(" OR created_at <= ")
+                .bind(aged)
+                .push(" RETURNING id");
+            let (_, sessions) = extract_session_ids(exec.fetch_all(expired).await?)?;
+            super::push_relay::delete_push_relay_channels_for_host_sessions(&mut exec, &sessions)
+                .await?;
+            let mut orphans = exec.sql();
+            orphans.push(
+                "DELETE FROM space_sessions WHERE NOT EXISTS \
+                 (SELECT 1 FROM host_sessions s WHERE s.id = space_sessions.host_session_id)",
+            );
+            exec.execute(orphans).await?;
+            let mut expired_handoffs = exec.sql();
+            expired_handoffs
+                .push("DELETE FROM handoffs WHERE expires_at <= ")
+                .bind(now);
+            exec.execute(expired_handoffs).await?;
+            sessions
+        };
+        tx.commit().await?;
+        self.forget_touched_sessions(&sessions);
         Ok(())
     }
 }

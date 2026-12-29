@@ -2668,7 +2668,7 @@ mod tests {
     fn picture() -> neha::computer::Picture {
         neha::computer::Picture {
             media_type: "image/jpeg",
-            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
             width: 1280,
             height: 800,
             display_width: 2560,
@@ -3097,7 +3097,7 @@ mod tests {
         compactor.context_window = 5_000;
         let picture = neha::computer::Picture {
             media_type: "image/jpeg",
-            bytes: vec![1, 2, 3],
+            bytes: vec![1, 2, 3].into(),
             width: 2_000,
             height: 2_000,
             display_width: 2_000,

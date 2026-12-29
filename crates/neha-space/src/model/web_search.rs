@@ -19,7 +19,7 @@ use neha::usage::{DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD, ProviderScope};
 use neha_model_client::web::{
     NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
 };
-use neha_record::billing::DelegatedModels;
+use neha_record::billing::{DelegatedModels, DeploymentWebSearchSupply};
 use neha_record::state::{ProviderView, State, StateCollections as _};
 
 /// The most vendor-native web calls one reply may make.
@@ -125,6 +125,75 @@ impl ResolvedClientSearch {
                 scope: self.scope,
             }
         }
+    }
+}
+
+/// The client search supply one resolution selected.
+pub(crate) enum ClientSearchResolution {
+    /// A hosted Deployment supply admitted for planning, without its key.
+    Hosted(DeploymentWebSearchSupply),
+    /// A supply with its transient key, ready to run.
+    Resolved(ResolvedClientSearch),
+}
+
+impl ClientSearchResolution {
+    /// The routing source this supply stands for.
+    #[must_use]
+    pub(crate) fn source(&self) -> ClientSearchSource {
+        match self {
+            Self::Hosted(supply) => ClientSearchSource::Deployment {
+                provider: supply.provider,
+            },
+            Self::Resolved(resolved) => resolved.source(),
+        }
+    }
+
+    /// Whether this supply is in its process-local cooldown window.
+    fn is_cooling_down(&self) -> bool {
+        match self {
+            Self::Hosted(supply) => provider_is_cooling_down(supply.provider, &supply.base_url),
+            Self::Resolved(resolved) => {
+                provider_is_cooling_down(resolved.provider, &resolved.base_url)
+            }
+        }
+    }
+
+    /// The fully resolved supply, when this resolution carries its key.
+    #[must_use]
+    pub(crate) fn into_resolved(self) -> Option<ResolvedClientSearch> {
+        match self {
+            Self::Hosted(_) => None,
+            Self::Resolved(resolved) => Some(resolved),
+        }
+    }
+}
+
+impl From<ResolvedClientSearch> for ClientSearchResolution {
+    fn from(resolved: ResolvedClientSearch) -> Self {
+        Self::Resolved(resolved)
+    }
+}
+
+/// What a caller needs from one client search resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClientSearchPurpose {
+    /// Planning one Model step: a hosted Deployment supply is returned without
+    /// opening its key.
+    Plan,
+    /// Executing one call: every supply carries its transient key.
+    Execute,
+    /// A diagnostic Test: like `Execute`, but Automatic candidates are tried
+    /// even while cooling down.
+    Test,
+}
+
+impl ClientSearchPurpose {
+    fn respects_cooldown(self) -> bool {
+        self != Self::Test
+    }
+
+    fn opens_hosted_key(self) -> bool {
+        self != Self::Plan
     }
 }
 
@@ -290,8 +359,8 @@ fn dedicated_supply(
     base_url: String,
     api_key: String,
     scope: ProviderScope,
-) -> ResolvedClientSearch {
-    ResolvedClientSearch {
+) -> ClientSearchResolution {
+    ClientSearchResolution::Resolved(ResolvedClientSearch {
         provider,
         base_url,
         api_key,
@@ -299,7 +368,7 @@ fn dedicated_supply(
         provider_name: provider_label(provider).to_owned(),
         scope,
         price_per_1k_micro_usd: search_price_per_1k_micro_usd(provider),
-    }
+    })
 }
 
 /// Builds a DeepSeek supply from a reused same-scope Model Provider key.
@@ -308,8 +377,8 @@ fn provider_supply(
     api_key: String,
     scope: ProviderScope,
     provider_id: Id,
-) -> ResolvedClientSearch {
-    ResolvedClientSearch {
+) -> ClientSearchResolution {
+    ClientSearchResolution::Resolved(ResolvedClientSearch {
         provider: WebSearchProviderKind::DeepSeek,
         base_url,
         api_key,
@@ -317,7 +386,7 @@ fn provider_supply(
         provider_name: provider_label(WebSearchProviderKind::DeepSeek).to_owned(),
         scope,
         price_per_1k_micro_usd: DEEPSEEK_SEARCH_PRICE_PER_1K_MICRO_USD,
-    }
+    })
 }
 
 /// Whether a scope's stored configuration binds its dedicated key slot to the
@@ -385,14 +454,26 @@ async fn resolve_deployment_search(
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
     subject: Option<String>,
     expected: Option<WebSearchProviderKind>,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     let (space_id, delegated) = delegated?;
+    if !purpose.opens_hosted_key() {
+        let supply = delegated
+            .web_search_supply(space_id, subject)
+            .await
+            .ok()
+            .flatten()?;
+        if expected.is_some_and(|expected| expected != supply.provider) {
+            return None;
+        }
+        return Some(ClientSearchResolution::Hosted(supply));
+    }
     let runtime = delegated
         .resolve_web_search_runtime(space_id, subject)
         .await
         .ok()
         .flatten()?;
-    deployment_supply(runtime, expected)
+    Some(deployment_supply(runtime, expected)?.into())
 }
 
 /// Resolves the dedicated client search supply one container may use.
@@ -403,6 +484,10 @@ async fn resolve_deployment_search(
 /// container never reads any Personal key or Personal Provider. An explicit
 /// provider is never replaced by another backend; for Automatic, a candidate
 /// already cooling down after a provider failure is skipped.
+///
+/// A planning resolution returns a hosted Deployment backend without opening
+/// its sealed key; execution opens the transient key. Admission and cooldowns
+/// are decided afresh for every call.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_client_search(
     scope: &ClientSearchScope,
@@ -413,60 +498,8 @@ pub(crate) async fn resolve_client_search(
     solo: bool,
     effective_scope: WebSearchScope,
     config: &StoredWebSearchConfig,
-) -> Option<ResolvedClientSearch> {
-    resolve_client_search_inner(
-        scope,
-        secrets,
-        delegated,
-        subject,
-        acting,
-        solo,
-        effective_scope,
-        config,
-        true,
-    )
-    .await
-}
-
-/// Resolves a diagnostic Test's source. Unlike routing, a Test still tries
-/// Automatic candidates that are in their cooldown window.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_client_search_for_test(
-    scope: &ClientSearchScope,
-    secrets: &crate::secrets::Secrets,
-    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
-    subject: Option<String>,
-    acting: Id,
-    solo: bool,
-    effective_scope: WebSearchScope,
-    config: &StoredWebSearchConfig,
-) -> Option<ResolvedClientSearch> {
-    resolve_client_search_inner(
-        scope,
-        secrets,
-        delegated,
-        subject,
-        acting,
-        solo,
-        effective_scope,
-        config,
-        false,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn resolve_client_search_inner(
-    scope: &ClientSearchScope,
-    secrets: &crate::secrets::Secrets,
-    delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
-    subject: Option<String>,
-    acting: Id,
-    solo: bool,
-    effective_scope: WebSearchScope,
-    config: &StoredWebSearchConfig,
-    respect_cooldown: bool,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     let personal_allowed = allows_personal_search(
         solo,
         scope.allow_personal_providers,
@@ -484,8 +517,8 @@ async fn resolve_client_search_inner(
             subject,
             acting,
             personal_allowed,
-            respect_cooldown,
             config.names_provider().then_some(config.provider),
+            purpose,
         )
         .await;
     }
@@ -498,14 +531,22 @@ async fn resolve_client_search_inner(
                 subject,
                 acting,
                 personal_allowed,
-                respect_cooldown,
                 None,
+                purpose,
             )
             .await
         }
         WebSearchProviderKind::DeepSeek => {
-            resolve_explicit_deepseek(scope, secrets, delegated, subject, acting, personal_allowed)
-                .await
+            resolve_explicit_deepseek(
+                scope,
+                secrets,
+                delegated,
+                subject,
+                acting,
+                personal_allowed,
+                purpose,
+            )
+            .await
         }
         WebSearchProviderKind::Tavily | WebSearchProviderKind::Brave => {
             resolve_explicit_keyed(
@@ -516,6 +557,7 @@ async fn resolve_client_search_inner(
                 acting,
                 personal_allowed,
                 config.provider,
+                purpose,
             )
             .await
         }
@@ -526,6 +568,7 @@ async fn resolve_client_search_inner(
                 personal_allowed,
                 effective_scope,
                 config,
+                purpose,
             )
             .await
         }
@@ -542,11 +585,12 @@ async fn resolve_automatic_search(
     subject: Option<String>,
     acting: Id,
     personal_allowed: bool,
-    respect_cooldown: bool,
     deployment_expected: Option<WebSearchProviderKind>,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     use WebSearchProviderKind::DeepSeek;
 
+    let respect_cooldown = purpose.respects_cooldown();
     if personal_allowed {
         if let Some(api_key) = dedicated_key(
             secrets,
@@ -597,8 +641,9 @@ async fn resolve_automatic_search(
             provider.id,
         ));
     }
-    let resolved = resolve_deployment_search(delegated, subject, deployment_expected).await?;
-    if respect_cooldown && provider_is_cooling_down(resolved.provider, &resolved.base_url) {
+    let resolved =
+        resolve_deployment_search(delegated, subject, deployment_expected, purpose).await?;
+    if respect_cooldown && resolved.is_cooling_down() {
         return None;
     }
     Some(resolved)
@@ -613,7 +658,8 @@ async fn resolve_explicit_deepseek(
     subject: Option<String>,
     acting: Id,
     personal_allowed: bool,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     use WebSearchProviderKind::DeepSeek;
 
     if personal_allowed {
@@ -662,11 +708,12 @@ async fn resolve_explicit_deepseek(
             provider.id,
         ));
     }
-    resolve_deployment_search(delegated, subject, Some(DeepSeek)).await
+    resolve_deployment_search(delegated, subject, Some(DeepSeek), purpose).await
 }
 
 /// Resolves an explicit Tavily or Brave supply from its scope's dedicated key
 /// slot, then the Deployment's hosted supply.
+#[allow(clippy::too_many_arguments)]
 async fn resolve_explicit_keyed(
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
@@ -675,7 +722,8 @@ async fn resolve_explicit_keyed(
     acting: Id,
     personal_allowed: bool,
     provider: WebSearchProviderKind,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     let base_url = match provider {
         WebSearchProviderKind::Tavily => TAVILY_DEFAULT_BASE_URL,
         WebSearchProviderKind::Brave => BRAVE_DEFAULT_BASE_URL,
@@ -706,7 +754,7 @@ async fn resolve_explicit_keyed(
             ProviderScope::Space,
         ));
     }
-    resolve_deployment_search(delegated, subject, Some(provider)).await
+    resolve_deployment_search(delegated, subject, Some(provider), purpose).await
 }
 
 /// Resolves an explicit SearXNG supply. SearXNG is keyless: its base URL comes
@@ -717,10 +765,16 @@ async fn resolve_explicit_searxng(
     personal_allowed: bool,
     effective_scope: WebSearchScope,
     config: &StoredWebSearchConfig,
-) -> Option<ResolvedClientSearch> {
+    purpose: ClientSearchPurpose,
+) -> Option<ClientSearchResolution> {
     if effective_scope == WebSearchScope::Deployment {
-        return resolve_deployment_search(delegated, subject, Some(WebSearchProviderKind::Searxng))
-            .await;
+        return resolve_deployment_search(
+            delegated,
+            subject,
+            Some(WebSearchProviderKind::Searxng),
+            purpose,
+        )
+        .await;
     }
     let base_url = config.base_url.as_deref()?.trim().to_owned();
     let scope = match effective_scope {

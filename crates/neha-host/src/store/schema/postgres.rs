@@ -14,7 +14,7 @@ use neha_sql::postgres::{
 };
 use sqlx::postgres::PgConnection;
 
-use super::PUSH_RELAY_INDEXES;
+use super::{PUSH_RELAY_INDEXES, SESSION_INDEXES};
 use crate::HOST_SCHEMA_VERSION;
 
 /// Oldest Host schema version accepted for online rolling `--expand`/`--contract`.
@@ -196,6 +196,9 @@ pub static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for (name, target) in PUSH_RELAY_INDEXES {
+        push(&format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
+    }
+    for (name, target) in SESSION_INDEXES {
         push(&format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
     }
     push("ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT");
@@ -503,7 +506,8 @@ pub async fn host_rollout_objects_present(
         && host_v20_schema_present(connection).await?
         && host_v21_schema_present(connection).await?
         && host_v22_schema_present(connection).await?
-        && host_v23_schema_present(connection).await?)
+        && host_v23_schema_present(connection).await?
+        && host_v24_schema_present(connection).await?)
 }
 
 /// Returns whether a Host baseline already has the schema 15 compute pool
@@ -672,9 +676,11 @@ pub async fn host_v22_schema_present(connection: &mut PgConnection) -> Result<bo
     .await
 }
 
-pub async fn relay_index_status(
+async fn host_index_status(
     connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
 ) -> Result<Vec<(String, bool)>, SchemaError> {
+    let names: Vec<&str> = indexes.iter().map(|(name, _)| *name).collect();
     sqlx::query_as(
         "SELECT c.relname::text, i.indisvalid \
          FROM pg_catalog.pg_index i \
@@ -682,15 +688,58 @@ pub async fn relay_index_status(
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_schema() AND c.relname = ANY($1)",
     )
-    .bind(PUSH_RELAY_INDEXES.map(|(name, _)| name).as_slice())
+    .bind(names.as_slice())
     .fetch_all(&mut *connection)
     .await
     .map_err(schema_database)
 }
 
+async fn host_indexes_present(
+    connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
+) -> Result<bool, SchemaError> {
+    let status = host_index_status(connection, indexes).await?;
+    Ok(status.len() == indexes.len() && status.iter().all(|(_, valid)| *valid))
+}
+
+/// Builds any missing or invalid Host concurrent indexes outside a schema
+/// transaction, under the session lock the caller already holds.
+pub async fn ensure_concurrent_host_indexes(
+    connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
+) -> Result<(), SchemaError> {
+    let status = host_index_status(connection, indexes).await?;
+    for &(name, target) in indexes {
+        if let Some((_, valid)) = status.iter().find(|(index, _)| index == name) {
+            if *valid {
+                continue;
+            }
+            // A failed concurrent build leaves an INVALID index behind.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP INDEX CONCURRENTLY {name}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {target}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+    }
+    Ok(())
+}
+
 pub async fn host_v23_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    let indexes = relay_index_status(connection).await?;
-    Ok(indexes.len() == PUSH_RELAY_INDEXES.len() && indexes.iter().all(|(_, valid)| *valid))
+    host_indexes_present(connection, &PUSH_RELAY_INDEXES).await
+}
+
+/// Returns whether a Host baseline already has every schema 24 Session lookup
+/// index.
+pub async fn host_v24_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    host_indexes_present(connection, &SESSION_INDEXES).await
 }
 
 /// Returns whether a Host baseline already has every schema 20 table, column,

@@ -3,7 +3,7 @@
 //! catalog seam, and the Hosted Compute pricing seam.
 
 use neha::id::Id;
-use neha::surface::AccountCreditSummary;
+use neha::surface::{AccountCreditSummary, WebSearchConfigView};
 use neha::usage::ComputePolicy;
 
 use super::{ComputeUsageDebit, DeploymentUsageDebit, QuotaRefusal, ReservationGuard};
@@ -112,6 +112,21 @@ impl std::fmt::Debug for DeploymentWebSearchRuntime {
     }
 }
 
+/// The Deployment's admitted hosted standalone web search backend, without its
+/// secret key.
+///
+/// A planning step reads this to know which concrete backend the Deployment
+/// admits without unsealing the key; a call that runs resolves the key through
+/// [`DelegatedModels::resolve_web_search_runtime`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentWebSearchSupply {
+    /// The concrete backend this supply serves.
+    pub provider: neha::surface::WebSearchProviderKind,
+    /// The backend's base address, used for the Space's in-memory cooldown
+    /// rules.
+    pub base_url: String,
+}
+
 /// Resolved Deployment hosted Model runtime bundle held only in memory for one Run.
 #[derive(Clone, Debug)]
 pub struct DeploymentModelRuntime {
@@ -151,15 +166,39 @@ pub trait DelegatedModels: Send + Sync {
         model_id: Id,
     ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>>;
 
+    /// Reads the Deployment's hosted web search configuration for planning.
+    ///
+    /// The view states the configured mode and backend plus whether a key is
+    /// stored or reusable; it carries no secret and does not read the Model
+    /// catalog.
+    fn web_search_config(&self) -> BoxFuture<'_, Result<WebSearchConfigView, String>> {
+        Box::pin(async { Ok(WebSearchConfigView::automatic()) })
+    }
+
     /// Resolves the Deployment's hosted standalone web search backend, when
     /// one is configured and usable for the Account identified by `subject`.
     ///
-    /// The default answers `None` for a seam that predates hosted web search.
+    /// Admission is decided before any sealed key is opened; a caller that only
+    /// needs the routing policy asks [`Self::web_search_supply`] instead.
     fn resolve_web_search_runtime(
         &self,
         _space_id: Id,
         _subject: Option<String>,
     ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Decides whether the Deployment admits a hosted standalone web search
+    /// supply for the Space and Account identified by `subject`, without
+    /// opening its sealed key.
+    ///
+    /// The pause, suspension, credit, configured-backend, and key-existence
+    /// admission is the same one [`Self::resolve_web_search_runtime`] applies.
+    fn web_search_supply(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchSupply>, String>> {
         Box::pin(async { Ok(None) })
     }
 

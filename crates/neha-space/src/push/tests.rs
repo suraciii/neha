@@ -235,20 +235,20 @@ fn event(kind: EventKind, acting: Id, data: serde_json::Value) -> Event {
 
 #[test]
 fn push_requests_skip_batches_that_cannot_notify() {
-    let empty = push_request(&[event(
+    let empty = push_request(&[Arc::new(event(
         EventKind::RunStep,
         Id::new(),
         serde_json::json!({"run": Id::new(), "step": 1, "tool_calls": 0}),
-    )]);
+    ))]);
     assert!(empty.runs.is_empty() && empty.messages.is_empty() && empty.bots.is_empty());
 
     let chat = Id::new();
     let message = Id::new();
-    let ordinary = push_request(&[event(
+    let ordinary = push_request(&[Arc::new(event(
         EventKind::MessageAdded,
         Id::new(),
         serde_json::json!({"message": message, "chat": chat, "text": "ordinary"}),
-    )]);
+    ))]);
     assert!(ordinary.runs.is_empty() && ordinary.messages.is_empty() && ordinary.bots.is_empty());
 
     let user = Id::new();
@@ -259,7 +259,7 @@ fn push_requests_skip_batches_that_cannot_notify() {
         serde_json::json!({"message": message, "chat": chat, "text": "@user", "mentions": [user]}),
     );
     mentioned.author = Author::Bot(bot);
-    let request = push_request(&[mentioned]);
+    let request = push_request(&[Arc::new(mentioned)]);
     assert_eq!(request.messages, vec![message]);
     assert_eq!(request.bots, vec![bot]);
 
@@ -271,7 +271,7 @@ fn push_requests_skip_batches_that_cannot_notify() {
         serde_json::json!({"task": Id::new(), "state": "completed", "by": user}),
     );
     transition.author = Author::Bot(bot);
-    let request = push_request(&[transition]);
+    let request = push_request(&[Arc::new(transition)]);
     assert_eq!(request.bots, vec![bot]);
 }
 

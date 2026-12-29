@@ -1253,6 +1253,9 @@ Operational rules to keep in mind:
   contracts the schema in one command from the release's required upgrade stop.
   Databases older than that stop still require upgrading through an
   intermediate release.
+- `--expand` builds the Host and Space Session lookup indexes concurrently
+  so existing Hosts can keep serving requests. On a large deployment, allow
+  time for the index builds before starting the rollout.
 - Certain features (such as enrolling a new Authenticator or assigning Spaces
   to a newly added non-default compute pool) remain gated until the contract
   Job completes so an N-1 Pod cannot misinterpret the new state.

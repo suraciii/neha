@@ -1117,7 +1117,7 @@ impl Conversation {
     }
 
     /// Handles one record event of the Space, following this Chat's Runs.
-    pub(super) async fn on_record_event(&mut self, event: Event) {
+    pub(super) async fn on_record_event(&mut self, event: Arc<Event>) {
         // Every kind read here names its Run; anything else is not this
         // conversation's business.
         let Some(run) = id_at(&event.data, "run") else {

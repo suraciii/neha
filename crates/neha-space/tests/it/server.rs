@@ -710,7 +710,7 @@ async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
         wait_for_test_signal(
             &mut events,
             deadline,
-            |event: &neha::record::Event| event.data["run"] == json!(run),
+            |event: &std::sync::Arc<neha::record::Event>| event.data["run"] == json!(run),
             &format!(
                 "run {run} never became {status} (last status: {})",
                 shown["status"]
@@ -732,7 +732,7 @@ async fn wait_run(socket: &mut Socket, run: Id) -> Value {
         wait_for_test_signal(
             &mut events,
             deadline,
-            |event: &neha::record::Event| {
+            |event: &std::sync::Arc<neha::record::Event>| {
                 event.kind == neha::record::EventKind::RunFinished
                     && event.data["run"] == json!(run)
             },
@@ -812,7 +812,7 @@ async fn allow_first_use(socket: &mut Socket, chat: Id) -> Id {
         wait_for_test_signal(
             &mut events,
             deadline,
-            |event: &neha::record::Event| {
+            |event: &std::sync::Arc<neha::record::Event>| {
                 event.kind == neha::record::EventKind::ApprovalRequested
                     && event.data["chat"] == json!(chat)
             },

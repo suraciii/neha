@@ -7,6 +7,7 @@
 //! hold, so every record, Card, and admission check uses one plane.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
@@ -143,7 +144,7 @@ impl<'a> RunLog<'a> {
     }
 
     /// The live event stream a record append broadcasts on.
-    pub fn events(&self) -> &'a tokio::sync::broadcast::Sender<Event> {
+    pub fn events(&self) -> &'a tokio::sync::broadcast::Sender<Arc<Event>> {
         &self.plane.events
     }
 

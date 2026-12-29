@@ -191,7 +191,9 @@ async fn a_compacted_chat_recalls_the_original_words_with_the_history_tools() {
     wait_for_test_signal(
         &mut events,
         wait_deadline(),
-        |event: &neha::record::Event| event.kind == neha::record::EventKind::ChatCompacted,
+        |event: &std::sync::Arc<neha::record::Event>| {
+            event.kind == neha::record::EventKind::ChatCompacted
+        },
         "the background compaction commits after the second seed",
     )
     .await;

@@ -1163,6 +1163,11 @@ impl ScopedPgTx {
         }
     }
 
+    /// Returns the Space this transaction is scoped to.
+    pub fn space_id(&self) -> Id {
+        Id::from_uuid(self.space_id).expect("ScopedPgTx space ids come from Id")
+    }
+
     /// Returns a Space-scoped [`DbExec`] borrowing this transaction.
     pub fn exec(&mut self) -> DbExec<'_> {
         DbExec::Postgres {
