@@ -12,7 +12,7 @@ pub use neha_record::store::archive::*;
 
 /// The portable column list of `computer_workspace_archives`.
 const COLUMNS: &str = "computer_id, state, last_awake_at, unassigned_since, \
-    archive_generation, object_key, sha256, bytes, updated_at";
+    archive_generation, object_key, sha256, bytes, multipart_upload_id, updated_at";
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
@@ -32,6 +32,7 @@ fn workspace_archive_from_row(row: &DbRow) -> Result<WorkspaceArchiveRow, StoreE
         object_key: row.get_opt_str("object_key")?,
         sha256: row.get_opt_str("sha256")?,
         bytes: row.get_opt_i64("bytes")?,
+        multipart_upload_id: row.get_opt_str("multipart_upload_id")?,
         updated_at: row.get_i64("updated_at")?,
     })
 }
@@ -56,6 +57,16 @@ pub(super) fn validate_object_key(object_key: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Validates a pending multipart upload id before a backend writes it.
+pub(super) fn validate_upload_id(upload_id: &str) -> Result<(), StoreError> {
+    if upload_id.is_empty() {
+        return Err(corrupt(
+            "a Workspace archive multipart upload id must not be empty",
+        ));
+    }
+    Ok(())
+}
+
 /// Inserts or replaces one Workspace archive row.
 ///
 /// The pair `(space_id, computer_id)` is the key in PostgreSQL and
@@ -76,6 +87,7 @@ pub async fn upsert_workspace_archive(
         .col("object_key", row.object_key.as_deref())
         .col("sha256", row.sha256.as_deref())
         .col("bytes", row.bytes)
+        .col("multipart_upload_id", row.multipart_upload_id.as_deref())
         .col("updated_at", row.updated_at)
         .finish()
         .on_conflict(&["computer_id"])
@@ -88,6 +100,7 @@ pub async fn upsert_workspace_archive(
              object_key = EXCLUDED.object_key, \
              sha256 = EXCLUDED.sha256, \
              bytes = EXCLUDED.bytes, \
+             multipart_upload_id = EXCLUDED.multipart_upload_id, \
              updated_at = EXCLUDED.updated_at",
         );
     exec.execute(q).await?;
@@ -251,7 +264,7 @@ pub async fn begin_workspace_archive(
              object_key = ",
     )
     .bind(object_key)
-    .push(", sha256 = NULL, bytes = NULL, updated_at = ")
+    .push(", sha256 = NULL, bytes = NULL, multipart_upload_id = NULL, updated_at = ")
     .bind(now)
     .push(" WHERE ")
     .where_space()
@@ -263,6 +276,35 @@ pub async fn begin_workspace_archive(
         .map(|row| row.get_i64("archive_generation"))
         .transpose()?;
     Ok(generation)
+}
+
+/// Persists the in-flight multipart upload id for one pending archive attempt.
+///
+/// The state, generation, and pending object-key guards make this one
+/// compare-and-set against a later attempt, and `multipart_upload_id IS NULL`
+/// installs it only once: a second writer can never replace the upload id the
+/// first one recorded. `false` reports that the row no longer matches. The row
+/// stays `archiving`, so the archive wakeup deadline is unchanged.
+pub async fn set_workspace_archive_upload(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    generation: i64,
+    object_key: &str,
+    upload_id: &str,
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE computer_workspace_archives SET multipart_upload_id = ")
+        .bind(upload_id)
+        .push(" WHERE ")
+        .where_space()
+        .push("computer_id = ")
+        .bind(computer)
+        .push(" AND state = 'archiving' AND archive_generation = ")
+        .bind(generation)
+        .push(" AND object_key = ")
+        .bind(object_key)
+        .push(" AND multipart_upload_id IS NULL");
+    Ok(exec.execute(q).await? == 1)
 }
 
 /// Records a verified archive object and moves `archiving -> archived`.
@@ -291,6 +333,7 @@ pub async fn complete_workspace_archive(
     .bind(sha256)
     .push(", bytes = ")
     .bind(bytes)
+    .push(", multipart_upload_id = NULL")
     .push(", updated_at = ")
     .bind(now)
     .push(" WHERE ")
@@ -356,7 +399,7 @@ pub async fn fail_workspace_archive(
     .bind(now)
     .push(
         ", unassigned_since = NULL, object_key = NULL, sha256 = NULL, \
-            bytes = NULL, updated_at = ",
+            bytes = NULL, multipart_upload_id = NULL, updated_at = ",
     )
     .bind(now)
     .push(" WHERE ")
@@ -406,7 +449,7 @@ pub async fn complete_workspace_restore(
     .bind(now)
     .push(
         ", unassigned_since = NULL, object_key = NULL, sha256 = NULL, \
-            bytes = NULL, updated_at = ",
+            bytes = NULL, multipart_upload_id = NULL, updated_at = ",
     )
     .bind(now)
     .push(" WHERE ")

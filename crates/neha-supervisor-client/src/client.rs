@@ -5,14 +5,15 @@
 //! knows the Supervisor's URLs, headers, and status codes. The reset tracking
 //! types live in `reset.rs`; the runtime and its phases stay in `workers.rs`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use neha::blob::{ArchivePart, ArchiveParts};
 use neha::cluster::{
-    CAPACITY_EXHAUSTED_CODE, CAPACITY_PRESSURE_HEADER, CapacityPressure, CapacitySnapshot,
-    CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse,
-    StartWorkerRequest, StartWorkerResponse, StartWorkerStatus,
+    ArchiveRequest, CAPACITY_EXHAUSTED_CODE, CAPACITY_PRESSURE_HEADER, CapacityPressure,
+    CapacitySnapshot, CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse,
+    RestoreRequest, StartWorkerRequest, StartWorkerResponse, StartWorkerStatus,
+    TransferAcceptedResponse,
 };
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
@@ -26,9 +27,8 @@ use crate::reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
 };
 use crate::transfer::{
-    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, CancelArchiveOutcome, RestoreStart,
-    RestoreStatus, RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire,
-    TransferPostOutcome, TransferStatusOutcome,
+    ArchiveStatus, CancelArchiveOutcome, RestoreStart, RestoreStatus, TransferPostOutcome,
+    TransferStatusOutcome,
 };
 
 /// The shortest wait the client accepts before polling a queued Worker again.
@@ -676,19 +676,20 @@ impl SupervisorClient {
         epoch: u64,
         generation: i64,
         workspace: &str,
-        url: &str,
-        headers: &BTreeMap<String, String>,
+        single: ArchivePart,
+        multipart: Option<ArchiveParts>,
     ) -> TransferPostOutcome {
         let Ok(generation) = u64::try_from(generation) else {
             return TransferPostOutcome::Rejected("the archive generation is invalid".to_owned());
         };
-        let body = ArchiveWireRequest {
+        let body = ArchiveRequest {
             space_id: self.space_id.clone(),
             workspace: workspace.to_owned(),
             public_host: self.public_host.clone(),
             generation,
-            url: url.to_owned(),
-            headers: headers.clone(),
+            url: single.uri,
+            headers: single.headers,
+            multipart,
         };
         let request = self
             .client
@@ -764,20 +765,7 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        match self
-            .get_transfer::<ArchiveStatusWire>("read archive", request)
-            .await
-        {
-            TransferStatusOutcome::Status(wire) => TransferStatusOutcome::Status(ArchiveStatus {
-                state: wire.state,
-                generation: wire.generation,
-                sha256: wire.sha256,
-                bytes: wire.bytes,
-            }),
-            TransferStatusOutcome::Missing => TransferStatusOutcome::Missing,
-            TransferStatusOutcome::Invalid(error) => TransferStatusOutcome::Invalid(error),
-            TransferStatusOutcome::Unavailable(error) => TransferStatusOutcome::Unavailable(error),
-        }
+        self.get_transfer("read archive", request).await
     }
 
     /// Sends one `POST /v1/workers/{computer}/restore`.
@@ -790,7 +778,7 @@ impl SupervisorClient {
         let Ok(generation) = u64::try_from(start.generation) else {
             return TransferPostOutcome::Rejected("the restore generation is invalid".to_owned());
         };
-        let body = RestoreWireRequest {
+        let body = RestoreRequest {
             space_id: self.space_id.clone(),
             workspace: start.workspace.to_owned(),
             public_host: self.public_host.clone(),
@@ -819,18 +807,7 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        match self
-            .get_transfer::<RestoreStatusWire>("read restore", request)
-            .await
-        {
-            TransferStatusOutcome::Status(wire) => TransferStatusOutcome::Status(RestoreStatus {
-                state: wire.state,
-                generation: wire.generation,
-            }),
-            TransferStatusOutcome::Missing => TransferStatusOutcome::Missing,
-            TransferStatusOutcome::Invalid(error) => TransferStatusOutcome::Invalid(error),
-            TransferStatusOutcome::Unavailable(error) => TransferStatusOutcome::Unavailable(error),
-        }
+        self.get_transfer("read restore", request).await
     }
 
     /// Classifies one transfer POST answer.
@@ -855,7 +832,7 @@ impl SupervisorClient {
         };
         let status = response.status();
         if status.is_success() {
-            match response.json::<TransferAcceptedWire>().await {
+            match response.json::<TransferAcceptedResponse>().await {
                 Ok(_) => TransferPostOutcome::Accepted,
                 Err(_) => TransferPostOutcome::Unavailable(format!(
                     "the Supervisor {operation} request answered an unreadable body"

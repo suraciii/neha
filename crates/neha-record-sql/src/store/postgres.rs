@@ -1417,6 +1417,37 @@ impl ArchiveStore for PostgresStore {
         })
     }
 
+    fn set_workspace_archive_upload<'a>(
+        &'a self,
+        computer: Id,
+        generation: i64,
+        object_key: &'a str,
+        upload_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                archive::validate_object_key(object_key)?;
+                archive::validate_upload_id(upload_id)?;
+                let object_key = object_key.to_owned();
+                let upload_id = upload_id.to_owned();
+                let _write = self.write_lock.lock().await;
+                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+                let changed = archive::set_workspace_archive_upload(
+                    &mut tx.exec(),
+                    computer,
+                    generation,
+                    &object_key,
+                    &upload_id,
+                )
+                .await?;
+                tx.commit().await?;
+                Ok(changed)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
     fn defer_workspace_archive(
         &self,
         computer: Id,
@@ -4557,6 +4588,7 @@ mod tests {
         let archive_due = now + 2 * hour;
         record
             .upsert_workspace_archive(WorkspaceArchiveRow {
+                multipart_upload_id: None,
                 computer_id: computer,
                 state: WorkspaceArchiveState::Active,
                 last_awake_at: archive_due - 7 * day,
@@ -4691,6 +4723,7 @@ mod tests {
             Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 60_000_000).unwrap();
         record
             .upsert_workspace_archive(WorkspaceArchiveRow {
+                multipart_upload_id: None,
                 computer_id: computer,
                 state: WorkspaceArchiveState::Active,
                 last_awake_at: due.as_microseconds() - 7 * 86_400_000_000,
@@ -5059,6 +5092,7 @@ mod tests {
         let computer = Id::new();
         record
             .upsert_workspace_archive(WorkspaceArchiveRow {
+                multipart_upload_id: None,
                 computer_id: computer,
                 state: WorkspaceArchiveState::Archived,
                 last_awake_at: 1_000,
@@ -5157,6 +5191,7 @@ mod tests {
             Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 120_000_000).unwrap();
         record
             .upsert_workspace_archive(WorkspaceArchiveRow {
+                multipart_upload_id: None,
                 computer_id: computer,
                 state: WorkspaceArchiveState::Active,
                 last_awake_at: archive_due.as_microseconds() - 7 * day,
@@ -5226,6 +5261,7 @@ mod tests {
                 if restore {
                     record
                         .upsert_workspace_archive(WorkspaceArchiveRow {
+                            multipart_upload_id: None,
                             computer_id: computer,
                             state: WorkspaceArchiveState::Archived,
                             last_awake_at: 1_000,
@@ -5253,6 +5289,7 @@ mod tests {
                 } else {
                     record
                         .upsert_workspace_archive(WorkspaceArchiveRow {
+                            multipart_upload_id: None,
                             computer_id: computer,
                             state: WorkspaceArchiveState::Active,
                             last_awake_at: now.as_microseconds(),
@@ -7345,6 +7382,7 @@ mod runtime_read_tests {
         // A ledger write invalidates the cache and re-primes it once. The
         // active row contributes nothing while archiving is disabled.
         pg.upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
             last_awake_at: now,
@@ -7408,6 +7446,7 @@ mod runtime_read_tests {
         pg.set_workspace_archive_idle_days(0);
         let in_flight = Id::new();
         pg.upsert_workspace_archive(WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: in_flight,
             state: WorkspaceArchiveState::Archiving,
             last_awake_at: now,
@@ -7490,6 +7529,7 @@ mod runtime_read_tests {
             base: Arc::new(|_| Some(None)),
         }));
         let active = |computer: Id, awake: i64| WorkspaceArchiveRow {
+            multipart_upload_id: None,
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
             last_awake_at: awake,
@@ -7520,6 +7560,7 @@ mod runtime_read_tests {
         archive::upsert_workspace_archive(
             &mut tx.exec(),
             &WorkspaceArchiveRow {
+                multipart_upload_id: None,
                 computer_id: rolled_back,
                 state: WorkspaceArchiveState::Archiving,
                 last_awake_at: now,

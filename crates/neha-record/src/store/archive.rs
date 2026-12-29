@@ -77,6 +77,9 @@ impl FromStr for WorkspaceArchiveState {
 /// verified archive object length. `object_key`, `sha256`, and `bytes` stay
 /// empty until an archive succeeds and are cleared when an archive fails, a
 /// restore completes, or a new archive generation begins.
+/// `multipart_upload_id` is the in-flight S3 multipart upload for the pending
+/// archive object and is cleared by the same transitions that settle or retire
+/// the attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceArchiveRow {
     /// The Hosted Computer whose Workspace this row describes.
@@ -96,6 +99,9 @@ pub struct WorkspaceArchiveRow {
     pub sha256: Option<String>,
     /// The verified archive object length in bytes, once archived.
     pub bytes: Option<i64>,
+    /// The in-flight S3 multipart upload id for the pending archive object,
+    /// while an archive is writing its parts.
+    pub multipart_upload_id: Option<String>,
     /// When this row last changed, in Unix microseconds.
     pub updated_at: i64,
 }

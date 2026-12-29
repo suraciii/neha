@@ -12,11 +12,13 @@
 mod keys;
 mod local;
 mod s3;
+mod s3_multipart;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -77,6 +79,17 @@ impl From<opendal::raw::PresignedRequest> for PresignedTransfer {
     }
 }
 
+/// One part S3 reports as uploaded to an in-progress multipart upload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UploadedPart {
+    /// The S3 part number, starting at 1.
+    pub part_number: u32,
+    /// The store-reported ETag, exactly as S3 quoted it.
+    pub etag: String,
+    /// How many bytes the part holds.
+    pub size: u64,
+}
+
 /// One canonical Workspace archive object listed from the store.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListedArchiveObject {
@@ -110,7 +123,11 @@ enum Backend {
         scratch: PathBuf,
     },
     /// An S3-compatible service.
-    Remote,
+    Remote {
+        /// The signed multipart client; absent when the store was opened
+        /// without a usable credential chain.
+        multipart: Option<Arc<s3_multipart::S3MultipartClient>>,
+    },
 }
 
 impl Blobs {
@@ -136,12 +153,18 @@ impl Blobs {
                     put_pause: std::sync::Mutex::new(None),
                 })
             }
-            Storage::S3(storage) => Ok(Self {
-                operator: s3::s3_operator(storage)?,
-                backend: Backend::Remote,
-                #[cfg(feature = "test-support")]
-                put_pause: std::sync::Mutex::new(None),
-            }),
+            Storage::S3(storage) => {
+                let operator = s3::s3_operator(storage)?;
+                let multipart = s3::multipart_client(storage)?;
+                Ok(Self {
+                    operator,
+                    backend: Backend::Remote {
+                        multipart: Some(Arc::new(multipart)),
+                    },
+                    #[cfg(feature = "test-support")]
+                    put_pause: std::sync::Mutex::new(None),
+                })
+            }
         }
     }
 
@@ -181,10 +204,13 @@ impl Blobs {
             .secret_access_key(secret_key);
         let operator = Operator::new(builder).map_err(BlobsError::Open)?;
         let operator = s3::with_s3_transport(operator);
+        let multipart = s3::multipart_client_with_credentials(storage, access_key, secret_key)?;
 
         Ok(Self {
             operator,
-            backend: Backend::Remote,
+            backend: Backend::Remote {
+                multipart: Some(Arc::new(multipart)),
+            },
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
         })
@@ -205,7 +231,9 @@ impl Blobs {
 
         Ok(Self {
             operator,
-            backend: Backend::Remote,
+            // This constructor deliberately disables the credential chain, so
+            // it must not offer a signer for multipart requests either.
+            backend: Backend::Remote { multipart: None },
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
         })
@@ -250,7 +278,9 @@ impl Blobs {
             Backend::Local { root, scratch } => {
                 local::local_put_stream(root, scratch, stream, max_bytes).await
             }
-            Backend::Remote => s3::put_stream_remote(&self.operator, stream, max_bytes).await,
+            Backend::Remote { .. } => {
+                s3::put_stream_remote(&self.operator, stream, max_bytes).await
+            }
         }
     }
 
@@ -310,7 +340,7 @@ impl Blobs {
                     return Err(BlobsError::ObjectConflict);
                 }
             }
-            Backend::Remote => match self.operator.stat(&key).await {
+            Backend::Remote { .. } => match self.operator.stat(&key).await {
                 Ok(_) => {
                     self.verify_existing_plugin_archive(&key, bytes).await?;
                 }
@@ -544,6 +574,83 @@ impl Blobs {
         .map_err(BlobsError::Backend)?;
 
         Ok(signed.into())
+    }
+
+    /// Returns whether this store can sign S3 multipart archive uploads.
+    ///
+    /// A local store, or one opened without a usable credential chain, answers
+    /// `false`; callers then keep the single presigned `PUT` path.
+    pub fn supports_multipart(&self) -> bool {
+        matches!(self.backend, Backend::Remote { multipart: Some(_) })
+    }
+
+    /// Starts one multipart upload for a Workspace archive.
+    pub async fn create_multipart_upload(&self, key: &str) -> Result<String, BlobsError> {
+        let key = keys::archive_key(key)?;
+        let client = self.multipart_client()?;
+        client.create_multipart_upload(key).await
+    }
+
+    /// Signs one part `PUT` for a Workspace archive transfer Job.
+    pub async fn presign_upload_part(
+        &self,
+        key: &str,
+        upload_id: &str,
+        part_number: u32,
+        expire: Duration,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        let key = keys::archive_key(key)?;
+        let client = self.multipart_client()?;
+        client
+            .presign_upload_part(key, upload_id, part_number, expire)
+            .await
+    }
+
+    /// Lists every part uploaded to one multipart upload, following
+    /// pagination.
+    pub async fn list_parts(
+        &self,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<Vec<UploadedPart>, BlobsError> {
+        let key = keys::archive_key(key)?;
+        let client = self.multipart_client()?;
+        client.list_parts(key, upload_id).await
+    }
+
+    /// Completes one multipart upload with the listed parts.
+    pub async fn complete_multipart_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[UploadedPart],
+    ) -> Result<(), BlobsError> {
+        let key = keys::archive_key(key)?;
+        let client = self.multipart_client()?;
+        client
+            .complete_multipart_upload(key, upload_id, parts)
+            .await
+    }
+
+    /// Aborts one multipart upload. An upload already absent from the store is
+    /// the requested state.
+    pub async fn abort_multipart_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+    ) -> Result<(), BlobsError> {
+        let key = keys::archive_key(key)?;
+        let client = self.multipart_client()?;
+        client.abort_multipart_upload(key, upload_id).await
+    }
+
+    fn multipart_client(&self) -> Result<&s3_multipart::S3MultipartClient, BlobsError> {
+        match &self.backend {
+            Backend::Remote {
+                multipart: Some(client),
+            } => Ok(client),
+            _ => Err(BlobsError::MultipartUnsupported),
+        }
     }
 
     /// Returns the stored length of one Workspace archive object.
@@ -826,7 +933,7 @@ impl Blobs {
         let key = keys::key(sha256)?;
         match &self.backend {
             Backend::Local { root, scratch } => local::local_put(root, scratch, &key, bytes).await,
-            Backend::Remote => self
+            Backend::Remote { .. } => self
                 .operator
                 .write(&key, bytes.to_vec())
                 .await
@@ -857,7 +964,7 @@ impl Blobs {
     async fn put_immutable(&self, key: &str, bytes: Bytes) -> Result<(), BlobsError> {
         match &self.backend {
             Backend::Local { root, scratch } => local::local_put(root, scratch, key, &bytes).await,
-            Backend::Remote => match self.operator.stat(key).await {
+            Backend::Remote { .. } => match self.operator.stat(key).await {
                 Ok(_) => Ok(()),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     s3::write_remote(&self.operator, key, bytes)
@@ -874,7 +981,7 @@ impl Blobs {
             Backend::Local { root, scratch } => {
                 local::local_replace(root, scratch, label, key, &bytes).await
             }
-            Backend::Remote => self
+            Backend::Remote { .. } => self
                 .operator
                 .write(key, bytes)
                 .await
@@ -954,7 +1061,7 @@ impl Blobs {
                     Err(error) => Err(error),
                 }
             }
-            Backend::Remote => self.read_remote_atomic_bounded(key, limit, too_large).await,
+            Backend::Remote { .. } => self.read_remote_atomic_bounded(key, limit, too_large).await,
         }
     }
 
@@ -969,7 +1076,7 @@ impl Blobs {
             Backend::Local { root, .. } => {
                 local::read_local_bounded(&root.join(key), limit, too_large).await
             }
-            Backend::Remote => {
+            Backend::Remote { .. } => {
                 self.read_remote_bounded(key, limit, too_large, incomplete)
                     .await
             }
@@ -1255,6 +1362,9 @@ pub enum BlobsError {
     /// The deployment's File store cannot sign single-object requests.
     #[error("the blob store cannot sign presigned requests")]
     PresignUnsupported,
+    /// The configured store cannot sign S3 multipart uploads.
+    #[error("the blob store does not support multipart uploads")]
+    MultipartUnsupported,
     /// A recorded Workspace archive object is absent from the store.
     #[error("the Workspace archive object is missing")]
     ArchiveMissing,
@@ -1292,6 +1402,7 @@ impl BlobsError {
             Self::BotTemplateDigestMismatch => "digest_mismatch",
             Self::PluginArchiveIncomplete => "incomplete",
             Self::PresignUnsupported => "presign_unsupported",
+            Self::MultipartUnsupported => "multipart_unsupported",
             Self::ArchiveMissing => "archive_missing",
             Self::InvalidArchiveKey => "archive_key",
             Self::RangeNotSatisfiable { .. } => "range",
@@ -1327,6 +1438,7 @@ impl BlobsError {
             | Self::BotTemplateDigestMismatch
             | Self::PluginArchiveIncomplete
             | Self::PresignUnsupported
+            | Self::MultipartUnsupported
             | Self::ArchiveMissing
             | Self::InvalidArchiveKey
             | Self::RangeNotSatisfiable { .. }

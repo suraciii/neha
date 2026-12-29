@@ -6,6 +6,10 @@ Neha 采用日历版本号（正式版 `YYYY.M.N`，预览版 `YYYY.M.N-beta.K`�
 
 ## Unreleased
 
+### 变更
+
+- Kubernetes 和 Docker 上的托管电脑可通过 S3 分片上传归档更大的工作目录。升级前请为 Space 授予 `s3:ListMultipartUploadParts` 和 `s3:AbortMultipartUpload` 权限。若对象存储支持按字节范围下载，恢复时可在连接中断后续传。
+
 ## 2026.12.3 - 2026-12-29
 
 这次更新重点升级了桌面端伴侣条与点选对话体验，新增 24 小时临时 Bot 分享链接与一键官方插件安装，并将文件上传上限提升至 100 MB。

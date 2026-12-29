@@ -265,17 +265,24 @@ attempt clears the key, SHA-256, and byte size. A crash therefore leaves the
 exact pending key, and the sweep treats keys referenced by an `archiving`,
 `archived`, or `restoring` row as live.
 
-The Space uploads and downloads each archive through a presigned request for
-that one object, valid for 45 minutes. The upload request carries the signed
-`x-amz-server-side-encryption*` headers when `sse_kms_key_id` is configured, so
-the bucket applies the same SSE-KMS encryption as it does to File objects; the
-download request needs no SSE-KMS header. The Space credentials need read,
-write, list, and delete access under the Space prefix, plus the KMS key
-permissions when SSE-KMS is enabled (`kms:GenerateDataKey` and the key
-policy's encryption actions such as `kms:Encrypt` for uploads, `kms:Decrypt`
-for downloads and HEAD checks). The pre-signed URL and headers reach the
-transfer Job only through a one-shot Kubernetes Secret; they are never written
-to a PVC annotation, Pod argument, log, or the Space database.
+Grant the Space `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`
+in addition to read, write, list, and delete access under the Space prefix.
+With SSE-KMS, allow `kms:GenerateDataKey` and `kms:Decrypt` for multipart
+uploads. Configure a lifecycle rule to abort incomplete multipart uploads
+under `workspaces/` after a day. This covers a crash before an upload ID can
+be recorded or after a rollback but before the cleanup runs. Do not expire
+completed archives with that rule.
+
+The Worker compresses once and uploads 64 MiB parts using signed requests
+valid for 45 minutes. Up to 1,024 parts fit in one transfer (64 GiB compressed);
+longer signed URLs can reduce that limit. During an upgrade, a single PUT
+keeps its 4,800,000,000-byte limit. Exceeding either limit leaves the original
+working directory intact. Restore accepts gzip and Zstandard and verifies the
+whole compressed stream, including any resumed download.
+
+Kubernetes mounts the requests in a one-shot Secret. The Docker Supervisor
+uses a temporary, read-only credential volume for the transfer container and
+removes it afterward. Neither Supervisor needs the Space's S3 credentials.
 
 A silent Computer releases its PVC after its archive is verified, but the
 archive object stays in the bucket until the working directory returns or its Computer
@@ -292,7 +299,7 @@ object delete is queued for retry, and the Space sweeps unreferenced objects at
 startup and hourly: it lists only this Space's `workspaces/` prefix, keeps
 every `object_key` referenced by an `archiving`, `archived`, or `restoring` row
 (including a pending in-flight key), and deletes at most 64 canonical
-`workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz` objects per pass.
+`workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz` or `.tar.zst` objects per pass.
 The sweep only deletes an object whose `LastModified` plus a 10-minute clock
 margin is at or before the start of the ledger snapshot that decided the
 reference set, so an old owner that lost its lease can never delete an object a

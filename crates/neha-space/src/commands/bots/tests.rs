@@ -1683,6 +1683,7 @@ async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
             last_awake_at: now - 10 * 86_400_000_000,
             unassigned_since: Some(now - 10 * 86_400_000_000),
             archive_generation: 0,
+            multipart_upload_id: None,
             object_key: None,
             sha256: None,
             bytes: None,

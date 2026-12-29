@@ -18,7 +18,7 @@ use neha_record_sql::postgres::schema::{
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
     v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
-    validate_runtime_role,
+    v79_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -948,11 +948,12 @@ async fn verify_contract_objects_present(
         || !v76_schema_present(connection).await?
         || !v77_schema_present(connection).await?
         || !v78_schema_present(connection).await?
+        || !v79_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -4167,7 +4168,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

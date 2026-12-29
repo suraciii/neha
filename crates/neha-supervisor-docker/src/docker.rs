@@ -21,6 +21,8 @@ pub enum DockerMethod {
     Get,
     /// Create or change one resource.
     Post,
+    /// Upload an archive into a container filesystem.
+    Put,
     /// Remove one resource.
     Delete,
 }
@@ -32,6 +34,7 @@ impl DockerMethod {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Put => "PUT",
             Self::Delete => "DELETE",
         }
     }
@@ -313,6 +316,32 @@ pub trait Docker: Send + Sync {
     /// what completes the pull; the last message is the only completion signal.
     fn stream<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<(), DockerError>>;
 
+    /// Uploads one tar archive into a container filesystem before it starts.
+    ///
+    /// Docker refuses this for a container created with a read-only root, so
+    /// the transfer path uses a never-started staging container and a
+    /// credential volume.
+    fn put_archive<'a>(
+        &'a self,
+        container: &'a str,
+        path: &'a str,
+        tar: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), DockerError>> {
+        let _ = (container, path, tar);
+        Box::pin(async {
+            Err(DockerError::transport(
+                "this Docker client does not support put_archive",
+            ))
+        })
+    }
+
+    /// Reads the stdout of one finished container, with Docker's log frame
+    /// headers removed.
+    fn logs<'a>(&'a self, container: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DockerError>> {
+        let _ = container;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Verifies that the Docker daemon is reachable and accepts the client's
     /// negotiated API version (`GET /v<api>/_ping`).
     fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), DockerError>> {
@@ -561,6 +590,21 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The largest unterminated progress message a pull may buffer.
 const MAX_PROGRESS_BUFFER: usize = 4 * 1024 * 1024;
+
+/// The largest credential archive a transfer can stage.
+///
+/// It covers the single URL, the headers object, and the multipart manifest,
+/// each already bounded by the shared transfer contract, plus tar overhead.
+const MAX_ARCHIVE_UPLOAD_BYTES: usize = neha::cluster::transfer::MAX_ARCHIVE_MANIFEST_BYTES
+    + neha::cluster::transfer::MAX_TRANSFER_HEADERS_BYTES
+    + neha::cluster::transfer::MAX_TRANSFER_URL_BYTES
+    + 16 * 1024;
+
+/// The most engine logs one finished transfer may produce.
+///
+/// The Worker only prints its result JSON and ordinary diagnostics; the bound
+/// keeps a runaway container from making the Supervisor buffer unbounded data.
+const MAX_TRANSFER_LOGS_BYTES: usize = 256 * 1024;
 
 impl HttpDocker {
     /// Builds a client for one daemon endpoint using the default API version.
@@ -814,9 +858,135 @@ impl Docker for HttpDocker {
         })
     }
 
+    fn put_archive<'a>(
+        &'a self,
+        container: &'a str,
+        path: &'a str,
+        tar: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), DockerError>> {
+        Box::pin(async move {
+            if tar.len() > MAX_ARCHIVE_UPLOAD_BYTES {
+                return Err(DockerError::transport(
+                    "the transfer credential archive is too large",
+                ));
+            }
+            let request = DockerRequest::new(
+                DockerMethod::Put,
+                format!(
+                    "/containers/{}/archive?path={}",
+                    encode_component(container),
+                    encode_query(path)
+                ),
+            );
+            let response = self
+                .builder(&request, true)?
+                .header(reqwest::header::CONTENT_TYPE, "application/x-tar")
+                .timeout(REQUEST_TIMEOUT)
+                .body(tar)
+                .send()
+                .await
+                .map_err(|error| {
+                    DockerError::transport(format!(
+                        "Docker {} {} could not be reached at {}: {error}",
+                        request.method.as_str(),
+                        request.path,
+                        self.origin
+                    ))
+                })?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(DockerError::http(&request, status.as_u16(), &text));
+            }
+            Ok(())
+        })
+    }
+
+    fn logs<'a>(&'a self, container: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DockerError>> {
+        Box::pin(async move {
+            use futures_util::StreamExt as _;
+
+            let request = DockerRequest::get(format!(
+                "/containers/{}/logs?stdout=1&stderr=1",
+                encode_component(container)
+            ));
+            let response = self
+                .builder(&request, true)?
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await
+                .map_err(|error| {
+                    DockerError::transport(format!(
+                        "Docker {} {} could not be reached at {}: {error}",
+                        request.method.as_str(),
+                        request.path,
+                        self.origin
+                    ))
+                })?;
+            let status = response.status();
+            if !status.is_success() {
+                let text = response.text().await.unwrap_or_default();
+                return Err(DockerError::http(&request, status.as_u16(), &text));
+            }
+            let mut raw = Vec::new();
+            let mut body = response.bytes_stream();
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk.map_err(|error| {
+                    DockerError::transport(format!(
+                        "Docker {} {} log stream broke: {error}",
+                        request.method.as_str(),
+                        request.path
+                    ))
+                })?;
+                if raw.len().saturating_add(chunk.len()) > MAX_TRANSFER_LOGS_BYTES {
+                    return Err(DockerError::transport(
+                        "the transfer container logs are too large",
+                    ));
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            demux_logs(&request, &raw)
+        })
+    }
+
     fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), DockerError>> {
         Box::pin(async move { self.ping_daemon().await })
     }
+}
+
+/// Removes Docker's eight-byte log frame headers and returns stdout only.
+///
+/// Non-TTY containers answer with `[stream, 0, 0, 0, length]` frames. Stderr is
+/// discarded: transfer failures are reported by state, never by echoing logs.
+fn demux_logs(request: &DockerRequest, raw: &[u8]) -> Result<Vec<u8>, DockerError> {
+    let mut stdout = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if rest.len() < 8 {
+            return Err(DockerError::transport(format!(
+                "Docker {} {} answered a short log frame",
+                request.method.as_str(),
+                request.path
+            )));
+        }
+        let stream = rest[0];
+        let length = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
+        let Some(end) = 8usize.checked_add(length) else {
+            return Err(DockerError::transport("the log frame length overflows"));
+        };
+        if rest.len() < end {
+            return Err(DockerError::transport(format!(
+                "Docker {} {} ended inside a log frame",
+                request.method.as_str(),
+                request.path
+            )));
+        }
+        if stream == 1 {
+            stdout.extend_from_slice(&rest[8..end]);
+        }
+        rest = &rest[end..];
+    }
+    Ok(stdout)
 }
 
 fn build_http_client(

@@ -65,6 +65,13 @@ pub struct FakeStore {
     pub uploads: MultipartUploads,
     /// The next multipart upload id.
     pub next_upload: Arc<std::sync::atomic::AtomicUsize>,
+    /// The largest number of parts one `ListParts` page returns; zero uses
+    /// the request's own `max-parts`.
+    pub list_parts_page_size: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many `ListParts` requests reached the fake.
+    pub list_parts_requests: Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether `CompleteMultipartUpload` answers `200 OK` with an XML error.
+    pub complete_200_error: Arc<std::sync::atomic::AtomicBool>,
     /// Releases requests stalled after [`FakeStore::set_stall`] is turned off.
     pub stall_release: Arc<tokio::sync::Notify>,
 }
@@ -194,6 +201,24 @@ impl FakeStore {
     /// Returns how many multipart uploads are still in progress.
     pub fn pending_uploads(&self) -> usize {
         self.uploads.lock().unwrap().len()
+    }
+
+    /// Limits how many parts one `ListParts` page returns.
+    pub fn set_list_parts_page_size(&self, size: usize) {
+        self.list_parts_page_size
+            .store(size, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns how many `ListParts` requests reached the fake.
+    pub fn list_parts_requests(&self) -> usize {
+        self.list_parts_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Makes every following complete answer `200 OK` with an XML error body.
+    pub fn set_complete_200_error(&self, fail: bool) {
+        self.complete_200_error
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Releases every request currently waiting in the stall.
@@ -348,6 +373,51 @@ async fn fake_s3_handler(
         if if_none_match && reject_if_none_match {
             return reject_conditional_response();
         }
+        if store
+            .complete_200_error
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return response(
+                StatusCode::OK,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("InternalError"),
+            );
+        }
+        let mut uploads = store.uploads.lock().unwrap();
+        let Some(parts) = uploads.get(&upload_id) else {
+            return response(
+                StatusCode::NOT_FOUND,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("NoSuchUpload"),
+            );
+        };
+        let Some(requested) =
+            parse_complete_parts(&String::from_utf8_lossy(&body)).filter(|parts| !parts.is_empty())
+        else {
+            return response(
+                StatusCode::BAD_REQUEST,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("MalformedXML"),
+            );
+        };
+        let mut assembled = Vec::new();
+        for (number, etag) in &requested {
+            let Some(bytes) = parts.get(number) else {
+                return response(
+                    StatusCode::BAD_REQUEST,
+                    &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                    s3_error_body("InvalidPart"),
+                );
+            };
+            if part_etag(*number, bytes) != *etag {
+                return response(
+                    StatusCode::BAD_REQUEST,
+                    &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                    s3_error_body("InvalidPart"),
+                );
+            }
+            assembled.extend_from_slice(bytes);
+        }
         {
             let mut objects = store.objects.lock().unwrap();
             if if_none_match && objects.contains_key(&key) {
@@ -356,16 +426,7 @@ async fn fake_s3_handler(
                 // multipart upload.
                 return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
             }
-            let parts = store
-                .uploads
-                .lock()
-                .unwrap()
-                .remove(&upload_id)
-                .unwrap_or_default();
-            let mut assembled = Vec::new();
-            for (_, bytes) in parts {
-                assembled.extend(bytes);
-            }
+            uploads.remove(&upload_id);
             objects.insert(key, assembled);
         }
         let body = format!(
@@ -384,11 +445,83 @@ async fn fake_s3_handler(
     if method == Method::DELETE
         && let Some(upload_id) = query_parameter("uploadId")
     {
+        let removed = store.uploads.lock().unwrap().remove(&upload_id).is_some();
+        if !removed {
+            return response(
+                StatusCode::NOT_FOUND,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("NoSuchUpload"),
+            );
+        }
         store
             .aborted_uploads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        store.uploads.lock().unwrap().remove(&upload_id);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
+    }
+    if method == Method::GET
+        && let Some(upload_id) = query_parameter("uploadId")
+    {
+        store
+            .list_parts_requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let uploads = store.uploads.lock().unwrap();
+        let Some(parts) = uploads.get(&upload_id) else {
+            return response(
+                StatusCode::NOT_FOUND,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("NoSuchUpload"),
+            );
+        };
+        let requested = query_parameter("max-parts")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1000);
+        let configured = store
+            .list_parts_page_size
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let page_size = if configured == 0 {
+            requested
+        } else {
+            configured.min(requested).max(1)
+        };
+        let marker = query_parameter("part-number-marker")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let matching: Vec<_> = parts
+            .iter()
+            .filter(|(number, _)| **number > marker)
+            .collect();
+        let truncated = matching.len() > page_size;
+        let page = &matching[..matching.len().min(page_size)];
+        let mut part_xml = String::new();
+        for (number, bytes) in page {
+            part_xml.push_str(&format!(
+                "<Part><PartNumber>{number}</PartNumber>\
+                 <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
+                 <ETag>{}</ETag><Size>{}</Size></Part>",
+                part_etag(**number, bytes),
+                bytes.len()
+            ));
+        }
+        let next = if truncated {
+            page.last()
+                .map(|(number, _)| format!("<NextPartNumberMarker>{number}</NextPartNumberMarker>"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId>\
+             <PartNumberMarker>{marker}</PartNumberMarker><MaxParts>{page_size}</MaxParts>\
+             <IsTruncated>{truncated}</IsTruncated>{next}{part_xml}</ListPartsResult>"
+        );
+        return response(
+            StatusCode::OK,
+            &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+            body.into_bytes(),
+        );
     }
     if method == Method::GET && query.contains("list-type=2") {
         store
@@ -459,18 +592,19 @@ async fn fake_s3_handler(
             (query_parameter("uploadId"), query_parameter("partNumber"))
         {
             let part = part.parse::<usize>().unwrap_or_default();
+            let etag = part_etag(part, &body);
             if let Some(upload) = store.uploads.lock().unwrap().get_mut(&upload_id) {
                 upload.insert(part, body.to_vec());
                 store
                     .part_uploads
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                return response(
-                    StatusCode::OK,
-                    &[(header::ETAG.as_str(), "\"fake-part\"".to_owned())],
-                    Vec::new(),
-                );
+                return response(StatusCode::OK, &[(header::ETAG.as_str(), etag)], Vec::new());
             }
-            return response(StatusCode::NOT_FOUND, &[], Vec::new());
+            return response(
+                StatusCode::NOT_FOUND,
+                &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+                s3_error_body("NoSuchUpload"),
+            );
         }
         {
             if store.deny_put.load(std::sync::atomic::Ordering::SeqCst) {
@@ -587,19 +721,26 @@ async fn fake_s3_handler(
             header::CONTENT_TYPE.as_str(),
             "application/octet-stream".to_owned(),
         ),
+        (header::ACCEPT_RANGES.as_str(), "bytes".to_owned()),
     ];
     if method == Method::HEAD {
         return response(StatusCode::OK, &headers, Vec::new());
     }
     if method == Method::GET {
-        if let Some(spec) = request_range
-            .as_deref()
-            .and_then(|value| value.strip_prefix("bytes="))
-            && let Some((start, end)) = spec.split_once('-')
-            && let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>())
-            && start < object.len()
-        {
-            let end = end.min(object.len() - 1);
+        if let Some(spec) = request_range.as_deref() {
+            let Some((start, end)) = parse_range(spec, object.len()) else {
+                return response(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    &[
+                        (
+                            header::CONTENT_RANGE.as_str(),
+                            format!("bytes */{}", object.len()),
+                        ),
+                        (header::ACCEPT_RANGES.as_str(), "bytes".to_owned()),
+                    ],
+                    Vec::new(),
+                );
+            };
             let part = object[start..=end].to_vec();
             let range_headers = [
                 (header::CONTENT_LENGTH.as_str(), part.len().to_string()),
@@ -612,6 +753,7 @@ async fn fake_s3_handler(
                     header::CONTENT_TYPE.as_str(),
                     "application/octet-stream".to_owned(),
                 ),
+                (header::ACCEPT_RANGES.as_str(), "bytes".to_owned()),
             ];
             return response(StatusCode::PARTIAL_CONTENT, &range_headers, part);
         }
@@ -693,6 +835,73 @@ impl Drop for FakeS3 {
         self.task.abort();
         crate::blobs::clear_test_s3_overrides_for_endpoint(&self.endpoint);
     }
+}
+
+fn s3_error_body(code: &str) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <Error><Code>{code}</Code><Message>{code}</Message></Error>"
+    )
+    .into_bytes()
+}
+
+fn part_etag(part: usize, bytes: &[u8]) -> String {
+    format!("\"fake-{part}-{}\"", bytes.len())
+}
+
+/// Parses one `Range` header against an object of this length. Only a single
+/// byte range is served, including the open-ended `bytes=N-` form resumed
+/// downloads use.
+fn parse_range(header: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    if start.is_empty() {
+        let suffix = end.parse::<usize>().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some((len.saturating_sub(suffix), len - 1));
+    }
+    let start = start.parse::<usize>().ok()?;
+    if start >= len {
+        return None;
+    }
+    let end = if end.is_empty() {
+        len - 1
+    } else {
+        end.parse::<usize>().ok()?.min(len - 1)
+    };
+    (end >= start).then_some((start, end))
+}
+
+/// Parses the `PartNumber` and `ETag` pairs of a `CompleteMultipartUpload`
+/// body.
+fn parse_complete_parts(xml: &str) -> Option<Vec<(usize, String)>> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "PascalCase", default)]
+    struct CompleteMultipartUpload {
+        part: Vec<CompletePart>,
+    }
+
+    #[derive(serde::Deserialize, Default)]
+    #[serde(rename_all = "PascalCase", default)]
+    struct CompletePart {
+        part_number: usize,
+        #[serde(rename = "ETag")]
+        etag: String,
+    }
+
+    let request: CompleteMultipartUpload = quick_xml::de::from_str(xml).ok()?;
+    Some(
+        request
+            .part
+            .into_iter()
+            .map(|part| (part.part_number, part.etag))
+            .collect(),
+    )
 }
 
 fn percent_decode(value: &str) -> String {

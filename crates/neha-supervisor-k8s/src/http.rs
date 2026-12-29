@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router, extract::Path};
 use futures_util::FutureExt as _;
+use neha::cluster::transfer::CancelArchiveQuery;
 use neha::cluster::{
     CAPACITY_PRESSURE_HEADER, CapacityPressure, CreateWorkerRequest, PublicHostError,
     ResetAcceptedResponse, SpaceWorkersQuery, StartWorkerRequest, StartWorkerResponse,
@@ -683,91 +684,6 @@ fn validated_image(image: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Resolves the optional `space_id` carried by both the query string and the
-/// request body, refusing a disagreement between the two.
-fn resolved_space_id(
-    body_space: Option<&str>,
-    query_space: Option<&str>,
-) -> Result<Option<String>, Error> {
-    let body_space = body_space
-        .map(|value| identifier(value, "space_id"))
-        .transpose()?;
-    let query_space = query_space
-        .map(|value| identifier(value, "space_id"))
-        .transpose()?;
-    match (body_space, query_space) {
-        (Some(body), Some(query)) if body != query => Err(Error::BadRequest(
-            "space_id disagrees between the query string and the body".to_owned(),
-        )),
-        (Some(space), _) | (None, Some(space)) => Ok(Some(space)),
-        (None, None) => Ok(None),
-    }
-}
-
-fn validated_archive(
-    mut request: ArchiveRequest,
-    computer: &str,
-    query_space: Option<&str>,
-    public_base: Option<&str>,
-) -> Result<ArchiveRequest, Error> {
-    let computer = identifier(computer, "computer")?;
-    request.space_id = resolved_space_id(request.space_id.as_deref(), query_space)?;
-    let expected_workspace =
-        neha::cluster::expected_workspace(&computer, request.space_id.as_deref());
-    if request.workspace != expected_workspace {
-        return Err(Error::BadRequest(
-            "workspace does not match the Computer".to_owned(),
-        ));
-    }
-    if let Some(public_host) = &request.public_host {
-        validate_public_host(public_host, request.space_id.as_deref(), public_base)?;
-    }
-    if request.generation == 0 {
-        return Err(Error::BadRequest(
-            "generation must be greater than zero".to_owned(),
-        ));
-    }
-    crate::transfer::validate_transfer_url(&request.url, "url").map_err(Error::BadRequest)?;
-    crate::transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
-    Ok(request)
-}
-
-fn validated_restore(
-    mut request: RestoreRequest,
-    computer: &str,
-    query_space: Option<&str>,
-    public_base: Option<&str>,
-) -> Result<RestoreRequest, Error> {
-    let computer = identifier(computer, "computer")?;
-    request.space_id = resolved_space_id(request.space_id.as_deref(), query_space)?;
-    let expected_workspace =
-        neha::cluster::expected_workspace(&computer, request.space_id.as_deref());
-    if request.workspace != expected_workspace {
-        return Err(Error::BadRequest(
-            "workspace does not match the Computer".to_owned(),
-        ));
-    }
-    if let Some(public_host) = &request.public_host {
-        validate_public_host(public_host, request.space_id.as_deref(), public_base)?;
-    }
-    if request.token.is_empty() {
-        return Err(Error::BadRequest("token is required".to_owned()));
-    }
-    validated_image(request.image.as_deref())?;
-    if request.generation == 0 {
-        return Err(Error::BadRequest(
-            "generation must be greater than zero".to_owned(),
-        ));
-    }
-    crate::transfer::validate_transfer_url(&request.download_url, "download_url")
-        .map_err(Error::BadRequest)?;
-    crate::transfer::encode_transfer_headers(&request.download_headers)
-        .map_err(Error::BadRequest)?;
-    request.sha256 =
-        crate::transfer::normalize_sha256(&request.sha256).map_err(Error::BadRequest)?;
-    Ok(request)
-}
-
 async fn start_worker(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -978,12 +894,13 @@ async fn archive_worker(
     let computer = identifier(&computer, "computer")?;
     let Query(query) = query.map_err(query_error)?;
     let request: ArchiveRequest = request_body(&body)?;
-    let request = validated_archive(
-        request,
-        &computer,
-        query.space_id.as_deref(),
-        state.supervisor.public_base(),
-    )?;
+    let request = request
+        .validated(
+            &computer,
+            query.space_id.as_deref(),
+            state.supervisor.public_base(),
+        )
+        .map_err(Error::BadRequest)?;
     let supervisor = Arc::clone(&state.supervisor);
     let location = format!(
         "computer={computer} space={}",
@@ -1001,13 +918,6 @@ async fn archive_worker(
     .await
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CancelArchiveQuery {
-    space_id: Option<String>,
-    generation: std::num::NonZeroU64,
-}
-
 async fn cancel_archive(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1017,7 +927,11 @@ async fn cancel_archive(
     let epoch = request_epoch(&headers)?;
     let computer = identifier(&computer, "computer")?;
     let Query(query) = query.map_err(query_error)?;
-    let space_id = resolved_space_id(None, query.space_id.as_deref())?;
+    let space_id = query
+        .space_id
+        .as_deref()
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
     let generation = query.generation.get();
     let supervisor = Arc::clone(&state.supervisor);
     spawn_operation(
@@ -1075,12 +989,13 @@ async fn restore_worker(
     let computer = identifier(&computer, "computer")?;
     let Query(query) = query.map_err(query_error)?;
     let request: RestoreRequest = request_body(&body)?;
-    let request = validated_restore(
-        request,
-        &computer,
-        query.space_id.as_deref(),
-        state.supervisor.public_base(),
-    )?;
+    let request = request
+        .validated(
+            &computer,
+            query.space_id.as_deref(),
+            state.supervisor.public_base(),
+        )
+        .map_err(Error::BadRequest)?;
     let supervisor = Arc::clone(&state.supervisor);
     let location = format!(
         "computer={computer} space={}",

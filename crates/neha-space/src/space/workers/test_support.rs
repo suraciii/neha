@@ -168,8 +168,9 @@ pub(crate) async fn run_manager_tick(
 }
 
 /// One archive request the fake Supervisor recorded.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct FakeArchiveRequest {
+    pub(crate) first_part: Option<neha::blob::ArchivePart>,
     pub(crate) computer: String,
     pub(crate) generation: i64,
     pub(crate) workspace: String,
@@ -195,11 +196,13 @@ struct FakeTransfer {
     generation: u64,
     sha256: Option<String>,
     bytes: Option<u64>,
+    parts: Option<u32>,
 }
 
 impl Default for FakeTransfer {
     fn default() -> Self {
         Self {
+            parts: None,
             state: "none",
             generation: 0,
             sha256: None,
@@ -284,6 +287,7 @@ impl FakeSupervisor {
         inner.archives.insert(
             computer.to_string(),
             FakeTransfer {
+                parts: None,
                 state,
                 generation,
                 sha256: None,
@@ -304,6 +308,7 @@ impl FakeSupervisor {
         inner.archives.insert(
             computer.to_string(),
             FakeTransfer {
+                parts: None,
                 state: "complete",
                 generation,
                 sha256: Some(sha256),
@@ -320,6 +325,7 @@ impl FakeSupervisor {
         inner.restores.insert(
             computer.to_string(),
             FakeTransfer {
+                parts: None,
                 state: "complete",
                 generation,
                 sha256: None,
@@ -346,6 +352,7 @@ impl FakeSupervisor {
         inner.restores.insert(
             computer.to_string(),
             FakeTransfer {
+                parts: None,
                 state,
                 generation,
                 sha256: None,
@@ -411,60 +418,52 @@ impl FakeSupervisor {
             .cloned()
     }
 
-    /// Runs the archive Job's upload: PUTs the bytes to the presigned URL with
-    /// the signed headers and records the termination-log metadata.
+    /// Emulate an older Worker that still uses a single signed PUT.
     pub(crate) async fn complete_archive(&self, computer: Id, bytes: &[u8]) {
-        let request = self
-            .archive_request(computer)
-            .expect("the Space posted an archive request");
-        let client = reqwest::Client::new();
-        let mut put = client.put(&request.url).body(bytes.to_vec());
-        for (name, value) in &request.headers {
+        self.upload_archive(computer, bytes, false, bytes.len() as u64)
+            .await;
+    }
+
+    pub(crate) async fn upload_archive(
+        &self,
+        computer: Id,
+        bytes: &[u8],
+        use_part: bool,
+        reported: u64,
+    ) {
+        let request = self.archive_request(computer).expect("archive request");
+        let (url, headers) = if use_part {
+            let part = request.first_part.expect("Space authorized multipart");
+            (part.uri, part.headers)
+        } else {
+            (request.url, request.headers)
+        };
+        let mut put = reqwest::Client::new().put(url).body(bytes.to_vec());
+        for (name, value) in headers {
             put = put.header(name, value);
         }
         let response = put.send().await.expect("the fake S3 accepts the upload");
         assert!(
             response.status().is_success(),
-            "the presigned upload answered {}",
+            "upload: {}",
             response.status()
         );
-        let sha256 = neha::blob::digest(bytes);
-        let mut inner = self.state();
-        inner.archives.insert(
+        self.state().archives.insert(
             computer.to_string(),
             FakeTransfer {
                 state: "complete",
                 generation: u64::try_from(request.generation).unwrap(),
-                sha256: Some(sha256),
-                bytes: Some(bytes.len() as u64),
+                sha256: Some(neha::blob::digest(bytes)),
+                bytes: Some(reported),
+                parts: use_part.then_some(1),
             },
         );
     }
 
-    /// Runs the archive Job's upload but records a wrong byte count so the
-    /// Space's S3 HEAD verification fails.
+    /// Report the wrong byte count on a legacy PUT so HEAD verification fails.
     pub(crate) async fn complete_archive_with_wrong_size(&self, computer: Id, bytes: &[u8]) {
-        let request = self
-            .archive_request(computer)
-            .expect("the Space posted an archive request");
-        let client = reqwest::Client::new();
-        let mut put = client.put(&request.url).body(bytes.to_vec());
-        for (name, value) in &request.headers {
-            put = put.header(name, value);
-        }
-        let response = put.send().await.expect("the fake S3 accepts the upload");
-        assert!(response.status().is_success());
-        let sha256 = neha::blob::digest(bytes);
-        let mut inner = self.state();
-        inner.archives.insert(
-            computer.to_string(),
-            FakeTransfer {
-                state: "complete",
-                generation: u64::try_from(request.generation).unwrap(),
-                sha256: Some(sha256),
-                bytes: Some(bytes.len() as u64 + 99),
-            },
-        );
+        self.upload_archive(computer, bytes, false, bytes.len() as u64 + 99)
+            .await;
     }
 
     /// Runs the restore Job's download: GETs the presigned URL with the signed
@@ -495,6 +494,7 @@ impl FakeSupervisor {
         inner.restores.insert(
             computer.to_string(),
             FakeTransfer {
+                parts: None,
                 state: "complete",
                 generation: u64::try_from(request.generation).unwrap(),
                 sha256: Some(request.sha256),
@@ -592,6 +592,9 @@ async fn fake_archive_get(
     if let Some(bytes) = transfer.bytes {
         body["bytes"] = json!(bytes);
     }
+    if let Some(parts) = transfer.parts {
+        body["parts"] = json!(parts);
+    }
     Json(body).into_response()
 }
 
@@ -653,6 +656,9 @@ async fn fake_archive_post(
     let headers: std::collections::BTreeMap<String, String> =
         serde_json::from_value(body["headers"].clone()).unwrap_or_default();
     inner.archive_requests.push(FakeArchiveRequest {
+        first_part: body["multipart_parts"]
+            .get(0)
+            .map(|part| serde_json::from_value(part.clone()).unwrap()),
         computer: computer.clone(),
         generation: i64::try_from(generation).unwrap(),
         workspace: body["workspace"].as_str().unwrap_or_default().to_owned(),
@@ -662,6 +668,7 @@ async fn fake_archive_post(
     inner.archives.insert(
         computer,
         FakeTransfer {
+            parts: None,
             state: "running",
             generation,
             sha256: None,
@@ -727,6 +734,7 @@ async fn fake_archive_delete(
     inner.archives.insert(
         computer,
         FakeTransfer {
+            parts: None,
             state: "none",
             generation,
             sha256: None,
@@ -810,6 +818,7 @@ async fn fake_restore_post(
     inner.restores.insert(
         computer,
         FakeTransfer {
+            parts: None,
             state: "running",
             generation,
             sha256: None,

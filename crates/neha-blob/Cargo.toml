@@ -24,10 +24,15 @@ test-support = [
 axum = { workspace = true, features = ["http1", "tokio"], optional = true }
 bytes.workspace = true
 futures-util.workspace = true
+http.workspace = true
 neha = { path = "../neha" }
 opendal = { version = "0.60", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest", "layers-timeout", "reqsign-rustcrypto"] }
 opendal-http-transport-reqwest = "0.60"
+quick-xml = { version = "0.42", default-features = false, features = ["serialize"] }
 reqwest = { workspace = true, features = ["rustls"] }
+reqsign-command-execute-tokio = { version = "4.0.0", default-features = false }
+reqsign-file-read-tokio = { version = "4.0.0", default-features = false }
+serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }

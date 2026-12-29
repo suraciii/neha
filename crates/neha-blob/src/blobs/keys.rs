@@ -137,14 +137,17 @@ pub fn workspace_archive_key(computer: Id, generation: u64, nonce: &str) -> Stri
 
 /// Parses one canonical Workspace archive key and returns its generation.
 ///
-/// Only `workspaces/<uuid>/gen-<decimal>-<8..16 hex nonce>.tar.gz` is an
-/// archive object; legacy nonce-less keys and any other path under the prefix
-/// are foreign and never swept.
+/// Only `workspaces/<uuid>/gen-<decimal>-<8..16 hex nonce>.tar.gz` or the
+/// equivalent `.tar.zst` key is an archive object; legacy nonce-less keys and
+/// any other path under the prefix are foreign and never swept.
 pub fn worker_archive_key_generation(key: &str) -> Option<u64> {
     let rest = key.strip_prefix(WORKSPACES_PREFIX)?;
     let (computer, file) = rest.split_once('/')?;
     computer.parse::<Id>().ok()?;
-    let tail = file.strip_prefix("gen-")?.strip_suffix(".tar.gz")?;
+    let tail = file.strip_prefix("gen-")?;
+    let tail = tail
+        .strip_suffix(".tar.gz")
+        .or_else(|| tail.strip_suffix(".tar.zst"))?;
     let (generation, nonce) = tail.split_once('-')?;
     if generation.is_empty()
         || !generation.bytes().all(|byte| byte.is_ascii_digit())
