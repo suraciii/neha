@@ -26,7 +26,8 @@ use serde_json::json;
 
 use super::RedactingRuntime;
 use crate::model::web_search::{
-    ClientSearchSource, ResolvedClientSearch, effective_web_search, search_backend,
+    ClientSearchPurpose, ClientSearchSource, ResolvedClientSearch, effective_web_search,
+    search_backend,
 };
 
 /// The most results one `web_search` output lists.
@@ -168,6 +169,7 @@ impl RedactingRuntime<'_> {
                 &context.model,
                 chat,
                 self.acting,
+                ClientSearchPurpose::Execute,
             )
             .await
         {
