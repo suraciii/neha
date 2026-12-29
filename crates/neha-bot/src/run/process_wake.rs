@@ -356,10 +356,6 @@ pub async fn enqueue(
         }
         None => None,
     };
-    let mut wake_text = wake_text(&row, &kind, scrubber.as_ref());
-    if let Some(thread) = anchor.thread_id {
-        wake_text = format!("[neha-wake] thread={thread}\n{wake_text}");
-    }
     let tag = kind.tag();
     let run = Id::from_deterministic(
         0,
@@ -420,7 +416,7 @@ pub async fn enqueue(
             }
         }
     }
-    let (external_taint, origin_automation) = resolve_wake_trust(
+    let wake_trust = resolve_wake_trust(
         plane,
         &row,
         &anchor,
@@ -429,6 +425,18 @@ pub async fn enqueue(
         solo_owner,
     )
     .await;
+    let (external_taint, origin_automation, watched_header) = match wake_trust {
+        WakeTrust::Watched { external_taint } => (Some(external_taint), None, true),
+        WakeTrust::Schedule(work_id) => (Some(false), Some(work_id), false),
+        WakeTrust::Unattended => (Some(true), None, false),
+    };
+    let mut wake_text = wake_text(&row, &kind, scrubber.as_ref());
+    if watched_header && let Some((first_line, rest)) = wake_text.split_once('\n') {
+        wake_text = format!("{first_line}\n[neha-wake] trust=watched\n{rest}");
+    }
+    if let Some(thread) = anchor.thread_id {
+        wake_text = format!("[neha-wake] thread={thread}\n{wake_text}");
+    }
     let (command, fingerprint) = wake_command(computer, session, &tag);
     let raw_locale = match origin_locale {
         Some(locale) => Some(locale),
@@ -490,18 +498,40 @@ pub async fn enqueue(
     WakeOutcome::Queued(row.bot_id)
 }
 
-/// Resolves `(external_taint, origin_automation)` for a queued
+/// Resolved trust and external-taint classification for a queued
 /// `ProcessEvent` wake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeTrust {
+    /// Owner-watched solo work on a Space-owned Hosted or owner-owned Local
+    /// Computer. Carries `external_taint` independently so anti-exfiltration,
+    /// Automation gates, and Auto review still see prior external reads
+    /// without demoting the owner's watched tier.
+    Watched { external_taint: bool },
+    /// Clean verified owner Schedule Automation lineage.
+    Schedule(Id),
+    /// Unattended / externally tainted wake (fail-closed default).
+    Unattended,
+}
+
+/// A Run loaded for wake-trust inspection alongside whether it came from Hot
+/// state.
+struct LoadedTrustRun {
+    run: neha_record::state::RunView,
+    is_hot: bool,
+}
+
+/// Resolves trust and external taint for a queued `ProcessEvent` wake.
 ///
-/// A wake is clean (`Some(false)`) when the background process runs on a
-/// Space-owned Hosted or owner-owned Local Computer inside a solo owner
-/// container and every recorded starting candidate (`origin_run_id`,
-/// `subagent_parent`, `anchor.run`, and a direct Subagent parent) is free of
-/// Watcher triggers and unverified Automation identity. The candidates are
-/// checked in one small batch, hot or cold, and old external reads never
-/// propagate across process wakes. Verified owner Schedule lineages keep
-/// their Automation id; every failure or wake outside that solo Space-owned
-/// scope fails closed to `Some(true)`.
+/// A wake receives [`WakeTrust::Watched`] only when the background process runs
+/// on a Space-owned Hosted or owner-owned Local Computer inside a solo owner
+/// container, every referenced candidate Run (plus its 1-hop `subagent_parent`)
+/// resolves cleanly within scope and is free of Watcher triggers and unverified
+/// Automation identity, and every primary Run positively proves owner-watched
+/// origin. Inherited external taint (from the process row or primary Run) rides
+/// on [`WakeTrust::Watched::external_taint`] without demoting `OwnerWatched`.
+/// Clean verified owner Schedule lineages keep [`WakeTrust::Schedule`]; tainted
+/// Schedules, missing Runs, scope mismatches, handoffs, and any failure fail
+/// closed to [`WakeTrust::Unattended`].
 async fn resolve_wake_trust(
     plane: &PlaneHolder,
     row: &BackgroundProcessRow,
@@ -509,23 +539,39 @@ async fn resolve_wake_trust(
     subagent_parent: Option<Id>,
     space_owned_computer: bool,
     solo_owner: bool,
-) -> (Option<bool>, Option<Id>) {
+) -> WakeTrust {
     if !space_owned_computer || !solo_owner {
-        return (Some(true), None);
+        return WakeTrust::Unattended;
     }
-    let mut ids = Vec::new();
-    for id in [row.origin_run_id, subagent_parent, anchor.run]
-        .into_iter()
-        .flatten()
-    {
-        if !ids.contains(&id) {
-            ids.push(id);
+    let mut explicit_ids = Vec::new();
+    for id in [row.origin_run_id, subagent_parent].into_iter().flatten() {
+        if !explicit_ids.contains(&id) {
+            explicit_ids.push(id);
         }
     }
-    if ids.is_empty() {
-        return (Some(false), None);
+    let mut anchor_ids = Vec::new();
+    for id in anchor.run.into_iter().chain(
+        row.origin_run_id
+            .is_none()
+            .then_some(anchor.runs.as_slice())
+            .into_iter()
+            .flatten()
+            .copied(),
+    ) {
+        if !anchor_ids.contains(&id) {
+            anchor_ids.push(id);
+        }
     }
-    let mut runs = match load_runs_for_trust(plane, &ids).await {
+    let mut initial_ids = explicit_ids.clone();
+    for &id in &anchor_ids {
+        if !initial_ids.contains(&id) {
+            initial_ids.push(id);
+        }
+    }
+    if initial_ids.is_empty() {
+        return WakeTrust::Unattended;
+    }
+    let mut runs = match load_runs_for_trust(plane, &initial_ids).await {
         Ok(runs) => runs,
         Err(error) => {
             tracing::warn!(
@@ -534,15 +580,45 @@ async fn resolve_wake_trust(
                 %error,
                 "could not load a background wake's starting Run; keeping the wake unattended"
             );
-            return (Some(true), None);
+            return WakeTrust::Unattended;
         }
     };
+    if initial_ids.iter().any(|id| !runs.contains_key(id)) {
+        return WakeTrust::Unattended;
+    }
+    for &id in &explicit_ids {
+        let Some(loaded) = runs.get(&id) else {
+            return WakeTrust::Unattended;
+        };
+        if loaded.run.chat != row.chat_id
+            || loaded.run.bot != row.bot_id
+            || loaded.run.acting != row.acting_user_id
+        {
+            return WakeTrust::Unattended;
+        }
+    }
+    let mut inspected_bot_ids = explicit_ids.clone();
+    for &id in &anchor_ids {
+        let Some(loaded) = runs.get(&id) else {
+            return WakeTrust::Unattended;
+        };
+        if loaded.run.chat != row.chat_id || loaded.run.acting != row.acting_user_id {
+            return WakeTrust::Unattended;
+        }
+        if loaded.run.bot == row.bot_id && !inspected_bot_ids.contains(&id) {
+            inspected_bot_ids.push(id);
+        }
+    }
+    if row.origin_run_id.is_none() && inspected_bot_ids.is_empty() {
+        return WakeTrust::Unattended;
+    }
     // A Subagent never nests, so one parent hop keeps a Watcher's or
-    // Schedule's derived background process honest without restoring the walk.
+    // Schedule's derived background process honest and proves cold Subagent
+    // lineage without restoring an unbounded walk.
     let mut parent_ids: Vec<Id> = Vec::new();
-    for id in &ids {
-        if let Some(parent_id) = runs.get(id).and_then(|run| run.subagent_parent)
-            && !ids.contains(&parent_id)
+    for id in &inspected_bot_ids {
+        if let Some(parent_id) = runs.get(id).and_then(|loaded| loaded.run.subagent_parent)
+            && !runs.contains_key(&parent_id)
             && !parent_ids.contains(&parent_id)
         {
             parent_ids.push(parent_id);
@@ -558,44 +634,196 @@ async fn resolve_wake_trust(
                     %error,
                     "could not load a background wake's parent Run; keeping the wake unattended"
                 );
-                return (Some(true), None);
+                return WakeTrust::Unattended;
             }
         };
+        if parent_ids.iter().any(|id| !parents.contains_key(id)) {
+            return WakeTrust::Unattended;
+        }
         runs.extend(parents);
-        ids.extend(parent_ids);
     }
-    let state = match plane.state.read() {
-        Ok(state) => state,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::process",
-                session = %row.session_id,
-                %error,
-                "could not read the Space state for background wake trust; keeping the wake unattended"
-            );
-            return (Some(true), None);
-        }
-    };
-    let mut origin_automation = None;
-    for id in ids {
-        let Some(run) = runs.get(&id) else {
-            continue;
-        };
-        if neha_record::state::taint::watcher_trigger(run) {
-            return (Some(true), None);
-        }
-        let automation_identity = run.origin == RunOrigin::Automation
-            || run.automation.is_some()
-            || run.origin_automation.is_some()
-            || run.quiet;
-        if automation_identity {
-            let Some(work_id) = verified_owner_schedule(&state, run, row) else {
-                return (Some(true), None);
+    let mut all_bot_ids = inspected_bot_ids.clone();
+    for id in &inspected_bot_ids {
+        if let Some(parent_id) = runs.get(id).and_then(|loaded| loaded.run.subagent_parent) {
+            let Some(parent) = runs.get(&parent_id) else {
+                return WakeTrust::Unattended;
             };
-            origin_automation = Some(work_id);
+            if parent.run.chat != row.chat_id
+                || parent.run.bot != row.bot_id
+                || parent.run.acting != row.acting_user_id
+            {
+                return WakeTrust::Unattended;
+            }
+            if !all_bot_ids.contains(&parent_id) {
+                all_bot_ids.push(parent_id);
+            }
         }
     }
-    (Some(false), origin_automation)
+
+    let primary_ids = if row.origin_run_id.is_some() {
+        explicit_ids
+    } else {
+        inspected_bot_ids
+    };
+    let anchor_is_owner_user =
+        anchor.author == Author::User(row.acting_user_id) && anchor.acting.is_none();
+
+    let (all_prove_watched, primary_schedule) = {
+        let state = match plane.state.read() {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    session = %row.session_id,
+                    %error,
+                    "could not read the Space state for background wake trust; keeping the wake unattended"
+                );
+                return WakeTrust::Unattended;
+            }
+        };
+        for id in &all_bot_ids {
+            let Some(loaded) = runs.get(id) else {
+                return WakeTrust::Unattended;
+            };
+            let run = &loaded.run;
+            if neha_record::state::taint::watcher_trigger(run) {
+                return WakeTrust::Unattended;
+            }
+            let automation_identity = run.origin == RunOrigin::Automation
+                || run.automation.is_some()
+                || run.origin_automation.is_some()
+                || run.quiet;
+            if automation_identity && verified_owner_schedule(&state, run, row).is_none() {
+                return WakeTrust::Unattended;
+            }
+        }
+        let mut all_prove_watched = true;
+        let mut primary_schedule: Option<Id> = None;
+        for id in &primary_ids {
+            let Some(loaded) = runs.get(id) else {
+                return WakeTrust::Unattended;
+            };
+            let schedule_id = verified_owner_schedule(&state, &loaded.run, row).or_else(|| {
+                matches!(
+                    loaded.run.origin,
+                    RunOrigin::Subagent | RunOrigin::SubagentDelivery
+                )
+                .then_some(loaded.run.subagent_parent)
+                .flatten()
+                .and_then(|parent_id| runs.get(&parent_id))
+                .and_then(|parent| verified_owner_schedule(&state, &parent.run, row))
+            });
+            if let Some(work_id) = schedule_id {
+                if let Some(existing) = primary_schedule
+                    && existing != work_id
+                {
+                    return WakeTrust::Unattended;
+                }
+                primary_schedule = Some(work_id);
+                all_prove_watched = false;
+            } else if !run_proves_watched(&state, loaded, &runs, row, anchor_is_owner_user, true) {
+                return WakeTrust::Unattended;
+            }
+        }
+        (all_prove_watched, primary_schedule)
+    };
+
+    let mut external_taint = row.externally_tainted;
+    if !external_taint {
+        for id in &primary_ids {
+            let Some(loaded) = runs.get(id) else {
+                return WakeTrust::Unattended;
+            };
+            let run_tainted = if loaded.is_hot || !loaded.run.status.is_terminal() {
+                neha_record::state::taint::run_external_tainted(
+                    &plane.store,
+                    &plane.state,
+                    loaded.run.id,
+                )
+                .await
+            } else {
+                loaded.run.external_taint != Some(false)
+            };
+            if run_tainted {
+                external_taint = true;
+                break;
+            }
+        }
+    }
+
+    if all_prove_watched {
+        WakeTrust::Watched { external_taint }
+    } else if let Some(work_id) = primary_schedule {
+        if external_taint {
+            WakeTrust::Unattended
+        } else {
+            WakeTrust::Schedule(work_id)
+        }
+    } else {
+        WakeTrust::Unattended
+    }
+}
+
+/// Returns whether a loaded candidate Run positively proves owner-watched
+/// origin trust.
+fn run_proves_watched(
+    state: &neha_record::state::State,
+    loaded: &LoadedTrustRun,
+    runs: &std::collections::HashMap<Id, LoadedTrustRun>,
+    row: &BackgroundProcessRow,
+    anchor_is_owner_user: bool,
+    allow_parent_hop: bool,
+) -> bool {
+    let run = &loaded.run;
+    match run.origin {
+        RunOrigin::User => {
+            if loaded.is_hot {
+                state.attended_runs.contains(&run.id)
+            } else {
+                run.message == row.origin_message_id && anchor_is_owner_user
+            }
+        }
+        RunOrigin::BoardTask => true,
+        RunOrigin::ProcessEvent => {
+            if loaded.is_hot {
+                run.origin_attended
+            } else {
+                run.origin_automation.is_none()
+                    && (neha_record::state::parse_process_wake_attended(
+                        run.origin,
+                        run.input.as_deref(),
+                    ) || run.external_taint == Some(false))
+            }
+        }
+        RunOrigin::Subagent => {
+            if loaded.is_hot {
+                run.origin_attended
+            } else if allow_parent_hop {
+                run.subagent_parent
+                    .and_then(|parent_id| runs.get(&parent_id))
+                    .is_some_and(|parent| {
+                        run_proves_watched(state, parent, runs, row, anchor_is_owner_user, false)
+                    })
+            } else {
+                false
+            }
+        }
+        RunOrigin::SubagentDelivery => {
+            if loaded.is_hot {
+                run.origin_attended
+            } else if let Some(parent_id) = run.subagent_parent {
+                allow_parent_hop
+                    && runs.get(&parent_id).is_some_and(|parent| {
+                        run_proves_watched(state, parent, runs, row, anchor_is_owner_user, false)
+                    })
+            } else {
+                run.origin_automation.is_none()
+                    && run.message == row.origin_message_id
+                    && anchor_is_owner_user
+            }
+        }
+        RunOrigin::Automation => false,
+    }
 }
 
 /// A failed trust lookup keeps the wake unattended.
@@ -620,7 +848,7 @@ impl std::fmt::Display for WakeTrustLoadError {
 async fn load_runs_for_trust(
     plane: &PlaneHolder,
     run_ids: &[Id],
-) -> Result<std::collections::HashMap<Id, neha_record::state::RunView>, WakeTrustLoadError> {
+) -> Result<std::collections::HashMap<Id, LoadedTrustRun>, WakeTrustLoadError> {
     let mut runs = std::collections::HashMap::new();
     let mut missing = Vec::new();
     {
@@ -630,7 +858,13 @@ async fn load_runs_for_trust(
             .map_err(|_| WakeTrustLoadError::StateLock)?;
         for run_id in run_ids {
             if let Some(run) = state.runs.get(run_id) {
-                runs.insert(*run_id, run.clone());
+                runs.insert(
+                    *run_id,
+                    LoadedTrustRun {
+                        run: run.clone(),
+                        is_hot: true,
+                    },
+                );
             } else if !missing.contains(run_id) {
                 missing.push(*run_id);
             }
@@ -645,7 +879,13 @@ async fn load_runs_for_trust(
             .map_err(WakeTrustLoadError::Store)?;
         for snapshot in batch.runs {
             if missing.contains(&snapshot.run.id) {
-                runs.insert(snapshot.run.id, snapshot.run);
+                runs.insert(
+                    snapshot.run.id,
+                    LoadedTrustRun {
+                        run: snapshot.run,
+                        is_hot: false,
+                    },
+                );
             }
         }
     }

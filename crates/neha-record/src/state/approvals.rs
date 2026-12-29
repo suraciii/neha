@@ -943,9 +943,7 @@ impl State {
             RunOrigin::Subagent | RunOrigin::SubagentDelivery if run.origin_attended => {
                 LocalTrustTier::OwnerWatched
             }
-            RunOrigin::ProcessEvent if run.external_taint == Some(false) && run.origin_attended => {
-                LocalTrustTier::OwnerWatched
-            }
+            RunOrigin::ProcessEvent if run.origin_attended => LocalTrustTier::OwnerWatched,
             RunOrigin::Automation
             | RunOrigin::Subagent
             | RunOrigin::SubagentDelivery

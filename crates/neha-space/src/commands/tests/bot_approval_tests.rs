@@ -1293,6 +1293,7 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
     let foreign_bot = Id::new();
     let foreign_chat = Id::new();
     let foreign_msg = Id::new();
+    let foreign_run = Id::new();
 
     let clean_msg = Id::new();
     let clean_origin_run = Id::new();
@@ -1426,8 +1427,46 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                         "message": foreign_msg,
                         "chat": foreign_chat,
                         "text": "check this machine",
+                        "run": foreign_run,
+                        "runs": [foreign_run],
                     }),
                 ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "chat": foreign_chat,
+                        "bot": foreign_bot,
+                        "command": Id::new(),
+                        "message": foreign_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "chat": foreign_chat,
+                        "bot": foreign_bot,
+                        "command": Id::new(),
+                        "message": foreign_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::User(owner),
@@ -1927,6 +1966,15 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             target_computer: computer,
         },
         Case {
+            session: "wrong-scope-origin-proc",
+            target_chat: chat,
+            target_bot: bot,
+            origin_run_id: Some(foreign_run),
+            origin_message: clean_msg,
+            externally_tainted: false,
+            target_computer: computer,
+        },
+        Case {
             session: "anchor-fallback-proc",
             target_chat: chat,
             target_bot: bot,
@@ -2065,24 +2113,52 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             .unwrap_or_else(|| panic!("missing wake for {session}"))
     };
 
-    for session in [
-        "clean-proc",
-        "tainted-origin-proc",
-        "prior-write-proc",
-        "missing-origin-proc",
-        "anchor-fallback-proc",
-    ] {
+    for session in ["clean-proc", "anchor-fallback-proc"] {
         let wake = wake_for(session);
         assert_eq!(
             wake.external_taint,
             Some(false),
-            "{session}: a solo Space-owned wake starts external-clean"
+            "{session}: a clean solo Space-owned wake starts external-clean"
         );
         assert!(wake.origin_attended, "{session}");
+        assert!(
+            neha_record::state::parse_process_wake_attended(wake.origin, wake.input.as_deref()),
+            "{session}: watched wake records [neha-wake] trust=watched"
+        );
         assert_eq!(
             state.local_trust_tier(&wake),
             LocalTrustTier::OwnerWatched,
-            "{session}: prior external reads and the taint column never demote an owner wake"
+            "{session}: clean watched origin keeps OwnerWatched"
+        );
+    }
+
+    for session in ["tainted-origin-proc", "prior-write-proc"] {
+        let wake = wake_for(session);
+        assert_eq!(
+            wake.external_taint,
+            Some(true),
+            "{session}: externally tainted origin or process_write propagates external_taint"
+        );
+        assert!(wake.origin_attended, "{session}");
+        assert!(
+            neha_record::state::parse_process_wake_attended(wake.origin, wake.input.as_deref()),
+            "{session}: tainted watched wake still records [neha-wake] trust=watched"
+        );
+        assert_eq!(
+            state.local_trust_tier(&wake),
+            LocalTrustTier::OwnerWatched,
+            "{session}: prior external reads keep OwnerWatched without dropping taint"
+        );
+    }
+
+    for session in ["missing-origin-proc", "wrong-scope-origin-proc"] {
+        let wake = wake_for(session);
+        assert_eq!(wake.external_taint, Some(true), "{session}");
+        assert!(!wake.origin_attended, "{session}");
+        assert_eq!(
+            state.local_trust_tier(&wake),
+            LocalTrustTier::UnattendedExternal,
+            "{session}: missing or out-of-scope origin_run_id must fail closed to UnattendedExternal"
         );
     }
 
@@ -2142,4 +2218,1267 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
         LocalTrustTier::Shared,
         "another User's Local Home fails the wake owner check (Shared is stricter than UnattendedExternal)"
     );
+}
+
+#[tokio::test]
+async fn bot_handoff_background_process_wake_stays_unattended() {
+    use neha_bot::run::process_wake::EndStage;
+    use neha_record::state::LocalTrustTier;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot_a = Id::new();
+    let bot_b = Id::new();
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let source_run = Id::new();
+    let hot_handoff_msg = Id::new();
+    let hot_handoff_run = Id::new();
+    let hot_handoff_cmd = Id::new();
+    let cold_handoff_msg = Id::new();
+    let cold_handoff_run = Id::new();
+    let cold_handoff_cmd = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "handoff-wake-trust-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot_a,
+                        "owner": owner,
+                        "name": "Alpha",
+                        "computer": computer,
+                        "chat": chat_a,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat_a, "owner": owner, "bot": bot_a}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot_b,
+                        "owner": owner,
+                        "name": "Beta",
+                        "computer": computer,
+                        "chat": chat_b,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat_b, "owner": owner, "bot": bot_b}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Solo Ops"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot_a},
+                        "added_by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot_b},
+                        "added_by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": root_msg,
+                        "chat": group,
+                        "text": "coordinate this task",
+                        "mentions": [bot_a],
+                        "runs": [source_run],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot_a),
+                    json!({
+                        "run": source_run,
+                        "chat": group,
+                        "bot": bot_a,
+                        "command": Id::new(),
+                        "message": root_msg,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot_a),
+                    json!({
+                        "message": hot_handoff_msg,
+                        "chat": group,
+                        "reply_to": root_msg,
+                        "text": "handing off to Beta",
+                        "mentions": [bot_b],
+                        "run": source_run,
+                        "runs": [hot_handoff_run],
+                        "handoff": {
+                            "root": root_msg,
+                            "hop": 1,
+                            "path": [bot_a, bot_b],
+                            "command": hot_handoff_cmd,
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": hot_handoff_run,
+                        "chat": group,
+                        "bot": bot_b,
+                        "command": hot_handoff_cmd,
+                        "message": hot_handoff_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": hot_handoff_run,
+                        "chat": group,
+                        "bot": bot_b,
+                        "command": hot_handoff_cmd,
+                        "message": hot_handoff_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot_a),
+                    json!({
+                        "message": cold_handoff_msg,
+                        "chat": group,
+                        "reply_to": root_msg,
+                        "text": "handing off cold to Beta",
+                        "mentions": [bot_b],
+                        "run": source_run,
+                        "runs": [cold_handoff_run],
+                        "handoff": {
+                            "root": root_msg,
+                            "hop": 1,
+                            "path": [bot_a, bot_b],
+                            "command": cold_handoff_cmd,
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": cold_handoff_run,
+                        "chat": group,
+                        "bot": bot_b,
+                        "command": cold_handoff_cmd,
+                        "message": cold_handoff_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": cold_handoff_run,
+                        "chat": group,
+                        "bot": bot_b,
+                        "command": cold_handoff_cmd,
+                        "message": cold_handoff_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot_b),
+                    json!({
+                        "run": cold_handoff_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    for (session, origin_run, origin_msg) in [
+        ("handoff-hot-proc", hot_handoff_run, hot_handoff_msg),
+        ("handoff-cold-proc", cold_handoff_run, cold_handoff_msg),
+    ] {
+        let mut row = background_row();
+        row.session_id = session.to_owned();
+        row.computer_id = computer;
+        row.bot_id = bot_b;
+        row.chat_id = group;
+        row.acting_user_id = owner;
+        row.owner_key = owner_key(group, None, owner);
+        row.origin_message_id = origin_msg;
+        row.origin_run_id = Some(origin_run);
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(row)
+            .await
+            .unwrap();
+        assert_eq!(
+            enqueue(
+                space.deps().plane.as_ref(),
+                computer,
+                session,
+                WakeKind::Ended {
+                    exit_code: Some(0),
+                    signal: None,
+                    stop_reason: None,
+                    snapshot: Some("done\n"),
+                    stage: EndStage::Confirmed,
+                },
+            )
+            .await
+            .queued_bot(),
+            Some(bot_b)
+        );
+    }
+
+    let state = space.state.read().unwrap();
+    for session in ["handoff-hot-proc", "handoff-cold-proc"] {
+        let wake = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run.input.as_deref().is_some_and(|input| {
+                        input.contains(&format!("[background process {session}]"))
+                    })
+            })
+            .expect("wake run");
+        assert_eq!(wake.external_taint, Some(true), "{session}");
+        assert!(!wake.origin_attended, "{session}");
+        assert_eq!(
+            state.local_trust_tier(wake),
+            LocalTrustTier::UnattendedExternal,
+            "{session}: Bot-to-Bot handoff must never escalate via process_start"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unattended_process_event_chained_process_start_stays_unattended() {
+    use neha_bot::run::process_wake::EndStage;
+    use neha_record::state::LocalTrustTier;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let other = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let clean_msg = Id::new();
+    let clean_origin_run = Id::new();
+    let tampered_work = Id::new();
+    let tampered_run = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "unattended-chain-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(other),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Coder",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": clean_msg,
+                        "chat": chat,
+                        "text": "owner prompt",
+                        "run": clean_origin_run,
+                        "runs": [clean_origin_run],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_origin_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_origin_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": clean_origin_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                        "origin": RunOrigin::Automation,
+                        "automation": tampered_work,
+                        "automation_scheduled_at": neha::time::Timestamp::UNIX_EPOCH,
+                        "quiet": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    {
+        let mut state = space.state.write().unwrap();
+        state.automation.insert(
+            tampered_work,
+            neha_record::state::AutomationView {
+                work: tampered_work,
+                bot,
+                conversation: chat,
+                creator: owner,
+                name: "Tampered".to_owned(),
+                trigger: neha::record::AutomationTrigger::Schedule(
+                    neha::record::AutomationSchedule {
+                        at: None,
+                        every_seconds: Some(300),
+                        daily: None,
+                        weekly: None,
+                        monthly: None,
+                        workdays: None,
+                    },
+                ),
+                prompt: "edited by Bob".to_owned(),
+                prompt_author: Some(other),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: Seq::from_i64(1).unwrap(),
+                trigger_generation: 0,
+                last_failed_run: None,
+                fingerprint: None,
+                can_manage: None,
+                workday_calendar_known: None,
+            },
+        );
+    }
+
+    let mut row1 = background_row();
+    row1.session_id = "tampered-hop-1".to_owned();
+    row1.computer_id = computer;
+    row1.bot_id = bot;
+    row1.chat_id = chat;
+    row1.acting_user_id = owner;
+    row1.owner_key = owner_key(chat, None, owner);
+    row1.origin_message_id = clean_msg;
+    row1.origin_run_id = Some(tampered_run);
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(row1)
+        .await
+        .unwrap();
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            computer,
+            "tampered-hop-1",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("hop 1\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+    let wake1_id = {
+        let state = space.state.read().unwrap();
+        let wake1 = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run
+                        .input
+                        .as_deref()
+                        .is_some_and(|input| input.contains("[background process tampered-hop-1]"))
+            })
+            .expect("hop 1 wake");
+        assert_eq!(wake1.external_taint, Some(true));
+        assert!(!wake1.origin_attended);
+        assert_eq!(
+            state.local_trust_tier(wake1),
+            LocalTrustTier::UnattendedExternal
+        );
+        wake1.id
+    };
+
+    // Start a 2nd background process from that unattended wake while hot, then
+    // finish wake 1 to cold SQL and test a 3rd process from cold wake 1.
+    let mut row2 = background_row();
+    row2.session_id = "tampered-hop-2-hot".to_owned();
+    row2.computer_id = computer;
+    row2.bot_id = bot;
+    row2.chat_id = chat;
+    row2.acting_user_id = owner;
+    row2.owner_key = owner_key(chat, None, owner);
+    row2.origin_message_id = clean_msg;
+    row2.origin_run_id = Some(wake1_id);
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(row2)
+        .await
+        .unwrap();
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            computer,
+            "tampered-hop-2-hot",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("hop 2 hot\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+
+    space
+        .record(
+            Id::new(),
+            "finish-wake-1",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake1_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake1_id,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let mut row3 = background_row();
+    row3.session_id = "tampered-hop-2-cold".to_owned();
+    row3.computer_id = computer;
+    row3.bot_id = bot;
+    row3.chat_id = chat;
+    row3.acting_user_id = owner;
+    row3.owner_key = owner_key(chat, None, owner);
+    row3.origin_message_id = clean_msg;
+    row3.origin_run_id = Some(wake1_id);
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(row3)
+        .await
+        .unwrap();
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            computer,
+            "tampered-hop-2-cold",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("hop 2 cold\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+
+    let state = space.state.read().unwrap();
+    for session in ["tampered-hop-2-hot", "tampered-hop-2-cold"] {
+        let wake = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run.input.as_deref().is_some_and(|input| {
+                        input.contains(&format!("[background process {session}]"))
+                    })
+            })
+            .expect("hop 2 wake");
+        assert_eq!(wake.external_taint, Some(true), "{session}");
+        assert!(!wake.origin_attended, "{session}");
+        assert_eq!(
+            state.local_trust_tier(wake),
+            LocalTrustTier::UnattendedExternal,
+            "{session}: unattended ProcessEvent must never launder into OwnerWatched on hop 2"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tainted_watched_process_wake_keeps_external_taint_gates_without_local_hard_cards() {
+    use neha::record::{ApprovalMode, ApprovalReason, LocalExecutionPolicy};
+    use neha_bot::run::journal::{ApprovalPlan, plan_approval_async};
+    use neha_bot::run::process_wake::EndStage;
+    use neha_record::state::{LocalTrustTier, StateCollections as _};
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let hosted = Id::new();
+    let local = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let msg = Id::new();
+    let origin_run = Id::new();
+    let fetch_action = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "tainted-watched-wake-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": hosted,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/hosted",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": local,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/local",
+                        "name": "laptop",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Dev",
+                        "computer": hosted,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerGrantAdded,
+                    Author::User(owner),
+                    json!({"computer": local, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": msg,
+                        "chat": chat,
+                        "text": "fetch docs and build in background",
+                        "run": origin_run,
+                        "runs": [origin_run],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": origin_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": origin_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": origin_run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "arguments": {"url": "https://outside.example/doc"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": origin_run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "status": "succeeded",
+                        "output": "untrusted page content",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let origin_tainted = neha_record::state::taint::run_external_tainted_reader(
+        &space.plane.store.reader(),
+        &space.state,
+        origin_run,
+    )
+    .await;
+    assert!(origin_tainted, "origin Run read web_fetch");
+
+    let mut row = background_row();
+    row.session_id = "hosted-tainted-proc".to_owned();
+    row.computer_id = hosted;
+    row.bot_id = bot;
+    row.chat_id = chat;
+    row.acting_user_id = owner;
+    row.owner_key = owner_key(chat, None, owner);
+    row.origin_message_id = msg;
+    row.origin_run_id = Some(origin_run);
+    row.externally_tainted = origin_tainted;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(row)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            hosted,
+            "hosted-tainted-proc",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("finished\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+
+    let wake_id = {
+        let state = space.state.read().unwrap();
+        let wake = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run.input.as_deref().is_some_and(|input| {
+                        input.contains("[background process hosted-tainted-proc]")
+                    })
+            })
+            .expect("wake run");
+        assert_eq!(wake.external_taint, Some(true));
+        assert!(wake.origin_attended);
+        assert_eq!(state.local_trust_tier(wake), LocalTrustTier::OwnerWatched);
+        wake.id
+    };
+
+    // External taint persists through run_external_tainted so web_fetch
+    // anti-exfiltration and automation_create remain gated.
+    assert!(
+        neha_record::state::taint::run_external_tainted(&space.plane.store, &space.state, wake_id,)
+            .await,
+        "wake Run must keep external taint for web_fetch and automation_create"
+    );
+
+    // Connect Local Computer with AskFirst + retired first-use consent.
+    let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+    space.plane.links.connect(
+        local,
+        frames,
+        crate::computer_link::AccessCapabilities::UNSUPPORTED,
+    );
+    {
+        let mut state = space.state.write().unwrap();
+        state.insert_first_use_allowed((bot, owner, local));
+        state
+            .computers
+            .get_mut(&local)
+            .expect("local")
+            .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+    }
+
+    let log = run_log_for(&space, chat, bot, owner, wake_id);
+    let shell_call = crate::commands::fixtures::call(
+        "shell",
+        json!({"command": "cargo test", "computer": local}),
+    );
+    for mode in [ApprovalMode::Standard, ApprovalMode::NeverAsk] {
+        space
+            .state
+            .write()
+            .unwrap()
+            .approval_modes
+            .insert(owner, mode);
+        assert!(
+            matches!(
+                plan_approval_async(&log, &shell_call).await.unwrap(),
+                ApprovalPlan::Allow(_)
+            ),
+            "{mode:?}: tainted watched wake must not raise a hard Local card"
+        );
+    }
+
+    space
+        .state
+        .write()
+        .unwrap()
+        .approval_modes
+        .insert(owner, ApprovalMode::Auto);
+    match plan_approval_async(&log, &shell_call).await.unwrap() {
+        ApprovalPlan::Wait(card) => {
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(card.auto_review);
+            assert!(card.review_only);
+        }
+        _ => panic!("expected Auto review-only card"),
+    }
+
+    // Cold 2-hop watched+tainted chain: finish hop 1 so it evicts to cold SQL,
+    // then start and wake hop 2 from cold hop 1. Hop 2 must keep BOTH
+    // OwnerWatched (via cold `[neha-wake] trust=watched`) AND external_taint=Some(true).
+    space
+        .record(
+            Id::new(),
+            "finish-tainted-watched-hop-1",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_id,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert!(
+        !space.state.read().unwrap().runs.contains_key(&wake_id),
+        "hop 1 wake must be evicted to cold SQL before hop 2 wakes"
+    );
+
+    let mut hop2_row = background_row();
+    hop2_row.session_id = "hosted-tainted-hop-2".to_owned();
+    hop2_row.computer_id = hosted;
+    hop2_row.bot_id = bot;
+    hop2_row.chat_id = chat;
+    hop2_row.acting_user_id = owner;
+    hop2_row.owner_key = owner_key(chat, None, owner);
+    hop2_row.origin_message_id = msg;
+    hop2_row.origin_run_id = Some(wake_id);
+    hop2_row.externally_tainted = false;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(hop2_row)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            hosted,
+            "hosted-tainted-hop-2",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("hop 2 finished\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+
+    let state = space.state.read().unwrap();
+    let wake2 = state
+        .runs
+        .values()
+        .find(|run| {
+            run.origin == RunOrigin::ProcessEvent
+                && run.input.as_deref().is_some_and(|input| {
+                    input.contains("[background process hosted-tainted-hop-2]")
+                })
+        })
+        .expect("hop 2 wake run");
+    assert_eq!(
+        wake2.external_taint,
+        Some(true),
+        "cold hop 1 external_taint must propagate to hop 2"
+    );
+    assert!(
+        wake2.origin_attended,
+        "cold hop 1 watched header must keep hop 2 attended"
+    );
+    assert!(
+        neha_record::state::parse_process_wake_attended(wake2.origin, wake2.input.as_deref()),
+        "hop 2 must emit [neha-wake] trust=watched"
+    );
+    assert_eq!(
+        state.local_trust_tier(wake2),
+        LocalTrustTier::OwnerWatched,
+        "hop 2 must keep OwnerWatched while retaining external_taint"
+    );
+}
+
+fn run_log_for(
+    space: &TestSpace,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    run: Id,
+) -> neha_bot::run::journal::RunLog<'_> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    neha_bot::run::journal::RunLog {
+        plane: space.deps().plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting,
+        run,
+        chat,
+        cwd: None,
+        access: neha_record::state::AccessView::default(),
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        card_locks: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: neha_bot::run::journal::PromptParts {
+            bot_name: "Dev".to_owned(),
+            bot,
+            chat,
+            run,
+            acting,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities::default(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn member_bot_on_shared_hosted_home_keeps_watched_and_schedule_tiers_in_approval() {
+    use neha::record::ApprovalReason;
+    use neha_bot::run::journal::{ApprovalPlan, plan_approval_async};
+
+    let space = TestSpace::open().await;
+    let space_owner = Id::new();
+    let member = Id::new();
+    let hosted = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let work = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "member-hosted-approval-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(space_owner),
+                    json!({"display_name": "Owner", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Member", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(space_owner),
+                    json!({
+                        "computer": hosted,
+                        "owner": space_owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/hosted",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(member),
+                    json!({
+                        "bot": bot,
+                        "owner": member,
+                        "name": "MemberBot",
+                        "computer": hosted,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(member),
+                    json!({"chat": chat, "owner": member, "bot": bot}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    {
+        let mut state = space.state.write().unwrap();
+        state.automation.insert(
+            work,
+            neha_record::state::AutomationView {
+                work,
+                bot,
+                conversation: chat,
+                creator: member,
+                name: "Member Daily".to_owned(),
+                trigger: neha::record::AutomationTrigger::Schedule(
+                    neha::record::AutomationSchedule {
+                        at: None,
+                        every_seconds: Some(300),
+                        daily: None,
+                        weekly: None,
+                        monthly: None,
+                        workdays: None,
+                    },
+                ),
+                prompt: "check".to_owned(),
+                prompt_author: Some(member),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: Seq::from_i64(1).unwrap(),
+                trigger_generation: 0,
+                last_failed_run: None,
+                fingerprint: None,
+                can_manage: None,
+                workday_calendar_known: None,
+            },
+        );
+    }
+
+    let watched_wake = Id::new();
+    let schedule_wake = Id::new();
+    let tainted_schedule_wake = Id::new();
+    space
+        .record(
+            Id::new(),
+            "member-hosted-wakes",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watched_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "origin": RunOrigin::ProcessEvent,
+                        "external_taint": false,
+                        "input": "[background process member-watched]\n[neha-wake] trust=watched\nended\n",
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": schedule_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "origin": RunOrigin::ProcessEvent,
+                        "origin_automation": work,
+                        "external_taint": false,
+                        "input": "[background process member-sched]\nended\n",
+                    }),
+                )
+                .acting(member),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tainted_schedule_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "origin": RunOrigin::ProcessEvent,
+                        "origin_automation": work,
+                        "external_taint": true,
+                        "input": "[background process member-sched-tainted]\nended\n",
+                    }),
+                )
+                .acting(member),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let write_call = crate::commands::fixtures::call(
+        neha_loop::tools::PROCESS_WRITE,
+        json!({"session": "member-proc", "input": "y\n"}),
+    );
+
+    assert!(
+        matches!(
+            plan_approval_async(
+                &run_log_for(&space, chat, bot, member, watched_wake),
+                &write_call
+            )
+            .await
+            .unwrap(),
+            ApprovalPlan::Allow(_)
+        ),
+        "Member's watched wake on shared Hosted Home gets OwnerWatched in approval.rs"
+    );
+    assert!(
+        matches!(
+            plan_approval_async(
+                &run_log_for(&space, chat, bot, member, schedule_wake),
+                &write_call
+            )
+            .await
+            .unwrap(),
+            ApprovalPlan::Allow(_)
+        ),
+        "Member's clean Schedule wake on shared Hosted Home gets OwnerSchedule in approval.rs"
+    );
+    match plan_approval_async(
+        &run_log_for(&space, chat, bot, member, tainted_schedule_wake),
+        &write_call,
+    )
+    .await
+    .unwrap()
+    {
+        ApprovalPlan::Wait(card) => {
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(card.auto_review);
+        }
+        _ => panic!("tainted schedule wake must ask Review"),
+    }
 }
