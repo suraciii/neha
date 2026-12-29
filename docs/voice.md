@@ -341,6 +341,15 @@ this device for both voice conversations and dictation; choosing another input
 during a call switches capture without ending the conversation. The default
 follows the system input.
 
+In Neha Desktop, a live voice call is reflected in the menu-bar/tray menu: the
+tray names the Bot when it knows it and adds **Hang up voice** (or the localized
+equivalent) to the menu. Hanging up from the tray uses the same companion
+command as **Switch to keyboard** and **Hang up** in the Dock: it ends the call
+without stopping the Bot's work or answering a pending card. With no call
+active, the tray menu is unchanged. The Companion Bar receives the live voice
+snapshot for its existing voice and dictation availability, but it does not
+itself show a call indicator or a separate hang-up control.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own

@@ -30,6 +30,7 @@ import { ApiError, api } from "@/shared/http";
 import { locale } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";
+import { stopVoiceSession, voiceCallSummary } from "@/shared/voice";
 import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
@@ -760,6 +761,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         await Promise.resolve();
         window.dispatchEvent(new CustomEvent(eventName, { detail: { botId: command.botId } }));
       })();
+      return;
+    }
+    if (command.type === "stopVoice") {
+      // Stopping the call leaves the Bot's Run and any waiting Card alone;
+      // the Composer closes the Dock through the session's normal onClose.
+      stopVoiceSession();
     }
   }
 
@@ -828,6 +835,19 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         typeof deps.commands.supportsVoiceSession === "function" &&
         deps.commands.supportsVoiceSession() &&
         isFeatureEnabled(deps.shellState.featureFlags, "voice_realtime");
+      const liveVoice = voiceCallSummary();
+      const voiceActive =
+        liveVoice.active && liveVoice.phase !== "failed" && liveVoice.phase !== "closed";
+      const voiceChat =
+        voiceActive && liveVoice.chatId !== null
+          ? (deps.chatState.chats.find((chat) => chat.id === liveVoice.chatId) ?? null)
+          : null;
+      const voiceBotId = voiceActive
+        ? voiceChat?.bot ||
+          deps.chatState.activeChat?.bot ||
+          deps.chatState.activeBot?.id ||
+          trackedBotId
+        : trackedBotId;
       const snapshot: CompanionSnapshotPayload = {
         signedIn,
         bots,
@@ -835,10 +855,10 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         history: currentHistory,
         dictation: currentDictation,
         voice: {
-          active: false,
-          botId: trackedBotId,
-          phase: "idle",
-          muted: false,
+          active: voiceActive,
+          botId: voiceBotId,
+          phase: voiceActive ? liveVoice.phase : "idle",
+          muted: voiceActive ? liveVoice.muted : false,
           canVoice,
           canDictate,
         },

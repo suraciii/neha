@@ -32,6 +32,8 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   onQuickAsk?: () => void,
  *   onPointAndChat?: () => void,
  *   onToggleCompanionOrb?: (visible: boolean) => void,
+ *   voiceCall?: { active?: boolean, botName?: string | null } | null,
+ *   onHangUpVoice?: () => void,
  *   quit?: () => void,
  * }} TrayOptions
  */
@@ -66,6 +68,8 @@ function createTray({
   onQuickAsk,
   onPointAndChat,
   onToggleCompanionOrb,
+  voiceCall = null,
+  onHangUpVoice,
   quit,
 }) {
   // macOS and Windows both keep a status item; Linux has no equivalent shell
@@ -86,13 +90,14 @@ function createTray({
       ? companionEnabled === true
       : typeof onQuickAsk === "function" || typeof onToggleCompanionOrb === "function";
   let currentCompanionOrbVisible = companionOrbVisible;
+  let currentVoiceCall = voiceCall;
   // A Windows status item opens the window on a left click; macOS keeps the
   // menu on click and leaves activation to the Dock.
   if (platform === "win32" && typeof tray.on === "function") {
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null, companionEnabled?: boolean, companionOrbVisible?: boolean }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
@@ -106,10 +111,23 @@ function createTray({
     if (next.companionOrbVisible !== undefined) {
       currentCompanionOrbVisible = next.companionOrbVisible === true;
     }
+    if (next.voiceCall !== undefined) currentVoiceCall = next.voiceCall;
 
     const copy = messages(currentLocale, appName);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
-    tray.setToolTip(copy.trayTooltip(displayStatus));
+    const voiceActive = currentVoiceCall?.active === true;
+    const voiceBotName =
+      typeof currentVoiceCall?.botName === "string" ? currentVoiceCall.botName.trim() : "";
+    const voiceCallLabel = voiceActive
+      ? voiceBotName !== ""
+        ? copy.voiceCallActiveWithBot(voiceBotName)
+        : copy.voiceCallActive
+      : "";
+    tray.setToolTip(
+      voiceActive
+        ? copy.trayTooltipVoice(displayStatus, voiceCallLabel)
+        : copy.trayTooltip(displayStatus),
+    );
     // Mirror the desktop updater's dynamic states when an update is in flight,
     // waiting to download, or ready to restart; otherwise offer Check for
     // Updates only while a Local Computer needs an update or has one available.
@@ -215,11 +233,20 @@ function createTray({
               : []),
           ]
         : [];
+    const voiceItems = voiceActive
+      ? [
+          { label: voiceCallLabel, enabled: false },
+          ...(typeof onHangUpVoice === "function"
+            ? [{ label: copy.voiceCallHangUp, click: onHangUpVoice }]
+            : []),
+        ]
+      : [];
 
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: copy.openNeha, click: show },
         ...companionItems,
+        ...voiceItems,
         { type: "separator" },
         // Running state is read-only: Neha keeps added Spaces online until the
         // user quits, so the tray never offers Start/Stop controls.
@@ -722,6 +749,9 @@ function createTrayShell({ ctx, electron, lib }) {
       onToggleCompanionOrb: ctx.companionSettingsView?.()?.supported
         ? (visible) => void ctx.setCompanionSettings?.({ orbVisible: visible })
         : undefined,
+      onHangUpVoice: () => {
+        void ctx.handleCompanionAction?.({ type: "stopVoice" });
+      },
       quit: () => app.quit(),
     });
   }
