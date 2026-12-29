@@ -298,7 +298,7 @@ fn has_realtime_pricing(pricing: Option<&ModelPricing>) -> bool {
 /// Whether one experimental flag is enabled for this Account.
 fn flag_enabled(server: &SpaceServer, flag: FeatureFlag, account: &Account) -> bool {
     let context = server.command_context();
-    crate::commands::feature_flags::evaluate_flag(&context, flag, account).enabled
+    crate::commands::authority::evaluate_flag(&context, flag, account).enabled
 }
 
 /// The reservation estimate for a renewal after `input_audio_ms` of input and

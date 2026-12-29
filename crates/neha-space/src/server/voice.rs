@@ -1315,13 +1315,13 @@ pub(super) async fn realtime_config(
     account: &Account,
 ) -> Result<VoiceRealtimeConfig, ApiError> {
     let context = server.command_context();
-    let realtime_on = crate::commands::feature_flags::evaluate_flag(
+    let realtime_on = crate::commands::authority::evaluate_flag(
         &context,
         FeatureFlag::VoiceRealtime,
         account,
     )
     .enabled;
-    let talker_on = crate::commands::feature_flags::evaluate_flag(
+    let talker_on = crate::commands::authority::evaluate_flag(
         &context,
         FeatureFlag::VoiceLiveTalker,
         account,

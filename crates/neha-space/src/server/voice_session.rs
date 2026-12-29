@@ -338,7 +338,7 @@ pub(super) async fn session(
         && query.voice_protocol.unwrap_or(0) >= 2
         && {
             let context = server.command_context();
-            crate::commands::feature_flags::evaluate_flag(
+            crate::commands::authority::evaluate_flag(
                 &context,
                 neha::flags::FeatureFlag::VoiceLiveTalker,
                 &account,
