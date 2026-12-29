@@ -11,6 +11,7 @@
 // every browser primitive through injection seams so the state machine runs
 // in tests without a browser or a server.
 
+import { createSignal } from "solid-js";
 import type { VoiceClientFrame } from "@/generated/voice";
 import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
 import { claimAudioChannel } from "./coordinator";
@@ -2027,6 +2028,44 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
 // (read-aloud) call the module-level stop; hiding the window keeps the call.
 let currentSession: VoiceSession | null = null;
 
+export interface VoiceCallSummary {
+  active: boolean;
+  phase: VoiceSessionPhase;
+  muted: boolean;
+  chatId: string | null;
+}
+
+const idleVoiceCall: VoiceCallSummary = {
+  active: false,
+  phase: "idle",
+  muted: false,
+  chatId: null,
+};
+const [voiceCall, setVoiceCall] = createSignal<VoiceCallSummary>(idleVoiceCall);
+
+/**
+ * A small reactive summary of the live voice conversation for surfaces
+ * outside the Chat (the desktop companion snapshot). It updates on open,
+ * close, phase, and mute changes without polling, and stays idle when no
+ * conversation exists.
+ */
+export function voiceCallSummary(): VoiceCallSummary {
+  return voiceCall();
+}
+
+function publishVoiceCall(session: VoiceSession | null): void {
+  if (session === null) {
+    setVoiceCall(idleVoiceCall);
+    return;
+  }
+  setVoiceCall({
+    active: true,
+    phase: session.phase(),
+    muted: session.muted(),
+    chatId: session.chatId,
+  });
+}
+
 export function currentVoiceSession(): VoiceSession | null {
   return currentSession;
 }
@@ -2039,20 +2078,35 @@ export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
   stopVoiceSession();
   const callbacks = options.callbacks;
   let session: VoiceSession;
+  const publish = () => {
+    if (currentSession === session) publishVoiceCall(session);
+  };
   session = createVoiceSession({
     ...options,
     callbacks: {
       ...callbacks,
+      onPhase: (phase) => {
+        // Publish before user callbacks so a throwing consumer cannot leave
+        // the reactive call summary stale.
+        publish();
+        callbacks?.onPhase?.(phase);
+      },
+      onMute: (muted) => {
+        publish();
+        callbacks?.onMute?.(muted);
+      },
       onClose: (close) => {
         if (currentSession === session) currentSession = null;
         // The release is token-scoped, so a session closed after a newer one
         // claimed the channel leaves the newer claim alone.
         releaseChannel();
+        publishVoiceCall(currentSession);
         callbacks?.onClose?.(close);
       },
     },
   });
   currentSession = session;
+  publishVoiceCall(session);
   return session;
 }
 
@@ -2060,5 +2114,6 @@ export function stopVoiceSession(): void {
   const session = currentSession;
   if (session === null) return;
   currentSession = null;
+  publishVoiceCall(null);
   session.hangUp();
 }

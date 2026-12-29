@@ -272,6 +272,11 @@ function buildEnglishMessages(appName) {
     openNeha: `Open ${appName}`,
     quitNeha: `Quit ${appName}`,
     trayTooltip: (/** @type {string} */ status) => `${appName} — Local Computer: ${status}`,
+    trayTooltipVoice: (/** @type {string} */ status, /** @type {string} */ callLabel) =>
+      `${appName} — Local Computer: ${status} — ${callLabel}`,
+    voiceCallActive: "Voice call active",
+    voiceCallActiveWithBot: (/** @type {string} */ bot) => `Voice call with ${bot}`,
+    voiceCallHangUp: "Hang up voice",
     localComputerStatus: (/** @type {string} */ status) => `Local Computer: ${status}`,
     remoteAccessOff: "Remote Access: Off",
     remoteAccessOn: (/** @type {number} */ port) => `Remote Access: On (127.0.0.1:${port})`,
@@ -439,6 +444,11 @@ function buildChineseMessages(appName) {
     openNeha: `打开 ${appName}`,
     quitNeha: `退出 ${appName}`,
     trayTooltip: (/** @type {string} */ status) => `${appName} — 本地电脑：${status}`,
+    trayTooltipVoice: (/** @type {string} */ status, /** @type {string} */ callLabel) =>
+      `${appName} — 本地电脑：${status} — ${callLabel}`,
+    voiceCallActive: "语音通话进行中",
+    voiceCallActiveWithBot: (/** @type {string} */ bot) => `与 ${bot} 语音通话中`,
+    voiceCallHangUp: "挂断语音",
     localComputerStatus: (/** @type {string} */ status) => `本地电脑：${status}`,
     remoteAccessOff: "远程访问：未开启",
     remoteAccessOn: (/** @type {number} */ port) => `远程访问：已开启 (127.0.0.1:${port})`,
