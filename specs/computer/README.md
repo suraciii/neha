@@ -17,7 +17,7 @@ A Bot acts on a Hosted Computer, a Local Computer the User controls, or a reacha
 - **Only guards that prevent real harm**: Local application control MUST refuse Neha's processes. Screenshots stay memory-only; blind Vault fills MUST NOT return value or length; held input blocks until inspection.
 - **One execution policy per machine**: The owner chooses `Run directly`, `Ask once`, or `Ask every time`; Local starts at `Ask once`. SSH offers the latter two and resets on a settings change.
 - **One working directory per Computer**: The Local owner sets one root; only a Run MAY name another directory. Each Bot keeps a folder locked at creation beside an optional shared folder, as on Hosted.
-- **What guards a Local Computer**: Process cleanup, environment hygiene, config refusal, and machine policy apply; a solo Hosted/Local wake shares 1:1 Chat/Board Task policy, Run directly or Ask once. Non-owners, shared Groups or Boards, Watcher-triggered unattended Runs, blind Vault fills, and explicit `Ask` MUST still ask.
+- **What guards a Local Computer**: Process cleanup, environment hygiene, config refusal, and machine policy apply; solo Hosted/Local wakes follow their machine policy like 1:1 Chat and solo Board Tasks. Non-owners, shared Groups or Boards, Watcher-triggered unattended Runs, blind Vault fills, and explicit `Ask` MUST still ask.
 - **Grants stay in solo containers**: A Computer Grant reaches another owned Local or SSH Computer in solo containers and trusted origins, including owner-watched Subagents; revoking it stops its background processes.
 - **Background processes are terminals**: A Bot MAY leave a process past its Run, from a delivery, or on a granted Local Computer. It holds a Board Task until settled; SSH keeps none.
 - **Screen inside Chat**: Watching builds trust; taking control lets a User handle login prompts, dialogs, or browsers in Chat. Solo Groups and Boards share it with their owner.
@@ -33,7 +33,7 @@ A Bot acts on a Hosted Computer, a Local Computer the User controls, or a reacha
 
 - **Authority belongs to the machine's owner**: Only a Computer's owner pairs a Local Computer, chooses its execution or update policy, or revokes it. Revocation ends the connection and credentials immediately.
 - **Isolation is a Hosted property**: A Local Computer runs with its owner's OS rights, so its safety comes from consent, ownership, policy, and rules. Fencing host files would defeat the work.
-- **A working directory holds no Space state**: no Space Record, Memory, or credentials. Conversation Files cross only as explicit copies; moving a Bot or root moves no files, and later Runs use the new root.
+- **A working directory holds no Space state**: No Space Record, Memory, or credentials. Conversation Files cross only as explicit copies; moving a Bot or root moves no files, and later Runs use the new root.
 - **A missing root fails loudly**: A deleted folder is recreated before a Run starts; an unreachable disk or mount point fails the Run clearly, never falling back.
 - **Background process ownership**: A background process belongs to its Conversation, Thread, and Acting User, who MAY reach it from a later Run. Only that User, the Computer's owner, or the Bot's owner after withdrawal MAY read or stop it.
 - **Coding agents are software, not Plugins**: A coding agent is ordinary software installed on a Computer and driven through the same process tools as any program on `PATH`.

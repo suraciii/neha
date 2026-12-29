@@ -1289,6 +1289,10 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
     let group = Id::new();
     let ssh_bot = Id::new();
     let ssh_chat = Id::new();
+    let foreign_local = Id::new();
+    let foreign_bot = Id::new();
+    let foreign_chat = Id::new();
+    let foreign_msg = Id::new();
 
     let clean_msg = Id::new();
     let clean_origin_run = Id::new();
@@ -1300,11 +1304,16 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
     let watcher_at = neha::time::Timestamp::UNIX_EPOCH;
     let watcher_command =
         neha_record::state::taint::watcher_trigger_command(watcher_work, watcher_at);
+    let watcher_msg = Id::new();
     let watcher_run = Id::new();
+    let watcher_wake = Id::new();
     let watcher_subagent = Id::new();
+    let watcher_delivery = Id::new();
     let schedule_work = Id::new();
     let schedule_at = neha::time::Timestamp::UNIX_EPOCH;
     let schedule_run = Id::new();
+    let tampered_schedule_work = Id::new();
+    let tampered_schedule_run = Id::new();
 
     space
         .record(
@@ -1382,6 +1391,42 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                     EventKind::ChatCreated,
                     Author::User(owner),
                     json!({"chat": ssh_chat, "owner": owner, "bot": ssh_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(other),
+                    json!({
+                        "computer": foreign_local,
+                        "owner": other,
+                        "kind": "local",
+                        "workspace": "/tmp/foreign",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": foreign_bot,
+                        "owner": owner,
+                        "name": "Foreign",
+                        "computer": foreign_local,
+                        "chat": foreign_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": foreign_chat, "owner": owner, "bot": foreign_bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": foreign_msg,
+                        "chat": foreign_chat,
+                        "text": "check this machine",
+                    }),
                 ),
                 EventDraft::new(
                     EventKind::MessageAdded,
@@ -1479,6 +1524,17 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                 .acting(owner),
                 // A Watcher trigger Run finished into cold SQL.
                 EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": watcher_msg,
+                        "chat": chat,
+                        "text": "watch output",
+                        "run": watcher_run,
+                        "runs": [watcher_run],
+                    }),
+                ),
+                EventDraft::new(
                     EventKind::RunQueued,
                     Author::Bot(bot),
                     json!({
@@ -1486,7 +1542,7 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                         "chat": chat,
                         "bot": bot,
                         "command": watcher_command,
-                        "message": clean_msg,
+                        "message": watcher_msg,
                         "origin": RunOrigin::Automation,
                         "automation": watcher_work,
                         "automation_scheduled_at": watcher_at,
@@ -1502,7 +1558,7 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                         "chat": chat,
                         "bot": bot,
                         "command": watcher_command,
-                        "message": clean_msg,
+                        "message": watcher_msg,
                     }),
                 )
                 .acting(owner),
@@ -1514,6 +1570,85 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                         "status": "succeeded",
                         "tainted": true,
                         "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                // A Watcher's P1 wake started a chained P2 background process.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_msg,
+                        "origin": RunOrigin::ProcessEvent,
+                        "external_taint": true,
+                        "input": "[background process watcher-chain-p1]\nended",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_wake,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                // A Watcher-derived ordinary SubagentDelivery with no parent Run,
+                // anchored on the Watcher trigger Message.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_delivery,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_msg,
+                        "origin": RunOrigin::SubagentDelivery,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_delivery,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_delivery,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
                         "subagents_pending": false,
                     }),
                 )
@@ -1599,6 +1734,47 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                     }),
                 )
                 .acting(owner),
+                // A Schedule whose prompt another User edited finished into cold SQL.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_schedule_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                        "origin": RunOrigin::Automation,
+                        "automation": tampered_schedule_work,
+                        "automation_scheduled_at": schedule_at,
+                        "quiet": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_schedule_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": clean_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": tampered_schedule_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
                 // Shared Group with a second member.
                 EventDraft::new(
                     EventKind::GroupCreated,
@@ -1637,37 +1813,47 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             json!({}),
         )
         .await;
-    space.state.write().unwrap().automation.insert(
-        schedule_work,
-        neha_record::state::AutomationView {
-            work: schedule_work,
-            bot,
-            conversation: chat,
-            creator: owner,
-            name: "Daily".to_owned(),
-            trigger: neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
-                at: None,
-                every_seconds: Some(300),
-                daily: None,
-                weekly: None,
-                monthly: None,
-                workdays: None,
-            }),
-            prompt: "check".to_owned(),
-            prompt_author: Some(owner),
-            time_zone: "UTC".to_owned(),
-            paused: false,
-            done: false,
-            next_due: None,
-            failures: 0,
-            seq: neha::seq::Seq::from_i64(1).unwrap(),
-            trigger_generation: 0,
-            last_failed_run: None,
-            fingerprint: None,
-            can_manage: None,
-            workday_calendar_known: None,
-        },
-    );
+    {
+        let mut state = space.state.write().unwrap();
+        for (work, prompt_author, seq) in [
+            (schedule_work, owner, 1),
+            (tampered_schedule_work, other, 2),
+        ] {
+            state.automation.insert(
+                work,
+                neha_record::state::AutomationView {
+                    work,
+                    bot,
+                    conversation: chat,
+                    creator: owner,
+                    name: "Daily".to_owned(),
+                    trigger: neha::record::AutomationTrigger::Schedule(
+                        neha::record::AutomationSchedule {
+                            at: None,
+                            every_seconds: Some(300),
+                            daily: None,
+                            weekly: None,
+                            monthly: None,
+                            workdays: None,
+                        },
+                    ),
+                    prompt: "check".to_owned(),
+                    prompt_author: Some(prompt_author),
+                    time_zone: "UTC".to_owned(),
+                    paused: false,
+                    done: false,
+                    next_due: None,
+                    failures: 0,
+                    seq: neha::seq::Seq::from_i64(seq).unwrap(),
+                    trigger_generation: 0,
+                    last_failed_run: None,
+                    fingerprint: None,
+                    can_manage: None,
+                    workday_calendar_known: None,
+                },
+            );
+        }
+    }
     {
         let state = space.state.read().unwrap();
         for evicted in [
@@ -1675,7 +1861,10 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             tainted_origin_run,
             watcher_run,
             watcher_subagent,
+            watcher_wake,
+            watcher_delivery,
             schedule_run,
+            tampered_schedule_run,
         ] {
             assert!(
                 !state.runs.contains_key(&evicted),
@@ -1765,6 +1954,24 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             target_computer: computer,
         },
         Case {
+            session: "watcher-chain-proc",
+            target_chat: chat,
+            target_bot: bot,
+            origin_run_id: Some(watcher_wake),
+            origin_message: watcher_msg,
+            externally_tainted: false,
+            target_computer: computer,
+        },
+        Case {
+            session: "watcher-delivery-proc",
+            target_chat: chat,
+            target_bot: bot,
+            origin_run_id: Some(watcher_delivery),
+            origin_message: watcher_msg,
+            externally_tainted: false,
+            target_computer: computer,
+        },
+        Case {
             session: "schedule-proc",
             target_chat: chat,
             target_bot: bot,
@@ -1772,6 +1979,24 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             origin_message: clean_msg,
             externally_tainted: false,
             target_computer: computer,
+        },
+        Case {
+            session: "tampered-schedule-proc",
+            target_chat: chat,
+            target_bot: bot,
+            origin_run_id: Some(tampered_schedule_run),
+            origin_message: clean_msg,
+            externally_tainted: false,
+            target_computer: computer,
+        },
+        Case {
+            session: "foreign-local-proc",
+            target_chat: foreign_chat,
+            target_bot: foreign_bot,
+            origin_run_id: None,
+            origin_message: foreign_msg,
+            externally_tainted: false,
+            target_computer: foreign_local,
         },
         Case {
             session: "shared-proc",
@@ -1861,7 +2086,12 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
         );
     }
 
-    for session in ["watcher-proc", "watcher-subagent-proc"] {
+    for session in [
+        "watcher-proc",
+        "watcher-subagent-proc",
+        "watcher-chain-proc",
+        "watcher-delivery-proc",
+    ] {
         let wake = wake_for(session);
         assert_eq!(wake.external_taint, Some(true), "{session}");
         assert!(!wake.origin_attended, "{session}");
@@ -1881,6 +2111,16 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
         LocalTrustTier::OwnerSchedule
     );
 
+    let tampered_schedule_wake = wake_for("tampered-schedule-proc");
+    assert_eq!(tampered_schedule_wake.external_taint, Some(true));
+    assert!(!tampered_schedule_wake.origin_attended);
+    assert_eq!(tampered_schedule_wake.origin_automation, None);
+    assert_eq!(
+        state.local_trust_tier(&tampered_schedule_wake),
+        LocalTrustTier::UnattendedExternal,
+        "an Automation whose prompt another User edited must never become OwnerWatched"
+    );
+
     let shared_wake = wake_for("shared-proc");
     assert_eq!(shared_wake.external_taint, Some(true));
     assert!(!shared_wake.origin_attended);
@@ -1892,5 +2132,14 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
     assert_eq!(
         state.local_trust_tier(&ssh_wake),
         LocalTrustTier::UnattendedExternal
+    );
+
+    let foreign_wake = wake_for("foreign-local-proc");
+    assert_eq!(foreign_wake.external_taint, Some(true));
+    assert!(!foreign_wake.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(&foreign_wake),
+        LocalTrustTier::Shared,
+        "another User's Local Home fails the wake owner check (Shared is stricter than UnattendedExternal)"
     );
 }

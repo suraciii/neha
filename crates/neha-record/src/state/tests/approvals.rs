@@ -2846,7 +2846,7 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
     let watcher_wake = Id::new();
     let mut data = run_data(chat, bot, watcher_wake);
     data["origin"] = serde_json::json!("process_event");
-    data["external_taint"] = serde_json::json!(true);
+    data["external_taint"] = serde_json::json!(false);
     data["origin_automation"] = serde_json::json!(watcher_work);
     state
         .apply(&acted_event(
