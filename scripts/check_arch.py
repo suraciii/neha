@@ -1957,7 +1957,7 @@ def check_control_plane_isolation(
 
 
 CONTROL_PLANE_STORE_ACCESSOR_RE = re.compile(
-    r"\bpub\s+fn\s+store\s*\(\s*&self\b"
+    r"\bpub(?:\([^)]*\))?\s+fn\s+store\s*\(\s*&self\s*\)"
 )
 CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\(\)")
 
@@ -1986,16 +1986,22 @@ def check_control_plane_store_boundary(
                     "#[cfg(any(test, feature = \"test-support\"))] "
                     "(production code uses the ControlPlane facades)"
                 )
+    scans: list[tuple[Path, list[Path]]] = []
     deployment_src = root / "crates" / "neha-deployment" / "src"
-    scans = (
-        (deployment_src, deployment_src),
-        (host_src / "control_plane" / "routes", host_src),
-    )
-    for directory, crate_src in scans:
-        if not directory.is_dir():
-            continue
+    if deployment_src.is_dir():
+        scans.append((deployment_src, cache.rs_files(deployment_src)))
+    routes_files: list[Path] = []
+    routes_rs = host_src / "control_plane" / "routes.rs"
+    if routes_rs.is_file():
+        routes_files.append(routes_rs)
+    routes_dir = host_src / "control_plane" / "routes"
+    if routes_dir.is_dir():
+        routes_files.extend(cache.rs_files(routes_dir))
+    if routes_files:
+        scans.append((host_src, sorted(routes_files)))
+    for crate_src, paths in scans:
         test_only = cache.test_only_files(crate_src)
-        for path in sorted(cache.rs_files(directory)):
+        for path in paths:
             if is_test_path(path, crate_src, test_only):
                 continue
             cleaned, _ = cache.stripped_no_strings(path)
