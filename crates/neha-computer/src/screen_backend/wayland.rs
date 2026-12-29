@@ -6,12 +6,14 @@
 //! per request, and `RemoteDesktop` injects keyboard and pointer events into a
 //! session shared with `ScreenCast`.
 //!
-//! Capture is a bounded snapshot loop, not a PipeWire stream: every frame is
-//! one `Screenshot` request whose PNG or JPEG file is decoded and re-encoded as
-//! a [`crate::Picture`]. This build does not link the PipeWire client libraries, so a
-//! ScreenCast stream's buffers are never consumed; the ScreenCast session
-//! contributes only the stream id and logical size that absolute portal
-//! pointer coordinates are relative to.
+//! Capture prefers frames from an on-demand PipeWire `ScreenCast` stream and
+//! falls back to one-shot `Screenshot` requests when the PipeWire client
+//! library, the stream, or its first frame is unavailable. The PipeWire
+//! library is opened at run time, so a build without it still starts and
+//! serves. Every frame, whether a stream buffer or a screenshot file, is
+//! decoded and re-encoded as a [`crate::Picture`]. The ScreenCast stream also
+//! supplies the stream id and logical size that absolute portal pointer
+//! coordinates are relative to.
 //!
 //! # Security boundary
 //!
@@ -48,13 +50,24 @@
 //!
 //! # Capture and pointer coordinates
 //!
-//! This build does not link the PipeWire client libraries, so frames come from
-//! the portal's `Screenshot` request. Pointer coordinates come from the
-//! `ScreenCast` stream's logical size. The two only describe the same display
-//! when their shapes agree: a screenshot of a joined multi-monitor desktop has
-//! a different aspect ratio from the single-monitor stream. Capture and
-//! pointer mapping therefore refuse a shape mismatch instead of clicking at a
-//! scaled coordinate.
+//! Capture and control are separate portal grants. Capture opens its own
+//! `ScreenCast` (or `Screenshot`) request, while control opens a
+//! `RemoteDesktop` session with its own `ScreenCast` stream for pointer
+//! coordinates. The portal may let the user choose a different monitor in
+//! each grant, so the two shapes are only checked against each other; equal
+//! sizes do not prove both grants name the same physical display. A shape
+//! mismatch, such as a screenshot of a joined multi-monitor desktop against a
+//! single-monitor stream, is refused instead of clicking at a scaled
+//! coordinate.
+//!
+//! The capture stream is opened only when a frame is needed, is closed after a
+//! short idle period so the portal's recording indicator does not stay on,
+//! and never renegotiates its live format (xdg-desktop-portal-wlr aborts the
+//! session when it does). `NEHA_WAYLAND_CAPTURE=screenshot` selects the
+//! one-shot screenshot path explicitly; every other value keeps PipeWire as
+//! the preferred path with automatic fallback. The setting never changes the
+//! Wayland input policy: control stays read-only unless
+//! `NEHA_WAYLAND_UNFENCED_CONTROL=1` opts in.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -75,6 +88,9 @@ use ashpd::desktop::screenshot::{ScreenshotOptions, ScreenshotProxy};
 use ashpd::desktop::{PersistMode, Session};
 
 use crate::channel::ControlEvent;
+use crate::screen_backend::wayland_capture::{self, CaptureMode};
+use crate::screen_backend::wayland_capture_stream::{self, CaptureStreams};
+use crate::screen_backend::wayland_pipewire;
 use crate::screen_backend::{
     CaptureShape, InjectCancel, InjectError, InjectOutcome, wayland_capture_shape,
 };
@@ -87,6 +103,12 @@ use crate::screen_driver::text_keysym_of;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long a caller waits for a screenshot, including reply delivery.
 const CAPTURE_WAIT: Duration = Duration::from_millis(4_500);
+/// How long one capture waits for a PipeWire screen-cast frame before falling
+/// back to a portal screenshot.
+///
+/// The bridge's four-second portal timeout and the capture child's five-second
+/// frame request both leave room for that screenshot and its reply.
+const CAPTURE_STREAM_WAIT: Duration = Duration::from_secs(2);
 /// How long the portal interfaces may take to answer the availability probe.
 ///
 /// The daemon abandons its `probe-screen` child after two seconds, so the
@@ -176,18 +198,51 @@ fn selected(
     }
 }
 
-/// Captures one portal screenshot as a bounded picture.
+/// Captures one screen frame as a bounded picture.
+///
+/// `NEHA_WAYLAND_CAPTURE` selects the capture path: `screenshot` uses the
+/// portal's one-shot screenshot, every other value (or none) prefers a
+/// PipeWire `ScreenCast` stream and falls back to a screenshot whenever a
+/// frame or the stream is unavailable.
 pub(crate) fn capture() -> Result<crate::picture::CapturedPicture, String> {
-    bridge()?.capture()
+    bridge()?.capture(capture_preference())
 }
 
-/// Checks that the portal can take screenshots.
+fn capture_preference() -> CaptureMode {
+    wayland_capture::capture_mode(std::env::var("NEHA_WAYLAND_CAPTURE").ok().as_deref())
+}
+
+/// Checks that the portal can provide screen frames.
+///
+/// A portal that exposes only `ScreenCast` still captures through PipeWire
+/// when its client library is available; the one-shot `Screenshot` interface
+/// is the fallback, not the only capture grant.
 pub(crate) fn probe() -> Result<(), String> {
     let status = bridge()?.probe()?;
-    if !status.screenshot {
+    if capture_preference() == CaptureMode::Screenshot && !status.screenshot {
         return Err("the desktop portal's Screenshot interface is unavailable".to_owned());
     }
-    Ok(())
+    let pipewire_ready =
+        !status.screenshot && status.screencast && wayland_pipewire::library_ready();
+    match capture_support_error(status, pipewire_ready) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Returns why a portal cannot provide screen frames, if it cannot.
+fn capture_support_error(status: PortalStatus, pipewire_ready: bool) -> Option<String> {
+    if status.screenshot || (status.screencast && pipewire_ready) {
+        return None;
+    }
+    if status.screencast {
+        Some(
+            "the desktop portal has no Screenshot interface and the PipeWire client library is unavailable"
+                .to_owned(),
+        )
+    } else {
+        Some("the desktop portal has neither a Screenshot nor a ScreenCast interface".to_owned())
+    }
 }
 
 /// Whether the portal exposes the input interfaces control needs.
@@ -367,11 +422,13 @@ fn validate_event(event: &ControlEvent) -> Result<(), InjectError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PortalStatus {
     screenshot: bool,
+    screencast: bool,
     control: bool,
 }
 
 enum Command {
     Capture {
+        preference: CaptureMode,
         reply: Sender<Result<crate::picture::CapturedPicture, String>>,
     },
     Probe {
@@ -417,10 +474,14 @@ impl Bridge {
             .build()
             .map_err(|error| format!("the Wayland portal runtime could not start: {error}"))?;
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (capture_client, capture_stream_receiver) = CaptureStreams::channel();
         std::thread::Builder::new()
             .name("neha-wayland-portal".into())
             .spawn(move || {
                 runtime.block_on(async move {
+                    // One task owns the on-demand PipeWire screen-cast stream
+                    // for the life of this bridge.
+                    tokio::spawn(wayland_capture_stream::run(capture_stream_receiver));
                     let portal = Arc::new(Portal::default());
                     while let Some(command) = receiver.recv().await {
                         // Every command runs as its own task on the single
@@ -429,12 +490,13 @@ impl Bridge {
                         // a close request; the state lock is only ever held
                         // across short bookkeeping, never across a portal call.
                         let portal = Arc::clone(&portal);
+                        let capture_client = capture_client.clone();
                         match command {
-                            Command::Capture { reply } => {
+                            Command::Capture { preference, reply } => {
                                 tokio::spawn(async move {
                                     let result = tokio::time::timeout(
                                         CAPTURE_TIMEOUT,
-                                        portal.capture_screenshot(),
+                                        portal.capture_picture(preference, &capture_client),
                                     )
                                     .await
                                     .unwrap_or_else(|_| {
@@ -498,9 +560,9 @@ impl Bridge {
         wait(&response, PROBE_WAIT, "the desktop portal probe timed out")
     }
 
-    fn capture(&self) -> Result<crate::picture::CapturedPicture, String> {
+    fn capture(&self, preference: CaptureMode) -> Result<crate::picture::CapturedPicture, String> {
         let (reply, response) = mpsc::channel();
-        self.send(Command::Capture { reply })?;
+        self.send(Command::Capture { preference, reply })?;
         wait(
             &response,
             CAPTURE_WAIT,
@@ -903,24 +965,7 @@ impl Portal {
             Err(error) => Err(error),
         };
         match result {
-            Ok(frame) => {
-                let picture = &frame.picture;
-                let shape = CaptureShape {
-                    display: (picture.display_width, picture.display_height),
-                    frame: (picture.width, picture.height),
-                };
-                super::note_direct_capture_shape(shape);
-                let size = {
-                    let state = self.state.lock().await;
-                    state.session.current().map(|session| session.size)
-                };
-                if let Some(size) = size
-                    && let Some(error) = capture_shape_error(shape.display, size)
-                {
-                    return Err(error);
-                }
-                Ok(frame)
-            }
+            Ok(frame) => self.accept_capture(frame).await,
             Err(error) => {
                 // The proxy may name a portal that went away; the next frame
                 // asks for a fresh one instead of keeping a stale connection.
@@ -928,6 +973,55 @@ impl Portal {
                 Err(error)
             }
         }
+    }
+
+    /// Records a frame's shape and refuses a capture whose display shape no
+    /// longer matches the open control session's stream.
+    async fn accept_capture(
+        &self,
+        frame: crate::picture::CapturedPicture,
+    ) -> Result<crate::picture::CapturedPicture, String> {
+        let picture = &frame.picture;
+        let shape = CaptureShape {
+            display: (picture.display_width, picture.display_height),
+            frame: (picture.width, picture.height),
+        };
+        super::note_direct_capture_shape(shape);
+        let size = {
+            let state = self.state.lock().await;
+            state.session.current().map(|session| session.size)
+        };
+        if let Some(size) = size
+            && let Some(error) = capture_shape_error(shape.display, size)
+        {
+            return Err(error);
+        }
+        Ok(frame)
+    }
+
+    /// Try ScreenCast first. A slow stream leaves the rest of the capture
+    /// budget to Screenshot; never race the two permission requests.
+    async fn capture_picture(
+        &self,
+        preference: CaptureMode,
+        streams: &CaptureStreams,
+    ) -> Result<crate::picture::CapturedPicture, String> {
+        if preference == CaptureMode::PipeWire
+            && let Some(frame) = streams.frame(CAPTURE_STREAM_WAIT).await
+        {
+            let encoded =
+                tokio::task::spawn_blocking(move || Arc::unwrap_or_clone(frame).into_picture())
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|picture| picture);
+            match encoded {
+                Ok(picture) => return self.accept_capture(picture).await,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot encode a PipeWire frame; using a portal screenshot")
+                }
+            }
+        }
+        self.capture_screenshot().await
     }
 
     async fn close_session(
@@ -1662,16 +1756,17 @@ async fn probe_portals() -> Result<PortalStatus, String> {
     let remote_desktop = RemoteDesktop::new().await;
     let screencast = Screencast::new().await;
     let screenshot_ok = matches!(&screenshot, Ok(proxy) if proxy.version() >= 1);
+    let screencast_ok = matches!(&screencast, Ok(proxy) if proxy.version() >= 1);
     let control_ok =
         matches!((&remote_desktop, &screencast), (Ok(remote), Ok(_)) if remote.version() >= 2);
-    if !screenshot_ok && !control_ok {
+    if !screenshot_ok && !screencast_ok && !control_ok {
         let error = match (screenshot, remote_desktop, screencast) {
             (Err(error), ..) => error,
             (_, Err(error), _) => error,
             (_, _, Err(error)) => error,
             _ => {
                 return Err(
-                    "the desktop portal lacks a Screenshot interface and a keyboard-capable RemoteDesktop interface"
+                    "the desktop portal lacks a Screenshot or ScreenCast interface and a keyboard-capable RemoteDesktop interface"
                         .to_owned(),
                 );
             }
@@ -1680,6 +1775,7 @@ async fn probe_portals() -> Result<PortalStatus, String> {
     }
     Ok(PortalStatus {
         screenshot: screenshot_ok,
+        screencast: screencast_ok,
         control: control_ok,
     })
 }
@@ -1833,6 +1929,11 @@ fn map_pointer(
 
 /// Whether two pixel sizes describe the same display shape, allowing one
 /// percent for rounding between a scaled screenshot and logical stream size.
+///
+/// Capture and control are separate portal grants, so an equal shape is
+/// necessary for safe coordinate mapping but does not prove both grants name
+/// the same physical display: the user may choose two monitors of the same
+/// size in the two portal dialogs.
 fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
     if a.0 == 0 || a.1 == 0 || b.0 == 0 || b.1 == 0 {
         return false;
@@ -1912,6 +2013,29 @@ mod tests {
         assert!(selected(None, Some("x11"), Some("wayland")));
         assert!(selected(Some("wayland-0"), None, Some(" Wayland ")));
         assert!(selected(Some("wayland-0"), None, Some("something-else")));
+    }
+
+    #[test]
+    fn a_portal_can_capture_through_screencast_when_screenshot_is_unavailable() {
+        let screencast_only = PortalStatus {
+            screenshot: false,
+            screencast: true,
+            control: false,
+        };
+        assert!(capture_support_error(screencast_only, true).is_none());
+        assert!(capture_support_error(screencast_only, false).is_some());
+        let screenshot_only = PortalStatus {
+            screenshot: true,
+            screencast: false,
+            control: false,
+        };
+        assert!(capture_support_error(screenshot_only, false).is_none());
+        let none = PortalStatus {
+            screenshot: false,
+            screencast: false,
+            control: false,
+        };
+        assert!(capture_support_error(none, true).is_some());
     }
 
     #[test]

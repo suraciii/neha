@@ -559,6 +559,12 @@ mod rfb;
 mod watch;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
+#[cfg(target_os = "linux")]
+mod wayland_capture;
+#[cfg(target_os = "linux")]
+mod wayland_capture_stream;
+#[cfg(target_os = "linux")]
+mod wayland_pipewire;
 #[cfg(windows)]
 mod windows;
 pub use local::LocalApps;
