@@ -55,14 +55,14 @@ export function createRunUsage(deps: RunUsageDeps): RunUsage {
     });
   }
 
-  async function readUsage(run: string): Promise<{ usage: Usage | null; usage_seq: string }> {
+  async function readUsage(run: string, generation: number) {
     if (!unsupported) {
       try {
         return await deps.commands.command("run_usage", { run }, 10_000, undefined, {
           certainOnFrameError: true,
         });
       } catch (reason) {
-        if (!isUnsupportedUsageCommand(reason)) throw reason;
+        if (generation !== deps.epochs.run() || !isUnsupportedUsageCommand(reason)) throw reason;
         unsupported = true;
       }
     }
@@ -74,7 +74,7 @@ export function createRunUsage(deps: RunUsageDeps): RunUsage {
     const refresh = { generation, again: false };
     refreshes.set(run, refresh);
     try {
-      const view = await readUsage(run);
+      const view = await readUsage(run, generation);
       if (generation !== deps.epochs.run()) return;
       const adopted = ledger.adopt(run, view.usage_seq, view.usage);
       if (!adopted.accepted) return;

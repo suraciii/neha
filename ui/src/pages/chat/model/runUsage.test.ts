@@ -45,7 +45,7 @@ describe("createRunUsage", () => {
     expect(runUsage.acceptedUsage("r1")).toEqual(total);
   });
 
-  it("falls back to run_show when an older Space refuses the command frame", async () => {
+  it("probes an older Space only once and falls back to run_show", async () => {
     const { adoptUsage, commandMock, runUsage } = harness(async (name) => {
       if (name === "run_usage") {
         throw new ProtocolError("protocol", "the frame is not valid JSON");
@@ -57,23 +57,7 @@ describe("createRunUsage", () => {
     runUsage.queueRunUsage("r1");
     await settle();
 
-    expect(commandMock).toHaveBeenNthCalledWith(1, "run_usage", { run: "r1" }, 10_000, undefined, {
-      certainOnFrameError: true,
-    });
-    expect(commandMock).toHaveBeenNthCalledWith(2, "run_show", { run: "r1" }, 10_000);
     expect(adoptUsage).toHaveBeenCalledWith("r1", total);
-  });
-
-  it("keeps using run_show after the Space refused run_usage once", async () => {
-    const { commandMock, runUsage } = harness(async (name) => {
-      if (name === "run_usage") {
-        throw new ProtocolError("protocol", "the frame is not valid JSON");
-      }
-      return { usage: total, usage_seq: "9" };
-    });
-
-    runUsage.queueRunUsage("r1");
-    await settle();
     runUsage.queueRunUsage("r1");
     await settle();
 

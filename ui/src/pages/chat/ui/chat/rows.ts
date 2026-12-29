@@ -68,8 +68,8 @@ export function orderRows(previous: ChatRow[], snapshot: ChatRowSource[]): ChatR
 
 // The day's first Message opens the day and its first group.
 // Calendar days compare as whole numbers in the reader's zone: a DST day is
-// still one day, and the locale never moves the boundary. An unreadable
-// timestamp cannot name a day, so only two readable ones can share a day.
+// still one day, and the locale never moves the boundary. Two unreadable
+// timestamps share the same empty label (both day numbers are NaN).
 export function startsDay(
   before: Message,
   message: Message,
@@ -77,10 +77,7 @@ export function startsDay(
 ): boolean {
   const previous = zonedDayNumber(new Date(before.at), tz);
   const current = zonedDayNumber(new Date(message.at), tz);
-  if (Number.isNaN(previous) || Number.isNaN(current)) {
-    return Number.isNaN(previous) !== Number.isNaN(current);
-  }
-  return previous !== current;
+  return !Object.is(previous, current);
 }
 
 // A time group opens a span of Messages under one centred time. A lull since
