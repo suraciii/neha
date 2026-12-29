@@ -47,6 +47,13 @@
     <string name="media_permission_camera_microphone">the camera and microphone</string>
     <string name="file_chooser_camera_permission_denied">Allow camera access to take a photo.</string>
 
+    <!-- Voice call keep-alive foreground service -->
+    <string name="voice_call_channel_name">Voice conversation</string>
+    <string name="voice_call_channel_description">Keeps a live voice conversation going while the app is in the background.</string>
+    <string name="voice_call_notification_title">Voice conversation is on</string>
+    <string name="voice_call_notification_text">Neha keeps the microphone and connection while you use other apps.</string>
+    <string name="voice_call_hang_up">Hang up</string>
+
     <!-- Space notifications (built-in Push Relay and UnifiedPush) -->
     <string name="push_channel_name">Space notifications</string>
     <string name="push_channel_description">Notifications from your connected Spaces.</string>

@@ -350,6 +350,18 @@ active, the tray menu is unchanged. The Companion Bar receives the live voice
 snapshot for its existing voice and dictation availability, but it does not
 itself show a call indicator or a separate hang-up control.
 
+In the Neha Android app, a live voice call starts a microphone foreground service
+with an ongoing call notification and a **Hang up** action on it. The
+service keeps the WebView's capture and connection running when the app is
+backgrounded or the screen is locked, and the notification action ends the call
+through the same close path as the in-app Hang up. The WebView is given only a
+write-only, origin-limited voice signal channel; it receives no native file,
+system, or token capability. If Android refuses the foreground service (for
+example, a background-start restriction or a denied microphone permission), the
+call stays in the foreground and background continuation is not guaranteed.
+Android 13+ also requires notification permission for the call notification and
+its Hang up action to be visible.
+
 **Echo and microphones.** Hands-free conversation asks the browser for echo
 cancellation and gates capture locally; on browsers that cannot provide a
 loopback echo reference the Dock still works, but echo from the Bot's own

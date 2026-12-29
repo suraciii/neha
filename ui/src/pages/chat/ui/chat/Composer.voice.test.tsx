@@ -27,6 +27,7 @@ import { createComposer } from "./useComposer";
 const voiceMocks = vi.hoisted(() => ({
   openVoiceSession: vi.fn(),
   stopSpeak: vi.fn(),
+  stopVoiceSession: vi.fn(),
 }));
 
 vi.mock("@/shared/voice", async (importOriginal) => {
@@ -35,6 +36,7 @@ vi.mock("@/shared/voice", async (importOriginal) => {
     ...actual,
     openVoiceSession: voiceMocks.openVoiceSession,
     stopSpeak: voiceMocks.stopSpeak,
+    stopVoiceSession: voiceMocks.stopVoiceSession,
   };
 });
 
@@ -286,10 +288,23 @@ function dockState(container: HTMLElement): string {
   return query<HTMLElement>(container, ".voice-dock__state")?.textContent ?? "";
 }
 
+// The Android app tags its Space WebView's user agent and injects a write-only
+// nehaVoiceCall object; with both present the Composer talks to the shell.
+const NEHA_ANDROID_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 NehaAndroid/2026.12.1";
+
+function installAndroidShell(): ReturnType<typeof vi.fn> {
+  const postMessage = vi.fn();
+  vi.stubGlobal("nehaVoiceCall", { postMessage });
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(NEHA_ANDROID_USER_AGENT);
+  return postMessage;
+}
+
 beforeEach(() => {
   localStorage.clear();
   voiceMocks.openVoiceSession.mockReset();
   voiceMocks.stopSpeak.mockReset();
+  voiceMocks.stopVoiceSession.mockReset();
   installVoiceSessions();
   vi.spyOn(api, "voiceConfig").mockResolvedValue({
     available: true,
@@ -663,5 +678,85 @@ describe("the composer's voice conversation entry", () => {
     expect(session.hangUp).toHaveBeenCalled();
     await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
     expect(query(screen.container, ".composer__voice")).toBeNull();
+  });
+});
+
+describe("the Android shell's voice call channel", () => {
+  const STARTED = ['{"event":"started"}'];
+  const ENDED = ['{"event":"ended"}'];
+
+  it("tells the shell when the conversation opens and ends, including a start that fails at once", async () => {
+    // A session whose start fails before its first await closes in the same
+    // task as it opened: the shell must see started then ended, never one alone.
+    const failing = installAndroidShell();
+    voiceMocks.openVoiceSession.mockImplementation((options: VoiceSessionOptions) => {
+      const failure = { kind: "network" as const, recoverable: true };
+      const session: FakeSession = {
+        chatId: options.chatId,
+        start: vi.fn(async () => {
+          options.callbacks?.onClose?.({ reason: "failed", failure });
+        }),
+        hangUp: vi.fn(),
+        pressStart: vi.fn(),
+        pressEnd: vi.fn(),
+        setMode: vi.fn(),
+        setMuted: vi.fn(),
+        setInputDevice: vi.fn(),
+      };
+      opened.push({ session, options });
+      return session;
+    });
+    const screen = mount();
+    await openDock(screen.container);
+    expect(failing.mock.calls).toEqual([STARTED, ENDED]);
+    screen.view.unmount();
+
+    // A conversation the User hangs up from the Dock reports both ends too.
+    installVoiceSessions();
+    const posted = installAndroidShell();
+    const hungUp = mount();
+    const current = await openDock(hungUp.container);
+    expect(posted.mock.calls).toEqual([STARTED]);
+    // Like the real session, hangUp() closes once and ignores the repeat call
+    // the Dock's own cleanup makes.
+    let closed = false;
+    current.session.hangUp.mockImplementation(() => {
+      if (closed) return;
+      closed = true;
+      current.options.callbacks?.onClose?.({ reason: "hangup" });
+    });
+    flush(() => fireEvent.click(hungUp.view.getByRole("button", { name: "Hang up" })));
+    await waitFor(() => expect(query(hungUp.container, ".voice-dock")).toBeNull());
+    expect(posted.mock.calls).toEqual([STARTED, ENDED]);
+    // Leaving the Space afterwards sends nothing more.
+    hungUp.view.unmount();
+    expect(posted.mock.calls).toEqual([STARTED, ENDED]);
+  });
+
+  it("ends the conversation when the shell's notification says so, once", async () => {
+    installAndroidShell();
+    const screen = mount();
+    const current = await openDock(screen.container);
+    const dispatch = () => window.dispatchEvent(new CustomEvent("neha:voice-call-stop"));
+
+    flush(dispatch);
+    expect(voiceMocks.stopVoiceSession).toHaveBeenCalledTimes(1);
+    // The real stopVoiceSession hangs the session up, which closes the Dock.
+    flush(() => current.options.callbacks?.onClose?.({ reason: "hangup" }));
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+
+    // The listener left with the conversation.
+    flush(dispatch);
+    expect(voiceMocks.stopVoiceSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores the channel outside the Android app", async () => {
+    const posted = vi.fn();
+    vi.stubGlobal("nehaVoiceCall", { postMessage: posted });
+    const screen = mount();
+    await openDock(screen.container);
+    flush(() => window.dispatchEvent(new CustomEvent("neha:voice-call-stop")));
+    expect(posted).not.toHaveBeenCalled();
+    expect(voiceMocks.stopVoiceSession).not.toHaveBeenCalled();
   });
 });

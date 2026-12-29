@@ -29,6 +29,11 @@ import {
   voiceSessionMode,
 } from "@/shared/dictation";
 import { locale, type MessageKey, t } from "@/shared/i18n";
+import {
+  listenForVoiceCallStop,
+  notifyVoiceCallEnded,
+  notifyVoiceCallStarted,
+} from "@/shared/lib/browser";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { createMediaQuery } from "@/shared/lib/interaction";
@@ -44,6 +49,7 @@ import {
   dictationNoticeMessageKey,
   openVoiceSession,
   stopSpeak,
+  stopVoiceSession,
   type VoiceSession,
   type VoiceSessionFailure,
   type VoiceSessionLevel,
@@ -367,6 +373,15 @@ export default function Composer(props: ComposerProps) {
     resetVoiceView();
   }
 
+  // The Android shell keeps the app alive for a live conversation once it is
+  // told the conversation opened, and ends it itself through a stop event
+  // from the notification's Hang up action. No-op outside the Android app.
+  let detachVoiceCallStop: (() => void) | null = null;
+  const stopListeningForVoiceCallStop = () => {
+    detachVoiceCallStop?.();
+    detachVoiceCallStop = null;
+  };
+
   function stopVoiceDock() {
     const session = voiceSession();
     if (session === null && !voiceOpen()) return;
@@ -461,6 +476,11 @@ export default function Composer(props: ComposerProps) {
           untrack(() => setVoiceMuted(muted));
         },
         onClose: (close) => {
+          // Every end of the conversation passes here, including one the
+          // shell asked for or a Composer being torn down; the shell's
+          // keep-alive ends with it before anything else.
+          stopListeningForVoiceCallStop();
+          notifyVoiceCallEnded();
           if (gone()) return;
           untrack(() => {
             setVoiceTranscript(null);
@@ -479,6 +499,8 @@ export default function Composer(props: ComposerProps) {
     });
     setVoiceSession(session);
     setVoiceOpen(true);
+    detachVoiceCallStop = listenForVoiceCallStop(stopVoiceSession);
+    notifyVoiceCallStarted();
     void session.start();
   }
 

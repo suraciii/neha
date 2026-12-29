@@ -59,6 +59,18 @@
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
 
+        <!-- Keeps a live voice conversation in the Space WebView alive while
+             the app is in the background. The type is read from Android 10 and
+             enforced from Android 11; Android 14+ also requires the
+             FOREGROUND_SERVICE_MICROPHONE permission and RECORD_AUDIO to be
+             granted before the service starts (VoiceCallLifecycle sees to
+             that). Never exported; the Hang up action carries a token only
+             this process knows. -->
+        <service
+            android:name=".VoiceCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <receiver
             android:name=".PushBootReceiver"
             android:exported="false">
@@ -114,6 +126,10 @@
          restore after boot. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <!-- The microphone foreground service a live voice conversation runs
+         under while the app is in the background. Android 14+ requires the
+         permission; older releases ignore it. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

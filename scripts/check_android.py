@@ -68,6 +68,9 @@ JAVA_SOURCES = (
     "UpdatePolicy.java",
     "UpdateState.java",
     "UserAgentTag.java",
+    "VoiceCallLifecycle.java",
+    "VoiceCallServiceState.java",
+    "VoiceCallSignal.java",
     "WebPushCrypto.java",
 )
 JAVA_TESTS = (
@@ -101,6 +104,9 @@ JAVA_TESTS = (
     "UpdateManifestTest.java",
     "UpdatePolicyTest.java",
     "UserAgentTagTest.java",
+    "VoiceCallLifecycleTest.java",
+    "VoiceCallServiceStateTest.java",
+    "VoiceCallSignalTest.java",
     "WebPushCryptoTest.java",
 )
 JSON_CONFIGS = ("capacitor.config.json", "package.json")
