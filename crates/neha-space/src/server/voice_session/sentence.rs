@@ -166,6 +166,13 @@ impl SentenceSplitter {
 
     /// Cuts an overlong buffer at its last blank, or at its end.
     fn cut(&mut self) -> Option<String> {
+        let leading = self.buffer.len() - self.buffer.trim_start().len();
+        if leading > 0 {
+            self.buffer.drain(..leading);
+        }
+        if self.buffer.chars().count() <= MAX_SENTENCE_CHARS {
+            return None;
+        }
         let cut = self
             .buffer
             .char_indices()
@@ -173,17 +180,20 @@ impl SentenceSplitter {
             .map(|(index, _)| index)
             .next_back()
             .unwrap_or(self.buffer.len());
-        let sentence = self.buffer[..cut].to_owned();
-        self.buffer.replace_range(..cut, "");
+        let sentence = self.buffer[..cut].trim().to_owned();
+        let rest_start = self.buffer[cut..]
+            .char_indices()
+            .find(|(_, character)| !character.is_whitespace())
+            .map_or(self.buffer.len(), |(offset, _)| cut + offset);
+        self.buffer.drain(..rest_start);
         self.pending_break = false;
         self.armed = false;
         self.pending_space = false;
-        let trimmed = sentence.trim();
-        if trimmed.is_empty() {
+        if sentence.is_empty() {
             None
         } else {
             self.first = false;
-            Some(trimmed.to_owned())
+            Some(sentence)
         }
     }
 }
@@ -309,6 +319,19 @@ mod tests {
             Some(4),
             "the rest stays buffered"
         );
+    }
+
+    #[test]
+    fn leading_whitespace_before_an_unspaced_run_does_not_stall_cut() {
+        let mut splitter = SentenceSplitter::new();
+        let input = format!("   {}", "a".repeat(MAX_SENTENCE_CHARS + 5));
+        let sentences = splitter.push(&input);
+        assert_eq!(
+            sentences,
+            vec!["a".repeat(MAX_SENTENCE_CHARS + 1)],
+            "leading whitespace is drained before cutting an overlong unspaced run"
+        );
+        assert_eq!(splitter.finish(), Some("aaaa".to_owned()));
     }
 
     #[test]

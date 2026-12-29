@@ -6067,3 +6067,97 @@ async fn a_code_block_and_table_reply_are_not_spoken() {
     voice.close().await;
     shutdown(fixture).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_quota_refuses_continuous_vad_without_streaming_unbilled() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let (member, member_token) = add_joined_member(&fixture.running, "Member").await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+    let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    set_voice_realtime(&mut member_socket, Some(true)).await;
+    let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
+    let (mut voice, ready) = open_voice(&fixture.running, &member_token, member_chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+
+    // Raw hands-free PCM must hit quota preflight, fall back off server VAD,
+    // and never open an upstream realtime STT socket or stream audio unbilled.
+    voice.send_pcm(pcm(200)).await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("quota"), "{error}");
+    let (vad, _) = voice.until("turn_detection").await;
+    assert_eq!(vad["server_vad"], json!(false), "{vad}");
+    let (state, _) = voice.until("state").await;
+    assert_eq!(state["state"], json!("listening"), "{state}");
+
+    // Follow-up raw PCM must remain ignored after leaving continuous mode.
+    voice.send_pcm(pcm(200)).await;
+    voice.send(json!({ "type": "ping" })).await;
+    voice.until("pong").await;
+    assert_eq!(
+        fixture.upstream.realtime_sessions(),
+        0,
+        "exhausted quota must never open an upstream continuous VAD session"
+    );
+    assert!(ledger_rows(&fixture.running, member).await.is_empty());
+
+    voice.close().await;
+    member_socket.close(None).await.ok();
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_cosyvoice_wait_brief_flushes_task() {
+    let fixture = fixture(&["whisper-1"], &["cosyvoice-v2"]).await;
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["tts_wire"], json!("cosyvoice"));
+
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    let event = |offset: i64, kind: EventKind, data: Value| Event {
+        seq: Seq::from_i64(4_000_000 + offset).unwrap(),
+        kind,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: None,
+        command: None,
+        data,
+    };
+    let run = Id::new();
+    neha_space::test_support::server::broadcast(
+        &fixture.running,
+        &[
+            event(
+                1,
+                EventKind::RunQueued,
+                json!({"run": run, "chat": fixture.chat}),
+            ),
+            event(
+                2,
+                EventKind::VaultRequested,
+                json!({
+                    "run": run,
+                    "chat": fixture.chat,
+                    "name": "GitHub token",
+                }),
+            ),
+        ],
+    );
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("credential"), "{waiting}");
+    wait_spoken(&mut voice, "I need a credential on the card: GitHub token.").await;
+    wait_until(|| fixture.upstream.cosyvoice_finish_tasks() >= 1).await;
+    assert_eq!(fixture.upstream.cosyvoice_connections(), 1);
+    assert!(fixture.upstream.cosyvoice_finish_tasks() >= 1);
+
+    voice.close().await;
+    shutdown(fixture).await;
+}

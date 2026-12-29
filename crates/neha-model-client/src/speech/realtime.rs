@@ -792,13 +792,14 @@ async fn stt_task(
     let (mut writer, mut reader) = socket.split();
     let mut resampler = Resampler16To24::default();
     // The audio length of each committed utterance, oldest first, and the
-    // audio sent since the last commit and the last transcript.
+    // 16 kHz PCM16 bytes sent since the last commit and the last transcript.
     let mut committed: VecDeque<u64> = VecDeque::new();
-    let mut uncommitted_ms = 0_u64;
-    let mut since_final_ms = 0_u64;
-    // In VAD mode, audio length is cumulative and speech starts queue their
-    // offsets, so overlapping utterances keep their own duration.
-    let mut vad_audio_ms = 0_u64;
+    let mut uncommitted_bytes = 0_u64;
+    let mut since_final_bytes = 0_u64;
+    // In VAD mode, audio bytes are cumulative and speech starts queue their
+    // byte offsets, so overlapping utterances keep their own duration even
+    // when audio arrives in sub-millisecond (< 32-byte) chunks.
+    let mut vad_audio_bytes = 0_u64;
     let mut speech_starts: VecDeque<u64> = VecDeque::new();
     let mut close_after_final = false;
     let mut deadline: Option<tokio::time::Instant> = None;
@@ -829,11 +830,11 @@ async fn stt_task(
                             Err(_) => break,
                         }
                     }
-                    let milliseconds = audio.len() as u64 / 32;
-                    uncommitted_ms += milliseconds;
-                    since_final_ms += milliseconds;
+                    let byte_len = audio.len() as u64;
+                    uncommitted_bytes = uncommitted_bytes.saturating_add(byte_len);
+                    since_final_bytes = since_final_bytes.saturating_add(byte_len);
                     if vad {
-                        vad_audio_ms += milliseconds;
+                        vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
                     }
                     let payload = match dialect {
                         SttDialect::OpenAi => STANDARD.encode(resampler.push(&audio)),
@@ -849,14 +850,14 @@ async fn stt_task(
                 }
                 Some(SttCommand::Commit { milliseconds }) => {
                     committed.push_back(milliseconds);
-                    uncommitted_ms = 0;
+                    uncommitted_bytes = 0;
                     if let Err(error) = commit(&mut writer, dialect).await {
                         break Err(error);
                     }
                 }
                 Some(SttCommand::Finish) => {
-                    let sent = uncommitted_ms;
-                    uncommitted_ms = 0;
+                    let sent_bytes = uncommitted_bytes;
+                    uncommitted_bytes = 0;
                     let written = match dialect {
                         // DashScope ends its session; the socket closes on
                         // `session.finished`.
@@ -875,9 +876,9 @@ async fn stt_task(
                         // audio was already committed (including one whose final
                         // transcript arrived first) is not committed a second
                         // time: only audio after the last commit is sent again.
-                        SttDialect::OpenAi if vad || sent == 0 => Ok(()),
+                        SttDialect::OpenAi if vad || sent_bytes == 0 => Ok(()),
                         SttDialect::OpenAi => {
-                            committed.push_back(sent);
+                            committed.push_back(sent_bytes / 32);
                             commit(&mut writer, dialect).await
                         }
                     };
@@ -897,7 +898,7 @@ async fn stt_task(
                     match stt_frame(&value, &secrets) {
                         Some(SttFrame::SpeechStarted) => {
                             if vad {
-                                speech_starts.push_back(vad_audio_ms);
+                                speech_starts.push_back(vad_audio_bytes);
                             }
                             let _ = events.send(SttEvent::SpeechStarted);
                         }
@@ -909,14 +910,13 @@ async fn stt_task(
                         }
                         Some(SttFrame::Final(text)) => {
                             let duration_ms = if vad {
-                                let duration = speech_starts
+                                speech_starts
                                     .pop_front()
-                                    .map(|start| vad_audio_ms.saturating_sub(start))
-                                    .unwrap_or(0);
-                                Some(duration)
+                                    .map(|start| vad_audio_bytes.saturating_sub(start) / 32)
                             } else {
-                                let duration = committed.pop_front().or(Some(since_final_ms));
-                                since_final_ms = 0;
+                                let duration =
+                                    committed.pop_front().or(Some(since_final_bytes / 32));
+                                since_final_bytes = 0;
                                 duration
                             };
                             let _ = events.send(SttEvent::Final { text, duration_ms });

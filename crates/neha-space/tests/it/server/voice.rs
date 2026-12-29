@@ -5539,11 +5539,16 @@ async fn dictation_rejects_audio_longer_than_130_seconds() {
     // recoverable so the client keeps recording and falls back to POST on
     // Finish; the streaming socket itself makes no Provider call.
     let long_audio = vec![1_u8; 130_000 * 32 + 32];
-    dictate
-        .socket
-        .send(ClientMessage::Binary(long_audio.clone().into()))
-        .await
-        .unwrap();
+    for chunk in long_audio.chunks(64 * 1024) {
+        if dictate
+            .socket
+            .send(ClientMessage::Binary(chunk.to_vec().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
     let (code, message, recoverable) = expect_error(&mut dictate).await;
     assert_eq!(code, "invalid_argument");
     assert!(message.contains("130"), "{message}");
@@ -5725,4 +5730,148 @@ async fn auto_timestamp_transcription_advances_across_400_and_falls_back_to_plai
     socket.close(None).await.unwrap();
     running.shutdown().await;
     drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_audio_transcribe_does_not_leak_other_chat_context_terms() {
+    let (directory, running, mut socket, owner_token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("ok")).await;
+    add_stt_space(&mut socket, "Space Voice", &stt.base_url, "whisper-1", None).await;
+
+    let (bot_id, bot_chat, _computer) = super::create_bot(&mut socket).await;
+    let (_other_bot, other_chat, _other_computer) = super::create_bot(&mut socket).await;
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "voice-bot-cross-chat-terms",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": Id::new(),
+                    "chat": other_chat,
+                    "text": "Review \"Project SecretAurora\" and secret_config.toml soon.",
+                    "run": null,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+
+    // Sanity check: the user endpoint reads context terms from that chat.
+    let user_response = post_voice(
+        &running,
+        Some(&owner_token),
+        &format!("?chat={other_chat}"),
+        Some("audio/mpeg"),
+        b"audio".to_vec(),
+    )
+    .await;
+    assert_eq!(user_response.status(), reqwest::StatusCode::OK);
+    let user_prompt = multipart_field(&stt.requests()[0].body, "prompt")
+        .expect("user request should include chat context terms");
+    assert!(
+        user_prompt.contains("Project SecretAurora"),
+        "{user_prompt}"
+    );
+
+    // Bot endpoint must ignore `chat=` so a Bot token cannot extract terms
+    // from another Chat belonging to the acting User.
+    let run_id = running.queue_run_for_test(bot_id, bot_chat, owner);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot: bot_id,
+        chat: bot_chat,
+        run: run_id,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let bot_response = http_client()
+        .post(format!(
+            "{}/api/bot/audio/transcribe?chat={other_chat}",
+            running.url()
+        ))
+        .bearer_auth(&bot_token)
+        .header(reqwest::header::CONTENT_TYPE, "audio/mpeg")
+        .body(b"audio".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bot_response.status(), reqwest::StatusCode::OK);
+    let requests = stt.requests();
+    assert_eq!(requests.len(), 2);
+    let bot_prompt = multipart_field(&requests[1].body, "prompt");
+    assert!(
+        bot_prompt.is_none(),
+        "bot transcription must not attach prompt terms from another chat: {bot_prompt:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_provider_transcript_for_non_silent_dictation_still_bills() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("   ")).await;
+    stt.set_realtime("partial", "   ");
+    let (http_provider, http_model) = add_stt_space(
+        &mut socket,
+        "Empty HTTP Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let (rt_provider, rt_model) = add_stt_space(
+        &mut socket,
+        "Empty Realtime Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    // HTTP finalize path returning an empty transcript still bills the call.
+    let mut http_dictate = connect_dictation(&running, &token).await;
+    http_dictate
+        .send(start_frame(http_provider, http_model, None, None, false))
+        .await;
+    expect_ready(&mut http_dictate, "whisper-1", false).await;
+    http_dictate.send_pcm(&dictate_pcm(400)).await;
+    http_dictate.send(VoiceDictateClientFrame::Finish).await;
+    assert!(matches!(
+        http_dictate.next().await.expect("Empty frame"),
+        VoiceDictateServerFrame::Empty
+    ));
+    assert!(http_dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
+
+    // Realtime streaming path returning an empty transcript also bills.
+    let mut rt_dictate = connect_dictation(&running, &token).await;
+    rt_dictate
+        .send(start_frame(rt_provider, rt_model, None, None, false))
+        .await;
+    expect_ready(&mut rt_dictate, "gpt-4o-transcribe", true).await;
+    rt_dictate.send_pcm(&dictate_pcm(400)).await;
+    match rt_dictate.next().await.expect("Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "partial"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    rt_dictate.send(VoiceDictateClientFrame::Finish).await;
+    assert!(matches!(
+        rt_dictate.next().await.expect("Empty frame"),
+        VoiceDictateServerFrame::Empty
+    ));
+    assert!(rt_dictate.next().await.is_none());
+    assert_eq!(stt.realtime_sessions(), 1);
+    assert_eq!(stt.realtime_commits(), 1);
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 2);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
 }

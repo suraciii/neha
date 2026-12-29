@@ -1875,3 +1875,74 @@ async fn an_openai_session_finishes_on_the_transcript_of_its_last_utterance() {
         "input_audio_buffer.commit"
     );
 }
+
+#[tokio::test]
+async fn sub_millisecond_chunks_accumulate_duration_and_unmatched_vad_final_emits_none() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        // Signal speech start before any audio arrives.
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started"}),
+        )
+        .await;
+        // Drain until we receive 320 bytes (10 ms) sent in 16-byte chunks.
+        let mut total = 0usize;
+        while total < 320 {
+            let frame = next_json(&mut socket, &seen).await;
+            assert_eq!(frame["type"], "input_audio_buffer.append");
+            total += STANDARD
+                .decode(frame["audio"].as_str().unwrap())
+                .unwrap()
+                .len();
+        }
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "tiny chunks",
+            }),
+        )
+        .await;
+        // A second Final with no matching speech_started must emit None.
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "stray final",
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = stt_request(&base, SttDialect::DashScopeQwen);
+    request.turn_detection = Some(SttTurnDetection::ServerVad);
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    // Send 20 chunks of 16 bytes each (each < 32 bytes = 1 ms), yielding
+    // between chunks so they are not coalesced into one big frame.
+    for _ in 0..20 {
+        session.send_pcm16(&[1_u8; 16]);
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("tiny chunks".to_owned(), Some(10)),
+        "sub-32-byte chunks must accumulate bytes instead of truncating each chunk to 0 ms"
+    );
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("stray final".to_owned(), None),
+        "a VAD final with an empty speech_starts queue must emit None for fallback billing"
+    );
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().closed);
+}

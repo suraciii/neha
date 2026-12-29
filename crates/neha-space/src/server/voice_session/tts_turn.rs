@@ -100,12 +100,12 @@ impl SentenceMap {
     /// Starts one Provider sentence; returns the server seq its audio belongs
     /// to.
     pub(super) fn begin(&mut self, index: u32, text: Option<&str>) -> Option<u32> {
-        let front = self.pending.front().map(|entry| entry.seq);
+        let primary = self.primary_for(text);
         if let Some(open) = &mut self.open {
             if open.index.is_none() || open.index == Some(index) {
                 if open.index.is_none() {
                     open.index = Some(index);
-                    open.primary = open.primary.or(front);
+                    open.primary = primary.or(open.primary);
                 }
                 if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
                     open.begin_text = Some(text.to_owned());
@@ -113,7 +113,6 @@ impl SentenceMap {
             }
             return open.primary;
         }
-        let primary = self.pending.front().map(|entry| entry.seq);
         let begin_text = text
             .filter(|text| !text.trim().is_empty())
             .map(str::to_owned);
@@ -123,6 +122,31 @@ impl SentenceMap {
             begin_text,
         });
         primary
+    }
+
+    /// Chooses the server seq that carries a Provider sentence's audio: when
+    /// `text` matches a merged run whose front entries were dropped, attributes
+    /// audio to the first non-dropped entry it covers; otherwise falls back to
+    /// the front pending entry so audio belonging solely to a dropped sentence
+    /// is never misrouted onto the next sentence.
+    fn primary_for(&self, text: Option<&str>) -> Option<u32> {
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+            let chars = map_chars(text);
+            if !chars.is_empty() {
+                let (matched, offsets) = self.match_text(&chars);
+                if matched
+                    && let Some(seq) = offsets.into_iter().find_map(|(idx, _)| {
+                        self.pending
+                            .get(idx)
+                            .filter(|entry| !entry.dropped)
+                            .map(|entry| entry.seq)
+                    })
+                {
+                    return Some(seq);
+                }
+            }
+        }
+        self.pending.front().map(|entry| entry.seq)
     }
 
     /// The server seq the current Provider sentence's audio belongs to.
@@ -206,6 +230,17 @@ impl SentenceMap {
     pub(super) fn drop_seq(&mut self, seq: u32) {
         if let Some(entry) = self.pending.iter_mut().find(|entry| entry.seq == seq) {
             entry.dropped = true;
+        }
+        let begin_text = self
+            .open
+            .as_ref()
+            .filter(|open| open.primary == Some(seq))
+            .and_then(|open| open.begin_text.clone());
+        if let Some(text) = begin_text {
+            let primary = self.primary_for(Some(&text));
+            if let Some(open) = &mut self.open {
+                open.primary = primary;
+            }
         }
     }
 
@@ -864,7 +899,17 @@ impl Turn {
                 }
                 for done in end.completed {
                     if done.dropped {
+                        self.billings.remove(&done.seq);
                         continue;
+                    }
+                    if let Some(billing) = self.billings.get_mut(&done.seq)
+                        && !billing.recorded
+                    {
+                        billing.record().await;
+                        if !self.epoch_current() {
+                            self.stop = true;
+                            return;
+                        }
                     }
                     self.billings.remove(&done.seq);
                     self.emit_done(done.seq, Ok(())).await;
@@ -927,7 +972,17 @@ impl Turn {
         }
         for entry in leftovers {
             if entry.dropped {
+                self.billings.remove(&entry.seq);
                 continue;
+            }
+            if let Some(billing) = self.billings.get_mut(&entry.seq)
+                && !billing.recorded
+            {
+                billing.record().await;
+                if !self.epoch_current() {
+                    self.stop = true;
+                    return;
+                }
             }
             self.billings.remove(&entry.seq);
             self.emit_done(entry.seq, Ok(())).await;
@@ -1123,6 +1178,134 @@ mod tests {
         let end = map.end(0, Some("Dropped. Kept one."));
         assert!(!end.mismatch);
         assert_eq!(completed(&end), vec![(1, true), (2, false)]);
+    }
+
+    #[test]
+    fn merged_begin_with_dropped_front_attributes_audio_to_the_first_kept_sentence() {
+        let mut map = SentenceMap::new();
+        map.push(1, "Dropped.".to_owned());
+        map.push(2, "Kept one.".to_owned());
+        map.drop_seq(1);
+        assert_eq!(map.begin(0, Some("Dropped. Kept one.")), Some(2));
+        assert_eq!(map.audio_target(), Some(2));
+
+        // Dropping the front after `begin` also re-targets the open sentence.
+        let mut map = SentenceMap::new();
+        map.push(1, "Dropped.".to_owned());
+        map.push(2, "Kept one.".to_owned());
+        assert_eq!(map.begin(0, Some("Dropped. Kept one.")), Some(1));
+        map.drop_seq(1);
+        assert_eq!(map.audio_target(), Some(2));
+
+        // Audio belonging solely to a dropped sentence must never misroute to seq 2.
+        let mut map = SentenceMap::new();
+        map.push(1, "Dropped.".to_owned());
+        map.push(2, "Kept one.".to_owned());
+        map.drop_seq(1);
+        assert_eq!(map.begin(0, Some("Dropped.")), Some(1));
+        assert_eq!(map.audio_target(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn merged_and_finished_sentences_record_billing_for_every_non_dropped_seq() {
+        use std::sync::Arc;
+
+        use neha::id::Id;
+        use neha::model::SpeechApi;
+        use neha::surface::ProviderProtocol;
+        use neha::usage::{ModelPricing, ProviderScope, UsageCallKind};
+        use tokio::sync::{mpsc, watch};
+
+        use crate::server::SpaceServer;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+        let account = Id::new();
+        let (epoch_tx, epoch_rx) = watch::channel(1_u64);
+        let (audio_tx, mut audio_rx) = mpsc::channel(16);
+        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let mut turn = super::Turn::new(
+            super::TtsTurnConfig {
+                server: Arc::clone(&server),
+                account,
+                chat: Id::new(),
+                bot: Id::new(),
+                bot_name: "Bot".to_owned(),
+                target: super::Target {
+                    base_url: "http://127.0.0.1:9/v1".to_owned(),
+                    api_key: String::new(),
+                    model_name: "cosyvoice-v2".to_owned(),
+                    provider_id: Id::new(),
+                    provider_label: "DashScope".to_owned(),
+                    model_id: Id::new(),
+                    scope: ProviderScope::Space,
+                    protocol: ProviderProtocol::ChatCompletions,
+                    tts_api: SpeechApi::OpenAi,
+                    pricing: Some(ModelPricing {
+                        tts_per_million_chars: Some(1_000_000),
+                        ..ModelPricing::free()
+                    }),
+                },
+                voice: None,
+                negotiated: super::NegotiatedFormat::new(),
+                allow_mp3: false,
+                epoch: 1,
+                epoch_rx,
+                audio: audio_tx,
+            },
+            cmd_rx,
+            Arc::new(super::Notify::new()),
+            Arc::new(super::StdMutex::new(super::BTreeSet::new())),
+        );
+
+        // Two sentences merged into one Provider sentence: audio arrives under
+        // seq 1, and SentenceEnded must also bill seq 2 before completing it.
+        for (seq, text) in [(1, "First one."), (2, "Second one.")] {
+            let billing = turn.admit(seq, text).await.expect("admitted");
+            turn.billings.insert(seq, billing);
+            turn.map.push(seq, text.to_owned());
+        }
+        turn.on_event(super::TtsEvent::SentenceStarted {
+            index: 0,
+            text: "First one. Second one.".to_owned(),
+        })
+        .await;
+        turn.on_event(super::TtsEvent::Audio(vec![1, 2, 3, 4]))
+            .await;
+        turn.on_event(super::TtsEvent::SentenceEnded {
+            index: 0,
+            text: "First one. Second one.".to_owned(),
+            characters: None,
+        })
+        .await;
+
+        // Task finish with an unmapped non-dropped sentence and a dropped one:
+        // only the non-dropped leftover is billed.
+        for (seq, text) in [(3, "Leftover."), (4, "Dropped leftover.")] {
+            let billing = turn.admit(seq, text).await.expect("admitted");
+            turn.billings.insert(seq, billing);
+            turn.map.push(seq, text.to_owned());
+        }
+        turn.map.drop_seq(4);
+        turn.on_event(super::TtsEvent::Finished).await;
+
+        let rows = server
+            .store
+            .usage()
+            .usage_records(Some(account), None, false)
+            .await
+            .unwrap();
+        let speech_costs: Vec<u64> = rows
+            .into_iter()
+            .filter(|row| row.call_kind == UsageCallKind::Speech)
+            .map(|row| row.cost_micro_usd)
+            .collect();
+        assert_eq!(speech_costs, vec![10, 11, 9]);
+
+        drop(epoch_tx);
+        while audio_rx.try_recv().is_ok() {}
+        server.close();
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! Model supports Realtime STT, a manual realtime session carries the live
 //! partials and the final; otherwise (or when the live session refuses or
 //! fails) the accumulated PCM is encoded as WAV and sent through the same
-//! HTTP transcription path as the batch endpoint. A successful non-empty
-//! transcript writes exactly one transcription ledger row.
+//! HTTP transcription path as the batch endpoint. Every transcription reply
+//! from the Provider writes exactly one transcription ledger row.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,11 +38,17 @@ use super::voice::{
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 use crate::identity::Session as Credential;
 
-/// The largest WebSocket message accepted. The HTTP dictation endpoint's
-/// 25 MiB upload ceiling bounds every frame here, so one oversized frame
-/// cannot be buffered without bound; accumulated PCM stays far below it
-/// through the 130-second cap below.
-const MAX_DICTATE_MESSAGE_BYTES: usize = super::voice::MAX_VOICE_AUDIO_BYTES;
+/// The largest WebSocket message accepted, matching the voice conversation
+/// socket's per-frame cap. Accumulated PCM stays bounded by the 130-second
+/// cap below.
+const MAX_DICTATE_MESSAGE_BYTES: usize = 256 * 1024;
+
+/// How long a dictation socket may sit before receiving its `Start` frame.
+const START_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest wall time one dictation may remain recording (130 seconds of
+/// audio plus a small buffer).
+const MAX_RECORDING_WALL_TIME: Duration = Duration::from_secs(150);
 
 /// Bytes of 16 kHz mono 16-bit PCM per millisecond.
 const PCM16_BYTES_PER_MS: usize = 32;
@@ -170,7 +176,7 @@ struct Dictation {
     finish_requested: bool,
     generation: u64,
     finalize_generation: u64,
-    finalize_deadline: Option<Instant>,
+    deadline: Option<Instant>,
 }
 
 /// Upgrades one authenticated `GET /api/voice/dictate` request.
@@ -236,7 +242,7 @@ impl Dictation {
             finish_requested: false,
             generation: 0,
             finalize_generation: 0,
-            finalize_deadline: None,
+            deadline: Some(Instant::now() + START_WAIT),
         }
     }
 
@@ -262,7 +268,7 @@ impl Dictation {
         }
 
         loop {
-            let deadline = self.finalize_deadline;
+            let deadline = self.deadline;
             let tick = tokio::select! {
                 biased;
                 _ = self.stopping.recv() => Tick::Stopping,
@@ -308,8 +314,23 @@ impl Dictation {
                 Tick::Message(Some(Ok(Message::Close(_)))) | Tick::Message(None) => return,
                 Tick::Message(Some(Err(_))) => return,
                 Tick::Message(Some(Ok(_))) => {}
-                Tick::Deadline => {
-                    if self.phase == Phase::FinalizingStreaming {
+                Tick::Deadline => match self.phase {
+                    Phase::AwaitingStart => {
+                        self.send_error(ApiError::invalid_argument(
+                            "the dictation did not start in time",
+                        ))
+                        .await;
+                        return;
+                    }
+                    Phase::Recording => {
+                        self.send_error_with_fallback(
+                            ApiError::invalid_argument("the recording is longer than 130 seconds"),
+                            true,
+                        )
+                        .await;
+                        return;
+                    }
+                    Phase::FinalizingStreaming => {
                         tracing::info!(
                             target: "neha::voice",
                             event = "voice.dictate.stt_fallback",
@@ -320,7 +341,8 @@ impl Dictation {
                             return;
                         }
                     }
-                }
+                    Phase::FinalizingHttp => {}
+                },
             }
         }
     }
@@ -466,6 +488,7 @@ impl Dictation {
         self.meter = Some(meter);
         self.reservation = reservation;
         self.phase = Phase::Recording;
+        self.deadline = Some(Instant::now() + MAX_RECORDING_WALL_TIME);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
 
@@ -522,7 +545,7 @@ impl Dictation {
                 session.commit();
             }
             self.phase = Phase::FinalizingStreaming;
-            self.finalize_deadline = Some(Instant::now() + FINAL_WAIT);
+            self.deadline = Some(Instant::now() + FINAL_WAIT);
             return false;
         }
         self.drop_realtime();
@@ -714,16 +737,7 @@ impl Dictation {
             handle.abort();
         }
         self.generation = self.generation.wrapping_add(1);
-        self.finalize_deadline = None;
-        let raw_text = text.trim().to_owned();
-        if raw_text.is_empty() {
-            self.reservation = None;
-            self.meter = None;
-            self.in_flight = None;
-            let _ = self.send_frame(VoiceDictateServerFrame::Empty).await;
-            self.close_socket().await;
-            return;
-        }
+        self.deadline = None;
         let Some(meter) = self.meter.take() else {
             self.send_error(ApiError::internal(
                 "the dictation billing state is unavailable",
@@ -738,6 +752,13 @@ impl Dictation {
             .record_transcription_attempt(0, Usage::default(), billed_ms, None)
             .await;
         drop(reservation);
+        let raw_text = text.trim().to_owned();
+        if raw_text.is_empty() {
+            self.in_flight = None;
+            let _ = self.send_frame(VoiceDictateServerFrame::Empty).await;
+            self.close_socket().await;
+            return;
+        }
         let (text, polished) = polish_if_requested(
             &self.server,
             self.account,
@@ -804,7 +825,7 @@ impl Dictation {
         self.finalize_generation = self.finalize_generation.wrapping_add(1);
         let generation = self.finalize_generation;
         self.phase = Phase::FinalizingHttp;
-        self.finalize_deadline = None;
+        self.deadline = None;
         let server = Arc::clone(&self.server);
         let language = self.language.clone();
         let prompt = self.prompt.clone();
@@ -831,15 +852,15 @@ impl Dictation {
                             audio_milliseconds,
                             ..
                         } = reply;
+                        let billed_ms = audio_milliseconds.unwrap_or(measured_ms);
+                        meter
+                            .record_transcription_attempt(0, usage, billed_ms, None)
+                            .await;
+                        drop(reservation.take());
                         let raw_text = text.trim().to_owned();
                         if raw_text.is_empty() {
                             FinalizeOutcome::Empty
                         } else {
-                            let billed_ms = audio_milliseconds.unwrap_or(measured_ms);
-                            meter
-                                .record_transcription_attempt(0, usage, billed_ms, None)
-                                .await;
-                            drop(reservation.take());
                             let (text, polished) = polish_if_requested(
                                 &server,
                                 acting,
@@ -877,7 +898,9 @@ impl Dictation {
         }
         self.stt_session = None;
         self.pending_stt_audio.clear();
-        self.finalize_deadline = None;
+        if self.phase == Phase::FinalizingStreaming {
+            self.deadline = None;
+        }
     }
 
     async fn cancel(&mut self) {
@@ -941,7 +964,7 @@ impl Dictation {
     }
 }
 
-/// Waits until one absolute finalization deadline, or forever when none is
+/// Waits until one absolute phase deadline, or forever when none is
 /// armed. A `select!` arm only polls this while a deadline exists.
 async fn wait_until(deadline: Option<Instant>) {
     match deadline {

@@ -640,7 +640,11 @@ async fn execute_transcribe(
     // Models (like whisper-1) report their duration for accurate billing.
     let request_verbose = timestamps || (details && query.duration_ms.is_none());
     let language = parse_language_hint(query.language.as_deref())?;
-    let context_terms = recent_context_terms(server, acting, query.chat).await;
+    let context_terms = if bot.is_none() {
+        recent_context_terms(server, acting, query.chat).await
+    } else {
+        Vec::new()
+    };
     let context_prompt = context_terms_prompt(&context_terms);
     let hints = TranscribeHints {
         language: language.as_deref(),

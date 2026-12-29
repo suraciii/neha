@@ -407,6 +407,7 @@ impl Conversation {
                 }
                 // A run waiting on the screen cannot stream; complete what it
                 // already said, then let another reply use the lane.
+                self.mark_cosyvoice_flush(false);
                 self.flush_sentences(run);
                 self.spoken.reset();
                 self.speak_run = None;
@@ -414,9 +415,11 @@ impl Conversation {
                 self.speak_run = None;
             }
         }
+        let mut replayed = false;
         loop {
             if let Some((owner, text)) = self.retired_replies.pop_front() {
                 if !text.trim().is_empty() {
+                    let before = self.speech.next_seq;
                     self.note_speaker(Some(owner));
                     self.spoken.reset();
                     let sentences = self.spoken.push(&text);
@@ -427,6 +430,7 @@ impl Conversation {
                         self.enqueue_reply_sentence(sentence, owner);
                     }
                     self.spoken.reset();
+                    replayed |= self.speech.next_seq > before;
                 }
                 continue;
             }
@@ -453,6 +457,9 @@ impl Conversation {
             }
             self.speak_run = Some(next);
             break;
+        }
+        if replayed {
+            self.mark_cosyvoice_flush(self.speak_run.is_none());
         }
         self.pump();
     }
@@ -807,6 +814,22 @@ impl Conversation {
         }
     }
 
+    /// Marks the active CosyVoice turn to finish its current task (or close
+    /// the turn when `end` is true) once every queued sentence has been fed.
+    fn mark_cosyvoice_flush(&mut self, end: bool) {
+        if self
+            .tts
+            .as_ref()
+            .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
+        {
+            if end {
+                self.tts_end_pending = true;
+            } else {
+                self.tts_pause_pending = true;
+            }
+        }
+    }
+
     /// Sends the pending Pause or End only after every queued sentence was
     /// fed to the turn.
     fn flush_tts_turn_flags(&mut self) {
@@ -998,6 +1021,7 @@ impl Conversation {
         );
         if !already_noticed && let Some(notice) = spoken_sentence(truncation_notice(self.locale)) {
             self.speech.push_notice(notice, owner);
+            self.mark_cosyvoice_flush(self.speak_run.is_none());
         }
         self.pump();
     }
@@ -1269,13 +1293,7 @@ impl Conversation {
             // A step that ends on tool calls, or a Run that ends, completes
             // the text before it: the unfinished sentence is spoken too.
             EventKind::RunStep if tracked && self.speak_run == Some(run) => {
-                if self
-                    .tts
-                    .as_ref()
-                    .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
-                {
-                    self.tts_pause_pending = true;
-                }
+                self.mark_cosyvoice_flush(false);
                 self.flush_sentences(run);
             }
             EventKind::RunFinished => {
@@ -1285,13 +1303,7 @@ impl Conversation {
                 let was_speaker = self.speak_run == Some(run);
                 if was_speaker {
                     self.speak_run = None;
-                    if self
-                        .tts
-                        .as_ref()
-                        .is_some_and(|plan| plan.wire == TtsWire::Cosyvoice)
-                    {
-                        self.tts_end_pending = true;
-                    }
+                    self.mark_cosyvoice_flush(true);
                     self.flush_sentences(run);
                 }
                 if track.eligible && !track.quiet && !track.deferred_text.is_empty() {
@@ -1382,6 +1394,7 @@ impl Conversation {
         // voice, so its card is already the prompt.
         if let Some(brief) = wait_brief(self.locale, kind, &summary) {
             self.enqueue_sentence(brief, owner);
+            self.mark_cosyvoice_flush(false);
             self.pump();
         }
     }
@@ -1410,6 +1423,7 @@ impl Conversation {
         };
         self.working_spoken = true;
         self.enqueue_sentence(working_transition(self.locale).to_owned(), owner);
+        self.mark_cosyvoice_flush(false);
         self.pump();
     }
 }
