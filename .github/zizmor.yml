@@ -1,0 +1,14 @@
+# Zizmor static-audit configuration.
+#
+# Adding `release/*` to `on.push.branches` in CI workflows triggers zizmor's
+# `cache-poisoning` heuristic (which assumes `release/*` push workflows publish
+# release artifacts). Neither `ci.yml` nor `cross-platform.yml` publishes
+# release artifacts (all release builds run in `release.yml`, which uses no
+# caches), and every cache write in both workflows is strictly gated on
+# `github.ref == 'refs/heads/main'`. Keep `cache-poisoning` enforced on
+# `release.yml`, `nightly.yml`, and all future workflows.
+rules:
+  cache-poisoning:
+    ignore:
+      - ci.yml
+      - cross-platform.yml
