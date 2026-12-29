@@ -634,9 +634,56 @@ function createCompanionShell({ ctx, electron, lib }) {
     return first.done ? null : first.value;
   }
 
-  function activeSpaceEntry() {
-    const key = activeSpaceKey();
-    return key ? (ctx.spaces.get(key) ?? null) : null;
+  let lastTrayVoiceCallKey = "";
+
+  /**
+   * Picks the live voice conversation to surface in the tray and to hang up:
+   * the active Space if it holds one, otherwise the first Space that does.
+   * @returns {{ active: boolean, spaceKey: string | null, botId: string | null, botName: string | null, phase: string, muted: boolean }}
+   */
+  function activeVoiceCallState() {
+    const preferred = activeSpaceKey();
+    const keys = [];
+    if (preferred) keys.push(preferred);
+    for (const key of snapshots.keys()) {
+      if (key !== preferred) keys.push(key);
+    }
+    for (const key of keys) {
+      const snapshot = snapshots.get(key);
+      if (!snapshot) continue;
+      const voice = snapshot.voice;
+      if (voice?.active !== true) continue;
+      const bot = voice.botId
+        ? (snapshot.bots.find((entry) => entry.id === voice.botId) ?? null)
+        : null;
+      return {
+        active: true,
+        spaceKey: key,
+        botId: voice.botId ?? null,
+        botName: bot?.name ?? null,
+        phase: voice.phase,
+        muted: voice.muted === true,
+      };
+    }
+    return {
+      active: false,
+      spaceKey: null,
+      botId: null,
+      botName: null,
+      phase: "idle",
+      muted: false,
+    };
+  }
+
+  /** Keeps the tray's call indicator in step with the aggregate snapshot. */
+  function syncTrayVoiceCall() {
+    const tray = ctx.tray;
+    if (!tray) return;
+    const call = activeVoiceCallState();
+    const key = call.active ? `${call.spaceKey ?? ""}\u0000${call.botName ?? ""}` : "";
+    if (key === lastTrayVoiceCallKey) return;
+    lastTrayVoiceCallKey = key;
+    tray.update({ voiceCall: call.active ? { active: true, botName: call.botName } : null });
   }
 
   function companionStateView() {
@@ -712,6 +759,7 @@ function createCompanionShell({ ctx, electron, lib }) {
         wc.send(CHANNELS.companionChanged, payload);
       }
     }
+    syncTrayVoiceCall();
   }
 
   /** @param {unknown} payload */
@@ -737,6 +785,7 @@ function createCompanionShell({ ctx, electron, lib }) {
     if (removed || cleared) {
       broadcastCompanionState();
     }
+    syncTrayVoiceCall();
   }
 
   /**
@@ -1411,19 +1460,28 @@ function createCompanionShell({ ctx, electron, lib }) {
       dismissedReplyRequestId = null;
       picker.stop({ keepContexts: false });
     }
+    syncTrayVoiceCall();
     if (spaceKey === activeSpaceKey()) {
       broadcastCompanionState();
     }
   }
 
-  /** @param {Record<string, unknown>} command */
-  function dispatchToActiveSpace(command) {
-    const entry = activeSpaceEntry();
+  /**
+   * @param {string | null | undefined} spaceKey
+   * @param {Record<string, unknown>} command
+   */
+  function dispatchToSpace(spaceKey, command) {
+    const entry = spaceKey ? ctx.spaces.get(spaceKey) : null;
     if (!entry?.view || entry.view.webContents?.isDestroyed?.()) {
       return false;
     }
     entry.view.webContents.send(CHANNELS.companionCommand, command);
     return true;
+  }
+
+  /** @param {Record<string, unknown>} command */
+  function dispatchToActiveSpace(command) {
+    return dispatchToSpace(activeSpaceKey(), command);
   }
 
   function openOrbContextMenu() {
@@ -1506,6 +1564,17 @@ function createCompanionShell({ ctx, electron, lib }) {
     }
     if (type === "setPickerDragging") {
       setBarDodging(action.active === true && picker.isActive());
+      return { ok: true };
+    }
+    // Hanging up a live call is always allowed: a call can start from the
+    // main Chat even while the experimental companion surface is off.
+    if (type === "stopVoice") {
+      const call = activeVoiceCallState();
+      const sent =
+        call.active && call.spaceKey
+          ? dispatchToSpace(call.spaceKey, { type: "stopVoice" })
+          : false;
+      if (!sent) dispatchToActiveSpace({ type: "stopVoice" });
       return { ok: true };
     }
     if (!isEnabled()) {
@@ -1876,10 +1945,6 @@ function createCompanionShell({ ctx, electron, lib }) {
       closeCompanionBar();
       ctx.showMainWindow();
       dispatchToActiveSpace({ type: "startDictation", botId });
-      return { ok: true };
-    }
-    if (type === "stopVoice") {
-      dispatchToActiveSpace({ type: "stopVoice" });
       return { ok: true };
     }
     if (type === "openMain") {

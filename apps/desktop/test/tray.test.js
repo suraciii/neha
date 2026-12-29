@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
-const { createTray } = require("../src/tray");
+const selection = require("../src/selection");
+const { createTray, createTrayShell } = require("../src/tray");
 
 const FORBIDDEN_EN = /stop|start|reconnect|connect this computer/i;
 const FORBIDDEN_ZH = /停止|启动|重新连接|连接这台电脑/;
@@ -642,4 +643,96 @@ test("checkForUpdateFromMenu prompts to restart when a manual check finishes rea
   await pendingCheck;
   assert.equal(ctx.confirmingInstall, false);
   assert.equal(dismissed, 1, "quitting does not persist a dismiss");
+});
+
+test("tray shows a live voice call, hangs up from its menu, and returns to the unchanged no-call menu", () => {
+  let hangUps = 0;
+  const { options, instances } = fixture({
+    status: "Online",
+    onHangUpVoice: () => {
+      hangUps += 1;
+    },
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  const baselineMenu = native.menu.map((item) => item.label ?? item.type);
+  assert.equal(
+    native.menu.some((item) => /voice/i.test(item.label ?? "")),
+    false,
+  );
+
+  tray.update({ voiceCall: { active: true, botName: "Neha" } });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online — Voice call with Neha");
+  const statusLine = native.menu.find((item) => item.label === "Voice call with Neha");
+  assert.ok(statusLine);
+  assert.equal(statusLine.enabled, false);
+  const hangUp = native.menu.find((item) => item.label === "Hang up voice");
+  assert.ok(hangUp);
+  hangUp.click();
+  assert.equal(hangUps, 1);
+  assertNoRemovedActions(native.menu);
+
+  // The locale switch also localizes the call row, tooltip, and hang-up item.
+  tray.update({ locale: "zh-CN" });
+  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 与 Neha 语音通话中");
+  assert.ok(
+    native.menu.find((item) => item.label === "与 Neha 语音通话中" && item.enabled === false),
+  );
+  assert.ok(native.menu.find((item) => item.label === "挂断语音"));
+
+  // A call without a known Bot name still has a clear generic label.
+  tray.update({ voiceCall: { active: true, botName: null } });
+  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 语音通话进行中");
+  assert.ok(native.menu.find((item) => item.label === "挂断语音"));
+
+  // Clearing the call restores the exact pre-call menu and tooltip.
+  tray.update({ locale: "en-US", voiceCall: null });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online");
+  assert.deepEqual(
+    native.menu.map((item) => item.label ?? item.type),
+    baselineMenu,
+  );
+});
+
+test("tray shell wires Hang up voice to the existing companion stopVoice action", () => {
+  const handled = [];
+  let captured = null;
+  const ctx = {
+    REPO_ROOT: "/tmp",
+    appIdentity: { productName: "Neha", iconDir: "build" },
+    effectiveLocale: () => "en-US",
+    quitting: false,
+    model: selection.emptyModel(),
+    aggregateComputerStatus: () => "Online",
+    remoteAccessStatus: () => ({ enabled: false, port: 7337, hasLocalSpace: true }),
+    companionSettingsView: () => ({ supported: false, enabled: false, orbVisible: false }),
+    handleCompanionAction: (action) => {
+      handled.push(action);
+      return { ok: true };
+    },
+    log() {},
+  };
+  const shell = createTrayShell({
+    ctx,
+    electron: {
+      app: { isPackaged: false },
+      Menu: { buildFromTemplate: (template) => template },
+      shell: {},
+      Tray: function Tray() {},
+    },
+    lib: {
+      path: require("node:path"),
+      process,
+      selection,
+      logs: {},
+      createTray: (options) => {
+        captured = options;
+        return { update() {}, destroy() {} };
+      },
+    },
+  });
+  shell.installTray();
+  assert.ok(captured);
+  captured.onHangUpVoice();
+  assert.deepEqual(handled, [{ type: "stopVoice" }]);
 });

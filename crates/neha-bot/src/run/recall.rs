@@ -511,27 +511,68 @@ pub fn extract_terms(text: &str) -> ExtractedTerms {
         }
     });
 
-    // Filenames whose name contains Han characters. The sentence before a
-    // filename has no space to mark where the name starts, so the name keeps
-    // only its trailing Han run after the last particle.
-    scan_runs(text, is_word_run_char, |start, end| {
-        let Some((start, end)) = trim_dot_dash(text, start, end) else {
-            return;
-        };
-        let token = &text[start..end];
-        if is_version(token) {
-            return;
+    // Pass 3: filenames anchored on `.ext` (1..=7 ASCII alphanumeric chars
+    // starting with an ASCII letter, bounded before any following ASCII
+    // alphanumeric or `.`/`_`/`-`). Anchoring on the extension catches Chinese
+    // filenames written directly before Chinese prose without spaces (e.g.
+    // "上次那个报价表.xlsx怎么定的？") as well as ASCII filenames before CJK.
+    for (dot_index, _) in text.match_indices('.') {
+        let ext_start = dot_index + 1;
+        let after_dot = &text[ext_start..];
+        let ext_len = after_dot
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        if ext_len == 0 || ext_len > 7 {
+            continue;
         }
-        let Some((name, extension)) = split_extension(token) else {
-            return;
-        };
-        if token.chars().count() < 4 || name.is_empty() {
-            return;
+        let ext_end = ext_start + ext_len;
+        let extension = &text[ext_start..ext_end];
+        if !extension.as_bytes()[0].is_ascii_alphabetic() {
+            continue;
         }
-        if name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        // Reject dotted chains, compound identifiers (`self.bg_compactions`,
+        // `service.us-east-1`), or suffixed tokens (`报价表.xlsx_bak`) when
+        // another ASCII identifier character continues right after the extension.
+        if text[ext_end..]
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         {
+            continue;
+        }
+        if spans
+            .iter()
+            .any(|(entity_start, entity_end)| *entity_start <= dot_index && ext_end <= *entity_end)
+        {
+            continue;
+        }
+        let before_dot = &text[..dot_index];
+        let Some(prev_char) = before_dot.chars().next_back() else {
+            continue;
+        };
+        if prev_char.is_ascii_alphanumeric() || matches!(prev_char, '_' | '-') {
+            let mut name_start = dot_index;
+            for (offset, character) in before_dot.char_indices().rev() {
+                if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+                    name_start = offset;
+                } else {
+                    break;
+                }
+            }
+            let Some((start, end)) = trim_dot_dash(text, name_start, ext_end) else {
+                continue;
+            };
+            let token = &text[start..end];
+            if is_version(token)
+                || token.chars().count() < 4
+                || start >= dot_index
+                || spans
+                    .iter()
+                    .any(|(entity_start, entity_end)| *entity_start <= start && end <= *entity_end)
+            {
+                continue;
+            }
             spans.push((start, end));
             entities.push(EntityHit {
                 rank: FILENAME_ENTITY_RANK,
@@ -539,43 +580,41 @@ pub fn extract_terms(text: &str) -> ExtractedTerms {
                 span: (start, end),
                 text: token.to_owned(),
             });
-            return;
-        }
-        let mut name_start = name.len();
-        for (offset, character) in name.char_indices().rev() {
-            if !is_han(character) || is_zh_filename_boundary(character) {
-                break;
+        } else if is_han(prev_char) && !is_zh_filename_boundary(prev_char) {
+            let mut name_start = dot_index;
+            for (offset, character) in before_dot.char_indices().rev() {
+                if !is_han(character) || is_zh_filename_boundary(character) {
+                    break;
+                }
+                name_start = offset;
             }
-            name_start = offset;
+            if name_start == dot_index {
+                continue;
+            }
+            // Keep a short suffix so a filename written without a space after
+            // the sentence's verbs still matches the real File name or its text.
+            let suffix = &text[name_start..dot_index];
+            if suffix.chars().count() > 3 {
+                let cut = suffix
+                    .char_indices()
+                    .rev()
+                    .nth(2)
+                    .map_or(0, |(offset, _)| offset);
+                name_start += cut;
+            }
+            let term = &text[name_start..ext_end];
+            if term.chars().count() < 4 {
+                continue;
+            }
+            spans.push((name_start, ext_end));
+            entities.push(EntityHit {
+                rank: FILENAME_ENTITY_RANK,
+                position: name_start,
+                span: (name_start, ext_end),
+                text: term.to_owned(),
+            });
         }
-        if name_start == name.len() {
-            return;
-        }
-        // Keep a short suffix so a filename written without a space after the
-        // sentence's verbs still matches the real File name or its text.
-        let suffix = &name[name_start..];
-        if suffix.chars().count() > 3 {
-            let cut = suffix
-                .char_indices()
-                .rev()
-                .nth(2)
-                .map_or(0, |(offset, _)| offset);
-            name_start += cut;
-        }
-        let filename = &name[name_start..];
-        let term = format!("{filename}.{extension}");
-        if term.chars().count() < 4 {
-            return;
-        }
-        let filename_start = start + name_start;
-        spans.push((filename_start, end));
-        entities.push(EntityHit {
-            rank: FILENAME_ENTITY_RANK,
-            position: filename_start,
-            span: (filename_start, end),
-            text: term,
-        });
-    });
+    }
 
     // English content words outside every entity.
     let mut words3: Vec<WordHit> = Vec::new();
@@ -823,7 +862,7 @@ pub fn render_recall_hints(
     for candidate in candidates.iter().take(MAX_RECALL_POINTERS) {
         let snippet = build_snippet(terms, candidate, attachment_names);
         lines.push(format!(
-            "- [seq={} {}] \"...{}\"...",
+            "- [seq={} {}] \"...{}...\"",
             candidate.message.seq.as_i64(),
             candidate.message.at.date(),
             escape_hint_text(&snippet)
@@ -836,25 +875,58 @@ pub fn render_recall_hints(
     (!lines.is_empty()).then(|| render_block(&lines))
 }
 
+/// Rows fetched per page while collecting model-visible recall matches, so
+/// newer display-only card rows never crowd out genuine hits or distort rarity.
+const RECALL_SEARCH_PAGE_LIMIT: usize = 16;
+
+/// Maximum pages scanned per term inside the 150ms precheck budget.
+const RECALL_SEARCH_MAX_PAGES: usize = 3;
+
 async fn search_and_render(store: &ProjectedStore, precheck: &RecallPrecheck) -> Option<String> {
     let reader = store.reader();
     let mut hits = Vec::with_capacity(precheck.terms.len());
     for term in &precheck.terms {
-        let rows = reader
-            .search_conversation_history(HistorySearchRequest {
-                chat: precheck.chat,
-                thread: precheck.thread,
-                terms: vec![term.folded.clone()],
-                author: None,
-                since: None,
-                until: None,
-                before_seq: None,
-                max_seq: precheck.summary_up_to_seq,
-                limit: RARE_MAX_HITS + 1,
-            })
-            .await
-            .ok()?;
-        hits.push(rows);
+        let mut visible: Vec<MessageView> = Vec::new();
+        let mut before_seq = None;
+        for _ in 0..RECALL_SEARCH_MAX_PAGES {
+            let Ok(rows) = reader
+                .search_conversation_history(HistorySearchRequest {
+                    chat: precheck.chat,
+                    thread: precheck.thread,
+                    terms: vec![term.folded.clone()],
+                    author: None,
+                    since: None,
+                    until: None,
+                    before_seq,
+                    max_seq: precheck.summary_up_to_seq,
+                    limit: RECALL_SEARCH_PAGE_LIMIT,
+                })
+                .await
+            else {
+                break;
+            };
+            let full_page = rows.len() == RECALL_SEARCH_PAGE_LIMIT;
+            let oldest_seq = rows.last().map(|row| row.seq);
+            for row in rows {
+                if speaks_to_the_model(&row) {
+                    visible.push(row);
+                    if visible.len() > RARE_MAX_HITS {
+                        break;
+                    }
+                }
+            }
+            if visible.len() > RARE_MAX_HITS || !full_page {
+                break;
+            }
+            let Some(next_before) = oldest_seq else {
+                break;
+            };
+            if before_seq.is_some_and(|prev| next_before >= prev) {
+                break;
+            }
+            before_seq = Some(next_before);
+        }
+        hits.push(visible);
     }
     let candidates = rank_candidates(&precheck.terms, hits, precheck.has_recall_cue);
     if candidates.is_empty() {
@@ -876,7 +948,7 @@ async fn search_and_render(store: &ProjectedStore, precheck: &RecallPrecheck) ->
         reader
             .files_in_scope(precheck.chat, file_ids)
             .await
-            .ok()?
+            .unwrap_or_default()
             .into_iter()
             .map(|(id, file)| (id, file.name))
             .collect()
@@ -957,7 +1029,7 @@ fn build_snippet(
                 .get(*index)
                 .is_some_and(|term| folded_name.contains(&term.folded))
         }) {
-            return format!("[matched attachment: {name}]");
+            return bounded_attachment_snippet(name);
         }
     }
     let fallback = candidate
@@ -965,7 +1037,16 @@ fn build_snippet(
         .first()
         .and_then(|index| terms.get(*index))
         .map_or("attachment", |term| term.text.as_str());
-    format!("[matched attachment: {fallback}]")
+    bounded_attachment_snippet(fallback)
+}
+
+/// Formats an attachment-only recall snippet bounded to [`MAX_SNIPPET_CHARS`].
+fn bounded_attachment_snippet(label: &str) -> String {
+    const PREFIX: &str = "[matched attachment: ";
+    const SUFFIX: &str = "]";
+    let max_label = MAX_SNIPPET_CHARS.saturating_sub(PREFIX.len() + SUFFIX.len());
+    let clipped: String = label.chars().take(max_label).collect();
+    format!("{PREFIX}{clipped}{SUFFIX}")
 }
 
 /// Takes at most [`MAX_SNIPPET_CHARS`] Unicode scalars around one match.
@@ -1041,10 +1122,6 @@ fn is_path_char(character: char) -> bool {
 
 fn is_ascii_token_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
-}
-
-fn is_word_run_char(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '_' | '-' | '.')
 }
 
 fn is_han(character: char) -> bool {
@@ -1696,5 +1773,70 @@ mod tests {
         attach_recalled_history_hints(&mut no_user, block);
         assert_eq!(no_user.len(), 1);
         assert_eq!(no_user[0].content.as_deref(), Some("system prompt"));
+    }
+
+    #[test]
+    fn filenames_immediately_followed_by_chinese_prose_are_extracted_as_entities() {
+        let extracted = extract_terms("上次那个报价表.xlsx怎么定的？");
+        assert!(
+            extracted
+                .terms
+                .iter()
+                .any(|term| term.kind == TermKind::Entity && term.text == "报价表.xlsx"),
+            "expected 报价表.xlsx entity, got: {:?}",
+            extracted.terms
+        );
+
+        let extracted = extract_terms("看看config.toml里的设置");
+        assert!(
+            extracted
+                .terms
+                .iter()
+                .any(|term| term.kind == TermKind::Entity && term.text == "config.toml"),
+            "expected config.toml entity, got: {:?}",
+            extracted.terms
+        );
+
+        let code =
+            extract_terms("check self.bg_compactions and service.us-east-1 and 报价表.xlsx_bak");
+        assert!(
+            !code
+                .terms
+                .iter()
+                .any(|term| matches!(term.text.as_str(), "self.bg" | "service.us" | "报价表.xlsx")),
+            "compound identifiers must not be sliced into bogus filenames: {:?}",
+            code.terms
+        );
+    }
+
+    #[test]
+    fn rendered_snippet_closes_quote_after_ellipsis_and_caps_long_attachment_name() {
+        let term = entity("pricing");
+        let msg = message(42, "pricing final");
+        let ranked = rank_candidates(std::slice::from_ref(&term), vec![vec![msg]], false);
+        let block = render_recall_hints(std::slice::from_ref(&term), &ranked, &HashMap::new())
+            .expect("one pointer renders");
+        assert!(
+            block.contains("- [seq=42 1970-01-01] \"...pricing final...\""),
+            "closing quote follows trailing ellipsis: {block}"
+        );
+
+        let file_id = Id::new();
+        let mut attachment = message(50, "");
+        attachment.file = Some(file_id);
+        let candidate = RecallCandidate {
+            message: attachment,
+            matched: vec![0],
+        };
+        let long_name = format!("pricing-{}.xlsx", "a".repeat(200));
+        let names = HashMap::from([(file_id, long_name)]);
+        let snippet = build_snippet(&[term], &candidate, &names);
+        assert!(
+            snippet.chars().count() <= MAX_SNIPPET_CHARS,
+            "attachment fallback stays within MAX_SNIPPET_CHARS: {}",
+            snippet.chars().count()
+        );
+        assert!(snippet.starts_with("[matched attachment: pricing-"));
+        assert!(snippet.ends_with(']'));
     }
 }

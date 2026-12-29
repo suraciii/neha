@@ -263,18 +263,18 @@ where
     // read it again.
     let note = recorder.one_shot_note().await?;
     if let Some(note) = note.as_deref() {
-        projection.messages.push(Message::user(note));
+        projection.push_message(Message::user(note));
     }
     // A repeated tool failure the last step observed rides this projection
     // only, like the one-shot note, and merges onto a trailing User turn so
     // strict role-alternation Providers never see consecutive user messages.
     if let Some(hint) = failure_hint.as_deref() {
-        projection.messages = with_user_hint(projection.messages, hint);
+        projection.append_user_hint(hint, tools);
     }
     // A budget wrap-up reminder stays attached even if a Steer preempts this
     // request: a Steer changes direction, never the Run's budget ceiling.
     if let Some(hint) = budget_hint.as_deref() {
-        projection.messages = with_user_hint(projection.messages, hint);
+        projection.append_user_hint(hint, tools);
     }
     // The step's setup waited on the record: a stop that landed while it did
     // must not reach the Provider.
@@ -315,16 +315,16 @@ where
             reads_images,
         );
         if let Some(note) = note.as_deref() {
-            rebuilt.messages.push(Message::user(note));
+            rebuilt.push_message(Message::user(note));
         }
         if let Some(hint) = step_failure_hint {
-            rebuilt.messages = with_user_hint(rebuilt.messages, hint);
+            rebuilt.append_user_hint(hint, tools);
         }
         if let Some(hint) = budget_hint.as_deref() {
-            rebuilt.messages = with_user_hint(rebuilt.messages, hint);
+            rebuilt.append_user_hint(hint, tools);
         }
         if let Some(nudge) = silent_nudge {
-            rebuilt.messages = with_user_hint(rebuilt.messages, nudge);
+            rebuilt.append_user_hint(nudge, tools);
         }
         if let Some(slim) = overflow_slim {
             slim_for_overflow_for_budget(
@@ -367,9 +367,10 @@ where
         // when it is smaller than this, and pictures are bytes rather than
         // characters, so both figures are taken in one place.
         let (sent_chars, sent_pic_bytes) = projection_chars_and_picture_bytes(&projection);
-        // The estimate the Provider may have counted the request at, used to
-        // tell a picture-only drop that got cheaper from one that did not.
-        let sent_estimate = projection.estimate;
+        // Measure the refused request in the same unanchored heuristic unit
+        // space that overflow retry candidates use, so an anchored Provider
+        // count that runs below the heuristic cannot mask a picture-only drop.
+        let sent_estimate = projection.unanchored_estimate(tools);
         // Whether the request carried a Provider-native continuation: dropping
         // one is a third way a retry sheds input, even when the text and the
         // pictures stay the same size.
