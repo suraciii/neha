@@ -467,22 +467,6 @@ impl From<super::HostError> for HostApiError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refused_space_store_answers_a_structured_503() {
-        let (status, body) = HostApiError::from(HostingError::SpaceRefused {
-            space_id: neha::id::Id::new(),
-            reason: "previous projection rebuild did not finish".to_owned(),
-        })
-        .into_test_body();
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["code"], json!("space_store_refused"));
-    }
-}
-
 /// The root session a request carries.
 pub struct HostAuthed {
     pub account: HostAccount,
@@ -534,5 +518,21 @@ impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
             ));
         };
         Ok(Self { account, session })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_space_store_answers_a_structured_503() {
+        let (status, body) = HostApiError::from(HostingError::SpaceRefused {
+            space_id: neha::id::Id::new(),
+            reason: "previous projection rebuild did not finish".to_owned(),
+        })
+        .into_test_body();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], json!("space_store_refused"));
     }
 }
