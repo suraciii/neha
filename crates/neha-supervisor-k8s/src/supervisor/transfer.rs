@@ -336,29 +336,53 @@ impl Supervisor {
                     .await
                     .map_err(backend_error)?;
             }
-            if let Some(job) = job {
-                // Never retry a version conflict with a fresh Job: completion
-                // could have won the race and its evidence must survive.
-                let params = DeleteParams {
-                    preconditions: Some(Preconditions {
-                        uid: Some(
-                            job.uid()
-                                .ok_or_else(|| Error::Internal("archive Job has no uid".into()))?,
-                        ),
-                        resource_version: Some(resource_version(job.meta())?),
-                    }),
-                    ..DeleteParams::foreground()
-                };
-                self.verify_worker_epoch(computer, space_id, epoch, &pvc)
-                    .await?;
-                self.assert_live()?;
-                match self.jobs.delete(&job.name_any(), &params).await {
-                    Ok(_) => self.wait_for_jobs_gone(&[job], started).await?,
-                    Err(error) if is_not_found(&error) => (),
-                    Err(error) if is_conflict(&error) => {
-                        return Err(Error::Conflict("the archive Job changed".into()));
+            if let Some(mut current) = job {
+                let name = current.name_any();
+                let mut deleted = false;
+                for attempt in 0..EPOCH_ATTEMPTS {
+                    if attempt > 0 {
+                        let Some(fresh) = self.jobs.get_opt(&name).await.map_err(backend_error)?
+                        else {
+                            deleted = true;
+                            break;
+                        };
+                        ensure_same_uid(&fresh, &current)?;
+                        if job_is_complete(&fresh) {
+                            return Err(Error::Conflict("the archive Job completed".into()));
+                        }
+                        current = fresh;
                     }
-                    Err(error) => return Err(backend_error(error)),
+                    // Preconditions keep a racing completion from being deleted
+                    // blindly; a conflict re-checks UID and completion first.
+                    let params =
+                        DeleteParams {
+                            preconditions: Some(Preconditions {
+                                uid: Some(current.uid().ok_or_else(|| {
+                                    Error::Internal("archive Job has no uid".into())
+                                })?),
+                                resource_version: Some(resource_version(current.meta())?),
+                            }),
+                            ..DeleteParams::foreground()
+                        };
+                    self.verify_worker_epoch(computer, space_id, epoch, &pvc)
+                        .await?;
+                    self.assert_live()?;
+                    match self.jobs.delete(&name, &params).await {
+                        Ok(_) => {
+                            self.wait_for_jobs_gone(&[current], started).await?;
+                            deleted = true;
+                            break;
+                        }
+                        Err(error) if is_not_found(&error) => {
+                            deleted = true;
+                            break;
+                        }
+                        Err(error) if is_conflict(&error) => continue,
+                        Err(error) => return Err(backend_error(error)),
+                    }
+                }
+                if !deleted {
+                    return Err(Error::Conflict("the archive Job changed".into()));
                 }
             }
             self.verify_worker_epoch(computer, space_id, epoch, &pvc)

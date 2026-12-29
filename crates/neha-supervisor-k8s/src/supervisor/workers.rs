@@ -967,6 +967,22 @@ impl Supervisor {
             pvcs.push(self.ensure_pvc_epoch(&computer, epoch, pvc).await?);
         }
 
+        if keep_data && self.config.local_storage_hold() {
+            for pvc in &pvcs {
+                let computer = computer_from_name(pvc.name_any().as_str())?;
+                if let Some(node) = pods
+                    .iter()
+                    .find(|pod| pod.name_any() == pod_name(&computer))
+                    .and_then(|pod| pod.spec.as_ref())
+                    .and_then(|spec| spec.node_name.as_deref())
+                    .filter(|node| !node.is_empty())
+                {
+                    self.ensure_hold_before_stop(&computer, Some(space_id), epoch, pvc, node)
+                        .await?;
+                }
+            }
+        }
+
         for job in &jobs {
             delete_observed_retry(&self.jobs, job, self, |current: &Job| {
                 let supervisor = self.clone();

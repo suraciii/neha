@@ -475,15 +475,15 @@ impl Supervisor {
         epoch: u64,
         pvc_uid: &str,
     ) -> Pod {
+        let mut annotations =
+            karpenter_annotations(self.config.karpenter_protect()).unwrap_or_default();
+        annotations.insert(EPOCH_ANNOTATION.to_owned(), epoch.to_string());
         Pod {
             metadata: ObjectMeta {
                 name: Some(hold_pod_name(computer)),
                 namespace: Some(self.config.namespace().to_owned()),
                 labels: Some(hold_labels(computer, space_id)),
-                annotations: Some(BTreeMap::from([(
-                    EPOCH_ANNOTATION.to_owned(),
-                    epoch.to_string(),
-                )])),
+                annotations: Some(annotations),
                 owner_references: Some(vec![OwnerReference {
                     api_version: "v1".to_owned(),
                     kind: "PersistentVolumeClaim".to_owned(),

@@ -20,6 +20,7 @@
 //! the Run binder, and commands can see the state without a database read;
 //! every transition here also writes the durable ledger first.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -839,9 +840,9 @@ async fn advance_archive(
             fail_archive(server, runtime, tick, &row, stopped, message).await
         }
         TransferStatusOutcome::Status(status) => {
-            if status.generation != generation as u64 {
-                if status.generation > generation as u64 {
-                    return fail_archive(
+            match (status.generation.cmp(&(generation as u64)), status.state) {
+                (Ordering::Greater, _) => {
+                    fail_archive(
                         server,
                         runtime,
                         tick,
@@ -849,53 +850,32 @@ async fn advance_archive(
                         stopped,
                         "the Supervisor reports a newer archive generation".to_owned(),
                     )
-                    .await;
-                }
-                // The Supervisor has not recorded this generation yet (a lost
-                // POST answer or a generation recorded by an earlier attempt),
-                // so ask again for the same generation, which is idempotent.
-                let Some(key) = row.object_key.clone() else {
-                    return fail_archive(
-                        server,
-                        runtime,
-                        tick,
-                        &row,
-                        stopped,
-                        "the archiving row lost its persisted object key".to_owned(),
-                    )
-                    .await;
-                };
-                let signed = match server
-                    .blobs
-                    .presign_workspace_archive_write(&key, WORKSPACE_ARCHIVE_PRESIGN_TTL)
                     .await
-                {
-                    Ok(signed) => signed,
-                    Err(error) => {
-                        return fail_archive(
+                }
+                (Ordering::Less, _) | (Ordering::Equal, TransferState::None) => {
+                    // The Supervisor has not recorded this generation yet (a lost
+                    // POST answer or a generation recorded by an earlier attempt),
+                    // or has no Job for it. If a wake arrived before any upload
+                    // started, roll back instead of launching a fresh Job.
+                    if !verified && demanded(server, runtime, computer) {
+                        let result = roll_back_archive_attempt(
                             server,
                             runtime,
-                            tick,
+                            computer,
                             &row,
-                            stopped,
-                            format!("the archive upload could not be signed: {error}"),
+                            now_micros(),
                         )
                         .await;
+                        if matches!(result, Ok(true)) {
+                            tracing::info!(
+                                target: "neha::worker",
+                                event = "worker.archive.cancelled",
+                                computer_id = %computer,
+                                "cancelled an archive for a wake; keeping the original PVC"
+                            );
+                        }
+                        return waiting(result.err());
                     }
-                };
-                return start_archive_job(
-                    server,
-                    runtime,
-                    tick,
-                    &row,
-                    stopped,
-                    &signed.uri,
-                    &signed.headers,
-                )
-                .await;
-            }
-            match status.state {
-                TransferState::None => {
                     let Some(key) = row.object_key.clone() else {
                         return fail_archive(
                             server,
@@ -936,8 +916,8 @@ async fn advance_archive(
                     )
                     .await
                 }
-                TransferState::Running => waiting(None),
-                TransferState::Complete => {
+                (Ordering::Equal, TransferState::Running) => waiting(None),
+                (Ordering::Equal, TransferState::Complete) => {
                     let Some(sha256) = status.sha256.clone() else {
                         return fail_archive(
                             server,
@@ -1024,7 +1004,7 @@ async fn advance_archive(
                         .await,
                     }
                 }
-                TransferState::Failed => {
+                (Ordering::Equal, TransferState::Failed) => {
                     fail_archive(
                         server,
                         runtime,
