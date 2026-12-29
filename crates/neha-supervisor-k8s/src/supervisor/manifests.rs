@@ -680,6 +680,8 @@ fn container_security_context() -> SecurityContext {
 fn pod_security_context() -> PodSecurityContext {
     PodSecurityContext {
         fs_group: Some(10001),
+        // Repair the volume root's fsGroup only on mismatch, not on every wake.
+        fs_group_change_policy: Some("OnRootMismatch".to_owned()),
         run_as_group: Some(10001),
         run_as_non_root: Some(true),
         run_as_user: Some(10001),

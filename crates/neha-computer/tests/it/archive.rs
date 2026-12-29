@@ -292,6 +292,13 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
     write_file(source.path(), "bin/tool", b"#!/bin/sh\necho hi\n", 0o755);
     write_file(source.path(), "private.txt", b"secret\n", 0o640);
     write_file(source.path(), ".browser/Cookies", b"cookie\n", 0o600);
+    let tag = b"Signature: 8a477f597d28d172789f06886806bc55\n# rebuild on demand\n";
+    write_file(source.path(), "build/CACHEDIR.TAG", tag, 0o644);
+    write_file(source.path(), "build/artifact", b"cached", 0o644);
+    write_file(source.path(), ".cache/uv/pkg", b"cached", 0o644);
+    write_file(source.path(), "bot/.npm/_cacache/pkg", b"cached", 0o644);
+    write_file(source.path(), "bot/target/tool", b"tool", 0o755);
+    write_file(source.path(), "bot/.venv/bin/python", b"python", 0o755);
     std::fs::hard_link(
         source.path().join("docs/readme.md"),
         source.path().join("hard.txt"),
@@ -408,7 +415,9 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
         )
     );
 
-    // A second process re-packs the same Workspace to identical bytes.
+    // Cache churn must not change a second process's archive or checksum.
+    write_file(source.path(), "build/artifact", b"rebuilt", 0o644);
+    write_file(source.path(), "bot/.npm/_cacache/extra", b"new", 0o644);
     let output = run_worker(&["--internal-archive-pack"], &pack_environment).await;
     assert!(output.status.success(), "{}", output_text(&output));
     let requests = put.requests();
@@ -469,6 +478,21 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
     );
 
     assert!(!target.path().join("stale.txt").exists());
+    assert_eq!(
+        std::fs::read(target.path().join("build/CACHEDIR.TAG")).unwrap(),
+        tag
+    );
+    for path in ["build/artifact", ".cache", "bot/.npm/_cacache"] {
+        assert!(!target.path().join(path).exists(), "restored {path}");
+    }
+    assert_eq!(
+        std::fs::read(target.path().join("bot/target/tool")).unwrap(),
+        b"tool"
+    );
+    assert_eq!(
+        std::fs::read(target.path().join("bot/.venv/bin/python")).unwrap(),
+        b"python"
+    );
     assert_eq!(
         std::fs::read(target.path().join("docs/readme.md")).unwrap(),
         b"hello workspace\n"

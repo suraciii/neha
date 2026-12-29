@@ -46,6 +46,9 @@ spec:
       terminationGracePeriodSeconds: 5
       # To place the warm capacity only on the Worker node pool, add its
       # nodeSelector and taint tolerations here.
+      # On a Kata or gVisor node pool, also set runtimeClassName to the same
+      # class as NEHA_WORKER_RUNTIME_CLASS, so the scheduler adds the
+      # RuntimeClass overhead to this placeholder and to a real Worker alike.
       securityContext:
         runAsNonRoot: true
         runAsUser: 65535

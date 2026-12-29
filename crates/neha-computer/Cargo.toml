@@ -79,6 +79,7 @@ vt100 = "0.18"
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 # `randr` moves a Hosted desktop to another tier while its X server runs.
 x11rb = { workspace = true, features = ["randr"] }
 # A Wayland Local screen reads screenshots and injects input through the

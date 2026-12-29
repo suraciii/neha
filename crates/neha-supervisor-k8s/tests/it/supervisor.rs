@@ -1397,6 +1397,11 @@ async fn worker_pod_and_cleanup_job_have_bounded_resources() {
         StatusCode::NO_CONTENT
     );
     let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        pod["spec"]["securityContext"]["fsGroupChangePolicy"],
+        json!("OnRootMismatch"),
+        "a Worker Pod must not recursively chown an unchanged Workspace on wake"
+    );
     let resources = &pod["spec"]["containers"][0]["resources"];
     assert_eq!(
         resources["requests"],
@@ -1432,6 +1437,11 @@ async fn worker_pod_and_cleanup_job_have_bounded_resources() {
     let jobs = app.mock.list("jobs");
     assert_eq!(jobs.len(), 1);
     let cleanup = &jobs[0]["spec"]["template"]["spec"]["containers"][0]["resources"];
+    assert_eq!(
+        jobs[0]["spec"]["template"]["spec"]["securityContext"]["fsGroupChangePolicy"],
+        json!("OnRootMismatch"),
+        "a cleanup Job must not recursively chown an unchanged Workspace"
+    );
     assert_eq!(
         cleanup["requests"],
         json!({ "cpu": "50m", "memory": "64Mi", "ephemeral-storage": "128Mi" }),
@@ -5341,6 +5351,7 @@ async fn archive_creates_a_fenced_transfer_job_and_secret_without_exposing_crede
         pod_template["securityContext"],
         json!({
             "fsGroup": 10001,
+            "fsGroupChangePolicy": "OnRootMismatch",
             "runAsGroup": 10001,
             "runAsNonRoot": true,
             "runAsUser": 10001,
@@ -7410,6 +7421,11 @@ async fn restore_creates_a_fresh_pvc_worker_secret_and_transfer_job() {
     let pod_template = &job["spec"]["template"]["spec"];
     assert_eq!(pod_template["automountServiceAccountToken"], json!(false));
     assert_eq!(pod_template["runtimeClassName"], json!("kata"));
+    assert_eq!(
+        pod_template["securityContext"]["fsGroupChangePolicy"],
+        json!("OnRootMismatch"),
+        "a restore transfer Job must not recursively chown an unchanged Workspace"
+    );
     let container = &pod_template["containers"][0];
     assert_eq!(container["image"], json!("worker:restore"));
     assert_eq!(
