@@ -182,8 +182,9 @@ export type CompanionAction =
   | { type: "resetBarPosition" }
   | { type: "setPickerDragging"; active: boolean }
   | { type: "openOrbMenu" }
-  | { type: "moveOrb"; dx: number; dy: number }
-  | { type: "saveOrbPosition"; dx: number; dy: number }
+  | { type: "startOrbDrag" }
+  | { type: "moveOrb"; dx?: number; dy?: number }
+  | { type: "saveOrbPosition"; dx?: number; dy?: number }
   | { type: "selectBot"; botId: string }
   | {
       type: "sendMessage";

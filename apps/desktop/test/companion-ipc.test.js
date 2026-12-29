@@ -15,7 +15,7 @@ const ACTIONS = {
   ]
     .join(" ")
     .split(" "),
-  orb: "moveOrb openOrbMenu saveOrbPosition toggleBarFromOrb".split(" "),
+  orb: "moveOrb openOrbMenu saveOrbPosition startOrbDrag toggleBarFromOrb".split(" "),
   picker:
     "pickerCancel pickerHover pickerSelect pickerSelectRect pickerStep setPickerDragging".split(
       " ",
