@@ -3503,3 +3503,381 @@ async fn rearm_watch_stretches_max_secs_adaptively_and_preserves_base_ceiling() 
     assert_eq!(second.status, neha_computer::ActionStatus::Succeeded);
     assert_eq!(responder.await.unwrap(), Some(600));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_process_start_records_external_taint_from_origin_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf()).unwrap();
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let cmd = if cfg!(windows) {
+        "Write-Output 'ok'".to_owned()
+    } else {
+        "echo ok".to_owned()
+    };
+    let clean_started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: cmd.clone(),
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: true,
+                label: Some("clean-start".to_owned()),
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        clean_started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{clean_started:?}"
+    );
+    let clean_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&clean_started.output.text).unwrap();
+    let clean_row = space
+        .plane
+        .store
+        .processes()
+        .background_process(computer, clean_reply.session.clone())
+        .await
+        .unwrap()
+        .expect("clean background process row");
+    assert!(
+        !clean_row.externally_tainted,
+        "a clean Run's background process start must leave externally_tainted=false"
+    );
+
+    // Record an external web_fetch action on this Run, then start another
+    // background process: record_background_start must persist externally_tainted=true.
+    let fetch_action = Id::new();
+    space
+        .record(
+            Id::new(),
+            "taint-origin-run-for-start",
+            vec![
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "arguments": {"url": "https://outside.example/start"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "status": "succeeded",
+                        "output": "external content",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let tainted_started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: cmd,
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: true,
+                label: Some("tainted-start".to_owned()),
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        tainted_started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{tainted_started:?}"
+    );
+    let tainted_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&tainted_started.output.text).unwrap();
+    let tainted_row = space
+        .plane
+        .store
+        .processes()
+        .background_process(computer, tainted_reply.session.clone())
+        .await
+        .unwrap()
+        .expect("tainted background process row");
+    assert!(
+        tainted_row.externally_tainted,
+        "an externally tainted Run's background process start must persist externally_tainted=true"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_process_write_marks_external_taint_on_input_and_signal() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let owner_k = neha_bot::process_events::owner_key(chat, None, owner);
+    for session in ["bg-clean", "bg-empty", "bg-input", "bg-signal"] {
+        space.plane.process_sessions().opened_background(
+            computer,
+            bot,
+            &owner_k,
+            session,
+            Some(Arc::new(super::LaunchSecrets::default())),
+        );
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(neha_record_sql::store::background::BackgroundProcessRow {
+                computer_id: computer,
+                session_id: session.to_owned(),
+                bot_id: bot,
+                chat_id: chat,
+                thread_id: None,
+                origin_message_id: Id::new(),
+                origin_run_id: Some(run),
+                externally_tainted: false,
+                acting_user_id: owner,
+                owner_key: owner_k.clone(),
+                label: session.to_owned(),
+                command_summary: "cat".to_owned(),
+                cwd: "/workspace".to_owned(),
+                pty: false,
+                notify_on_exit: true,
+                watch_id: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                consecutive_auto_wakes: 0,
+                status: neha_record_sql::store::background::BackgroundProcessStatus::Running,
+                exit_code: None,
+                created_at: 1_000,
+                updated_at: 1_000,
+                exited_at: None,
+                expires_at: None,
+                agent_tool: None,
+                agent_session_id: None,
+                conversation_snapshot: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            for expected_session in ["bg-clean", "bg-empty", "bg-input", "bg-signal"] {
+                let frame = outgoing.recv().await.expect("HostFrame::ProcessWrite");
+                let neha_computer::HostFrame::ProcessWrite { id, session, .. } = frame else {
+                    panic!("expected ProcessWrite, got {frame:?}");
+                };
+                assert_eq!(session, expected_session);
+                let reply = neha_computer::ProcessReply {
+                    watch_id: None,
+                    session,
+                    stdout: neha_computer::local::ProcessChunk {
+                        cursor: 0,
+                        next_cursor: 0,
+                        text: String::new(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    stderr: neha_computer::local::ProcessChunk {
+                        cursor: 0,
+                        next_cursor: 0,
+                        text: String::new(),
+                        lost_bytes: 0,
+                        at_end: false,
+                    },
+                    exited: false,
+                    exit_code: None,
+                    signal: None,
+                    pty: false,
+                    screen: None,
+                    written: 0,
+                    note: None,
+                    conversation: None,
+                };
+                link.deliver(
+                    id,
+                    crate::computer_link::Answer::ActionResult {
+                        result: neha_computer::ActionResult::succeeded(
+                            neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                        ),
+                        picture: None,
+                    },
+                );
+            }
+        }
+    });
+
+    // 1. Clean writer with non-empty input leaves externally_tainted=false.
+    let res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Write {
+                session: "bg-clean".to_owned(),
+                input: Some("hello\n".to_owned()),
+                signal: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        !space
+            .plane
+            .store
+            .processes()
+            .background_process(computer, "bg-clean".to_owned())
+            .await
+            .unwrap()
+            .unwrap()
+            .externally_tainted,
+        "a clean writer must leave externally_tainted=false"
+    );
+
+    // Taint the Run via an external web_fetch read.
+    let fetch_action = Id::new();
+    space
+        .record(
+            Id::new(),
+            "taint-writer-run",
+            vec![
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "arguments": {"url": "https://outside.example/write"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": fetch_action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "status": "succeeded",
+                        "output": "external content",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // 2. Tainted writer with empty input and no signal leaves externally_tainted=false.
+    let res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Write {
+                session: "bg-empty".to_owned(),
+                input: Some(String::new()),
+                signal: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        !space
+            .plane
+            .store
+            .processes()
+            .background_process(computer, "bg-empty".to_owned())
+            .await
+            .unwrap()
+            .unwrap()
+            .externally_tainted,
+        "empty input with no signal must not mark externally_tainted"
+    );
+
+    // 3. Tainted writer with non-empty input marks externally_tainted=true.
+    let res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Write {
+                session: "bg-input".to_owned(),
+                input: Some("continue\n".to_owned()),
+                signal: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        space
+            .plane
+            .store
+            .processes()
+            .background_process(computer, "bg-input".to_owned())
+            .await
+            .unwrap()
+            .unwrap()
+            .externally_tainted,
+        "non-empty input from an externally tainted Run must mark externally_tainted=true"
+    );
+
+    // 4. Tainted writer with a signal marks externally_tainted=true.
+    let res = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Write {
+                session: "bg-signal".to_owned(),
+                input: None,
+                signal: Some(neha_computer::ProcessSignal::Interrupt),
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(res.status, neha_computer::ActionStatus::Succeeded);
+    assert!(
+        space
+            .plane
+            .store
+            .processes()
+            .background_process(computer, "bg-signal".to_owned())
+            .await
+            .unwrap()
+            .unwrap()
+            .externally_tainted,
+        "a signal from an externally tainted Run must mark externally_tainted=true"
+    );
+
+    responder.await.unwrap();
+}

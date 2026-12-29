@@ -1293,6 +1293,7 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
     let foreign_bot = Id::new();
     let foreign_chat = Id::new();
     let foreign_msg = Id::new();
+    let foreign_run = Id::new();
 
     let clean_msg = Id::new();
     let clean_origin_run = Id::new();
@@ -1426,8 +1427,46 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
                         "message": foreign_msg,
                         "chat": foreign_chat,
                         "text": "check this machine",
+                        "run": foreign_run,
+                        "runs": [foreign_run],
                     }),
                 ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "chat": foreign_chat,
+                        "bot": foreign_bot,
+                        "command": Id::new(),
+                        "message": foreign_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "chat": foreign_chat,
+                        "bot": foreign_bot,
+                        "command": Id::new(),
+                        "message": foreign_msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(foreign_bot),
+                    json!({
+                        "run": foreign_run,
+                        "status": "succeeded",
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::User(owner),
@@ -1927,6 +1966,15 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
             target_computer: computer,
         },
         Case {
+            session: "wrong-scope-origin-proc",
+            target_chat: chat,
+            target_bot: bot,
+            origin_run_id: Some(foreign_run),
+            origin_message: clean_msg,
+            externally_tainted: false,
+            target_computer: computer,
+        },
+        Case {
             session: "anchor-fallback-proc",
             target_chat: chat,
             target_bot: bot,
@@ -2103,14 +2151,16 @@ async fn process_wake_trust_ignores_prior_external_reads_and_keeps_hard_boundari
         );
     }
 
-    let missing_origin_wake = wake_for("missing-origin-proc");
-    assert_eq!(missing_origin_wake.external_taint, Some(true));
-    assert!(!missing_origin_wake.origin_attended);
-    assert_eq!(
-        state.local_trust_tier(&missing_origin_wake),
-        LocalTrustTier::UnattendedExternal,
-        "a missing origin_run_id must fail closed to UnattendedExternal"
-    );
+    for session in ["missing-origin-proc", "wrong-scope-origin-proc"] {
+        let wake = wake_for(session);
+        assert_eq!(wake.external_taint, Some(true), "{session}");
+        assert!(!wake.origin_attended, "{session}");
+        assert_eq!(
+            state.local_trust_tier(&wake),
+            LocalTrustTier::UnattendedExternal,
+            "{session}: missing or out-of-scope origin_run_id must fail closed to UnattendedExternal"
+        );
+    }
 
     for session in [
         "watcher-proc",
@@ -3084,6 +3134,113 @@ async fn tainted_watched_process_wake_keeps_external_taint_gates_without_local_h
         }
         _ => panic!("expected Auto review-only card"),
     }
+
+    // Cold 2-hop watched+tainted chain: finish hop 1 so it evicts to cold SQL,
+    // then start and wake hop 2 from cold hop 1. Hop 2 must keep BOTH
+    // OwnerWatched (via cold `[neha-wake] trust=watched`) AND external_taint=Some(true).
+    space
+        .record(
+            Id::new(),
+            "finish-tainted-watched-hop-1",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_id,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_id,
+                        "status": "succeeded",
+                        "tainted": true,
+                        "external_taint": true,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert!(
+        !space.state.read().unwrap().runs.contains_key(&wake_id),
+        "hop 1 wake must be evicted to cold SQL before hop 2 wakes"
+    );
+
+    let mut hop2_row = background_row();
+    hop2_row.session_id = "hosted-tainted-hop-2".to_owned();
+    hop2_row.computer_id = hosted;
+    hop2_row.bot_id = bot;
+    hop2_row.chat_id = chat;
+    hop2_row.acting_user_id = owner;
+    hop2_row.owner_key = owner_key(chat, None, owner);
+    hop2_row.origin_message_id = msg;
+    hop2_row.origin_run_id = Some(wake_id);
+    hop2_row.externally_tainted = false;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(hop2_row)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            hosted,
+            "hosted-tainted-hop-2",
+            WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("hop 2 finished\n"),
+                stage: EndStage::Confirmed,
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+
+    let state = space.state.read().unwrap();
+    let wake2 = state
+        .runs
+        .values()
+        .find(|run| {
+            run.origin == RunOrigin::ProcessEvent
+                && run.input.as_deref().is_some_and(|input| {
+                    input.contains("[background process hosted-tainted-hop-2]")
+                })
+        })
+        .expect("hop 2 wake run");
+    assert_eq!(
+        wake2.external_taint,
+        Some(true),
+        "cold hop 1 external_taint must propagate to hop 2"
+    );
+    assert!(
+        wake2.origin_attended,
+        "cold hop 1 watched header must keep hop 2 attended"
+    );
+    assert!(
+        neha_record::state::parse_process_wake_attended(wake2.origin, wake2.input.as_deref()),
+        "hop 2 must emit [neha-wake] trust=watched"
+    );
+    assert_eq!(
+        state.local_trust_tier(wake2),
+        LocalTrustTier::OwnerWatched,
+        "hop 2 must keep OwnerWatched while retaining external_taint"
+    );
 }
 
 fn run_log_for(
