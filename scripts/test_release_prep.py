@@ -106,10 +106,12 @@ def make_online_runner(
     variables: dict[str, str] | None = None,
     compare_status: str = "identical",
     release_branch_compare_status: str | None = None,
+    release_branch_compare_error: str | None = None,
     remote_tag_exists: bool = False,
     remote_tag_error: str | None = None,
     ci_runs: list[dict[str, str]] | None = None,
     ci_runs_by_branch: dict[str, list[dict[str, str]]] | None = None,
+    ci_runs_by_branch_workflow: dict[tuple[str, str], list[dict[str, str]]] | None = None,
     release_view: subprocess.CompletedProcess[str] | None = None,
 ):
     runs_payload = (
@@ -137,11 +139,13 @@ def make_online_runner(
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         if cmd[:3] == ["gh", "variable", "list"]:
             return subprocess.CompletedProcess(cmd, 0, json.dumps(vars_payload), "")
-        if cmd[:2] == ["gh", "api"] and "/compare/main..." in cmd[2]:
+        if cmd[:2] == ["gh", "api"] and "/compare/refs/heads/main..." in cmd[2]:
             return subprocess.CompletedProcess(
                 cmd, 0, json.dumps({"status": compare_status}), ""
             )
-        if cmd[:2] == ["gh", "api"] and "/compare/release/" in cmd[2]:
+        if cmd[:2] == ["gh", "api"] and "/compare/refs/heads/release/" in cmd[2]:
+            if release_branch_compare_error is not None:
+                return subprocess.CompletedProcess(cmd, 1, "", release_branch_compare_error)
             if release_branch_compare_status is None:
                 return subprocess.CompletedProcess(
                     cmd,
@@ -166,6 +170,13 @@ def make_online_runner(
                 "gh: Not Found (HTTP 404)",
             )
         if cmd[:3] == ["gh", "run", "list"]:
+            if ci_runs_by_branch_workflow is not None:
+                branch_idx = cmd.index("--branch") + 1
+                workflow_idx = cmd.index("--workflow") + 1
+                wf_runs = ci_runs_by_branch_workflow.get(
+                    (cmd[branch_idx], cmd[workflow_idx]), []
+                )
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(wf_runs), "")
             if ci_runs_by_branch is not None:
                 branch_idx = cmd.index("--branch") + 1
                 branch_runs = ci_runs_by_branch.get(cmd[branch_idx], [])
@@ -386,15 +397,69 @@ class ReleasePrepTests(unittest.TestCase):
             ok, _warnings = release_prep.run_check(root=root, online=True, runner=fake_run)
             self.assertTrue(any("GitHub CI (release/2026.12.3)" in line for line in ok))
 
+        for bad_branch in ("release/2026.12.2", "release/2026.12.3/foo"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_fixture(root, version="2026.12.3")
+                fake_run = make_online_runner(root, branch=bad_branch)
+                with self.assertRaisesRegex(
+                    release_prep.PrepError,
+                    "cut releases from 'main' or 'release/2026.12.3'",
+                ):
+                    release_prep.run_check(root=root, online=False, runner=fake_run)
+
+        # Non-404 errors when inspecting the release branch fail closed.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_fixture(root, version="2026.12.3")
-            fake_run = make_online_runner(root, branch="release/2026.12.2")
+            fake_run = make_online_runner(
+                root,
+                compare_status="diverged",
+                release_branch_compare_error="HTTP 500: Internal Server Error",
+            )
             with self.assertRaisesRegex(
                 release_prep.PrepError,
-                "cut releases from 'main' or 'release/2026.12.3'",
+                "could not inspect remote branch release/2026.12.3",
             ):
-                release_prep.run_check(root=root, online=False, runner=fake_run)
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+        # Remote release branch existing with ahead/diverged status is rejected and reported.
+        for rel_status in ("ahead", "diverged"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_fixture(root, version="2026.12.3")
+                fake_run = make_online_runner(
+                    root,
+                    compare_status="diverged",
+                    release_branch_compare_status=rel_status,
+                )
+                with self.assertRaisesRegex(
+                    release_prep.PrepError,
+                    rf"release/2026\.12\.3 \(compare status: '{rel_status}'\)",
+                ):
+                    release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
+
+        # Passing workflows cannot be mixed across branches: each matched branch
+        # must pass both ci.yml and cross-platform.yml on its own.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.3")
+            fake_run = make_online_runner(
+                root,
+                compare_status="behind",
+                release_branch_compare_status="identical",
+                ci_runs_by_branch_workflow={
+                    ("main", "ci.yml"): [],
+                    ("main", "cross-platform.yml"): [{"conclusion": "success", "event": "push"}],
+                    ("release/2026.12.3", "ci.yml"): [{"conclusion": "success", "event": "push"}],
+                    ("release/2026.12.3", "cross-platform.yml"): [],
+                },
+            )
+            with self.assertRaisesRegex(
+                release_prep.PrepError,
+                r"main missing ci\.yml; release/2026\.12\.3 missing cross-platform\.yml",
+            ):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
 
     def test_online_check_rejects_existing_remote_tag_and_unexpected_tag_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

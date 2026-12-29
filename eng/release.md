@@ -13,7 +13,7 @@
 
 ## Release workflow and assets
 
-The release workflow validates the tag format and `[workspace.package].version`, then confirms the tagged commit is on `main` (or the matching `release/<YYYY.M.N>` branch) with green `ci.yml` and `cross-platform.yml` runs on that branch before creating or reusing a draft release. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
+The release workflow validates the tag format, confirms the tagged commit is on `main` (or the matching `release/<YYYY.M.N>` branch derived from the tag) with green `ci.yml` and `cross-platform.yml` runs on that branch, and validates `[workspace.package].version` before creating or reusing a draft release. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
 
 | Platform | Required release assets |
 | --- | --- |
@@ -39,7 +39,7 @@ The release workflow validates the tag format and `[workspace.package].version`,
    cargo metadata --format-version 1 > /dev/null
    ```
 
-2. Merge the release-cut PR to `main` and wait for `CI` and `Cross-platform` to pass on the target commit.
+2. Merge the release-cut PR to `main` (or push the matching `release/<YYYY.M.N>` branch, which is shared by Stable `vYYYY.M.N` and Beta `vYYYY.M.N-beta.K` tags) and wait for `CI` and `Cross-platform` to pass on the target commit.
 3. Verify local and GitHub release readiness before tagging:
 
    ```bash

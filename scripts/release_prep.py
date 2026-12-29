@@ -569,20 +569,26 @@ def run_check(
 
         matched_branches: list[tuple[str, str]] = []
         compare_raw = runner(
-            ["gh", "api", f"repos/{repo}/compare/main...{head_sha}"],
+            ["gh", "api", f"repos/{repo}/compare/refs/heads/main...{head_sha}"],
             cwd=root,
         ).stdout
         main_status = json.loads(compare_raw).get("status")
         if main_status in {"identical", "behind"}:
             matched_branches.append(("main", str(main_status)))
 
+        rel_status_detail = "not found"
         rel_probe = runner(
-            ["gh", "api", f"repos/{repo}/compare/{expected_release_branch}...{head_sha}"],
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/compare/refs/heads/{expected_release_branch}...{head_sha}",
+            ],
             cwd=root,
             check=False,
         )
         if rel_probe.returncode == 0:
             rel_status = json.loads(rel_probe.stdout).get("status")
+            rel_status_detail = repr(rel_status)
             if rel_status in {"identical", "behind"}:
                 matched_branches.append((expected_release_branch, str(rel_status)))
         elif not _is_not_found(rel_probe):
@@ -594,7 +600,8 @@ def run_check(
         if not matched_branches:
             raise PrepError(
                 f"commit {head_sha[:12]} is not on remote main (compare status: {main_status!r}) "
-                f"or {expected_release_branch} in {repo}; push or merge first"
+                f"or {expected_release_branch} (compare status: {rel_status_detail}) in {repo}; "
+                "push or merge first"
             )
 
         tag_probe = runner(
@@ -701,10 +708,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"cut CHANGELOG.md Unreleased -> {args.version} - {args.date}")
         else:
             print(f"CHANGELOG.md already has a section for {args.version}")
+        release_branch = release_branch_for(args.version)
         print(
             "\nNext steps:\n"
             "  1. Refresh Cargo.lock: cargo metadata --format-version 1 > /dev/null\n"
-            "  2. Commit & merge the release-cut PR into main and wait for CI + Cross-platform green\n"
+            f"  2. Merge to main (or push {release_branch}) and wait for CI + Cross-platform green\n"
             "  3. Run: just release-check --online\n"
             f"  4. Tag and push: git tag -a v{args.version} -m 'Release v{args.version}' && git push origin v{args.version}"
         )

@@ -61,6 +61,7 @@ WORKFLOW_ONLY_FILES = {
     ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
     ".github/workflows/stable-canary.yml",
+    ".github/zizmor.yml",
 }
 
 ANDROID_SCRIPTS = {
