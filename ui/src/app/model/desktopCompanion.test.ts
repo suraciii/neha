@@ -1579,6 +1579,19 @@ describe("desktop companion voice state and stopVoice", () => {
         canVoice: true,
         canDictate: true,
       });
+
+      // A fatal start/transport failure stays visible to the Bar so it can
+      // offer Open in Neha instead of silently falling back to the start button.
+      setCall({ active: false, phase: "failed", muted: false, chatId: null });
+      flush();
+      expect(received.at(-1)?.voice).toEqual({
+        active: false,
+        botId: null,
+        phase: "failed",
+        muted: false,
+        canVoice: true,
+        canDictate: true,
+      });
     } finally {
       dispose();
     }

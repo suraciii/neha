@@ -2392,6 +2392,22 @@ function publishVoiceCall(session: VoiceSession | null): void {
   });
 }
 
+/// Keeps one terminal failure visible to surfaces outside the Chat, so the
+/// Companion Bar can tell the user why a hidden-window call did not start.
+/// A normal hang-up returns to the idle summary.
+function publishClosedVoiceCall(close: VoiceSessionClose): void {
+  if (close.reason === "failed" || close.failure !== undefined) {
+    setVoiceCall({
+      active: false,
+      phase: "failed",
+      muted: false,
+      chatId: null,
+    });
+  } else {
+    setVoiceCall(idleVoiceCall);
+  }
+}
+
 export function currentVoiceSession(): VoiceSession | null {
   return currentSession;
 }
@@ -2426,7 +2442,11 @@ export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
         // The release is token-scoped, so a session closed after a newer one
         // claimed the channel leaves the newer claim alone.
         releaseChannel();
-        publishVoiceCall(currentSession);
+        if (currentSession === null) {
+          publishClosedVoiceCall(close);
+        } else {
+          publishVoiceCall(currentSession);
+        }
         callbacks?.onClose?.(close);
       },
     },

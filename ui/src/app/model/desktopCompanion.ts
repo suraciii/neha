@@ -842,6 +842,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         deps.commands.supportsVoiceSession() &&
         isFeatureEnabled(deps.shellState.featureFlags, "voice_realtime");
       const liveVoice = voiceCallSummary();
+      const voiceFailed = signedIn && liveVoice.phase === "failed";
       const voiceActive =
         liveVoice.active && liveVoice.phase !== "failed" && liveVoice.phase !== "closed";
       const voiceChat =
@@ -863,7 +864,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         voice: {
           active: voiceActive,
           botId: voiceBotId,
-          phase: voiceActive ? liveVoice.phase : "idle",
+          phase: voiceActive ? liveVoice.phase : voiceFailed ? "failed" : "idle",
           muted: voiceActive ? liveVoice.muted : false,
           canVoice,
           canDictate,
