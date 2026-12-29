@@ -12,7 +12,7 @@ use neha::surface::{
     TraceReasoning, TraceStep,
 };
 use neha::usage::Usage;
-use neha_space::commands::responses::{ControlDecision, RunShowResult, RunStopResult};
+use neha_space_api::responses::{ControlDecision, RunShowResult, RunStopResult};
 use serde_json::json;
 
 use super::automation::automation_local_time;
@@ -671,7 +671,7 @@ mod tests {
         TraceText,
     };
     use neha::usage::Usage;
-    use neha_space::commands::responses::{RunShowResult, RunStopResult, RunStopStatus};
+    use neha_space_api::responses::{RunShowResult, RunStopResult, RunStopStatus};
 
     use super::super::{Cli, Top};
     use super::{

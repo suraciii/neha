@@ -6,7 +6,7 @@ use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupRole};
 use neha::surface::CommandCall;
 use neha_record::state::{BoardView, TaskView};
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotContainerKind,
     BotTaskReadResult, BotTaskView, GroupCanvasSaveResult, TaskCreateResult, TaskPromoteResult,
     TaskStateResult, TaskUpdateResult,

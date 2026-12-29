@@ -22,7 +22,6 @@ use crate::commands::bot_capabilities::{
 };
 use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
-use crate::commands::responses::BoardLibraryResult;
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use neha_bot::run::RunLog;
@@ -30,6 +29,7 @@ use neha_bot::run::management_call::tool_fingerprint;
 use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{HasGrants, State, StateAccess, TaskView};
+use neha_space_api::responses::BoardLibraryResult;
 
 use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
@@ -524,13 +524,14 @@ fn envelope<'a>(
 /// Records the answer of a multi-step management write under its action.
 async fn record_composite(
     plane: &CommandPlane,
+    acting: Id,
     command: Id,
     fingerprint: &str,
     result: &Value,
 ) -> Result<(), ApiError> {
     plane
         .store
-        .record_command_result(command, fingerprint, result.clone())
+        .record_command_result(command, fingerprint, acting, result.clone())
         .await
         .map_err(crate::commands::store_error)
 }
@@ -1250,7 +1251,7 @@ async fn record_composed(
 ) -> Result<Value, ApiError> {
     let result = result?;
     management_pause::after_steps(log.bot).await;
-    record_composite(plane, command, fingerprint, &result).await?;
+    record_composite(plane, log.acting, command, fingerprint, &result).await?;
     management_pause::after_record(log.bot).await;
     Ok(result)
 }
@@ -1652,7 +1653,7 @@ async fn serve_add_ssh_computer(
         },
     )
     .await?;
-    let probe: crate::commands::responses::SshProbeResult = serde_json::from_value(probe.result)
+    let probe: neha_space_api::responses::SshProbeResult = serde_json::from_value(probe.result)
         .map_err(|_| ApiError::internal("the SSH probe returned no result"))?;
     check_ssh_probe(&probe, &target, &pin)?;
     management_pause::after_ssh_probe(log.bot).await;
@@ -1711,7 +1712,7 @@ async fn serve_add_ssh_computer(
 /// still records its Computer, and the failing subsystem is reported by the
 /// actions that need it rather than making the host unreachable.
 fn check_ssh_probe(
-    probe: &crate::commands::responses::SshProbeResult,
+    probe: &neha_space_api::responses::SshProbeResult,
     target: &SshCreateTarget,
     pin: &str,
 ) -> Result<(), ApiError> {
@@ -2328,7 +2329,7 @@ async fn serve_create_invite(
     });
     plane
         .store
-        .record_command_result(command, fingerprint, result.clone())
+        .record_command_result(command, fingerprint, log.acting, result.clone())
         .await
         .map_err(crate::commands::store_error)?;
     log.stage_card(

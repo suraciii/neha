@@ -18,13 +18,12 @@ use neha::surface::{BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus};
 use neha_record::store::read::BotTemplateLinkRow;
 use neha_record_sql::store::SecretWrite;
 use rand::Rng as _;
-use serde_json::json;
 
-use crate::commands::responses::{
-    BotTemplatePublishResult, BotTemplateRevokeResult, BotTemplateStatusResult,
-};
 use crate::error::ApiError;
 use crate::identity::Account;
+use neha_space_api::responses::{
+    BotTemplatePublishResult, BotTemplateRevokeResult, BotTemplateStatusResult,
+};
 
 use super::bot_template::{read_template_file, refuse_hard_blocks};
 use super::{
@@ -120,7 +119,11 @@ fn link_is_active(link: &BotTemplateLinkRow) -> bool {
     link.token_hash.is_some() && link.revoked_at.is_none()
 }
 
-/// Strips the internal `user` replay marker from a recorded outcome.
+/// Strips the internal `user` replay marker a receipt recorded before schema
+/// 78 carried, so a replay answers with the declared result shape alone.
+///
+/// The receipt's `actor_id` authorizes the replay now; no new result carries
+/// the marker, so this only touches historical rows.
 fn public_outcome(mut outcome: Outcome) -> Outcome {
     if let Some(object) = outcome.result.as_object_mut() {
         object.remove("user");
@@ -221,8 +224,6 @@ pub(super) async fn bot_template_publish(
     };
     let result = BotTemplatePublishResult { bot: arguments.bot };
     let public_result = serde_json::to_value(&result).map_err(json_error)?;
-    let mut recorded_result = public_result.clone();
-    recorded_result["user"] = json!(account.id);
     let draft = EventDraft::new(
         EventKind::BotTemplateLinkPublished,
         Author::User(account.id),
@@ -239,10 +240,11 @@ pub(super) async fn bot_template_publish(
     let lookup_fingerprint = fingerprint.clone();
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded_result),
+        Some(public_result.clone()),
         secret_writes,
     )
     .await
@@ -420,8 +422,6 @@ pub(super) async fn bot_template_revoke(
         .map_err(|_| ApiError::internal("the Bot template link could not be revoked"))?;
     let result = BotTemplateRevokeResult { bot, revoked: true };
     let public_result = serde_json::to_value(&result).map_err(json_error)?;
-    let mut recorded_result = public_result.clone();
-    recorded_result["user"] = json!(account.id);
     let draft = EventDraft::new(
         EventKind::BotTemplateLinkRevoked,
         Author::User(account.id),
@@ -429,10 +429,11 @@ pub(super) async fn bot_template_revoke(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded_result),
+        Some(public_result.clone()),
         None,
     )
     .await?;
@@ -462,11 +463,9 @@ async fn record_revoke_unchanged(
         revoked: false,
     };
     let public_result = serde_json::to_value(&result).map_err(json_error)?;
-    let mut recorded_result = public_result.clone();
-    recorded_result["user"] = json!(account.id);
     context
         .store()
-        .record_command_result(command_id, fingerprint, recorded_result)
+        .record_command_result(command_id, fingerprint, account.id, public_result.clone())
         .await
         .map_err(store_error)?;
     Ok(Outcome {

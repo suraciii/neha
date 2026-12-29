@@ -1031,8 +1031,8 @@ fn a_command_line_redirect_is_a_loopback_http_base() {
 
 /// The command's durable marker: it names the owner and that the start ran,
 /// never the process-local sign-in or bind URL.
-fn started_marker(user: Id) -> Value {
-    super::super::oauth_sign_in::sign_in_start_marker(user)
+fn started_marker() -> Value {
+    super::super::oauth_sign_in::sign_in_start_marker()
 }
 
 #[tokio::test]
@@ -1053,7 +1053,7 @@ async fn a_redelivered_sign_in_start_repeats_the_flow_it_holds() {
     space
         .plane
         .store
-        .record_command_result(command, fingerprint.clone(), started_marker(user.id))
+        .record_command_result(command, fingerprint.clone(), user.id, started_marker())
         .await
         .unwrap();
     // The first delivery still holds the flow in this process's memory.
@@ -1106,7 +1106,7 @@ async fn a_sign_in_start_replayed_by_another_process_conflicts() {
     space
         .plane
         .store
-        .record_command_result(command, fingerprint.clone(), started_marker(user.id))
+        .record_command_result(command, fingerprint.clone(), user.id, started_marker())
         .await
         .unwrap();
 

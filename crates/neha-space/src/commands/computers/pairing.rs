@@ -199,6 +199,7 @@ pub(crate) async fn computer_add(
     ));
     let appended = match append(
         context.store(),
+        account.id,
         command_id,
         fingerprint.clone(),
         drafts,
@@ -474,26 +475,32 @@ fn rate_limited(message: &str) -> ApiError {
 /// Returns a recorded Computer add's outcome, but only to the account that
 /// paired the Computer the answer names.
 ///
-/// The answer is a `ComputerView`, whose `owner` is the account that paired
-/// it; a result written before that check answered any caller, so it is
-/// refused rather than replayed.
+/// The receipt's actor is authoritative; a row written before it falls back to
+/// the answer's `ComputerView.owner`, the account that paired it. A result
+/// written before that check answered any caller, so it is refused rather than
+/// replayed.
 pub(super) async fn replay_owned_computer(
     store: &dyn neha_record_sql::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
 ) -> Result<Option<Outcome>, ApiError> {
-    let Some(record) = existing(store, command_id, fingerprint).await? else {
+    let Some(record) = store.command(command_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let owner = record
-        .result
-        .as_ref()
-        .and_then(|result| result.get("owner"))
-        .and_then(Value::as_str)
-        .and_then(|owner| owner.parse::<Id>().ok());
+    let owner = recorded_actor(&record, |result| {
+        result
+            .get("owner")
+            .and_then(Value::as_str)
+            .and_then(|owner| owner.parse::<Id>().ok())
+    })?;
     if owner != Some(account.id) {
         return Err(ApiError::not_found("no such Computer"));
+    }
+    if record.fingerprint != fingerprint {
+        return Err(ApiError::idempotency_conflict(format!(
+            "command {command_id} was reused with different parameters"
+        )));
     }
 
     Ok(Some(existing_outcome(store, command_id, record).await?))

@@ -776,6 +776,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Pins or unpins one File or Page in a User's Library scope without
@@ -1003,6 +1004,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>>;
     fn settle_command(
         &self,

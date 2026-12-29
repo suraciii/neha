@@ -2020,6 +2020,7 @@ pub(super) async fn install_read(
 
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         planned.drafts,
@@ -2513,6 +2514,7 @@ async fn sync_builtin_plugin(
     };
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         planned.drafts,
@@ -3458,6 +3460,7 @@ pub(super) async fn plugin_remove(
     ));
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -3524,7 +3527,7 @@ pub(super) async fn plugin_set_enabled(
         // retry cannot turn into a second change.
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -3547,6 +3550,7 @@ pub(super) async fn plugin_set_enabled(
     let draft = EventDraft::new(kind, Author::User(account.id), json!({"plugin": plugin}));
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

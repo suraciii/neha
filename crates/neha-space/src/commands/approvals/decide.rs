@@ -404,6 +404,7 @@ pub(crate) async fn approval_decide(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -740,6 +741,7 @@ async fn record_expiry(
     });
     let appended = append(
         context.store(),
+        account,
         command_id,
         fingerprint,
         vec![neha_bot::expiry::expiry_draft(due)],

@@ -236,7 +236,7 @@ async fn computer_grant(
         } else if !granted {
             view.granted_bots.retain(|known| *known != bot);
         }
-        json!(crate::commands::responses::ComputerGrantResult {
+        json!(neha_space_api::responses::ComputerGrantResult {
             computer: view,
             bot,
             owner: account.id,
@@ -245,7 +245,7 @@ async fn computer_grant(
     if !changed {
         context
             .store()
-            .record_command_result(command_id, fingerprint.clone(), result.clone())
+            .record_command_result(command_id, fingerprint.clone(), account.id, result.clone())
             .await
             .map_err(store_error)?;
         return replay_owned_computer(context.store(), command_id, &fingerprint, account)
@@ -273,6 +273,7 @@ async fn computer_grant(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -715,13 +716,16 @@ async fn stop_computer_runs(
         ],
     );
     let stopped = runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    let appended = append(
+    // A force stop is the Space's own sweep, not a User's command: it names
+    // no actor, so its receipt can never be replayed as one.
+    let appended = append_request(
         context.store(),
-        command,
-        format!("computer-force-stop-runs:{computer}"),
-        drafts,
-        Some(json!({"computer": computer, "runs": stopped})),
-        None,
+        neha_record_sql::store::AppendRequest::new(
+            command,
+            format!("computer-force-stop-runs:{computer}"),
+            drafts,
+        )
+        .with_result(json!({"computer": computer, "runs": stopped})),
     )
     .await?;
     let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
@@ -1130,6 +1134,7 @@ async fn computer_delete_with_space(
     drafts.push(draft);
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,

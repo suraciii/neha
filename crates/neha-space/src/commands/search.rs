@@ -15,7 +15,8 @@ use neha::surface::{
 use crate::error::ApiError;
 use neha_record::state::{BotView, State, StateAccess};
 
-use super::{CommandContext, store_error};
+use super::{CommandContext, Outcome, json_error, store_error};
+use crate::identity::Account;
 
 /// The newest matches one kind's group carries.
 const SEARCH_RECENT_MATCHES: usize = 20;
@@ -795,6 +796,21 @@ fn strip_list_marker(line: &str) -> Option<&str> {
         return rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'));
     }
     None
+}
+
+/// Answers `search`: the Messages and Files matching one query.
+pub(crate) async fn search_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: neha::surface::Search,
+) -> Result<Outcome, ApiError> {
+    let result = search(context, account.id, &arguments).await?;
+    Ok(Outcome {
+        committed: None,
+        result: serde_json::to_value(result).map_err(json_error)?,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
 }
 
 #[cfg(test)]

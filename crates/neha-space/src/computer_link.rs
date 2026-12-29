@@ -6343,4 +6343,193 @@ mod tests {
         assert!(info.missing_capabilities.is_empty());
         assert_eq!(info.status, ComputerUpdateStatus::UpdateAvailable);
     }
+
+    /// Every channel helper sends the exact frame its former call site built,
+    /// so a Computer sees the same bytes after the move into Tier 2.
+    #[test]
+    fn channel_helpers_send_the_exact_frames() {
+        use crate::computer_channel::ComputerChannel;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, mut outgoing) =
+            connect_full(&links, computer, CHANNEL_VERSION, HelloMetadata::default());
+        let channel: ComputerChannel<'_> = links.channel(computer).expect("an online link");
+        assert!(channel.close_screen("screen-1"));
+        assert!(channel.stop_process_scope("bot", Some("owner"), None));
+        assert!(channel.stop_process_run("bot", "run-7"));
+        let first = outgoing.try_recv().unwrap();
+        let second = outgoing.try_recv().unwrap();
+        let third = outgoing.try_recv().unwrap();
+        assert_eq!(
+            first,
+            HostFrame::ScreenClose {
+                session: "screen-1".to_owned()
+            }
+        );
+        assert_eq!(
+            second,
+            HostFrame::ProcessStopScope {
+                bot: "bot".to_owned(),
+                owner_key: Some("owner".to_owned()),
+                session: None,
+            }
+        );
+        assert_eq!(
+            third,
+            HostFrame::ProcessStopRun {
+                bot: "bot".to_owned(),
+                run: "run-7".to_owned(),
+            }
+        );
+    }
+
+    /// A silent Computer answers a listing with `None` once the channel's
+    /// frame timeout passes, and a refused listing parses as `None` too.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_or_refusing_computer_lists_no_processes() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (link, mut outgoing) =
+            connect_full(&links, computer, CHANNEL_VERSION, HelloMetadata::default());
+        let channel = links.channel(computer).expect("an online link");
+
+        // The Computer stays silent: the listing gives up at the frame timeout.
+        let timeout = links.frame_timeout();
+        let listing = channel.list_processes("bot", "run", None, false);
+        tokio::pin!(listing);
+        let frame = tokio::select! {
+            _ = &mut listing => panic!("the listing cannot finish before it asks"),
+            frame = outgoing.recv() => frame.unwrap(),
+        };
+        assert!(
+            matches!(
+                &frame,
+                HostFrame::ProcessList { bot, run, owner_key: None, include_all_background: false, .. }
+                    if bot == "bot" && run == "run"
+            ),
+            "the listing asks for the Run's own sessions: {frame:?}"
+        );
+        tokio::time::advance(timeout).await;
+        assert!(listing.await.is_none(), "a silent Computer lists nothing");
+        // Giving up cancels the request on the Computer too.
+        assert!(matches!(
+            outgoing.recv().await,
+            Some(HostFrame::Cancel { .. })
+        ));
+
+        // A Computer that refuses the listing answers with a failure.
+        let listing = channel.list_processes("bot", "run", None, false);
+        tokio::pin!(listing);
+        let frame = tokio::select! {
+            _ = &mut listing => panic!("the listing cannot finish before it asks"),
+            frame = outgoing.recv() => frame.unwrap(),
+        };
+        let HostFrame::ProcessList { id, .. } = frame else {
+            panic!("the listing asks with a ProcessList frame: {frame:?}");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha::computer::ActionResult {
+                    status: ActionStatus::Failed,
+                    output: ToolOutput::full(""),
+                    error: Some("refused".to_owned()),
+                    usage: Box::new(neha::usage::Usage::default()),
+                },
+                picture: None,
+            },
+        );
+        assert!(listing.await.is_none(), "a refusal lists nothing");
+
+        // A succeeded listing parses its sessions.
+        let listing = channel.list_processes("bot", "run", None, false);
+        tokio::pin!(listing);
+        let frame = tokio::select! {
+            _ = &mut listing => panic!("the listing cannot finish before it asks"),
+            frame = outgoing.recv() => frame.unwrap(),
+        };
+        let HostFrame::ProcessList { id, .. } = frame else {
+            panic!("the listing asks with a ProcessList frame: {frame:?}");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha::computer::ActionResult {
+                    status: ActionStatus::Succeeded,
+                    output: ToolOutput::full(r#"{"sessions":[]}"#),
+                    error: None,
+                    usage: Box::new(neha::usage::Usage::default()),
+                },
+                picture: None,
+            },
+        );
+        assert_eq!(
+            listing.await.unwrap(),
+            neha_computer::ProcessListReply::default()
+        );
+    }
+
+    /// A permission request times out after its own bound and returns the
+    /// Computer's answer when one arrives.
+    #[tokio::test(start_paused = true)]
+    async fn a_permission_request_waits_for_its_bound() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (link, mut outgoing) =
+            connect_full(&links, computer, CHANNEL_VERSION, HelloMetadata::default());
+        let channel = links.channel(computer).expect("an online link");
+        let timeout = crate::computer_channel::PERMISSION_REQUEST_TIMEOUT;
+        assert_eq!(timeout, std::time::Duration::from_secs(35));
+
+        let request = channel.request_permission("accessibility", true);
+        tokio::pin!(request);
+        let frame = tokio::select! {
+            _ = &mut request => panic!("the request cannot finish before it asks"),
+            frame = outgoing.recv() => frame.unwrap(),
+        };
+        assert!(
+            matches!(
+                &frame,
+                HostFrame::PermissionRequest { permission, open_settings: true, .. }
+                    if permission == "accessibility"
+            ),
+            "the request asks for the permission and to open Settings: {frame:?}"
+        );
+        tokio::time::advance(timeout).await;
+        assert!(request.await.is_none(), "a silent Computer times out");
+        assert!(matches!(
+            outgoing.recv().await,
+            Some(HostFrame::Cancel { .. })
+        ));
+
+        let request = channel.request_permission("screen_recording", false);
+        tokio::pin!(request);
+        let frame = tokio::select! {
+            _ = &mut request => panic!("the request cannot finish before it asks"),
+            frame = outgoing.recv() => frame.unwrap(),
+        };
+        let HostFrame::PermissionRequest {
+            id,
+            permission,
+            open_settings: false,
+        } = frame
+        else {
+            panic!("the request asks with a PermissionRequest frame: {frame:?}");
+        };
+        assert_eq!(permission, "screen_recording");
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha::computer::ActionResult {
+                    status: ActionStatus::Succeeded,
+                    output: ToolOutput::full(""),
+                    error: None,
+                    usage: Box::new(neha::usage::Usage::default()),
+                },
+                picture: None,
+            },
+        );
+        assert!(matches!(request.await, Some(Answer::ActionResult { .. })));
+    }
 }

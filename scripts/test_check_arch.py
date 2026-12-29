@@ -28,6 +28,7 @@ def run_checks(
     """Run the checker on a synthetic repo without the real-world IO allowlist."""
     kwargs.setdefault("domain_io_allowlist", frozenset())
     kwargs.setdefault("event_read_allowlist", frozenset())
+    kwargs.setdefault("command_domain_allowlist", frozenset())
     return check_arch.run_checks(root, allowlist, layer_allowlist, **kwargs)
 
 
@@ -2222,6 +2223,136 @@ def test_event_table_reads_only_in_allowlisted_modules() -> None:
         assert "crates/neha-record" not in joined, joined
 
 
+
+def test_command_domain_fence_rejects_cross_domain_imports() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(root, "crates/neha-space/src/commands.rs", "mod board;\nmod computers;\n")
+        write(root, "crates/neha-space/src/commands/board.rs", "pub fn ok() {}\n")
+        write(root, "crates/neha-space/src/commands/computers.rs", "pub fn ok() {}\n")
+        assert run_checks(root) == []
+
+        # A direct cross-domain import fails, whichever way it is spelled.
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "use crate::commands::computers::thing;\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 1, problems
+        assert (
+            "commands/board.rs:1: commands::board must not import commands::computers (computers)"
+            in problems[0]
+        ), problems[0]
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "use super::computers::thing;\n",
+        )
+        assert len(run_checks(root)) == 1
+        # Grouped imports and inline qualified paths count the same.
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "use crate::commands::{board, computers};\n"
+            "pub fn f() -> u8 { crate::commands::computers::thing() }\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 2, problems
+        assert all("commands::board must not import commands::computers" in p for p in problems)
+        # Support modules, local modules, and same-domain imports are free.
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "use crate::commands::context::CommandContext;\n"
+            "use crate::commands::plane;\n"
+            "use super::board::helper;\n"
+            "use self::helper;\n"
+            "use crate::store;\n",
+        )
+        assert run_checks(root) == []
+
+        # Nested files resolve `super::` hops to `commands`.
+        write(
+            root,
+            "crates/neha-space/src/commands/board/tasks.rs",
+            "use super::super::computers::thing;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/commands/computers.rs",
+            "mod board;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/commands/computers/board/nested/leaf.rs",
+            "use super::super::super::super::board::thing;\n",
+        )
+        problems = run_checks(root)
+        assert len(problems) == 2, problems
+        assert (
+            "commands/board/tasks.rs:1: commands::board must not import commands::computers"
+            in problems[0]
+        ), problems[0]
+        assert (
+            "commands/computers/board/nested/leaf.rs:1: commands::computers must not import commands::board"
+            in problems[1]
+        ), problems[1]
+
+        # Comments, strings, and test-only items never make an edge.
+        write(root, "crates/neha-space/src/commands/board/tasks.rs", "use super::super::board::thing;\n")
+        write(root, "crates/neha-space/src/commands/computers/board/nested/leaf.rs", "pub fn ok() {}\n")
+        write(
+            root,
+            "crates/neha-space/src/commands/computers.rs",
+            "// use crate::commands::board::thing;\n"
+            "const TIP: &str = \"crate::commands::board::thing\";\n"
+            "#[cfg(test)]\nuse crate::commands::board::thing;\n"
+            "#[cfg(test)]\nmod tests;\n",
+        )
+        write(root, "crates/neha-space/src/commands/computers/tests.rs", "use crate::commands::board::thing;\n")
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "pub fn ok() {}\n",
+        )
+        assert run_checks(root) == []
+
+
+def test_command_domain_fence_allowlist_only_shrinks() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(root, "crates/neha-space/src/commands.rs", "mod board;\nmod computers;\n")
+        write(root, "crates/neha-space/src/commands/computers.rs", "pub fn ok() {}\n")
+        write(
+            root,
+            "crates/neha-space/src/commands/board.rs",
+            "use crate::commands::computers::thing;\n",
+        )
+        allow = frozenset({("board", "computers"), ("board", "runs")})
+        problems = run_checks(root, command_domain_allowlist=allow)
+        assert len(problems) == 1, problems
+        assert (
+            "stale COMMAND_CROSS_DOMAIN_ALLOWLIST entry ('board', 'runs')" in problems[0]
+        ), problems[0]
+        assert run_checks(root, command_domain_allowlist=frozenset({("board", "computers")})) == []
+        # The real allowlist holds exactly today's edges.
+        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) == 26
+        for source, target in check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST:
+            assert source in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
+            assert target in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
+            assert source != target, (source, target)
+        # Every domain the router dispatches to is mapped.
+        assert set(check_arch.COMMAND_DOMAIN_MODULES.values()) == {
+            "accounts", "approvals", "attention", "automation", "board", "bots", "chats",
+            "computers", "mcp", "memory", "page", "plugins", "preferences", "providers",
+            "runs", "skill", "vault",
+        }
+
+
+
 def main() -> int:
     tests = (
         test_clean_repo_and_ignores_tests_comments_strings,
@@ -2258,6 +2389,8 @@ def main() -> int:
         test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix,
         test_domain_peer_allowlist_and_cleaned_forbidden_deps,
         test_event_table_reads_only_in_allowlisted_modules,
+        test_command_domain_fence_rejects_cross_domain_imports,
+        test_command_domain_fence_allowlist_only_shrinks,
     )
     for test in tests:
         test()

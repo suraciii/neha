@@ -125,6 +125,7 @@ pub async fn append_in_tx(
     cmd_insert
         .insert("commands")
         .col("command_id", request.command)
+        .col("actor_id", request.actor_id)
         .col("fingerprint", request.fingerprint)
         .col("first_seq", first_seq)
         .col("last_seq", last_seq.as_i64())

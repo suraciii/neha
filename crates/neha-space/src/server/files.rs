@@ -960,7 +960,7 @@ pub(super) async fn bot_library(
 async fn bot_library_items(
     server: &SpaceServer,
     token: &BotToken,
-) -> Result<commands::responses::BoardLibraryResult, ApiError> {
+) -> Result<neha_space_api::responses::BoardLibraryResult, ApiError> {
     let reader = server.store.reader();
     let raw_pages =
         crate::commands::read_library_pages(&reader, &server.state, token.chat, token.acting)
@@ -984,7 +984,7 @@ async fn bot_library_items(
     };
     // Pins are a User's own marks, kept per Library scope; a Bot's run token
     // carries none of them.
-    Ok(commands::responses::BoardLibraryResult {
+    Ok(neha_space_api::responses::BoardLibraryResult {
         pages,
         files,
         pins: Vec::new(),
@@ -1131,16 +1131,16 @@ pub(super) async fn bot_board_read(
     let canvas = container
         .canvas()
         .filter(|_| query.include_canvas)
-        .map(|canvas| commands::responses::BotCanvas {
+        .map(|canvas| neha_space_api::responses::BotCanvas {
             revision: canvas.revision,
             content: canvas.content.clone(),
             updated_at: canvas.updated_at,
         });
-    let result = commands::responses::BotBoardReadResult {
+    let result = neha_space_api::responses::BotBoardReadResult {
         container: if container.is_group() {
-            commands::responses::BotContainerKind::Group
+            neha_space_api::responses::BotContainerKind::Group
         } else {
-            commands::responses::BotContainerKind::Board
+            neha_space_api::responses::BotContainerKind::Board
         },
         id: container.id(),
         name: container.name().to_owned(),
@@ -1165,7 +1165,7 @@ pub(super) async fn bot_task_list(
     let (tasks, total) = bot_tasks(&server, &token, container.id()).await?;
     live_bot_container(&server, &token, container.id())?;
     commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
-    let result = commands::responses::BotTaskListResult { tasks, total };
+    let result = neha_space_api::responses::BotTaskListResult { tasks, total };
     Ok(Json(serde_json::to_value(result).map_err(|_| {
         ApiError::internal("the Tasks could not be serialized")
     })?))
@@ -1204,7 +1204,7 @@ pub(super) async fn bot_task_get(
     let (messages, truncated) = bot_thread_tail(&server, &token, view.thread, tail, None).await?;
     live_bot_container(&server, &token, view.group)?;
     commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
-    let result = commands::responses::BotTaskReadResult {
+    let result = neha_space_api::responses::BotTaskReadResult {
         task: bot_task_view(view),
         messages,
         truncated,
@@ -1241,7 +1241,7 @@ pub(super) async fn bot_thread_read(
         bot_thread_tail(&server, &token, thread, tail, query.before_seq).await?;
     live_bot_container(&server, &token, container.id())?;
     commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
-    let result = commands::responses::BotThreadReadResult {
+    let result = neha_space_api::responses::BotThreadReadResult {
         thread,
         messages,
         truncated,
@@ -1380,7 +1380,7 @@ async fn bot_tasks(
     server: &SpaceServer,
     token: &BotToken,
     container: Id,
-) -> Result<(Vec<commands::responses::BotTaskView>, u64), ApiError> {
+) -> Result<(Vec<neha_space_api::responses::BotTaskView>, u64), ApiError> {
     {
         let state = server
             .state
@@ -1430,8 +1430,8 @@ fn is_terminal_task(state: neha::record::TaskState) -> bool {
 }
 
 /// Narrows one projected Task to the fields a Bot pull carries.
-fn bot_task_view(task: neha_record::state::TaskView) -> commands::responses::BotTaskView {
-    commands::responses::BotTaskView {
+fn bot_task_view(task: neha_record::state::TaskView) -> neha_space_api::responses::BotTaskView {
+    neha_space_api::responses::BotTaskView {
         task: task.task,
         group: task.group,
         thread: task.thread,

@@ -11,13 +11,13 @@ use neha_record::state::State;
 use neha_space_api::responses::{
     FeatureFlagDetailView, FeatureFlagsResult, LabFlagView, LabsSetResult,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::error::ApiError;
 use crate::identity::Account;
 
 use super::authority::require_still_administers;
-use super::{CommandContext, Outcome, append, recorded_outcome, replay_owned};
+use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
 
 /// Evaluates one [`FeatureFlag`] for `account` against one captured ruleset
 /// and optional Space state snapshot.
@@ -207,18 +207,11 @@ pub(super) async fn feature_flags_command(
     })
 }
 
-/// Builds the public and recorded result pair for `labs_set`.
+/// Strips the `"user"` replay-ownership tag a receipt recorded before schema
+/// 78, so a replayed `labs_set` answers with the declared result shape alone.
 ///
-/// The recorded copy tags `"user": account` so [`replay_owned`] authorizes
-/// retries; [`public_outcome`] strips `"user"` before answering clients.
-fn answer(account: Id, result: &LabsSetResult) -> (Value, Value) {
-    let public = json!(result);
-    let mut recorded = public.clone();
-    recorded["user"] = json!(account);
-    (public, recorded)
-}
-
-/// Strips the internal `"user"` replay-ownership tag from an outcome.
+/// The receipt's `actor_id` authorizes the replay now; no new result carries
+/// the tag, so this only touches historical rows.
 fn public_outcome(mut outcome: Outcome) -> Outcome {
     if let Some(object) = outcome.result.as_object_mut() {
         object.remove("user");
@@ -306,13 +299,14 @@ pub(super) async fn labs_set_command(
         revision: ruleset.revision,
         lab: lab_flag_view(&ruleset, flag, scope, input.enabled, true),
     };
-    let (public, recorded) = answer(account.id, &result);
+    let result = serde_json::to_value(&result).map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded),
+        Some(result.clone()),
         None,
     )
     .await?;
@@ -342,7 +336,7 @@ pub(super) async fn labs_set_command(
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: public,
+        result,
         queued: Vec::new(),
         events: appended.events,
     })

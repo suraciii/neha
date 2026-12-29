@@ -13,7 +13,7 @@ use neha::surface::{CommandCall, VaultGrant, VaultSecret, VaultSet, VaultSubmiss
 use neha::vault::{
     VaultBots, VaultFieldSpec, VaultFieldType, VaultKind, VaultSchema, VaultTemplate, VaultVariable,
 };
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     VaultDeclineResult, VaultEntry, VaultEntryResult, VaultList, VaultRequest, VaultSubmitResult,
     VaultUse,
 };
@@ -1308,7 +1308,7 @@ mod tests {
     use clap::Parser as _;
     use neha::id::Id;
     use neha::vault::{VaultFieldSpec, VaultFieldType, VaultSchema, VaultTemplate};
-    use neha_space::commands::responses::{VaultEntry, VaultRequest, VaultUse};
+    use neha_space_api::responses::{VaultEntry, VaultRequest, VaultUse};
 
     use super::super::{Cli, Top};
     use super::{
@@ -2504,7 +2504,7 @@ mod tests {
     #[test]
     fn vault_submit_builds_legacy_structured_and_grant_commands_and_refuses_contradictions() {
         use neha::surface::CommandCall;
-        use neha_space::commands::responses::VaultSubmitResult;
+        use neha_space_api::responses::VaultSubmitResult;
 
         let directory = tempfile::tempdir().unwrap();
         let value_file = write(&directory, "value", "file-secret-4f2c\n");

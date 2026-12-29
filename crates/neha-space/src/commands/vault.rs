@@ -418,6 +418,7 @@ pub(super) async fn vault_set(
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -477,6 +478,7 @@ pub(super) async fn vault_remove(
     let result = json!({"entry": entry, "user": account.id});
     let appended = append_with_vault(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -606,6 +608,7 @@ pub(super) async fn vault_update(
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -758,6 +761,7 @@ pub(super) async fn vault_replace(
     let result = json!({"entry": view.entry, "user": account.id});
     let appended = append_with_vault(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -892,6 +896,7 @@ pub(super) async fn vault_submit(
         });
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             vec![neha_bot::expiry::expiry_draft(due)],
@@ -1170,6 +1175,7 @@ pub(super) async fn vault_submit(
     }
     let appended = append_with_vault(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1430,6 +1436,7 @@ pub(super) async fn vault_decline(
         });
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             vec![neha_bot::expiry::expiry_draft(due)],
@@ -1464,6 +1471,7 @@ pub(super) async fn vault_decline(
     });
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -1481,6 +1489,44 @@ pub(super) async fn vault_decline(
         // The resumed run answers the Bot's call and continues.
         queued: vec![request.bot],
         events: appended.events,
+    })
+}
+
+/// Answers `vault_list`: the caller's Vault requests and entries in one
+/// Chat, or every pending request when no Chat is named.
+pub(crate) async fn vault_list_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+    chat: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    let requests = match chat {
+        Some(chat) => context
+            .store()
+            .reader()
+            .vault_requests_in_chat(account.id, chat, None)
+            .await
+            .map_err(store_error)?,
+        None => context
+            .store()
+            .reader()
+            .pending_vault_requests(Some(account.id), None, false)
+            .await
+            .map_err(store_error)?,
+    };
+    // The projection is read under the lock; the readable probes query
+    // SQLite after it is released and re-read only changed entries.
+    let listing = {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        vault_listing(&state, account.id, chat, &requests)
+    };
+    Ok(Outcome {
+        committed: None,
+        result: vault_list_json(listing, context.store(), context.secrets(), context.state()).await,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }
 

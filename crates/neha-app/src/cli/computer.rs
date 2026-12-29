@@ -12,7 +12,7 @@ use neha::surface::{
 };
 use neha::time::Timestamp;
 use neha_record::state::{ComputerView, SshStatus};
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     ComputerAdminInventory, ComputerAdminRow, ComputerCapability, ComputerDeleteResult,
     ComputerGrantResult, ComputerMachineResult, ComputerResetResult, ControlReleaseResult,
 };
@@ -1442,7 +1442,7 @@ mod tests {
     use neha::surface::{BackgroundProcessItem, BackgroundProcessStatus};
     use neha::time::Timestamp;
     use neha_record::state::{ComputerView, SshStatus};
-    use neha_space::commands::responses::ComputerCapability;
+    use neha_space_api::responses::ComputerCapability;
 
     use super::{
         ComputerCommand, LocalExecutionPolicy, ProcessCommand, computer_phase, computer_row,
@@ -2074,7 +2074,7 @@ mod tests {
             } if shown == bot
         ));
 
-        let released: neha_space::commands::responses::ControlReleaseResult =
+        let released: neha_space_api::responses::ControlReleaseResult =
             serde_json::from_value(serde_json::json!({
                 "user": Id::new(),
                 "bot": bot,
@@ -2086,7 +2086,7 @@ mod tests {
             super::control_release_line(&released),
             format!("Released the screen of Bot {bot}.")
         );
-        let withdrawn: neha_space::commands::responses::ControlReleaseResult =
+        let withdrawn: neha_space_api::responses::ControlReleaseResult =
             serde_json::from_value(serde_json::json!({
                 "user": Id::new(),
                 "bot": bot,

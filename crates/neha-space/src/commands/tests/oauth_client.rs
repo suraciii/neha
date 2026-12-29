@@ -1,11 +1,11 @@
 //! The preconfigured OAuth client commands.
 
-use super::super::responses::{
-    McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
-};
 use super::super::*;
 use super::test_support::*;
 use neha::surface::VaultSecret;
+use neha_space_api::responses::{
+    McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
+};
 
 /// A Space server the Admin connected.
 async fn connect_space_server(space: &TestSpace, admin: Id, url: &str) -> Id {

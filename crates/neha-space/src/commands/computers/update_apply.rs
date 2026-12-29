@@ -12,6 +12,9 @@
 use neha::computer::{ComputerUpdateCapability, ComputerUpdateStatus, UpdateUnavailableReason};
 use neha::record::ComputerUpdatePolicy;
 
+use crate::computer_channel::UpdateRequest;
+use crate::computer_link::UpdateDispatchRefusal;
+
 use super::*;
 
 /// How long a Computer must stay eligible before Auto applies its update.
@@ -72,6 +75,7 @@ pub(crate) async fn computer_set_update_policy(
     .at_version(3);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -274,17 +278,25 @@ pub(super) async fn apply_update(
             ));
         }
     };
-    let frame = neha_computer::HostFrame::ApplyUpdate {
-        request_id,
-        target_version: resolved.target_version,
-        target_build_id: resolved.target_build_id,
-        manifest_path: crate::computer_updates::MANIFEST_PATH.to_owned(),
-        expected_sha256: resolved.expected_sha256,
-        desktop_feed_ticket: resolved.desktop_feed_ticket,
-    };
+    let ResolvedUpdate {
+        target_version,
+        target_build_id,
+        expected_sha256,
+        desktop_feed_ticket,
+    } = resolved;
     context
         .links()
-        .dispatch_update(computer, frame)
+        .channel(computer)
+        .ok_or(UpdateDispatchRefusal::Offline)
+        .and_then(|channel| {
+            channel.apply_update(UpdateRequest {
+                request_id,
+                target_version,
+                target_build_id,
+                expected_sha256,
+                desktop_feed_ticket,
+            })
+        })
         .map_err(|refusal| match refusal {
             crate::computer_link::UpdateDispatchRefusal::Offline => ApiError::unavailable(
                 "this Local Computer is offline; open Neha on the machine, keep it connected, then try again",

@@ -13,7 +13,7 @@ use neha::record::{
 use neha::surface::{AutomationCreate, CommandCall};
 use neha::time::Timestamp;
 use neha_record::state::{AutomationFireView, AutomationView};
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     AutomationCreateResult, AutomationRemoveResult, AutomationRunResult, AutomationUpdateResult,
     BotListEntry,
 };

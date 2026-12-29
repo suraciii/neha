@@ -20,8 +20,8 @@ use neha::surface::{
     CommandCall, DispatchTarget, GroupCreate, GroupUpdate, MessageSend, MessageSendResult,
 };
 use neha_record::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
-use neha_space::commands::responses::BotListEntry;
-use neha_space::commands::responses::{
+use neha_space_api::responses::BotListEntry;
+use neha_space_api::responses::{
     ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
     GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
     GroupLeaveResult, GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,

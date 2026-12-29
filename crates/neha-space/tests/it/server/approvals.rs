@@ -1457,6 +1457,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
         .store
         .append(AppendRequest {
             command: queued_command,
+            actor_id: None,
             fingerprint: format!("legacy:{queued_command}"),
             events: legacy(queued_message, queued, queued_command, false),
             result: None,
@@ -1476,6 +1477,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
         .store
         .append(AppendRequest {
             command: started_command,
+            actor_id: None,
             fingerprint: format!("legacy:{started_command}"),
             events: legacy(started_message, started, started_command, true),
             result: None,

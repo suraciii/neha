@@ -18,7 +18,7 @@ use neha_bot::memory::{
 use neha_record::state::{BotView, State};
 
 use crate::commands::{
-    CommandContext, Outcome, append, memory_entry_json, memory_limits_json, recorded_outcome,
+    CommandContext, Outcome, append, memory_entry_json, memory_limits_json, read, recorded_outcome,
     replay_owned, store_error,
 };
 
@@ -178,7 +178,7 @@ pub(crate) async fn memory_save(
             result["user"] = json!(account.id);
             context
                 .store()
-                .record_command_result(command_id, fingerprint.clone(), result.clone())
+                .record_command_result(command_id, fingerprint.clone(), account.id, result.clone())
                 .await
                 .map_err(store_error)?;
             return Ok(Outcome {
@@ -204,6 +204,7 @@ pub(crate) async fn memory_save(
     let draft = EventDraft::new(EventKind::MemoryAdded, Author::Bot(bot), data).acting(account.id);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -284,6 +285,7 @@ pub(crate) async fn memory_remove(
     let result = json!({"memory": entry.memory, "user": account.id});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -300,5 +302,34 @@ pub(crate) async fn memory_remove(
         result,
         queued: Vec::new(),
         events: appended.events,
+    })
+}
+
+/// Answers `memory_list`: one Bot's Memory entries as its owner reads them.
+pub(crate) async fn memory_list_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.can_use_bot(bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+    }
+    let active_memories = context
+        .store()
+        .reader()
+        .bot_memories(bot, true)
+        .await
+        .map_err(store_error)?;
+    read(context.state(), |state| {
+        let bot = state
+            .can_use_bot(bot, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        memory_list_with(state, bot, account.id, &active_memories)
     })
 }

@@ -133,6 +133,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert_digest_watermark_shape(&mut connection).await;
     assert_p2p_peer_shape(&mut connection).await;
     assert_bot_template_link_shape(&mut connection).await;
+    assert_command_actor_shape(&mut connection).await;
     assert_bots_starter_prompts_shape(&mut connection).await;
     assert_web_search_shapes(&mut connection).await;
     assert_computer_update_policy_shape(&mut connection).await;
@@ -413,6 +414,15 @@ async fn assert_event_fact_shapes(connection: &mut SqliteConnection) {
         ],
         "run_steers keys (run_id, message_id) with a required event sequence"
     );
+}
+
+/// Removes the additive schema 78 objects so a fresh database simulates a
+/// schema 77 source before a migration test.
+async fn drop_schema_78_objects(connection: &mut SqliteConnection) {
+    sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
 }
 
 /// Removes the additive schema 77 objects so a fresh database simulates a
@@ -833,6 +843,7 @@ async fn upgrades_a_schema_sixty_nine_database_to_seventy_one_with_unicode_folde
         .await
         .unwrap();
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut connection)
         .await
@@ -919,6 +930,7 @@ async fn upgrades_a_schema_sixty_nine_database_expands_legacy_flat_folders_and_a
     }
     // A legacy record with no completeness watermark or per-Computer maps.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE bot_workspace_dir_reservations")
         .execute(&mut connection)
         .await
@@ -1063,6 +1075,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         ),
         ("run_steers_seq", "DROP INDEX run_steers_seq"),
         ("runs_queued_at", "DROP INDEX runs_queued_at"),
+        (
+            "commands.actor_id",
+            "ALTER TABLE commands DROP COLUMN actor_id",
+        ),
         (
             "tasks.external_taint",
             "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -1314,6 +1330,7 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         .execute(&mut opened)
         .await
         .unwrap();
+    drop_schema_78_objects(&mut opened).await;
     sqlx::query("PRAGMA user_version = 69")
         .execute(&mut opened)
         .await
@@ -1568,6 +1585,7 @@ async fn upgrades_a_v73_database_to_v74_with_read_watermarks() {
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-73 database prior to `read_watermarks` and `origin_run_id`.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE read_watermarks")
         .execute(&mut connection)
         .await
@@ -1602,6 +1620,7 @@ async fn upgrades_a_v74_database_to_v75_with_background_process_origin_run_id() 
     // Simulate a schema-74 database prior to `background_processes.origin_run_id`
     // and `background_processes.externally_tainted`.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("ALTER TABLE background_processes DROP COLUMN origin_run_id")
         .execute(&mut connection)
         .await
@@ -1632,6 +1651,7 @@ async fn upgrades_a_v75_database_to_v76_with_memory_tombstones() {
     migrate(&mut connection).await.unwrap();
     // Simulate a schema-75 database prior to the schema 76 tombstone table.
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("DROP TABLE memory_tombstones")
         .execute(&mut connection)
         .await
@@ -1688,6 +1708,7 @@ async fn upgrades_a_v76_database_to_v77_with_event_fact_columns_and_run_steers()
         .await
         .unwrap();
     }
+    drop_schema_78_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 76")
         .execute(&mut connection)
         .await
@@ -1707,6 +1728,125 @@ async fn upgrades_a_v76_database_to_v77_with_event_fact_columns_and_run_steers()
     assert!(index_exists(&mut connection, "run_steers_seq").await);
     assert!(index_exists(&mut connection, "runs_queued_at").await);
     assert_event_fact_shapes(&mut connection).await;
+    assert_command_actor_shape(&mut connection).await;
+}
+
+async fn assert_command_actor_shape(connection: &mut SqliteConnection) {
+    let columns = table_columns(connection, "commands").await;
+    let actor = columns
+        .iter()
+        .find(|(name, ..)| name == "actor_id")
+        .map(|(_, kind, notnull, default, _)| (kind.clone(), *notnull, default.clone()));
+    assert_eq!(
+        actor,
+        Some(("TEXT".to_owned(), 0, None)),
+        "commands.actor_id is a nullable TEXT column without a default"
+    );
+    let nullable: i64 = sqlx::query_scalar(
+        "SELECT \"notnull\" FROM pragma_table_info('commands') WHERE name = 'actor_id'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(nullable, 0, "commands.actor_id is nullable");
+}
+
+#[tokio::test]
+async fn upgrades_a_v77_database_to_v78_backfilling_command_actors_from_legacy_markers() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    drop_schema_78_objects(&mut connection).await;
+    let owner = Id::new();
+    let legacy_owned = Id::new();
+    let legacy_malformed = Id::new();
+    let legacy_markerless = Id::new();
+    let legacy_not_json = Id::new();
+    let settled_by_run = Id::new();
+    for (command, result) in [
+        (legacy_owned, Some(r#"{"user":"<owner>","status":"done"}"#)),
+        (legacy_malformed, Some(r#"{"user":"not-an-id"}"#)),
+        (legacy_markerless, Some(r#"{"status":"done"}"#)),
+        (legacy_not_json, Some("not json")),
+        // A Run still in flight when the Space stopped: its result is the
+        // `running` placeholder, which carries no marker.
+        (settled_by_run, Some(r#"{"status":"running"}"#)),
+    ] {
+        sqlx::query(
+            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+             VALUES (?, 'legacy', 0, 0, ?)",
+        )
+        .bind(command.to_string())
+        .bind(result.map(|result| result.replace("<owner>", &owner.to_string())))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result) \
+                 VALUES ('no-result', 'legacy', 0, 0, NULL)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 77")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        !table_columns(&mut connection, "commands")
+            .await
+            .iter()
+            .any(|(name, ..)| name == "actor_id")
+    );
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert_command_actor_shape(&mut connection).await;
+    let actors: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT command_id, actor_id FROM commands ORDER BY command_id")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    let actor_of = |command: &Id| {
+        actors
+            .iter()
+            .find(|(id, _)| id == &command.to_string())
+            .and_then(|(_, actor)| actor.clone())
+    };
+    assert_eq!(actor_of(&legacy_owned), Some(owner.to_string()));
+    assert_eq!(actor_of(&legacy_malformed), None);
+    assert_eq!(actor_of(&legacy_markerless), None);
+    assert_eq!(actor_of(&legacy_not_json), None);
+    assert_eq!(actor_of(&settled_by_run), None);
+    assert!(
+        actors
+            .iter()
+            .any(|(id, actor)| id == "no-result" && actor.is_none())
+    );
+
+    // A fresh database carries the column through the same step, and a value a
+    // schema 78 writer stored survives a repeated migration untouched.
+    sqlx::query("UPDATE commands SET actor_id = ? WHERE command_id = ?")
+        .bind(owner.to_string())
+        .bind(legacy_malformed.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert!(verify_current_reader(&mut connection).await.unwrap());
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT actor_id FROM commands WHERE command_id = ?")
+            .bind(legacy_malformed.to_string())
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(stored, Some(owner.to_string()));
 }
 
 #[tokio::test]
@@ -1714,6 +1854,7 @@ async fn upgrades_a_v76_database_to_v77_backfilling_retained_event_facts() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     drop_schema_77_objects(&mut connection).await;
+    drop_schema_78_objects(&mut connection).await;
     let base = 1_700_000_000_000_000_i64;
     let at = |seq: i64| base + seq;
     let owner = Id::new();

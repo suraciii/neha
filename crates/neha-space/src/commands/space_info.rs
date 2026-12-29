@@ -1,10 +1,10 @@
 //! The Space summary read shared by the `space_info` tool and `neha space info`.
 
 use crate::commands::computers::hosted_computer_available;
-use crate::commands::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
 use crate::commands::{CommandContext, Outcome};
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
+use neha_space_api::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
 
 /// Returns whether a Space is a personal Local deployment.
 ///

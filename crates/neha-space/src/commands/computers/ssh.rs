@@ -465,6 +465,7 @@ async fn computer_ssh_create_inner(
     }
     let request =
         neha_record_sql::store::AppendRequest::new(command_id, fingerprint.clone(), drafts)
+            .with_actor(account.id)
             .with_result(result.clone())
             .with_secret_writes(vec![secret_write])
             .with_vault_writes(vault_writes);
@@ -704,6 +705,7 @@ pub(crate) async fn computer_ssh_update(
     pause_ssh_update_before_append(command_id).await;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,

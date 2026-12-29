@@ -16,12 +16,12 @@ use neha::template::{
     parse_bot_template, scan_template_secrets,
 };
 
-use super::super::responses::{
-    BotTemplateExportResult, BotTemplatePluginState, BotTemplatePreviewResult,
-};
 use crate::commands::{Outcome, execute};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
+use neha_space_api::responses::{
+    BotTemplateExportResult, BotTemplatePluginState, BotTemplatePreviewResult,
+};
 
 fn session() -> Session {
     Session {

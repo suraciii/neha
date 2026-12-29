@@ -775,9 +775,10 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
-        (**self).record_command_result(command, fingerprint, result)
+        (**self).record_command_result(command, fingerprint, actor, result)
     }
     fn set_library_pin(
         &self,
@@ -1027,8 +1028,9 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        (**self).claim_command(command, fingerprint)
+        (**self).claim_command(command, fingerprint, actor)
     }
     fn settle_command(
         &self,

@@ -25,12 +25,12 @@ use neha_record_sql::store::ProjectedStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::commands::responses::{
+use crate::error::ApiError;
+use crate::identity::Account;
+use neha_space_api::responses::{
     SkillDraftConfirmResult, SkillDraftDismissResult, SkillDraftScriptView, SkillDraftView,
     SkillSaveUndoResult,
 };
-use crate::error::ApiError;
-use crate::identity::Account;
 
 use super::skill::{store_scripts, validate_scripts};
 use super::{
@@ -1336,7 +1336,7 @@ pub(crate) async fn skill_draft_confirm(
     drafts.push(card_message_draft(
         draft.bot, account.id, draft.chat, None, &saved,
     )?);
-    let mut result = serde_json::to_value(SkillDraftConfirmResult {
+    let result = serde_json::to_value(SkillDraftConfirmResult {
         skill: plan.skill,
         name: plan.snapshot.name.clone(),
         title: plan.title.clone(),
@@ -1344,11 +1344,9 @@ pub(crate) async fn skill_draft_confirm(
         library: plan.library,
     })
     .map_err(json_error)?;
-    // The recorded result names its User, so a retry can be matched to the
-    // caller who may read it again.
-    result["user"] = json!(account.id);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1396,14 +1394,14 @@ pub(crate) async fn skill_draft_dismiss(
     }
     let dismissed = dismissed_card(&draft, &arguments.draft)?;
     let card = card_message_draft(draft.bot, account.id, draft.chat, None, &dismissed)?;
-    let mut result = serde_json::to_value(SkillDraftDismissResult {
+    let result = serde_json::to_value(SkillDraftDismissResult {
         draft: arguments.draft,
         dismissed: true,
     })
     .map_err(json_error)?;
-    result["user"] = json!(account.id);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![card],
@@ -1566,10 +1564,10 @@ pub(crate) async fn skill_save_undo(
         None,
         &undone,
     )?);
-    let mut result = serde_json::to_value(result).map_err(json_error)?;
-    result["user"] = json!(account.id);
+    let result = serde_json::to_value(result).map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,

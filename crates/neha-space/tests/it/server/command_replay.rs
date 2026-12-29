@@ -316,14 +316,14 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
     .await;
     assert_eq!(replay, first);
 
-    let typed: neha_space::commands::responses::ProviderRefreshResult =
+    let typed: neha_space_api::responses::ProviderRefreshResult =
         serde_json::from_value(replay).expect("the replayed answer reads as the declared type");
     assert_eq!(typed.provider, provider);
     assert_eq!(typed.refreshed_from.as_deref(), Some("named"));
 
     let mut historical = first;
     historical.as_object_mut().unwrap().remove("refreshed_from");
-    let historical: neha_space::commands::responses::ProviderRefreshResult =
+    let historical: neha_space_api::responses::ProviderRefreshResult =
         serde_json::from_value(historical).expect("an older recorded answer still reads");
     assert_eq!(historical.refreshed_from, None);
 
@@ -392,8 +392,11 @@ async fn recorded_commands_replay_only_to_their_owner() {
         "one Creator Bot was created"
     );
 
-    // A result written before the top-level `user` names the creator as the
-    // Bot's owner still replays for that creator and nobody else.
+    let owner: Id = serde_json::from_value(created["user"].clone()).unwrap();
+
+    // A row written before schema 78 carries no actor, and one written before
+    // the top-level `user` names the creator only as the Bot's owner. It still
+    // replays for that creator and nobody else.
     let call = add_bot("Legacy", None);
     let created = command(&mut socket, Id::new(), call.clone()).await;
     let mut legacy = created.clone();
@@ -402,15 +405,39 @@ async fn recorded_commands_replay_only_to_their_owner() {
     running
         .test_fields()
         .store
-        .record_command_result(command_id, &command_fingerprint(&call), legacy.clone())
+        .record_command_result(
+            command_id,
+            &command_fingerprint(&call),
+            owner,
+            legacy.clone(),
+        )
         .await
         .unwrap();
+    forget_receipt_actor(&running, command_id).await;
     let replay = command(&mut socket, command_id, call.clone()).await;
     assert_eq!(replay, legacy);
-    let refused = try_command(&mut grace_socket, command_id, call).await;
+    let refused = try_command(&mut grace_socket, command_id, call.clone()).await;
     assert!(
         matches!(refused, Err((ErrorCode::Forbidden, _))),
         "another account cannot replay an old Bot create: {refused:?}"
+    );
+
+    // The receipt's actor is authoritative: a legacy marker naming another
+    // User does not move the record.
+    let mut conflicting = created;
+    conflicting["user"] = json!(Id::new());
+    let command_id = Id::new();
+    running
+        .test_fields()
+        .store
+        .record_command_result(command_id, &command_fingerprint(&call), owner, conflicting)
+        .await
+        .unwrap();
+    command(&mut socket, command_id, call.clone()).await;
+    let refused = try_command(&mut grace_socket, command_id, call).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::Forbidden, _))),
+        "the actor decides, not a conflicting legacy marker: {refused:?}"
     );
 
     // A Bot update replays after its Bot is deleted, only for its owner.
@@ -491,8 +518,9 @@ async fn recorded_commands_replay_only_to_their_owner() {
         "parameter matching does not change the owner refusal"
     );
 
-    // A recorded rule removal answers only its owner; an unowned historical
-    // result is refused to everyone and a replay writes no events.
+    // A recorded rule removal answers only its owner; a legacy row that
+    // carries its owner only as the `user` marker still replays, an unowned
+    // historical result is refused to everyone, and a replay writes no events.
     let (computer, _machine) =
         paired_computer_with_token(&mut socket, &running, &machine_token_n(51)).await;
     let created = command(&mut socket, Id::new(), add_bot("OwnerRule", Some(computer))).await;
@@ -516,6 +544,7 @@ async fn recorded_commands_replay_only_to_their_owner() {
         .record_command_result(
             command_id,
             &fingerprint,
+            owner,
             json!({"rule": rule, "user": owner}),
         )
         .await
@@ -532,16 +561,65 @@ async fn recorded_commands_replay_only_to_their_owner() {
         matches!(other, Err((ErrorCode::Forbidden, _))),
         "another User cannot read the confirmation: {other:?}"
     );
+    assert_eq!(
+        receipt_actor(&running, command_id).await,
+        Some(owner.to_string()),
+        "the receipt names the User who ran the command"
+    );
 
-    let legacy_id = Id::new();
+    // A mute's declared result carries no `user` at all, so it shows the
+    // actor column alone at work: a new row needs no marker to replay.
+    let mute = CommandCall::NotificationMute {
+        scope: neha::record::NotificationScope::Space,
+        muted: true,
+    };
+    let mute_fingerprint = command_fingerprint(&mute);
+    let mute_result = json!({"scope": {"kind": "space"}, "muted": true});
+    let markerless_id = Id::new();
     running
         .test_fields()
         .store
-        .record_command_result(legacy_id, &fingerprint, json!({"rule": rule}))
+        .record_command_result(markerless_id, &mute_fingerprint, owner, mute_result.clone())
         .await
         .unwrap();
+    let replayed = try_command(&mut socket, markerless_id, mute.clone())
+        .await
+        .unwrap();
+    assert_eq!(replayed.1, mute_result);
+    let refused = try_command(&mut grace_socket, markerless_id, mute.clone()).await;
+    assert!(matches!(refused, Err((ErrorCode::Forbidden, _))));
+
+    // A pre-78 row without an actor follows its legacy `user` marker.
+    let legacy_id = Id::new();
+    let mut legacy_result = mute_result.clone();
+    legacy_result["user"] = json!(owner);
+    running
+        .test_fields()
+        .store
+        .record_command_result(legacy_id, &mute_fingerprint, owner, legacy_result.clone())
+        .await
+        .unwrap();
+    forget_receipt_actor(&running, legacy_id).await;
+    let replayed = try_command(&mut socket, legacy_id, mute.clone()).await;
+    assert_eq!(
+        replayed.unwrap().1,
+        legacy_result,
+        "a legacy row replays to the User its marker names, unchanged"
+    );
+    let refused = try_command(&mut grace_socket, legacy_id, mute.clone()).await;
+    assert!(matches!(refused, Err((ErrorCode::Forbidden, _))));
+
+    // A row that names no owner either way is refused to everyone.
+    let unowned_id = Id::new();
+    running
+        .test_fields()
+        .store
+        .record_command_result(unowned_id, &mute_fingerprint, owner, mute_result.clone())
+        .await
+        .unwrap();
+    forget_receipt_actor(&running, unowned_id).await;
     for socket in [&mut socket, &mut grace_socket] {
-        let legacy = try_command(socket, legacy_id, call.clone()).await;
+        let legacy = try_command(socket, unowned_id, mute.clone()).await;
         assert!(
             matches!(legacy, Err((ErrorCode::Forbidden, _))),
             "an unowned recorded result is not replayed: {legacy:?}"
@@ -556,6 +634,39 @@ async fn recorded_commands_replay_only_to_their_owner() {
     grace_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+/// Simulates a receipt an N-1 writer left behind: no schema 78 actor column.
+async fn forget_receipt_actor(running: &Running, command: Id) {
+    let database = receipt_database(running).await;
+    sqlx::query("UPDATE commands SET actor_id = NULL WHERE command_id = ?")
+        .bind(command.to_string())
+        .execute(&database)
+        .await
+        .unwrap();
+    database.close().await;
+}
+
+/// Reads the actor one receipt names, straight from the schema 78 column.
+async fn receipt_actor(running: &Running, command: Id) -> Option<String> {
+    let database = receipt_database(running).await;
+    let actor = sqlx::query_scalar("SELECT actor_id FROM commands WHERE command_id = ?")
+        .bind(command.to_string())
+        .fetch_one(&database)
+        .await
+        .unwrap();
+    database.close().await;
+    actor
+}
+
+async fn receipt_database(running: &Running) -> sqlx::SqlitePool {
+    let home = running.server_home();
+    sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        home.join("db/neha.sqlite3").display()
+    ))
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]

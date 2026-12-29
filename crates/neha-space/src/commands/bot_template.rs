@@ -20,12 +20,12 @@ use neha::template::{
     scan_template_secrets, template_file_name,
 };
 
-use crate::commands::responses::{
+use crate::error::ApiError;
+use crate::identity::Account;
+use neha_space_api::responses::{
     BotTemplateExportResult, BotTemplatePluginState, BotTemplatePluginStatus,
     BotTemplatePreviewResult,
 };
-use crate::error::ApiError;
-use crate::identity::Account;
 
 use super::bot_template_fetch::{TemplateFetchError, fetch_template_url};
 use super::{CommandContext, Outcome, json_error, store_error};

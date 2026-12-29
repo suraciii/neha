@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::Subcommand;
 use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult, ReviewModelSource,
 };
 

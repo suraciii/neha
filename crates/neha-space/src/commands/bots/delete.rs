@@ -204,6 +204,7 @@ pub(crate) async fn bot_delete_inner(
     .await?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -238,10 +239,8 @@ pub(crate) async fn bot_delete_inner(
     }
     let closed = context.screens().close_for_bot_locked(bot);
     for screen in &closed.sessions {
-        if let Some(link) = context.links().link(screen.computer) {
-            link.notify(neha_computer::HostFrame::ScreenClose {
-                session: screen.session.clone(),
-            });
+        if let Some(channel) = context.links().channel(screen.computer) {
+            channel.close_screen(&screen.session);
         }
     }
     if let Some(control) = &ended.control {

@@ -1377,14 +1377,14 @@ impl RedactingRuntime<'_> {
         let Some(plane) = &self.plane else {
             return;
         };
-        let Some(link) = plane.links.link(computer) else {
+        let Some(channel) = plane.links.channel(computer) else {
             return;
         };
-        link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
-            bot: self.bot.to_string(),
-            owner_key: Some(start.owner_key.clone()),
-            session: Some(reply.session.clone()),
-        });
+        channel.stop_process_scope(
+            &self.bot.to_string(),
+            Some(&start.owner_key),
+            Some(&reply.session),
+        );
     }
 
     /// Applies the session's withheld tail to one successful answer.

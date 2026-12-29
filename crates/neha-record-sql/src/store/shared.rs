@@ -274,9 +274,9 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn claim_command( &self, command: Id, fingerprint: String, ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
+    fn claim_command( &self, command: Id, fingerprint: String, actor: Id, ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::claim_command(&mut exec, command, &fingerprint).await }))
+            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::claim_command(&mut exec, command, &fingerprint, actor).await }))
                 .await
                 .map_err(StoreError::from)
         })
@@ -783,12 +783,13 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn record_command_result( &self, command: Id, fingerprint: String, result: serde_json::Value, ) -> BoxFuture<'_, Result<(), StoreError>> {
+    fn record_command_result( &self, command: Id, fingerprint: String, actor: Id, result: serde_json::Value, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::record_command_result(
                                 &mut exec,
                                 command,
                                 &fingerprint,
+                                actor,
                                 &result,
                             )
                             .await }))

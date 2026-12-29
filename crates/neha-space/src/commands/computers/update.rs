@@ -386,6 +386,7 @@ pub(crate) async fn computer_update(
     };
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -616,6 +617,7 @@ async fn local_workspace_update(
         EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data).at_version(2);
     let appended = match append(
         context.store(),
+        update.account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -739,6 +741,7 @@ async fn ssh_workspace_update(update: WorkspaceUpdate<'_, '_>) -> Result<Outcome
     let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
     let appended = append(
         context.store(),
+        update.account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -824,6 +827,7 @@ pub(crate) async fn computer_rename(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -912,6 +916,7 @@ pub(crate) async fn computer_execution_policy_set(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -966,31 +971,15 @@ pub(crate) async fn computer_permission_request(
             ));
         }
     }
-    let link = context.links().link(computer).ok_or_else(|| {
+    let channel = context.links().channel(computer).ok_or_else(|| {
         ApiError::unavailable(
             "this Local Computer is offline; open it on the machine, keep it connected, then try again",
         )
     })?;
-    let id = context.links().next_id();
-    let answer = match tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        link.request(
-            id,
-            neha_computer::HostFrame::PermissionRequest {
-                id,
-                permission,
-                open_settings,
-            },
-        ),
-    )
-    .await
-    {
-        Ok(answer) => answer,
-        Err(_) => {
-            return Err(ApiError::unavailable(
-                "the Local Computer did not answer the permission request in time; check that it is still connected, then try again",
-            ));
-        }
+    let Some(answer) = channel.request_permission(&permission, open_settings).await else {
+        return Err(ApiError::unavailable(
+            "the Local Computer did not answer the permission request in time; check that it is still connected, then try again",
+        ));
     };
     let message = match answer {
         Answer::ActionResult { result, .. }

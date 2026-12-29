@@ -137,6 +137,7 @@ pub(crate) async fn group_create(
     });
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -214,6 +215,7 @@ pub(crate) async fn group_update(
     result["user"] = json!(account.id);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -319,6 +321,7 @@ pub(crate) async fn group_member_add(
     let result = json!({"group": group, "user": account.id});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -594,6 +597,7 @@ async fn remove_group_member(
     let result = json!({"group": group, "user": account.id});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -704,6 +708,7 @@ pub(crate) async fn group_archive(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -827,6 +832,7 @@ pub(crate) async fn group_delete(
     let result = json!({"group": group, "deleted": true, "user": account.id});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -875,7 +881,7 @@ pub(crate) async fn chat_open(
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
             .store()
-            .record_command_result(command_id, fingerprint, outcome.result.clone())
+            .record_command_result(command_id, fingerprint, account.id, outcome.result.clone())
             .await
             .map_err(store_error)?;
         return Ok(outcome);
@@ -892,7 +898,7 @@ pub(crate) async fn chat_open(
     if let Some(outcome) = open_chat_outcome(context, account, bot).await? {
         context
             .store()
-            .record_command_result(command_id, fingerprint, outcome.result.clone())
+            .record_command_result(command_id, fingerprint, account.id, outcome.result.clone())
             .await
             .map_err(store_error)?;
         return Ok(outcome);
@@ -926,6 +932,7 @@ pub(crate) async fn chat_open(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -1148,6 +1155,7 @@ pub(crate) async fn record_prepared_file(
     );
     let appended = append(
         store,
+        owner,
         Id::new(),
         format!("file.add:{}", data.sha256),
         vec![draft],
@@ -1497,6 +1505,7 @@ pub(crate) async fn group_canvas_save(
         .store()
         .append(
             neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+                .with_actor(account.id)
                 .with_result(result.clone())
                 .with_at(at),
         )
@@ -1661,6 +1670,7 @@ pub(crate) async fn group_grant_set(
     drafts.push(draft);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1840,6 +1850,7 @@ async fn revoke_everyone(
     drafts.push(draft);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1938,6 +1949,7 @@ pub(crate) async fn group_bot_subscribe(
     });
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

@@ -1614,6 +1614,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
         std::fs::create_dir_all(&workspace).expect("the Workspace");
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            local.id,
             Id::new(),
             "disabled-leave-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -1770,6 +1771,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         let computer = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            member_local.id,
             Id::new(),
             "page-race-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -1904,6 +1906,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     let computer = Id::new();
     neha_space::commands::test_support::commit_append_for_test(
         &server.store,
+        member_local.id,
         Id::new(),
         "impact-computer".to_owned(),
         vec![neha::record::EventDraft::new(
@@ -1947,6 +1950,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
     // shared access an earlier release recorded instead.
     neha_space::commands::test_support::commit_append_for_test(
         &server.store,
+        member_local.id,
         Id::new(),
         "share-secret-bot".to_owned(),
         vec![neha::record::EventDraft::new(
@@ -2446,6 +2450,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         let run = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            local.id,
             Id::new(),
             "queued-run".to_owned(),
             vec![
@@ -2652,6 +2657,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let computer = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            owner_local.id,
             Id::new(),
             "run-leave-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -2693,6 +2699,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         // seed the historical shared access an earlier release recorded.
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            owner_local.id,
             Id::new(),
             "run-leave-share".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -2717,6 +2724,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let message = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            other_local.id,
             Id::new(),
             "run-leave-queued".to_owned(),
             vec![
@@ -2741,6 +2749,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         .expect("the queued Run");
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            other_local.id,
             Id::new(),
             "run-leave-started".to_owned(),
             vec![

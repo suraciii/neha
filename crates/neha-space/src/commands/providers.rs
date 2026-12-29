@@ -447,6 +447,7 @@ pub(super) async fn provider_edit(
     let _commit = context.locks().provider_commit().await;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -509,6 +510,7 @@ pub(super) async fn provider_remove(
     let _commit = context.locks().provider_commit().await;
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -616,6 +618,7 @@ pub(super) async fn model_default(
                     data,
                 )],
             )
+            .with_actor(account.id)
             .with_result(result.clone())
             .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
                 updated_at: context.expiry().clock().now().as_microseconds(),

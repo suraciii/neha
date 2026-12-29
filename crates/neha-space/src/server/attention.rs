@@ -18,9 +18,9 @@ use neha::id::Id;
 use neha::record::NotificationScope;
 use serde::Serialize;
 
-use crate::commands::responses::{AttentionConversationKind, AttentionKind};
 use crate::commands::store_error;
 use crate::error::ApiError;
+use neha_space_api::responses::{AttentionConversationKind, AttentionKind};
 
 use super::{Authed, SpaceServer};
 

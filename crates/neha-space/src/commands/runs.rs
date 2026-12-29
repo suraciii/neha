@@ -266,7 +266,7 @@ pub(crate) async fn run_stop(
             }
             context
                 .store()
-                .record_command_result(command_id, fingerprint, result.clone())
+                .record_command_result(command_id, fingerprint, account.id, result.clone())
                 .await
                 .map_err(store_error)?;
             Ok(Outcome {
@@ -340,6 +340,7 @@ pub(crate) async fn run_stop(
             // descendants that no Task claim owns.
             let appended = crate::commit::append(
                 context.store(),
+                account.id,
                 command_id,
                 fingerprint,
                 drafts,
@@ -536,6 +537,7 @@ async fn settle_bound_task(
     }
     let appended = crate::commit::append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1301,7 +1303,7 @@ mod tests {
         assert_eq!(shown["steps"], json!(run.steps));
         assert_eq!(shown["plan"], json!(run.plan));
         // The declared answer keeps the action's arguments the wire carries.
-        let typed: crate::commands::responses::RunShowResult =
+        let typed: neha_space_api::responses::RunShowResult =
             serde_json::from_value(shown.clone()).expect("the run_show answer fits its type");
         assert_eq!(typed.actions[0].arguments, Some(json!({"command": "true"})));
         assert_eq!(typed.actions[0].summary.as_deref(), Some("true"));

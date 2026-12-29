@@ -660,7 +660,7 @@ async fn create_task(
             attached_file_ids.push(target_id);
         }
     }
-    let mut result = json!({"task": task, "message": message, "state": state, "user": account.id});
+    let mut result = json!({"task": task, "message": message, "state": state});
     let card_for_source_chat = if bot_origin.is_none()
         && let Some(source_chat) = source_chat
     {
@@ -814,6 +814,7 @@ async fn create_task(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1057,6 +1058,7 @@ pub(in crate::commands) async fn task_promote(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1287,6 +1289,7 @@ pub(in crate::commands) async fn task_update(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -1463,6 +1466,7 @@ async fn task_state(
     let result = json!({"task": task_id, "state": state});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(
@@ -1636,6 +1640,7 @@ pub(in crate::commands) async fn task_cancel(
         );
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             drafts,
@@ -1807,6 +1812,7 @@ pub(in crate::commands) async fn task_set_state(
             )?);
             let appended = append(
                 context.store(),
+                account.id,
                 command_id,
                 fingerprint,
                 drafts,
@@ -1879,6 +1885,7 @@ pub(in crate::commands) async fn task_set_state(
             )?);
             let appended = append(
                 context.store(),
+                account.id,
                 command_id,
                 fingerprint,
                 drafts,
@@ -1987,6 +1994,7 @@ pub(in crate::commands) async fn task_set_state(
         prefix.extend(drafts);
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             prefix,

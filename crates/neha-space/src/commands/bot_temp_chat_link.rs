@@ -28,10 +28,10 @@ use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::plane::CommandPlane;
-use crate::commands::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::secrets::Secrets;
+use neha_space_api::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 
 use super::bot_template::refuse_hard_blocks;
 use super::feature_flags::{evaluate_flag, require_flag};

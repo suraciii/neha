@@ -518,6 +518,7 @@ pub(crate) async fn computer_create(
     pause_hosted_create_before_append(command_id).await;
     let appended = match append(
         context.store(),
+        account.id,
         command_id,
         fingerprint.clone(),
         vec![draft],

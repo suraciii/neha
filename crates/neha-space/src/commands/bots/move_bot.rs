@@ -229,6 +229,7 @@ pub(crate) async fn bot_move(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -266,10 +267,8 @@ pub(crate) async fn bot_move(
         .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens().close_for_bot_locked(bot);
     for screen in &ended.sessions {
-        if let Some(link) = context.links().link(screen.computer) {
-            link.notify(neha_computer::HostFrame::ScreenClose {
-                session: screen.session.clone(),
-            });
+        if let Some(channel) = context.links().channel(screen.computer) {
+            channel.close_screen(&screen.session);
         }
     }
     // A run of the Bot that stood aside for the screen it left resumes too:
@@ -300,6 +299,7 @@ pub(crate) async fn bot_move(
     if !drafts.is_empty() {
         let recorded = append(
             context.store(),
+            account.id,
             Id::new(),
             format!("screen.control:move:{bot}"),
             drafts,

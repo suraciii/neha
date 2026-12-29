@@ -264,13 +264,10 @@ pub(crate) async fn record_sign_in(
     drafts: Vec<EventDraft>,
     secret_writes: Vec<SecretWrite>,
 ) -> Result<Vec<Event>, super::ApiError> {
-    let appended = super::append_with_secrets(
+    let appended = super::append_request(
         store,
-        Id::new(),
-        "mcp-sign-in".to_owned(),
-        drafts,
-        None,
-        secret_writes,
+        neha_record_sql::store::AppendRequest::new(Id::new(), "mcp-sign-in".to_owned(), drafts)
+            .with_secret_writes(secret_writes),
     )
     .await?;
     if appended.existing {
@@ -882,13 +879,13 @@ pub(super) async fn mcp_sign_in_start(
     // owns the command and is answered from the flow this process still holds.
     // The marker deliberately carries no sign-in id or bind URL: those name a
     // flow that lives in this process's memory, and another process must not
-    // hand them out. The owner field is what `replay_owned` authorizes a replay
-    // through, and recording it immediately keeps the row settled.
+    // hand them out. The receipt's actor is what `replay_owned` authorizes a
+    // replay through, and recording it immediately keeps the row settled.
     let answer = sign_in_start_answer(sign_in, &bind_url);
-    let stored = sign_in_start_marker(account.id);
+    let stored = sign_in_start_marker();
     if let Err(error) = context
         .store()
-        .record_command_result(command_id, &fingerprint, stored)
+        .record_command_result(command_id, &fingerprint, account.id, stored)
         .await
     {
         context
@@ -913,12 +910,12 @@ fn sign_in_start_answer(sign_in: Id, url: &str) -> Value {
 
 /// The durable marker a sign-in start records under its command.
 ///
-/// It names the owner a replay is authorized through and that the start ran.
-/// It deliberately carries no sign-in id or bind URL: those are process
-/// memory, and persisting them would let another process hand out a flow it
-/// cannot finish.
-pub(super) fn sign_in_start_marker(user: Id) -> Value {
-    json!({"user": user, "started": true})
+/// It records only that the start ran. The acting User lives on the receipt's
+/// `actor_id`, and the marker deliberately carries no sign-in id or bind URL:
+/// those are process memory, and persisting them would let another process
+/// hand out a flow it cannot finish.
+pub(super) fn sign_in_start_marker() -> Value {
+    json!({"started": true})
 }
 
 /// Answers a repeated sign-in start from the flow this process still holds.

@@ -113,6 +113,7 @@ pub(super) async fn skill_add(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -408,6 +409,7 @@ pub(super) async fn skill_update(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -545,6 +547,7 @@ pub(super) async fn skill_remove(
     drafts.push(draft);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -627,7 +630,7 @@ pub(super) async fn bot_skill(
         // cannot turn into a second change.
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -656,6 +659,7 @@ pub(super) async fn bot_skill(
     let draft = EventDraft::new(kind, Author::User(account.id), data);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

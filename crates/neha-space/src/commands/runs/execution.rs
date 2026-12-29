@@ -705,6 +705,7 @@ async fn finish_quiet_terminal(
     drafts.push(draft);
     let appended = crate::commit::append(
         store,
+        pending.acting,
         Id::new(),
         format!("quiet.finish:{}", pending.run),
         drafts,
@@ -762,6 +763,7 @@ async fn finish_quiet_cancelled(
     drafts.push(draft);
     let appended = crate::commit::append(
         store,
+        pending.acting,
         Id::new(),
         format!("quiet.cancel:{}", pending.run),
         drafts,

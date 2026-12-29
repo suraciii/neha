@@ -349,6 +349,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         let computer = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            local.id,
             Id::new(),
             "freeze-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -390,6 +391,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         let run = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            local.id,
             Id::new(),
             "freeze-queued-run".to_owned(),
             vec![

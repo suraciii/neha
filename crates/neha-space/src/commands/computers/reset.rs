@@ -263,7 +263,7 @@ pub(crate) async fn computer_reset(
         }
         None => match context
             .store()
-            .claim_command(command_id, &fingerprint)
+            .claim_command(command_id, &fingerprint, account.id)
             .await
         {
             Ok(None) => {}
@@ -923,14 +923,13 @@ fn reset_replayed(
     // Callers answer a settled record before reaching here. A NULL result that
     // arrives anyway belongs to a reset that is still running or was
     // interrupted, so the id stays usable and the answer says to retry.
+    let actor = recorded_actor(&record, |_| None)?;
     let Some(recorded) = record.result else {
         return Err(ApiError::conflict(
             "the reset this command started has no recorded answer yet; retry the same command",
         ));
     };
-    if recorded.get("user") != Some(&json!(account.id))
-        || recorded.get("computer") != Some(&json!(computer))
-    {
+    if actor != Some(account.id) || recorded.get("computer") != Some(&json!(computer)) {
         return Err(ApiError::forbidden(
             "a recorded reset belongs to another User or Computer",
         ));

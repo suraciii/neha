@@ -1816,6 +1816,7 @@ async fn append_test_page(
     .acting(owner);
     neha_space::commands::test_support::commit_append_for_test(
         &server.store,
+        owner,
         Id::new(),
         "test-page-created".to_owned(),
         vec![created],
@@ -1838,6 +1839,7 @@ async fn append_test_page(
     .acting(owner);
     neha_space::commands::test_support::commit_append_for_test(
         &server.store,
+        owner,
         Id::new(),
         "test-page-saved".to_owned(),
         vec![saved],
@@ -2032,6 +2034,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            member_local.id,
             Id::new(),
             "test-space-computer".to_owned(),
             vec![neha::record::EventDraft::new(
@@ -2292,6 +2295,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         let history = Id::new();
         neha_space::commands::test_support::commit_append_for_test(
             &server.store,
+            member_local.id,
             Id::new(),
             "test-group-history".to_owned(),
             vec![neha::record::EventDraft::new(

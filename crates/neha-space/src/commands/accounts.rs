@@ -5,10 +5,10 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
 use super::authority::{owns_space, require_still_administers};
-use super::responses::SpaceSettings;
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use neha_record::state::{State, UserView};
+use neha_space_api::responses::SpaceSettings;
 
 use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
@@ -129,6 +129,7 @@ pub(super) async fn user_set_role(
     };
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -219,6 +220,7 @@ pub(super) async fn user_transfer(
     };
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -320,6 +322,7 @@ pub(super) async fn space_update(
         .store()
         .append(
             neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])
+                .with_actor(account.id)
                 .with_result(result.clone())
                 .with_at(context.expiry().clock().now()),
         )
@@ -404,6 +407,7 @@ pub(super) async fn space_quotas_update(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

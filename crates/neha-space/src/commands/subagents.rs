@@ -247,7 +247,7 @@ pub(crate) async fn stop(
         let result = json!({"subagent": subagent, "status": target.status});
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -261,6 +261,7 @@ pub(crate) async fn stop(
     let recorded_fingerprint = fingerprint.clone();
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         stopped.drafts,

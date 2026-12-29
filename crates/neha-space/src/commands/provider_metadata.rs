@@ -162,6 +162,7 @@ async fn append_models_updated(
     let _commit = context.locks().provider_commit().await;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(

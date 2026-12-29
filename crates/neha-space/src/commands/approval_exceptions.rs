@@ -15,22 +15,25 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::ApprovalExceptionView;
+use neha_space_api::responses::ApprovalExceptionsResult;
 
-use super::{CommandContext, Outcome, append, recorded_outcome, replay_owned};
+use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
 
-/// Builds the result a command answers and records.
-///
-/// The recorded copy names its User so [`replay_owned`] authorizes a retry;
-/// the answered copy keeps only the declared result shape.
-fn answer(account: Id, mut views: Vec<ApprovalExceptionView>) -> (Value, Value) {
+/// Builds the result a command answers and records: the caller's effective
+/// exceptions as the declared result shape, ordered for display.
+fn answer(mut views: Vec<ApprovalExceptionView>) -> Result<Value, ApiError> {
     sort_views(&mut views);
-    let public = json!({"approval_exceptions": views});
-    let mut recorded = public.clone();
-    recorded["user"] = json!(account);
-    (public, recorded)
+    serde_json::to_value(ApprovalExceptionsResult {
+        approval_exceptions: views,
+    })
+    .map_err(json_error)
 }
 
-/// Removes the internal owner field from a replayed outcome.
+/// Strips the `"user"` replay-ownership tag a receipt recorded before schema
+/// 78, so a replay answers with the declared result shape alone.
+///
+/// The receipt's `actor_id` authorizes the replay now; no new result carries
+/// the tag, so this only touches historical rows.
 fn public_outcome(mut outcome: Outcome) -> Outcome {
     if let Some(object) = outcome.result.as_object_mut() {
         object.remove("user");
@@ -93,7 +96,7 @@ pub(super) async fn add(
     }
     let id = Id::new().to_string();
     let created_at = Timestamp::now().as_microseconds();
-    let (public, recorded) = {
+    let result = {
         let state = context
             .state()
             .read()
@@ -111,8 +114,8 @@ pub(super) async fn add(
             enabled: true,
             created_at,
         });
-        answer(account.id, views)
-    };
+        answer(views)
+    }?;
     let draft = EventDraft::new(
         EventKind::ApprovalExceptionAdded,
         Author::User(account.id),
@@ -127,10 +130,11 @@ pub(super) async fn add(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded),
+        Some(result.clone()),
         None,
     )
     .await?;
@@ -141,7 +145,7 @@ pub(super) async fn add(
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: public,
+        result,
         queued: Vec::new(),
         events: appended.events,
     })
@@ -159,7 +163,7 @@ pub(super) async fn remove(
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
-    let (public, recorded) = {
+    let result = {
         let state = context
             .state()
             .read()
@@ -186,8 +190,8 @@ pub(super) async fn remove(
         } else {
             views.into_iter().filter(|view| view.id != id).collect()
         };
-        answer(account.id, updated)
-    };
+        answer(updated)
+    }?;
     let draft = EventDraft::new(
         EventKind::ApprovalExceptionRemoved,
         Author::User(account.id),
@@ -195,10 +199,11 @@ pub(super) async fn remove(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded),
+        Some(result.clone()),
         None,
     )
     .await?;
@@ -209,7 +214,7 @@ pub(super) async fn remove(
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: public,
+        result,
         queued: Vec::new(),
         events: appended.events,
     })
@@ -228,7 +233,7 @@ pub(super) async fn toggle(
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
         return Ok(public_outcome(outcome));
     }
-    let (public, recorded) = {
+    let result = {
         let state = context
             .state()
             .read()
@@ -249,8 +254,8 @@ pub(super) async fn toggle(
         if view.id == BUILTIN_PAYMENTS_EXCEPTION_ID {
             *view = builtin_view(enabled);
         }
-        answer(account.id, views)
-    };
+        answer(views)
+    }?;
     let draft = EventDraft::new(
         EventKind::ApprovalExceptionToggled,
         Author::User(account.id),
@@ -262,10 +267,11 @@ pub(super) async fn toggle(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
-        Some(recorded),
+        Some(result.clone()),
         None,
     )
     .await?;
@@ -276,7 +282,7 @@ pub(super) async fn toggle(
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: public,
+        result,
         queued: Vec::new(),
         events: appended.events,
     })

@@ -57,7 +57,7 @@ fn grant_draft(
 async fn append_board_change(
     command: CommandEnvelope<'_>,
     drafts: Vec<EventDraft>,
-    mut result: serde_json::Value,
+    result: serde_json::Value,
     at: Option<neha::time::Timestamp>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
@@ -66,8 +66,8 @@ async fn append_board_change(
         command_id,
         fingerprint,
     } = command;
-    result["user"] = json!(account.id);
     let mut request = neha_record_sql::store::AppendRequest::new(command_id, fingerprint, drafts)
+        .with_actor(account.id)
         .with_result(result.clone());
     if let Some(at) = at {
         request = request.with_at(at);
@@ -770,6 +770,7 @@ pub(crate) async fn stop_container_and_append(
     drafts.extend(changes);
     let appended = crate::commands::append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -819,7 +820,7 @@ async fn stop_board_and_append(
     task_state: TaskState,
     changes: Vec<EventDraft>,
 ) -> Result<(Outcome, Vec<Id>), ApiError> {
-    let result = json!({"board": board, "user": command.account.id});
+    let result = json!({"board": board});
     stop_container_and_append(command, board, task_state, changes, result).await
 }
 
@@ -935,7 +936,7 @@ pub(crate) async fn board_canvas_save(
         author,
         serde_json::to_value(&save).map_err(json_error)?,
     );
-    let result = json!(crate::commands::responses::GroupCanvasSaveResult {
+    let result = json!(neha_space_api::responses::GroupCanvasSaveResult {
         canvas: CanvasView {
             revision: save.revision,
             content: save.content,
@@ -1002,7 +1003,7 @@ pub(crate) async fn board_file_delete(
         Author::User(command.account.id),
         serde_json::to_value(FileDeleted { file, chat: board }).map_err(json_error)?,
     );
-    let result = json!(crate::commands::responses::BoardFileDeleteResult { board, file });
+    let result = json!(neha_space_api::responses::BoardFileDeleteResult { board, file });
     append_board_change(command, vec![draft], result, None).await
 }
 
@@ -1063,11 +1064,10 @@ pub(crate) async fn board_update(
             return Err(ApiError::forbidden("only the Board owner changes it"));
         }
     }
-    let mut result = json!({"board": board});
-    // A recorded command is replayable only when its result names its owner.
-    result["user"] = json!(account.id);
+    let result = json!({"board": board});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(

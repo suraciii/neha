@@ -370,6 +370,7 @@ async fn remove_account_inner(
                 ));
                 append(
                     context.store(),
+                    account.id,
                     command("page-transfer", account.id, page.id, generation),
                     fingerprint("page-transfer", account.id, page.id, generation),
                     drafts,
@@ -382,6 +383,7 @@ async fn remove_account_inner(
                 // (or disappears with it), but its public link ends first.
                 append(
                     context.store(),
+                    account.id,
                     command("public-link-revoke", account.id, page.id, generation),
                     fingerprint("public-link-revoke", account.id, page.id, generation),
                     vec![revoked],
@@ -594,6 +596,7 @@ async fn remove_account_inner(
     drafts.push(draft);
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command("membership", account.id, account.id, generation),
         fingerprint("membership", account.id, account.id, generation),
         drafts,
@@ -946,6 +949,7 @@ pub(crate) async fn notify_affected_creators(
     for (notice, drafts) in notices.into_iter().zip(draft_groups) {
         append(
             context.store(),
+            account,
             command("notice", account, notice.work, generation),
             fingerprint("notice", account, notice.work, generation),
             drafts,
@@ -1361,6 +1365,7 @@ async fn stop_runs(
     );
     let appended = append(
         context.store(),
+        account,
         command,
         format!("{fingerprint_prefix}:{account}:{generation}"),
         drafts,

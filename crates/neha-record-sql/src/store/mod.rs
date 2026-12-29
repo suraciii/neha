@@ -44,6 +44,7 @@ mod sqlite_history_test;
 #[cfg(test)]
 mod tests;
 
+pub use auxiliary::backfill_command_actor_ids;
 #[cfg(feature = "postgres")]
 pub use handle::ProjectedStorePostgresExt;
 #[cfg(any(test, feature = "test-support"))]

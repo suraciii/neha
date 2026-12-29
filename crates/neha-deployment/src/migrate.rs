@@ -1931,6 +1931,13 @@ mod tests {
                 .join(neha_space::SPACE_DATABASE_FILE),
         )
         .await;
+        // A source older than schema 78 has no command actor column.
+        if version < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+                .execute(&mut source)
+                .await
+                .unwrap();
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {version}"
         )))
@@ -2602,7 +2609,7 @@ mod tests {
                 assert!(
                     message.contains("migrate-schema --expand")
                         && message.contains(
-                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects"
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects"
                         ),
                     "{case}: {error}"
                 );
@@ -3446,6 +3453,8 @@ mod tests {
             "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)".to_owned(),
             "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)".to_owned(),
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
+            // A schema 77 writer never named a receipt's actor.
+            "ALTER TABLE commands DROP COLUMN actor_id".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
             "DROP INDEX IF EXISTS standing_firings_admitted".to_owned(),
@@ -4220,6 +4229,7 @@ mod tests {
         store.close().await.unwrap();
         let mut db = open_sqlite_rw(&home.db_path()).await;
         for statement in [
+            "ALTER TABLE commands DROP COLUMN actor_id",
             "DROP TABLE memory_tombstones",
             "DROP TABLE run_steers",
             "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -5163,6 +5173,7 @@ mod tests {
         // copies everything directly without rebuilding projections.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
+            "ALTER TABLE commands DROP COLUMN actor_id",
             "DROP TABLE memory_tombstones",
             "DROP TABLE run_steers",
             "ALTER TABLE tasks DROP COLUMN external_taint",
@@ -5445,6 +5456,7 @@ mod tests {
                 .unwrap();
             }
             let mut rewind = vec![
+                "ALTER TABLE commands DROP COLUMN actor_id",
                 "DROP TABLE run_steers",
                 "ALTER TABLE tasks DROP COLUMN external_taint",
                 "ALTER TABLE tasks DROP COLUMN origin_message_id",

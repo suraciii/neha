@@ -7,7 +7,7 @@ use clap::Subcommand;
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     AttentionItem, AttentionKind, AttentionListResult, DigestAckResult, DigestSnapshotResult,
 };
 
@@ -121,13 +121,13 @@ fn write_list(out: &mut impl Write, result: &AttentionListResult) -> Result<()> 
 /// Formats one waiting request as a single line.
 fn row(item: &AttentionItem) -> String {
     let conversation = match item.conversation_kind {
-        neha_space::commands::responses::AttentionConversationKind::Chat => {
+        neha_space_api::responses::AttentionConversationKind::Chat => {
             format!("chat {}", item.conversation)
         }
-        neha_space::commands::responses::AttentionConversationKind::Group => {
+        neha_space_api::responses::AttentionConversationKind::Group => {
             format!("group {}", item.conversation)
         }
-        neha_space::commands::responses::AttentionConversationKind::Board => {
+        neha_space_api::responses::AttentionConversationKind::Board => {
             format!("board {}", item.conversation)
         }
     };
@@ -181,7 +181,7 @@ mod tests {
         AttentionItem {
             kind,
             conversation: Id::new(),
-            conversation_kind: neha_space::commands::responses::AttentionConversationKind::Group,
+            conversation_kind: neha_space_api::responses::AttentionConversationKind::Group,
             bot: Id::new(),
             run: Id::new(),
             id: Id::new(),

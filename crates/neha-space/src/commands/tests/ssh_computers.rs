@@ -18,8 +18,8 @@ use serde_json::json;
 use crate::commands::computers::{
     pause_ssh_probe_before_credential_for_test, pause_ssh_update_before_append_for_test,
 };
-use crate::commands::responses::SshProbeResult;
 use crate::secrets::SshSecret;
+use neha_space_api::responses::SshProbeResult;
 use neha_ssh::SshStatus;
 use neha_ssh::mock::test_support::{MockHooks, MockSshServer, StallGate};
 

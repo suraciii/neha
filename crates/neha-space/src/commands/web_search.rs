@@ -335,6 +335,7 @@ pub(super) async fn space_web_search_set(
     );
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -415,6 +416,7 @@ pub(super) async fn personal_web_search_set(
     );
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

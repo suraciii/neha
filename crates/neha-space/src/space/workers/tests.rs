@@ -7158,6 +7158,7 @@ async fn removed_member_in_public_group_is_not_woken_when_computer_is_ready() {
     let root = Id::new();
     crate::commit::append(
         &server.store,
+        owner,
         Id::new(),
         "removed-member-public-group".to_owned(),
         vec![
@@ -7250,6 +7251,7 @@ async fn canceled_board_task_thread_is_not_woken_when_computer_is_ready() {
     let thread = Id::new();
     crate::commit::append(
         &server.store,
+        owner,
         Id::new(),
         "canceled-board-task-wake".to_owned(),
         vec![
@@ -7318,6 +7320,7 @@ async fn canceled_board_task_thread_is_not_woken_when_computer_is_ready() {
     .unwrap();
     crate::commit::append(
         &server.store,
+        owner,
         Id::new(),
         "cancel-board-task".to_owned(),
         vec![EventDraft::new(

@@ -161,6 +161,7 @@ pub(crate) async fn post_task_ref_card_raw(
     .acting(acting);
     let card_appended = append(
         context.store(),
+        acting,
         card_cmd,
         format!("task-ref-card:{task_id}"),
         vec![card_draft],

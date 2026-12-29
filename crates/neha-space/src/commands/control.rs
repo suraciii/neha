@@ -276,6 +276,7 @@ pub(crate) async fn control_decide(
     };
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -321,7 +322,7 @@ async fn current_control_request(
     // An idempotent answer still owes a retry the same reply.
     context
         .store()
-        .record_command_result(command_id, &fingerprint, result.clone())
+        .record_command_result(command_id, &fingerprint, account.id, result.clone())
         .await
         .map_err(store_error)?;
     if let Some(outcome) = replay_owned(context.store(), command_id, &fingerprint, account).await? {
@@ -435,6 +436,7 @@ pub(crate) async fn control_release(
     // the control held, so a retry records one release and wakes the run.
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -557,6 +559,7 @@ async fn release_unclaimed_control_request(
     ];
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,

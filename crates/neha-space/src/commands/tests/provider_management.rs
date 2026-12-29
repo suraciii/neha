@@ -17,11 +17,11 @@ use super::super::{
     provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
-use crate::commands::responses::ProviderRefreshResult;
 use crate::identity::Account;
 use crate::server::{ApiError, DeploymentModelCatalog};
 use neha_record::billing::StoredQuotaPolicy;
 use neha_record::state::{ModelView, ProviderView, State};
+use neha_space_api::responses::ProviderRefreshResult;
 
 /// Seeds the Admin and one Member the command authority checks read.
 async fn seed_accounts(space: &TestSpace) -> (Account, Account) {

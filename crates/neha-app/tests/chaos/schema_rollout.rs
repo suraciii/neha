@@ -1,9 +1,10 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha::schema::{
-    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
-    MEMORY_TOMBSTONES_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
+    EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
@@ -226,6 +227,11 @@ impl Rollout {
             ] {
                 sqlx::query(statement).execute(&admin).await?;
             }
+        }
+        if space_version < COMMAND_ACTOR_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE commands DROP COLUMN IF EXISTS actor_id")
+                .execute(&admin)
+                .await?;
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -609,6 +615,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v77_schema_present(&mut connection).await?)
     }
 
+    async fn v78_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v78_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -781,6 +792,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         !rollout.v77_objects_present().await?,
         "the old binary predates the schema 77 event-fact columns and run_steers table"
     );
+    assert!(
+        !rollout.v78_objects_present().await?,
+        "the old binary predates the schema 78 command actor column"
+    );
     let old_host = rollout.old_host;
     assert_eq!(
         rollout.host_v20_objects_present().await?,
@@ -894,6 +909,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.v77_objects_present().await?,
         "expand must install the schema 77 event-fact columns and run_steers table"
+    );
+    assert!(
+        rollout.v78_objects_present().await?,
+        "expand must install the schema 78 command actor column"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
@@ -1072,6 +1091,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v77_objects_present().await?,
         "the oldest supported fixture predates the schema 77 event-fact columns and run_steers table"
     );
+    assert!(
+        !rollout.v78_objects_present().await?,
+        "the oldest supported fixture predates the schema 78 command actor column"
+    );
     // The pinned binary requires the Memory tombstone projection.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
@@ -1149,6 +1172,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v77_objects_present().await?,
         "expand must install the schema 77 event-fact columns and run_steers table on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v78_objects_present().await?,
+        "expand must install the schema 78 command actor column on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1329,6 +1356,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
         "contract must keep the schema 77 event-fact columns and run_steers table"
     );
     assert!(
+        rollout.v78_objects_present().await?,
+        "contract must keep the schema 78 command actor column"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
     );
@@ -1413,8 +1444,8 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded previous release lacks the schema 77 event-fact columns
-    // and run_steers table.
+    // The unexpanded previous release lacks the schema 77 event-fact columns,
+    // run_steers table, and schema 78 command actor column.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

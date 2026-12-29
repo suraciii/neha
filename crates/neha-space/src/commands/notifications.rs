@@ -2,13 +2,16 @@
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, NotificationScope};
+use neha_space_api::responses::{
+    NotificationListResult, NotificationMuteEntry, NotificationMuteResult,
+};
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::State;
 
-use super::{CommandContext, Outcome, append, replay_owned};
+use super::{CommandContext, Outcome, append, json_error, replay_owned};
 
 pub(super) fn notification_list(
     context: &CommandContext<'_>,
@@ -25,16 +28,11 @@ pub(super) fn notification_list(
         .map(|((_, scope), muted)| (*scope, *muted))
         .collect::<Vec<_>>();
     mutes.sort_unstable();
-    Ok(Outcome {
-        committed: None,
-        result: json!({
-            "mutes": mutes
-                .into_iter()
-                .map(|(scope, muted)| json!({"scope": scope, "muted": muted}))
-                .collect::<Vec<_>>()
-        }),
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(NotificationListResult {
+        mutes: mutes
+            .into_iter()
+            .map(|(scope, muted)| NotificationMuteEntry { scope, muted })
+            .collect(),
     })
 }
 
@@ -56,9 +54,11 @@ pub(super) async fn notification_mute(
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_scope(&state, account.id, scope)?;
     }
-    let result = json!({"scope": scope, "muted": muted});
+    let result =
+        serde_json::to_value(NotificationMuteResult { scope, muted }).map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![EventDraft::new(

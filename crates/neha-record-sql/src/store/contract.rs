@@ -413,24 +413,29 @@ async fn postgres_total_file_bytes_rls_hides_rows_without_a_space_scope() {
 async fn claimed_commands_settle_once<F: ContractFixture>() {
     let fixture = F::open().await;
     let command = Id::new();
+    let actor = Id::new();
     assert!(
         fixture
             .store
-            .claim_command(command, "effect:v1")
+            .claim_command(command, "effect:v1", actor)
             .await
             .unwrap()
             .is_none()
     );
     let pending = fixture
         .store
-        .claim_command(command, "effect:v1")
+        .claim_command(command, "effect:v1", actor)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(pending.fingerprint, "effect:v1");
+    assert_eq!(pending.actor_id, Some(actor));
     assert!(pending.result.is_none());
     assert!(matches!(
-        fixture.store.claim_command(command, "effect:v2").await,
+        fixture
+            .store
+            .claim_command(command, "effect:v2", actor)
+            .await,
         Err(StoreError::IdempotencyConflict(id)) if id == command
     ));
 
@@ -446,6 +451,76 @@ async fn claimed_commands_settle_once<F: ContractFixture>() {
         .unwrap();
     let settled = fixture.store.command(command).await.unwrap().unwrap();
     assert_eq!(settled.result, Some(json!({"done": true})));
+    assert_eq!(
+        settled.actor_id,
+        Some(actor),
+        "settle keeps the claimed actor"
+    );
+
+    // A recorded result names its actor, and a repeated record by another
+    // caller neither replaces the result nor moves the actor.
+    let recorded = Id::new();
+    fixture
+        .store
+        .record_command_result(recorded, "effect:recorded", actor, json!({"ok": true}))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_command_result(
+            recorded,
+            "effect:recorded",
+            Id::new(),
+            json!({"ok": "later"}),
+        )
+        .await
+        .unwrap();
+    let row = fixture.store.command(recorded).await.unwrap().unwrap();
+    assert_eq!(row.actor_id, Some(actor));
+    assert_eq!(row.result, Some(json!({"ok": true})));
+}
+
+/// A command's receipt names the User who ran it; a system append names no
+/// one, and confirming another command's result never changes its actor.
+async fn command_receipts_keep_their_actor_across_confirmations<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let actor = Id::new();
+    let command = Id::new();
+    let confirmed = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(confirmed, "confirmed", vec![event()]))
+        .await
+        .unwrap();
+    let appended = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "confirming", vec![event()])
+                .with_actor(actor)
+                .with_result(json!({"ok": true}))
+                .with_confirmation(confirmed, json!({"done": true})),
+        )
+        .await
+        .unwrap();
+    assert!(!appended.existing);
+    let receipt = fixture.store.command(command).await.unwrap().unwrap();
+    assert_eq!(receipt.actor_id, Some(actor));
+    assert_eq!(receipt.result, Some(json!({"ok": true})));
+    let system = fixture.store.command(confirmed).await.unwrap().unwrap();
+    assert_eq!(system.result, Some(json!({"done": true})));
+    assert_eq!(
+        system.actor_id, None,
+        "a confirmation fills the result and never invents an actor"
+    );
+
+    // The replay of the same command reports the stored receipt, not a new one.
+    let replayed = fixture
+        .store
+        .append(AppendRequest::new(command, "confirming", vec![event()]))
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(replayed.result, Some(json!({"ok": true})));
 }
 
 async fn sequence_allocation_is_monotonic_and_unique<F: ContractFixture>() {
@@ -10551,7 +10626,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(reset_command, "archive-reset:v1")
+            .claim_command(reset_command, "archive-reset:v1", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -10654,7 +10729,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(cleanup_command, "archive-reset:v2")
+            .claim_command(cleanup_command, "archive-reset:v2", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -10671,7 +10746,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(settled_command, "archive-reset:v3")
+            .claim_command(settled_command, "archive-reset:v3", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -15455,6 +15530,7 @@ macro_rules! contract_tests {
             contract_case!(total_file_bytes_deduplicates_and_isolates_spaces);
 
             contract_case!(claimed_commands_settle_once);
+            contract_case!(command_receipts_keep_their_actor_across_confirmations);
 
             contract_case!(sequence_allocation_is_monotonic_and_unique);
 

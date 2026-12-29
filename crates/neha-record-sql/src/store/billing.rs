@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::seq::Seq;
 use neha::surface::MemberQuotaMode;
 use neha::usage::{ProviderScope, Usage, UsageCallKind};
 use neha_record::billing::{
@@ -1668,26 +1667,7 @@ async fn read_command_in_tx(
     exec: &mut DbExec<'_>,
     command: Id,
 ) -> Result<Option<CommandRecord>, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
-        .where_space()
-        .push("command_id = ")
-        .bind(command);
-    let Some(row) = exec.fetch_optional(q).await? else {
-        return Ok(None);
-    };
-    let fingerprint = row.get_str("fingerprint")?;
-    let last = row.get_i64("last_seq")?;
-    let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
-    let stored = row.get_opt_str("result")?;
-    let result = stored
-        .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("command result is not JSON")))
-        .transpose()?;
-    Ok(Some(CommandRecord {
-        fingerprint,
-        last_seq,
-        result,
-    }))
+    super::auxiliary::command(exec, command).await
 }
 
 async fn insert_zero_seq_command_in_tx(

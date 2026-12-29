@@ -219,6 +219,7 @@ pub(super) async fn mcp_remove(
     });
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -288,7 +289,7 @@ pub(super) async fn bot_mcp(
         let result = json!({"bot": bot, "server": server, "name": server_view.name});
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -316,6 +317,7 @@ pub(super) async fn bot_mcp(
     let result = json!({"bot": bot, "server": server, "name": server_view.name});
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -653,14 +655,15 @@ pub(super) async fn mcp_add(
             "url": existing.url,
             // The server stays the Space's, whatever credential this attached.
             "scope": "space",
-            // The command's owner, not the server's: a recorded answer is
-            // replayed only to the account whose command it was.
-            "user": account.id,
+            // The User whose credential it now holds; the receipt's actor, not
+            // this field, decides whose command replays the answer.
+            "user": user,
             "by": existing.by,
             "connected": connected,
         });
         let appended = append_with_secrets(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             vec![draft],
@@ -740,10 +743,10 @@ pub(super) async fn mcp_add(
             neha::record::McpScope::Space => "space",
             neha::record::McpScope::User => "user",
         },
-        // The command's owner, not the server's: a recorded answer is replayed
-        // only to the account whose command it was. For a User's own server
-        // the two are the same account, and `scope` names the owner.
-        "user": account.id,
+        // The User whose credential it holds: the account for a personal
+        // server, nobody for a Space server. The receipt's actor, not this
+        // field, decides whose command replays the answer.
+        "user": user,
         "by": account.id,
         "connected": connected,
     });
@@ -752,6 +755,7 @@ pub(super) async fn mcp_add(
     }
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -1135,6 +1139,7 @@ pub(super) async fn mcp_connect(
     });
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

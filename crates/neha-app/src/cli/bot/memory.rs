@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::memory::MemoryKind;
-use neha_space::commands::responses::{MemoryEntry, MemoryListResult};
+use neha_space_api::responses::{MemoryEntry, MemoryListResult};
 
 use super::super::visible_text;
 
@@ -128,7 +128,7 @@ mod tests {
     use clap::Parser as _;
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
-    use neha_space::commands::responses::{MemoryEntry, MemoryListResult};
+    use neha_space_api::responses::{MemoryEntry, MemoryListResult};
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;

@@ -284,11 +284,12 @@ impl ProjectedStore {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
         result: serde_json::Value,
     ) -> Result<(), StoreError> {
         self.inner
             .record
-            .record_command_result(command, fingerprint.into(), result)
+            .record_command_result(command, fingerprint.into(), actor, result)
             .await
     }
 
@@ -439,10 +440,11 @@ impl ProjectedStore {
         &self,
         command: Id,
         fingerprint: impl Into<String>,
+        actor: Id,
     ) -> Result<Option<CommandRecord>, StoreError> {
         self.inner
             .record
-            .claim_command(command, fingerprint.into())
+            .claim_command(command, fingerprint.into(), actor)
             .await
     }
 
@@ -2178,11 +2180,12 @@ impl RecordBackend for ProjectedStore {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         self.inner
             .record
-            .record_command_result(command, fingerprint, result)
+            .record_command_result(command, fingerprint, actor, result)
     }
     fn set_library_pin(
         &self,
@@ -2456,8 +2459,9 @@ impl RecordBackend for ProjectedStore {
         &self,
         command: Id,
         fingerprint: String,
+        actor: Id,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
-        self.inner.record.claim_command(command, fingerprint)
+        self.inner.record.claim_command(command, fingerprint, actor)
     }
     fn settle_command(
         &self,
