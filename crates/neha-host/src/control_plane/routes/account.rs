@@ -245,7 +245,7 @@ pub(super) async fn list_sessions(
     State(hosting): State<Arc<ControlPlane>>,
     authed: HostAuthed,
 ) -> Result<Json<Vec<SessionView>>, HostApiError> {
-    let sessions = hosting.store().sessions_for(authed.account.id).await?;
+    let sessions = hosting.sessions().sessions_for(authed.account.id).await?;
     let sessions = sessions
         .into_iter()
         .map(|session| SessionView {

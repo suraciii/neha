@@ -8,6 +8,7 @@ use neha_space::identity::DelegatedCredentialSource;
 use neha_space::server::{DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 
 use neha_host::control_plane::seam::{self, SpaceControl};
+use neha_host::control_plane::{ResolvedSpaceCredential, SpaceCredentialKind};
 use neha_host::types::HostingError;
 
 use super::*;
@@ -100,29 +101,21 @@ impl SessionAuthority for DeploymentRuntime {
                 return Ok(None);
             };
             let token_hash = store::hash_token(token);
-            let store = self.cp.store();
-            // Only a subdomain accepts a derived credential. Native clients
-            // present a root Session on either origin. Each lookup proves the
-            // Account, Session, active Space and Membership in one snapshot.
-            let derived = if self.cp.single_origin() {
-                None
-            } else {
-                store
-                    .resolve_space_session_full(space, &token_hash)
-                    .await
-                    .map_err(|error| error.to_string())?
+            // Only a Subdomain accepts a derived credential; native clients
+            // present a root Session on either origin. The Control Plane proves
+            // the Account, Session, active Space, and Membership in one snapshot.
+            let Some(ResolvedSpaceCredential { resolved, kind }) = self
+                .cp
+                .sessions()
+                .resolve_space_credential(space, &token_hash)
+                .await
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
             };
-            let (resolved, credential_source) = if let Some(derived) = derived {
-                (derived, DelegatedCredentialSource::SpaceSession)
-            } else {
-                let Some(root) = store
-                    .resolve_host_session_full(space, &token_hash)
-                    .await
-                    .map_err(|error| error.to_string())?
-                else {
-                    return Ok(None);
-                };
-                (root, DelegatedCredentialSource::HostSession)
+            let credential_source = match kind {
+                SpaceCredentialKind::HostSession => DelegatedCredentialSource::HostSession,
+                SpaceCredentialKind::SpaceSession => DelegatedCredentialSource::SpaceSession,
             };
             let store::ResolvedSpaceSession {
                 account,
@@ -158,90 +151,42 @@ impl SessionAuthority for DeploymentRuntime {
                 return Ok(None);
             };
             let hash = store::hash_token(code);
-            let Some(handoff) = self
+            let Some(exchange) = self
                 .cp
-                .store()
-                .consume_handoff(&hash, space)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if !self
-                .cp
-                .store()
-                .session_active(handoff.host_session_id)
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(None);
-            }
-            let Some(space) = self
-                .cp
-                .store()
-                .space(space)
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                return Ok(None);
-            };
-            if space.status != SpaceStatus::Active
-                || self
-                    .cp
-                    .store()
-                    .space_membership(space.id, handoff.account_id)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .is_none()
-            {
-                return Ok(None);
-            }
-            let Some(account) = self
-                .cp
-                .store()
-                .account(handoff.account_id)
+                .sessions()
+                .begin_handoff_exchange(&hash, space)
                 .await
                 .map_err(|error| error.to_string())?
             else {
                 return Ok(None);
             };
             if self.placement.is_cluster() {
-                self.ensure_cluster_identity(space.id, account.id, &account.display_name)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-            let token = self
-                .cp
-                .store()
-                .issue_space_session_from_handoff(
-                    space.id,
-                    account.id,
-                    handoff.host_session_id,
-                    &hash,
+                self.ensure_cluster_identity(
+                    exchange.space.id,
+                    exchange.account.id,
+                    &exchange.account.display_name,
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            let session = self
+            }
+            let sign_in = self
                 .cp
-                .store()
-                .sessions_for(account.id)
+                .sessions()
+                .finish_handoff_exchange(&exchange, &hash)
                 .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|session| session.id == handoff.host_session_id)
-                .ok_or_else(|| "the host Session is no longer live".to_owned())?;
+                .map_err(|error| error.to_string())?;
 
             Ok(Some(DelegatedSignIn {
-                token,
+                token: sign_in.token,
                 identity: DelegatedIdentity {
-                    host_account_id: account.id,
-                    subject: self.cp.subject(space.id, account.id),
-                    display_name: account.display_name.clone(),
-                    host_session_id: session.id,
-                    kind: session.kind,
-                    name: session.name,
-                    created_at: session.created_at,
-                    last_seen: session.last_seen,
+                    host_account_id: exchange.account.id,
+                    subject: self.cp.subject(exchange.space.id, exchange.account.id),
+                    display_name: exchange.account.display_name,
+                    host_session_id: sign_in.session.id,
+                    kind: sign_in.session.kind,
+                    name: sign_in.session.name,
+                    created_at: sign_in.session.created_at,
+                    last_seen: sign_in.session.last_seen,
                     credential_source:
                         neha_space::identity::DelegatedCredentialSource::SpaceSession,
                 },
@@ -269,14 +214,14 @@ impl SessionAuthority for DeploymentRuntime {
             if !self.cp.single_origin() {
                 return self
                     .cp
-                    .store()
+                    .sessions()
                     .live_space_sessions_for_account(space_id, account_id)
                     .await
                     .map_err(|error| error.to_string());
             }
             let sessions = self
                 .cp
-                .store()
+                .sessions()
                 .sessions_for(account_id)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -295,7 +240,7 @@ impl SessionAuthority for DeploymentRuntime {
             if !self.cp.single_origin() {
                 return Ok(self
                     .cp
-                    .store()
+                    .sessions()
                     .live_space_sessions(space_id)
                     .await
                     .map_err(|error| error.to_string())?
@@ -306,14 +251,14 @@ impl SessionAuthority for DeploymentRuntime {
             let mut sessions = Vec::new();
             for account in self
                 .cp
-                .store()
+                .spaces()
                 .space_member_accounts(space_id)
                 .await
                 .map_err(|error| error.to_string())?
             {
                 sessions.extend(
                     self.cp
-                        .store()
+                        .sessions()
                         .sessions_for(account)
                         .await
                         .map_err(|error| error.to_string())?
@@ -339,13 +284,13 @@ impl SessionAuthority for DeploymentRuntime {
             let account = match source {
                 neha_space::identity::DelegatedCredentialSource::HostSession => self
                     .cp
-                    .store()
+                    .sessions()
                     .host_session_account(space_id, host_session_id)
                     .await
                     .map_err(|error| error.to_string())?,
                 neha_space::identity::DelegatedCredentialSource::SpaceSession => self
                     .cp
-                    .store()
+                    .sessions()
                     .space_session_account(space_id, host_session_id)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -363,30 +308,11 @@ impl SessionAuthority for DeploymentRuntime {
             let Ok(space_id) = space_id.parse::<Id>() else {
                 return Ok(false);
             };
-            if let Some(active) = self
-                .cp
-                .store()
+            self.cp
+                .spaces()
                 .member_active_by_subject(space_id, subject)
                 .await
-                .map_err(|error| error.to_string())?
-            {
-                return Ok(active);
-            }
-            // Always retry the indexed lookup after backfill even if this call
-            // updated 0 rows: another concurrent task or Pod may have won the
-            // backfill race between our miss and our `UPDATE ... WHERE subject IS NULL`.
-            let _ = self
-                .cp
-                .ensure_space_member_subjects(space_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok(self
-                .cp
-                .store()
-                .member_active_by_subject(space_id, subject)
-                .await
-                .map_err(|error| error.to_string())?
-                .unwrap_or(false))
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -396,7 +322,7 @@ impl SessionAuthority for DeploymentRuntime {
     ) -> neha_space::server::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.cp
-                .store()
+                .sessions()
                 .touch_session(session)
                 .await
                 .map_err(|error| error.to_string())
@@ -420,7 +346,7 @@ impl SessionAuthority for DeploymentRuntime {
             };
             let Some(space) = self
                 .cp
-                .store()
+                .spaces()
                 .space(space_id)
                 .await
                 .map_err(|error| error.to_string())?
@@ -453,7 +379,7 @@ impl SessionAuthority for DeploymentRuntime {
                 .parse::<Id>()
                 .map_err(|_| "invalid Space id".to_owned())?;
             self.cp
-                .store()
+                .sessions()
                 .revoke_space_session(space_id, host_session_id)
                 .await
                 .map_err(|error| error.to_string())
@@ -466,73 +392,26 @@ impl SessionAuthority for DeploymentRuntime {
         caller: Id,
     ) -> neha_space::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
         Box::pin(async move {
-            // Look up the Account via the indexed `space_members.subject`
-            // column, lazily backfilling pre-upgrade Spaces only on a miss.
-            // The host transaction checks the caller and returns the rows it
-            // removed, so a session that appeared after the read is never left
-            // out of the broadcast.
-            let mut account = self
+            // The Control Plane resolves the Account by subject and revokes the
+            // exact Sessions one transaction removes; the Deployment owns the
+            // live-Space broadcast of what it removed.
+            let Some(revocation) = self
                 .cp
-                .store()
-                .spaces_by_subject(subject)
+                .sessions()
+                .revoke_all_for_subject(subject, caller)
                 .await
                 .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|(space_id, account_id)| self.cp.subject(*space_id, *account_id) == subject)
-                .map(|(_, account_id)| account_id);
-            if account.is_none() {
-                let unbackfilled = self
-                    .cp
-                    .store()
-                    .spaces_with_unbackfilled_subjects()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                for space_id in unbackfilled {
-                    let _ = self
-                        .cp
-                        .ensure_space_member_subjects(space_id)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                // Unconditionally retry the indexed lookup once after checking
-                // for unbackfilled rows so a concurrent backfill on another
-                // task or Pod between our initial miss and the backfill step
-                // cannot cause a false miss.
-                account = self
-                    .cp
-                    .store()
-                    .spaces_by_subject(subject)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .find(|(space_id, account_id)| {
-                        self.cp.subject(*space_id, *account_id) == subject
-                    })
-                    .map(|(_, account_id)| account_id);
-            }
-            let Some(account) = account else {
+            else {
                 return Ok(None);
             };
-            let space_ids = self
-                .cp
-                .account_space_ids(account)
+            if let Err(error) = self
+                .notify_revoked_sessions(&revocation.space_ids, &revocation.revoked, true)
                 .await
-                .map_err(|error| error.to_string())?;
-            let revoked = self
-                .cp
-                .store()
-                .revoke_all_for_caller(account, caller)
-                .await
-                .map_err(|error| error.to_string())?;
-            if let Some(revoked) = &revoked
-                && let Err(error) = self
-                    .notify_revoked_sessions(&space_ids, revoked, true)
-                    .await
                 && !matches!(error, HostingError::NotificationPending)
             {
                 return Err(error.to_string());
             }
-            Ok(revoked.map(|revoked| revoked.sessions))
+            Ok(Some(revocation.revoked.sessions))
         })
     }
 }

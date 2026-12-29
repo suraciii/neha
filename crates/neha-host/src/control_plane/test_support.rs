@@ -278,6 +278,11 @@ impl ControlPlaneFixture {
         Self::build(DeploymentMode::Standalone, false).await
     }
 
+    /// Builds a Hosted Subdomain Control Plane that can host many Spaces.
+    pub async fn hosted_multi_space() -> Self {
+        Self::build(DeploymentMode::Standalone, true).await
+    }
+
     async fn build(deployment: DeploymentMode, multi_space: bool) -> Self {
         let root = FixtureRoot::new();
         let store = HostStore::open(&root.path)

@@ -367,7 +367,7 @@ impl Manager {
         }
         #[cfg(feature = "postgres")]
         if self.cross_space_scan != Some(false)
-            && let Some(pool) = hosting.cp.store().control_pool()
+            && let Some(pool) = hosting.cp.control_pool()
         {
             match self.reconcile_cross_space(hosting, &pool).await {
                 Ok(true) => return Ok(()),
@@ -386,7 +386,7 @@ impl Manager {
     ) -> Result<(), HostingError> {
         let spaces = tokio::time::timeout(
             neha_host::types::BACKGROUND_STEP_TIMEOUT,
-            hosting.cp.store().all_spaces(),
+            hosting.cp.spaces().all_spaces(),
         )
         .await
         .map_err(|_| HostingError::Message("the channel Space scan timed out".to_owned()))??
@@ -991,7 +991,7 @@ impl Manager {
     async fn release_poller_leases(&mut self, hosting: &Arc<DeploymentRuntime>, pod_id: &str) {
         #[cfg(feature = "postgres")]
         if self.cross_space_scan != Some(false)
-            && let Some(pool) = hosting.cp.store().control_pool()
+            && let Some(pool) = hosting.cp.control_pool()
         {
             let query = tokio::time::timeout(
                 neha_host::types::BACKGROUND_STEP_TIMEOUT,
@@ -2437,7 +2437,7 @@ fn pod_is_draining(hosting: &DeploymentRuntime) -> bool {
 /// Pod's local clock.
 #[cfg(feature = "postgres")]
 pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<String>, Option<i64>) {
-    let Some(pool) = hosting.cp.store().control_pool() else {
+    let Some(pool) = hosting.cp.control_pool() else {
         return (Vec::new(), None);
     };
     // One statement returns both the elected Pods and the database clock, so

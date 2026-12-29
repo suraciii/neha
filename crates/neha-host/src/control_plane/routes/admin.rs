@@ -143,7 +143,7 @@ pub(super) async fn admin_accounts(
 ) -> Result<Json<AdminAccountsResponse>, HostApiError> {
     let accounts = hosting.admin_accounts(&authed.account).await?;
     let confirmed: HashSet<Id> = hosting
-        .store()
+        .accounts()
         .confirmed_authenticators()
         .await?
         .into_iter()

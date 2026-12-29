@@ -43,7 +43,7 @@ impl Hosting {
         let space_id = parse_space(space_id)?;
         let space = self
             .cp
-            .store()
+            .spaces()
             .space(space_id)
             .await
             .map_err(directory_error)?
@@ -66,7 +66,7 @@ impl Hosting {
         })?;
         let space = if synced {
             self.cp
-                .store()
+                .spaces()
                 .space(space_id)
                 .await
                 .map_err(directory_error)?
@@ -77,20 +77,20 @@ impl Hosting {
         };
         let account_id = self
             .cp
-            .store()
+            .sessions()
             .host_session_account(space_id, caller_session)
             .await
             .map_err(directory_error)?
             .or(self
                 .cp
-                .store()
+                .sessions()
                 .space_session_account(space_id, caller_session)
                 .await
                 .map_err(directory_error)?)
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
             .cp
-            .store()
+            .accounts()
             .account(account_id)
             .await
             .map_err(directory_error)?
@@ -98,7 +98,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         if self
             .cp
-            .store()
+            .spaces()
             .space_membership(space_id, account.id)
             .await
             .map_err(directory_error)?
@@ -119,7 +119,7 @@ impl Hosting {
         let space_id = parse_space(space_id)?;
         let space = self
             .cp
-            .store()
+            .spaces()
             .space(space_id)
             .await
             .map_err(directory_error)?
@@ -139,7 +139,7 @@ impl Hosting {
         })?;
         let space = if synced {
             self.cp
-                .store()
+                .spaces()
                 .space(space_id)
                 .await
                 .map_err(directory_error)?
@@ -156,7 +156,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         let account = self
             .cp
-            .store()
+            .accounts()
             .account(account_id)
             .await
             .map_err(directory_error)?
@@ -164,7 +164,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
         if self
             .cp
-            .store()
+            .spaces()
             .space_membership(space.id, account.id)
             .await
             .map_err(directory_error)?
@@ -251,7 +251,7 @@ impl Hosting {
     ) -> Result<String, SpaceDirectoryError> {
         let invitation = self
             .cp
-            .store()
+            .spaces()
             .space_invitation_by_id(invitation_id)
             .await
             .map_err(directory_error)?
@@ -259,7 +259,7 @@ impl Hosting {
             .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
         let role = self
             .cp
-            .store()
+            .spaces()
             .space_role(space.id, caller.id)
             .await
             .map_err(directory_error)?;
@@ -288,7 +288,7 @@ impl Hosting {
         }
         let Some(stored_hash) = self
             .cp
-            .store()
+            .spaces()
             .space_invitation_token_hash(invitation.id)
             .await
             .map_err(directory_error)?
@@ -340,7 +340,7 @@ impl Hosting {
     ) -> Result<Vec<(super::HostSpaceMember, Id, String)>, SpaceDirectoryError> {
         let members = self
             .cp
-            .store()
+            .spaces()
             .space_members(space_id)
             .await
             .map_err(directory_error)?;
@@ -452,7 +452,7 @@ impl Hosting {
         // notice, so the Space Owner authors it on their behalf.
         let local = match self.directory_local_account(space_id, caller).await {
             Ok(Some(local)) => Some(local),
-            _ => match self.cp.store().space(space_id).await {
+            _ => match self.cp.spaces().space(space_id).await {
                 Ok(Some(space)) => self
                     .directory_local_account(space_id, space.owner_account_id)
                     .await
@@ -711,7 +711,7 @@ impl SpaceDirectory for HostingDirectory {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let invitation = self
                 .cp
-                .store()
+                .spaces()
                 .space_invitation_by_id(invitation_id)
                 .await
                 .map_err(directory_error)?
@@ -719,7 +719,7 @@ impl SpaceDirectory for HostingDirectory {
                 .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
             let role = self
                 .cp
-                .store()
+                .spaces()
                 .space_role(space.id, caller.id)
                 .await
                 .map_err(directory_error)?;
@@ -819,7 +819,7 @@ impl SpaceDirectory for HostingDirectory {
                 Err(HostingError::Host(super::HostError::InvitationNotPending)) => {
                     let revoked = self
                         .cp
-                        .store()
+                        .spaces()
                         .list_space_invitations(space.id)
                         .await
                         .map_err(directory_error)?
@@ -882,8 +882,8 @@ impl SpaceDirectory for HostingDirectory {
             let serial = self.transfer_lock(space_id).await.lock_owned().await;
             let lock = self
                 .cp
-                .store()
-                .lock_space_transfer(space_id)
+                .spaces()
+                .lock_transfer(space_id)
                 .await
                 .map_err(directory_error)?;
             Ok(SpaceTransferLock::new(HostingTransferGuard {
@@ -961,7 +961,7 @@ impl SpaceDirectory for HostingDirectory {
             let space_id = parse_space(space_id)?;
             let account_id = match self
                 .cp
-                .store()
+                .sessions()
                 .host_session_account(space_id, caller_session)
                 .await
                 .map_err(directory_error)?
@@ -969,7 +969,7 @@ impl SpaceDirectory for HostingDirectory {
                 Some(id) => id,
                 None => match self
                     .cp
-                    .store()
+                    .sessions()
                     .space_session_account(space_id, caller_session)
                     .await
                     .map_err(directory_error)?
@@ -980,7 +980,7 @@ impl SpaceDirectory for HostingDirectory {
             };
             let Some(account) = self
                 .cp
-                .store()
+                .accounts()
                 .account(account_id)
                 .await
                 .map_err(directory_error)?

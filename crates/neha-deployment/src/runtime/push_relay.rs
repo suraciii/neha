@@ -9,9 +9,6 @@
 
 use std::time::Duration;
 
-#[cfg(feature = "postgres")]
-use neha_host::control_plane::push_relay::PG_NOTIFY_CHANNEL;
-
 /// How often the relay collects stale channels, expired messages, and
 /// refreshes the queued-message gauge.
 pub(crate) const PUSH_RELAY_TICK: Duration = Duration::from_secs(30);
@@ -51,118 +48,6 @@ impl PushRelayBackoff {
     }
 }
 
-/// The PostgreSQL notification listener, or a no-op on SQLite.
-pub(crate) struct PushRelayListener {
-    #[cfg(feature = "postgres")]
-    listener: Option<sqlx::postgres::PgListener>,
-}
-
-impl PushRelayListener {
-    /// Returns whether this store has a PostgreSQL control pool capable of
-    /// `LISTEN`/`NOTIFY` push-relay wakes.
-    pub(crate) fn supported(store: &neha_host::store::HostStore) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            store.control_pool().is_some()
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            let _ = store;
-            false
-        }
-    }
-
-    /// Connects to the deployment's control pool and listens for relay wakes.
-    ///
-    /// Returns a listener whose `poll` is a no-op on a SQLite deployment or
-    /// when PostgreSQL is unreachable; the next tick retries the connection.
-    pub(crate) async fn connect(store: &neha_host::store::HostStore) -> Option<Self> {
-        #[cfg(feature = "postgres")]
-        {
-            let pool = store.control_pool()?;
-            match sqlx::postgres::PgListener::connect_with(&pool).await {
-                Ok(mut listener) => match listener.listen(PG_NOTIFY_CHANNEL).await {
-                    Ok(()) => Some(Self {
-                        listener: Some(listener),
-                    }),
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            event = "hosting.push_relay.listen_failed",
-                            error = %error,
-                            "the Push Relay listener could not subscribe; short polling covers delivery"
-                        );
-                        None
-                    }
-                },
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.push_relay.listener_connect_failed",
-                        error = %error,
-                        "the Push Relay listener could not connect; short polling covers delivery"
-                    );
-                    None
-                }
-            }
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            let _ = store;
-            None
-        }
-    }
-
-    /// Returns whether this listener still holds a live subscribed connection.
-    pub(crate) fn is_connected(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            self.listener.is_some()
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            false
-        }
-    }
-
-    /// Waits for one notification and returns its channel payload, or `None`
-    /// when the connection dropped.
-    ///
-    /// The wait is cancel-safe, so the caller can race it with its tick and
-    /// shutdown signal in a `select!`. A lost connection is dropped and
-    /// reported as `None`, so the caller backs off and reconnects while every
-    /// open SSE stream falls back to its short backlog recheck interval.
-    pub(crate) async fn recv(&mut self) -> Option<String> {
-        #[cfg(feature = "postgres")]
-        {
-            let listener = self.listener.as_mut()?;
-            match listener.try_recv().await {
-                Ok(Some(notification)) => Some(notification.payload().to_owned()),
-                Ok(None) => {
-                    // A dropped connection was closed by sqlx; this loop drops
-                    // the listener and backs off before reconnecting.
-                    self.listener = None;
-                    None
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.push_relay.listen_failed",
-                        error = %error,
-                        "the Push Relay listener will reconnect"
-                    );
-                    self.listener = None;
-                    None
-                }
-            }
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            std::future::pending::<Option<String>>().await
-        }
-    }
-}
-
 #[cfg(test)]
 mod backoff_tests {
     use super::*;
@@ -189,9 +74,10 @@ mod tests {
     use std::time::Duration;
 
     use neha::id::Id;
+    use neha_host::Config;
     use neha_host::store::HostStore;
-
-    use super::*;
+    use neha_space::config::Storage;
+    use tempfile::tempdir;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn postgres_notify_wakes_the_listener_and_maintenance_collects_relay_rows() {
@@ -205,12 +91,30 @@ mod tests {
         let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
             .await
             .unwrap();
-        let account = store
+        let directory = tempdir().unwrap();
+        let hosting = crate::Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let cp = &hosting.cp;
+        let account = cp
+            .store()
             .create_local_account(&format!("relay-{}", Id::new()), "Relay", "hash", false, 1)
             .await
             .unwrap();
         let token = [4_u8; 32];
-        let session = store
+        let session = cp
+            .store()
             .create_session(account.id, "browser", "Phone", &token)
             .await
             .unwrap();
@@ -218,14 +122,16 @@ mod tests {
         let neha_host::store::push_relay::CreatePushRelayChannel::Created {
             channel_id,
             stream_token,
-        } = store
+        } = cp
+            .store()
             .create_push_relay_channel(account.id, Some(session.id), None, now)
             .await
             .unwrap()
         else {
             panic!("expected channel creation to succeed");
         };
-        let accepted = store
+        let accepted = cp
+            .store()
             .enqueue_push_relay_message(&channel_id, &[8_u8; 32], "aes128gcm", 60, now)
             .await
             .unwrap();
@@ -234,10 +140,12 @@ mod tests {
             neha_host::store::push_relay::PushAccepted::Stored { .. }
         ));
 
-        let mut listener = PushRelayListener::connect(&store)
+        let mut listener = cp
+            .maintenance()
+            .connect_push_relay_wakes()
             .await
             .expect("the Postgres listener connects");
-        store.notify_push_relay(&channel_id).await.unwrap();
+        cp.store().notify_push_relay(&channel_id).await.unwrap();
         let mut received = None;
         for _ in 0..20 {
             if let Ok(Some(payload)) =
@@ -288,7 +196,11 @@ mod tests {
             )
             .await
             .unwrap();
-        let (channels, _) = store.maintain_push_relay(now + 10).await.unwrap();
+        let (channels, _) = cp
+            .maintenance()
+            .maintain_push_relay(now + 10)
+            .await
+            .unwrap();
         assert!(channels >= 1);
 
         pool.close().await;

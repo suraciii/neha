@@ -449,6 +449,91 @@ def test_control_plane_isolation_including_super_and_group_imports() -> None:
         assert "control_plane/routes.rs:2: control_plane must not reference `SpaceServer`" in joined, joined
 
 
+def test_control_plane_store_boundary_keeps_raw_store_test_only() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-host/src/control_plane/mod.rs",
+            "pub fn store(&self) -> &HostStore { &self.store }\n"
+            "#[cfg(test)]\nmod tests;\n",
+        )
+        write(
+            root,
+            "crates/neha-host/src/control_plane/routes.rs",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+        )
+        write(
+            root,
+            "crates/neha-host/src/control_plane/routes/mod.rs",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+        )
+        write(
+            root,
+            "crates/neha-host/src/control_plane/routes/auth.rs",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n",
+        )
+        write(
+            root,
+            "crates/neha-host/src/control_plane/routes/tests.rs",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+        )
+        write(
+            root,
+            "crates/neha-deployment/src/runtime/mod.rs",
+            "pub fn bad(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "#[cfg(test)]\nmod tests {\n"
+            "    fn fixture(cp: &ControlPlane) { let _ = cp.store(); }\n"
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha-deployment/src/tests/probe.rs",
+            "pub fn ok(cp: &ControlPlane) { let _ = cp.store(); }\n",
+        )
+        problems = run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "control_plane/mod.rs:1: ControlPlane::store must stay "
+            '#[cfg(any(test, feature = "test-support"))]' in joined
+        ), joined
+        assert (
+            "control_plane/routes.rs:1: production code must not call `.store()`"
+            in joined
+        ), joined
+        assert (
+            "control_plane/routes/mod.rs:1: production code must not call `.store()`"
+            in joined
+        ), joined
+        assert (
+            "control_plane/routes/auth.rs:1: production code must not call `.store()`"
+            in joined
+        ), joined
+        assert (
+            "neha-deployment/src/runtime/mod.rs:1: production code must not call `.store()`"
+            in joined
+        ), joined
+        assert "neha-deployment/src/runtime/mod.rs:4" not in joined, joined
+        assert "neha-deployment/src/tests/probe.rs" not in joined, joined
+        assert "control_plane/routes/tests.rs" not in joined, joined
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-host/src/control_plane/mod.rs",
+            '#[cfg(any(test, feature = "test-support"))]\n'
+            "pub fn store(&self) -> &HostStore { &self.store }\n"
+            "#[cfg(test)]\nmod tests;\n",
+        )
+        problems = run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert "ControlPlane::store must stay" not in joined, joined
+        assert "production code must not call `.store()`" not in joined, joined
+
+
 def test_board_vault_upward_edges() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -2564,6 +2649,7 @@ def main() -> int:
         test_forbidden_crate_deps_are_transitive_in_metadata,
         test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,
+        test_control_plane_store_boundary_keeps_raw_store_test_only,
         test_board_vault_upward_edges,
         test_tier3_spine_forbidden_edges_and_allowed_downward_edges,
         test_invalid_space_tier_headers_are_rejected_without_inheriting,

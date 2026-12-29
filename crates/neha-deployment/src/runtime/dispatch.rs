@@ -450,7 +450,7 @@ impl DeploymentRuntime {
         // wake or unfreeze it, or command this pool's Supervisor. The refusal
         // is a bare 421 that names no other-pool owner or address.
         if let Some(id) = internal_space_id(request.uri().path()) {
-            match self.cp.store().space(id).await {
+            match self.cp.spaces().space(id).await {
                 Ok(Some(space)) if space.compute_pool != self.compute_pool => {
                     return StatusCode::MISDIRECTED_REQUEST.into_response();
                 }
@@ -525,7 +525,7 @@ impl DeploymentRuntime {
         let Ok(id) = raw_id.parse::<Id>() else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        match self.cp.store().space(id).await {
+        match self.cp.spaces().space(id).await {
             Ok(Some(space))
                 if space.deleted_at.is_none() && space.status != SpaceStatus::Deleted => {}
             // A deleted or unknown Space never accepts another message; the
@@ -587,7 +587,7 @@ impl DeploymentRuntime {
         is_public_page: bool,
         request: Request<Body>,
     ) -> Response {
-        let default = match self.cp.store().space_by_address(address).await {
+        let default = match self.cp.spaces().space_by_address(address).await {
             Ok(Some(space)) => space,
             Ok(None) => {
                 if is_public_page {
@@ -666,7 +666,7 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        let space = match self.cp.store().space(space_id).await {
+        let space = match self.cp.spaces().space(space_id).await {
             Ok(Some(space))
                 if space.status == SpaceStatus::Active && space.deleted_at.is_none() =>
             {
@@ -746,7 +746,7 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             #[cfg(feature = "postgres")]
             {
-                let space = match self.cp.store().space_by_address(address).await {
+                let space = match self.cp.spaces().space_by_address(address).await {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
@@ -792,7 +792,7 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             #[cfg(feature = "postgres")]
             {
-                let space = match self.cp.store().space_by_custom_host(host_name).await {
+                let space = match self.cp.spaces().space_by_custom_host(host_name).await {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };

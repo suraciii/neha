@@ -1939,6 +1939,65 @@ def check_control_plane_isolation(
     return problems
 
 
+CONTROL_PLANE_STORE_ACCESSOR_RE = re.compile(
+    r"\bpub(?:\([^)]*\))?\s+fn\s+store\s*\(\s*&self\s*\)"
+)
+CONTROL_PLANE_STORE_CALL_RE = re.compile(r"\.store\(\)")
+
+
+def check_control_plane_store_boundary(
+    root: Path, *, _cache: _ScanCache | None = None
+) -> list[str]:
+    """Keep the raw Host store behind Control Plane facades.
+
+    Production callers reach Host state through `ControlPlane::spaces`,
+    `sessions`, `accounts`, and `maintenance`; `ControlPlane::store` is a
+    test-only accessor, and the Deployment runtime and Control Plane routes
+    must not call it.
+    """
+    problems: list[str] = []
+    host_src = root / "crates" / "neha-host" / "src"
+    mod_path = host_src / "control_plane" / "mod.rs"
+    cache = _cache if _cache is not None else _ScanCache()
+    if mod_path.is_file():
+        cleaned, _ = cache.stripped_no_strings(mod_path)
+        for lineno, line in enumerate(cleaned.splitlines(), 1):
+            if CONTROL_PLANE_STORE_ACCESSOR_RE.search(line):
+                rel = mod_path.relative_to(root).as_posix()
+                problems.append(
+                    f"{rel}:{lineno}: ControlPlane::store must stay "
+                    "#[cfg(any(test, feature = \"test-support\"))] "
+                    "(production code uses the ControlPlane facades)"
+                )
+    scans: list[tuple[Path, list[Path]]] = []
+    deployment_src = root / "crates" / "neha-deployment" / "src"
+    if deployment_src.is_dir():
+        scans.append((deployment_src, cache.rs_files(deployment_src)))
+    routes_files: list[Path] = []
+    routes_rs = host_src / "control_plane" / "routes.rs"
+    if routes_rs.is_file():
+        routes_files.append(routes_rs)
+    routes_dir = host_src / "control_plane" / "routes"
+    if routes_dir.is_dir():
+        routes_files.extend(cache.rs_files(routes_dir))
+    if routes_files:
+        scans.append((host_src, sorted(routes_files)))
+    for crate_src, paths in scans:
+        test_only = cache.test_only_files(crate_src)
+        for path in paths:
+            if is_test_path(path, crate_src, test_only):
+                continue
+            cleaned, _ = cache.stripped_no_strings(path)
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
+                if CONTROL_PLANE_STORE_CALL_RE.search(line):
+                    rel = path.relative_to(root).as_posix()
+                    problems.append(
+                        f"{rel}:{lineno}: production code must not call `.store()` "
+                        "(use ControlPlane::spaces/sessions/accounts/maintenance)"
+                    )
+    return problems
+
+
 _TOP_LEVEL_USE_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\b"
 )
@@ -2704,6 +2763,7 @@ def run_checks(
         )
     problems.extend(check_crate_deps(root, manifests, workspace_renames))
     problems.extend(check_control_plane_isolation(root, _cache=cache))
+    problems.extend(check_control_plane_store_boundary(root, _cache=cache))
     problems.extend(check_neha_space_layering(root, allowlist, _cache=cache))
     problems.extend(
         check_command_domain_fences(root, command_domain_allowlist, _cache=cache)

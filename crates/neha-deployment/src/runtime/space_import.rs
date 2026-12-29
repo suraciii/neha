@@ -361,7 +361,7 @@ impl Drop for ImportCleanupGuard {
                 // Fail closed: only purge artifacts when the Host row is
                 // confirmed to still be `creating`, so a transient lookup error
                 // after `activate_space` committed can never wipe an active Space.
-                match hosting.cp.store().space(space_id).await {
+                match hosting.cp.spaces().space(space_id).await {
                     Ok(Some(row)) if row.status == SpaceStatus::Creating => {
                         let _ = target.cleanup(&hosting, space_id).await;
                     }
@@ -475,7 +475,7 @@ async fn import_space_inner(
     }
     let owner: HostAccount = hosting
         .cp
-        .store()
+        .accounts()
         .account(owner_id)
         .await?
         .ok_or_else(|| ImportError::Host(HostApiError::not_found("no such Account")))?;
@@ -486,7 +486,7 @@ async fn import_space_inner(
     let address = match query.address.as_deref() {
         Some(raw) => address::validate(raw).map_err(ImportError::invalid)?,
         None => {
-            let known = hosting.cp.store().addresses().await?;
+            let known = hosting.cp.spaces().addresses().await?;
             address::suggest(&name, |candidate| {
                 known.iter().any(|known| known == candidate)
             })
@@ -494,7 +494,7 @@ async fn import_space_inner(
     };
     let mut active_owned: Vec<HostSpace> = hosting
         .cp
-        .store()
+        .spaces()
         .spaces_for_owner(owner.id)
         .await?
         .into_iter()

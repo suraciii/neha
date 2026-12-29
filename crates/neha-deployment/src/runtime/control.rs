@@ -458,7 +458,7 @@ impl Hosting {
     async fn revoke_control_channels(&self, request: &ControlRequest) -> Result<(), HostingError> {
         match request {
             ControlRequest::Freeze { space_id, .. } => {
-                let Some(space) = self.cp.store().space(*space_id).await? else {
+                let Some(space) = self.cp.spaces().space(*space_id).await? else {
                     return Ok(());
                 };
                 // A retry after the Space became active again must not revoke
@@ -469,7 +469,7 @@ impl Hosting {
                 self.disable_space_channels(*space_id).await
             }
             ControlRequest::Delete { space_id, .. } => {
-                let Some(space) = self.cp.store().space(*space_id).await? else {
+                let Some(space) = self.cp.spaces().space(*space_id).await? else {
                     return Ok(());
                 };
                 if space.deleted_at.is_none() && space.status != SpaceStatus::Deleted {
@@ -481,7 +481,7 @@ impl Hosting {
                 space_id,
                 account_id,
             } => {
-                let Some(account) = self.cp.store().account(*account_id).await? else {
+                let Some(account) = self.cp.accounts().account(*account_id).await? else {
                     return Ok(());
                 };
                 if account.status != "disabled" {
@@ -496,7 +496,7 @@ impl Hosting {
             } => {
                 if self
                     .cp
-                    .store()
+                    .spaces()
                     .pending_member_cleanup_generation(*space_id, *account_id)
                     .await?
                     != Some(*generation)
@@ -737,7 +737,7 @@ impl Hosting {
             ControlRequest::Freeze { .. } | ControlRequest::Delete { .. } => {
                 let space = self
                     .cp
-                    .store()
+                    .spaces()
                     .space(space_id)
                     .await?
                     .ok_or_else(|| HostingError::NotFound("no such Space"))?;
@@ -810,7 +810,7 @@ impl Hosting {
             ControlRequest::AccountFreeze { account_id, .. } => {
                 let account = self
                     .cp
-                    .store()
+                    .accounts()
                     .account(*account_id)
                     .await?
                     .ok_or_else(|| HostingError::NotFound("no such Account"))?;
