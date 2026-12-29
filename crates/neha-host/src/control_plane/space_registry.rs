@@ -4,7 +4,7 @@
 //! every Host-side directory read, Membership, status mutation, and per-Space
 //! lock acquisition the runtime makes goes through [`SpaceRegistry`], obtained
 //! from [`ControlPlane::spaces`]. The registry owns the typed status vocabulary
-//! and the single boundary over [`HostStore`], so runtime code never reaches
+//! and the single boundary over [`HostStore`](super::store::HostStore), so runtime code never reaches
 //! the Space directory directly.
 
 use neha::id::Id;
