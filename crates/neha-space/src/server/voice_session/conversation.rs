@@ -18,9 +18,10 @@ pub(super) struct Conversation {
     pub(super) locale: Locale,
     /// The mode the client asked for; it drives the client's own gate.
     pub(super) mode: &'static str,
-    /// The session slot and sink registration, dropped with the conversation.
-    pub(super) _slot: SessionSlot,
+    /// The sink registration drops before the session slot so no caller
+    /// observing a free slot can ever see a closing conversation's voice sink.
     pub(super) _registration: VoiceRegistration,
+    pub(super) _slot: SessionSlot,
     /// The writer's queue; an error ends the loop.
     pub(super) out: mpsc::Sender<Message>,
     /// The last state sent, so an unchanged state is not repeated.
