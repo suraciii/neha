@@ -118,11 +118,19 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
     );
     for provider in providers {
         if provider["supports_speech"] == json!(true) {
-            assert_eq!(
-                provider["selectable"],
-                json!(true),
-                "offering voice implies the vendor is connectable"
-            );
+            if provider["id"] == "cartesia" {
+                assert_eq!(
+                    provider["selectable"],
+                    json!(false),
+                    "Cartesia is speech-only and connects without a chat default"
+                );
+            } else {
+                assert_eq!(
+                    provider["selectable"],
+                    json!(true),
+                    "offering voice implies the vendor is connectable"
+                );
+            }
         }
     }
     let templated = providers
@@ -252,6 +260,156 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cartesia_catalog_connects_speech_only_without_discovery_or_default() {
+    let (_dir, running, invite) = running().await;
+    neha_space::test_support::server::use_full_catalog_seed_for_test(&running);
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let providers = command(&mut socket, Id::new(), CommandCall::CatalogList).await;
+    let providers = providers.as_array().unwrap();
+    let cartesia = providers
+        .iter()
+        .find(|provider| provider["id"] == "cartesia")
+        .expect("the Cartesia catalog overlay");
+    assert_eq!(cartesia["supports_speech"], true);
+    assert_eq!(
+        cartesia["selectable"], false,
+        "a speech-only catalog vendor is not a chat/default vendor"
+    );
+    assert_eq!(cartesia["protocol"], "chat_completions");
+    assert_eq!(cartesia["api"], "https://api.cartesia.ai");
+    assert_eq!(cartesia["model_count"], 1);
+
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::CatalogShow {
+            vendor: "cartesia".to_owned(),
+            protocol: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["default_model"], Value::Null);
+    let models = shown["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["name"], "sonic-3.6-2026-08-27");
+    assert_eq!(models[0]["speech"], "synthesize");
+    assert_eq!(models[0]["tools"], false);
+    assert_eq!(models[0]["context_limit"], 4096);
+    assert_eq!(models[0]["max_output"], 4096);
+    assert_eq!(models[0]["pricing"]["tts_per_million_chars"], 65_000_000);
+
+    // Even when discovery is asked for, Cartesia uses its catalog snapshot and
+    // never probes the public root for an OpenAI-style /models listing.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: Some("cartesia".to_owned()),
+            base_url: String::new(),
+            protocol: None,
+            api_key: None,
+            metadata_vendor: None,
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    assert_eq!(preview["vendor"], "cartesia");
+    assert_eq!(preview["discovery_mode"], "catalog");
+    assert_eq!(preview["base_url"], "https://api.cartesia.ai");
+    assert_eq!(preview["default_model"], Value::Null);
+    assert_eq!(preview["models"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["models"][0]["name"], "sonic-3.6-2026-08-27");
+    assert_eq!(preview["models"][0]["speech"], "synthesize");
+
+    let connected = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
+            vendor: "cartesia".to_owned(),
+            api_key: "sk-cartesia".to_owned(),
+            base_url: None,
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: Vec::new(),
+            default_model: None,
+            personal: false,
+        }),
+    )
+    .await;
+    assert_eq!(connected["protocol"], "chat_completions");
+    assert_eq!(connected["base_url"], "https://api.cartesia.ai");
+    assert_eq!(
+        connected["default_model"],
+        Value::Null,
+        "a speech-only vendor has no chat/default Model"
+    );
+    let connected_models = connected["models"].as_array().unwrap();
+    assert_eq!(connected_models.len(), 1);
+    assert_eq!(connected_models[0]["name"], "sonic-3.6-2026-08-27");
+    assert_eq!(connected_models[0]["tools"], false);
+    assert_eq!(
+        connected_models[0]["pricing"]["tts_per_million_chars"],
+        65_000_000
+    );
+    let provider: Id = serde_json::from_value(connected["provider"].clone()).unwrap();
+    let listed = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let recorded = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["provider"] == json!(provider))
+        .expect("the Cartesia Model is recorded");
+    assert_eq!(recorded["speech"], "synthesize");
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            name: None,
+            vendor: "cartesia".to_owned(),
+            api_key: "sk-cartesia".to_owned(),
+            base_url: None,
+            protocol: None,
+            thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: Some("sonic-3.6-2026-08-27".to_owned()),
+            personal: false,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "a speech-only Cartesia Model cannot be the Space default"
+    );
+
+    let refreshed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    assert_eq!(refreshed["default_model"], Value::Null);
+    assert_eq!(refreshed["models"].as_array().unwrap().len(), 1);
+    assert_eq!(refreshed["models"][0]["name"], "sonic-3.6-2026-08-27");
+    let listed = command(&mut socket, Id::new(), CommandCall::ModelList).await;
+    let recorded = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["provider"] == json!(provider))
+        .expect("refresh keeps the Cartesia Model");
+    assert_eq!(recorded["speech"], "synthesize");
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_catalog_refreshes_and_uses_its_cache() {
     let (base, catalog_task) = fake_catalog().await;
     let (_dir, running, invite) = running_with_config(&format!(
@@ -267,8 +425,8 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
     assert_eq!(refreshed["changed"], true);
     assert_eq!(refreshed["status"]["builtin"], false);
     assert_eq!(refreshed["status"]["source"], base);
-    assert_eq!(refreshed["status"]["provider_count"], 2);
-    assert_eq!(refreshed["status"]["model_count"], 3);
+    assert_eq!(refreshed["status"]["provider_count"], 3);
+    assert_eq!(refreshed["status"]["model_count"], 4);
     assert!(refreshed["status"]["etag"].is_string());
     let cache = running.server_home().join("catalog").join("catalog.json");
     assert!(cache.is_file(), "the fetched catalog is cached");

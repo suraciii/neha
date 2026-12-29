@@ -599,6 +599,7 @@ const app = {
   "bot.settings.instructions.error": "The instructions were not saved. Try again.",
   "bot.settings.voice": "Voice",
   "bot.settings.voice.default": "Default",
+  "bot.settings.voice.cartesiaDefault": "{voice} (default)",
   "bot.settings.voice.custom": "Custom voice…",
   "bot.settings.voice.customPlaceholder": "Voice ID (letters, digits, . _ -)",
   "bot.settings.memory.one": "1 entry",

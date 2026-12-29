@@ -9,6 +9,18 @@ use neha::usage::ProviderScope;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// The HTTP text-to-speech API a voice Model speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "voice.ts")]
+pub enum VoiceSpeechApi {
+    /// OpenAI's `/audio/speech`.
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// Cartesia's `/tts/bytes`.
+    #[serde(rename = "cartesia")]
+    Cartesia,
+}
+
 /// One speech Model the Space can run for dictation, read-aloud, or a voice
 /// conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -26,6 +38,11 @@ pub struct VoiceModelOption {
     pub model: String,
     /// The name the Settings page shows.
     pub display_name: String,
+    /// The HTTP synthesis API for a text-to-speech Model; transcription
+    /// options omit it, and older Spaces omit it entirely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub api: Option<VoiceSpeechApi>,
 }
 
 /// The Models of one speech role, in the order the automatic choice follows.

@@ -3184,7 +3184,10 @@ async fn catalog_credit_scale_scales_imports_previews_and_opt_in_resync_without_
         false
     );
 
-    // Pick a bundled catalog vendor that lists priced models (no network: discover=false).
+    // Pick a bundled catalog vendor that lists a priced chat Model with token
+    // pricing (no network: discover=false). A speech-only vendor such as
+    // Cartesia is priced by character and has no default chat Model, so it is
+    // covered separately below instead of supplying the token-priced sample.
     let catalog_resp = fixture
         .get("/api/host/admin/catalog", DOMAIN, Some(&root_cookie))
         .await;
@@ -3199,8 +3202,9 @@ async fn catalog_credit_scale_scales_imports_previews_and_opt_in_resync_without_
             v["protocol"].is_string()
                 && v["base_url"].is_string()
                 && v["priced_model_count"].as_u64().unwrap_or(0) > 0
+                && v["default_model"].is_string()
         })
-        .expect("bundled catalog lists at least one connectable priced vendor");
+        .expect("bundled catalog lists at least one connectable token-priced vendor");
     let vendor_id = vendor_entry["id"].as_str().unwrap().to_owned();
 
     // Capture baseline catalog prices at the default 1,000 scale (no network: discover=false).
@@ -3258,6 +3262,39 @@ async fn catalog_credit_scale_scales_imports_previews_and_opt_in_resync_without_
         true
     );
     assert!(set_720_body.get("resynced_models").is_none());
+
+    // Cartesia is a priced speech-only catalog vendor: its character price is
+    // also converted by the deployment credit scale even though it has no
+    // token-priced sample and no default chat Model.
+    let cartesia_entry = vendors
+        .iter()
+        .find(|v| v["id"] == "cartesia")
+        .expect("the bundled Cartesia catalog overlay is listed");
+    assert_eq!(cartesia_entry["priced_model_count"], 1);
+    assert!(cartesia_entry["default_model"].is_null());
+    let cartesia_preview = fixture
+        .post(
+            "/api/host/admin/providers/preview",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "vendor": "cartesia", "discover": false }),
+        )
+        .await;
+    assert_eq!(cartesia_preview.status(), StatusCode::OK);
+    let cartesia_body: Value = cartesia_preview.json().await.unwrap();
+    let cartesia_model = cartesia_body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "sonic-3.6-2026-08-27")
+        .expect("the Cartesia TTS snapshot is previewed");
+    assert_eq!(cartesia_model["pricing"]["input"], 0);
+    assert_eq!(
+        cartesia_model["pricing"]["tts_per_million_chars"].as_u64(),
+        Some(neha::usage::scale_micro_usd_to_milli_credits(
+            65_000_000, 720
+        ))
+    );
 
     // Preview reflects 720 scale immediately.
     let preview_720 = fixture

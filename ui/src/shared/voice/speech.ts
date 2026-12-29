@@ -11,6 +11,7 @@ import {
   speechFailureFromStatus,
   stopSpeak,
 } from "./pcmPlayer";
+import { currentTtsApi, resolveVoiceForApi } from "./voiceConfig";
 
 // One read-aloud visit: the reader taps a Bot message, the Space synthesizes
 // speech, and the player streams it. The request body takes the device's
@@ -72,7 +73,11 @@ export function speakText(options: SpeakTextOptions): void {
   }
   const explicitVoice = options.voice?.trim() ?? "";
   const botVoice = options.botId ? botVoiceChoice(options.botId) : null;
-  const voice = explicitVoice !== "" ? explicitVoice : (botVoice ?? "");
+  const requestedVoice = explicitVoice !== "" ? explicitVoice : (botVoice ?? "");
+  // A Bot's saved voice belongs to the API of the speech Model that will read
+  // the message. Legacy OpenAI names fall back to Cartesia's default (Skylar)
+  // instead of sending an invalid voice id upstream.
+  const voice = resolveVoiceForApi(requestedVoice, currentTtsApi());
   if (voice !== "") body.voice = voice;
 
   speak(

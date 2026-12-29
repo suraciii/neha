@@ -144,7 +144,12 @@ model: string,
 /**
  * The name the Settings page shows.
  */
-display_name: string, };
+display_name: string,
+/**
+ * The HTTP synthesis API for a text-to-speech Model; transcription
+ * options omit it, and older Spaces omit it entirely.
+ */
+api?: VoiceSpeechApi | null, };
 
 /**
  * The Models of one speech role, in the order the automatic choice follows.
@@ -257,6 +262,11 @@ text: string, } | { "type": "audio_end",
  * The sentence's sequence number.
  */
 seq: number, } | { "type": "done" };
+
+/**
+ * The HTTP text-to-speech API a voice Model speaks.
+ */
+export type VoiceSpeechApi = "openai" | "cartesia";
 
 /**
  * The body of `POST /api/voice/speech`.

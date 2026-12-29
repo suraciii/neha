@@ -145,6 +145,7 @@ import {
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 import PushPromptBanner from "@/shared/ui/PushPromptBanner";
+import { currentVoiceConfig, loadVoiceConfig, resetVoiceConfig } from "@/shared/voice";
 import PageViewer from "@/widgets/page-viewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
@@ -178,6 +179,26 @@ export default function App() {
   const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
 
   const commands = new Commands();
+  const voiceSpeechSupported = () => {
+    if (typeof commands.connectionRevision === "function") commands.connectionRevision();
+    return typeof commands.supportsVoiceSpeech === "function" && commands.supportsVoiceSpeech();
+  };
+  // One cached read of the Space's speech Models keeps the Bot voice picker,
+  // Settings voice list, and read-aloud on the same TTS API without each
+  // surface asking again.
+  createEffect(
+    () => shellState.account?.id ?? null,
+    (account, previous) => {
+      if (previous !== undefined && account !== previous) resetVoiceConfig();
+    },
+  );
+  createEffect(
+    () => [shellState.workspace, shellState.account?.id ?? null, voiceSpeechSupported()] as const,
+    ([workspace, account, speech]) => {
+      if (workspace !== "ready" || account === null || !speech) return;
+      void loadVoiceConfig().catch(() => undefined);
+    },
+  );
   const {
     updateSettings,
     readPreferences,
@@ -2321,6 +2342,7 @@ export default function App() {
                                   computers={chatState.computers}
                                   models={shellState.models}
                                   providers={shellState.providers}
+                                  voiceConfig={currentVoiceConfig()}
                                   deploymentCredit={
                                     shellState.quotaStatus?.deployment_credit ?? null
                                   }

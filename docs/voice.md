@@ -195,12 +195,22 @@ speech synthesis Model changes; the Message and its Record are untouched.
 ### Choose a speech synthesis Model
 
 The read-aloud choice under **Settings → Models → Voice models** lists
-OpenAI-compatible synthesis Models that serve
-`POST {base_url}/audio/speech`. Like speech-to-text, models use their explicit
-speech role first (model metadata, listing type, catalog entry, or the **Speech
-role** setting) and fall back to the name (`tts`, `speech`, `cosyvoice`,
-`kokoro`, `fish-speech`, `speech-02`). Anthropic Messages Providers never
-qualify.
+synthesis Models. OpenAI-compatible Models serve
+`POST {base_url}/audio/speech`; Cartesia Models such as the built-in
+`sonic-3.6-2026-08-27` serve `POST {base_url}/tts/bytes`. Like speech-to-text,
+models use their explicit speech role first (model metadata, listing type,
+catalog entry, or the **Speech role** setting) and fall back to the name (`tts`,
+`speech`, `cosyvoice`, `kokoro`, `fish-speech`, `speech-02`, `sonic`).
+Anthropic Messages Providers never qualify.
+
+Cartesia is offered as a built-in speech-only Provider with its fixed snapshot
+Model; connecting it needs an API key and creates no chat default. Read-aloud
+and the per-sentence speech path of a live voice conversation use Cartesia's
+HTTP bytes endpoint; the Cartesia WebSocket context protocol is not used.
+Cartesia usage is billed per spoken character at a conservative built-in rate
+(USD 65 per million characters, matching Cartesia's Pro overage list price at
+the time of writing) as an estimate of its credits; override the Model price in
+**Settings → Models** if your Cartesia plan differs.
 
 Auto chooses in this order:
 
@@ -219,11 +229,14 @@ through the same player.
 
 Open a Bot's settings in a Chat and choose **Voice** beside its Model.
 The default follows the speech synthesis Model's own default; OpenAI's TTS
-family uses `alloy` because that endpoint requires a voice. You can pick one
-of the common OpenAI-compatible voices or choose **Custom voice…** and enter a
-Provider-specific voice identifier. This choice is stored on this device only,
-so another browser or a shared Bot member can choose a different voice. It
-does not change the Bot's Record or its Model. Any member who can open the
+family uses `alloy` because that endpoint requires a voice, and Cartesia uses
+**Skylar** (`db6b0ed5-d5d3-463d-ae85-518a07d3c2b4`) unless you choose Daniel,
+Jacqueline, Gemma, Archie, or **Custom voice…** with a Cartesia voice id. The
+list follows the selected synthesis Model's speech API. A saved OpenAI voice
+on this device is not sent to Cartesia and is replaced by Skylar; a saved
+Cartesia voice is not sent to OpenAI. This choice is stored on this device
+only, so another browser or a shared Bot member can choose a different voice.
+It does not change the Bot's Record or its Model. Any member who can open the
 Bot's settings can choose a voice on their own device.
 
 ## Talk to a Bot

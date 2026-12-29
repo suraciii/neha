@@ -659,6 +659,7 @@ fn main() {
         neha_space_api::voice::VoiceRoleConfig,
         neha_space_api::voice::VoiceServerFrame,
         neha_space_api::voice::VoiceSpeechRequest,
+        neha_space_api::voice::VoiceSpeechApi,
         neha_space_api::voice::VoiceTranscribeResult,
     );
     // The browser client states this version in its hello frame and the Space

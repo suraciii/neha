@@ -57,6 +57,63 @@ pub enum SpeechRole {
     Synthesize,
 }
 
+/// The catalog vendor id for Cartesia.
+pub const CARTESIA_VENDOR: &str = "cartesia";
+/// The fixed Cartesia Sonic snapshot this Space ships.
+pub const CARTESIA_DEFAULT_MODEL: &str = "sonic-3.6-2026-08-27";
+/// Cartesia's default read-aloud voice (Skylar).
+pub const CARTESIA_DEFAULT_VOICE: &str = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4";
+/// The Cartesia HTTP API version header value.
+pub const CARTESIA_VERSION: &str = "2026-08-14";
+
+/// The HTTP text-to-speech API a synthesis Model speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpeechApi {
+    /// OpenAI's `/audio/speech`.
+    OpenAi,
+    /// Cartesia's `/tts/bytes`.
+    Cartesia,
+}
+
+impl SpeechApi {
+    /// Returns the wire/display name of the API.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Cartesia => "cartesia",
+        }
+    }
+}
+
+/// Selects the HTTP synthesis API for one Model.
+///
+/// A `sonic-*` family name or a Cartesia Provider/metadata vendor uses
+/// Cartesia's `/tts/bytes`; every other speech Model keeps the OpenAI
+/// `/audio/speech` path. The selector is pure so the server, wire, and tests
+/// agree without persisting another metadata field.
+#[must_use]
+pub fn tts_api_for(
+    model_name: &str,
+    vendor: Option<&str>,
+    metadata_vendor: Option<&str>,
+) -> SpeechApi {
+    let lower = model_name.trim().to_ascii_lowercase();
+    let sonic = lower.starts_with("sonic")
+        || lower
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|token| token == "sonic");
+    let cartesia_vendor = [vendor, metadata_vendor]
+        .into_iter()
+        .flatten()
+        .any(|vendor| vendor.trim().eq_ignore_ascii_case(CARTESIA_VENDOR));
+    if sonic || cartesia_vendor {
+        SpeechApi::Cartesia
+    } else {
+        SpeechApi::OpenAi
+    }
+}
+
 /// Classifies an explicit listing `type`/`model_type` value as a speech role.
 ///
 /// Catalog and discovery listings may state what a Model does directly rather
@@ -111,6 +168,7 @@ pub fn speech_role_for_name(name: &str) -> Option<SpeechRole> {
     }
     if has_token("tts")
         || has_token("speech")
+        || has_token("sonic")
         || lower.contains("text-to-speech")
         || lower.contains("cosyvoice")
         || lower.contains("kokoro")
@@ -627,9 +685,9 @@ pub trait Model {
 #[cfg(test)]
 mod tests {
     use super::{
-        NON_VISION_PICTURE_NOTE, SpeechRole, StreamingTranscribeKind, StreamingTtsKind,
+        NON_VISION_PICTURE_NOTE, SpeechApi, SpeechRole, StreamingTranscribeKind, StreamingTtsKind,
         non_vision_content, speech_role_for_name, streaming_only_transcribe,
-        streaming_transcribe_kind, streaming_tts_kind,
+        streaming_transcribe_kind, streaming_tts_kind, tts_api_for,
     };
 
     #[test]
@@ -717,6 +775,38 @@ mod tests {
         assert_eq!(
             speech_role_for_name("\tGemini-2.5-Flash-Preview-TTS\n"),
             Some(SpeechRole::Synthesize)
+        );
+        assert_eq!(
+            speech_role_for_name("sonic-3.6-2026-08-27"),
+            Some(SpeechRole::Synthesize)
+        );
+    }
+
+    #[test]
+    fn cartesia_models_select_the_cartesia_http_api() {
+        assert_eq!(
+            tts_api_for("sonic-3.6-2026-08-27", None, None),
+            SpeechApi::Cartesia
+        );
+        assert_eq!(
+            tts_api_for("cartesia/sonic-3", None, None),
+            SpeechApi::Cartesia
+        );
+        assert_eq!(
+            tts_api_for("custom-voice", Some("cartesia"), None),
+            SpeechApi::Cartesia
+        );
+        assert_eq!(
+            tts_api_for("custom-voice", None, Some("Cartesia")),
+            SpeechApi::Cartesia
+        );
+        assert_eq!(
+            tts_api_for("tts-1", Some("openai"), None),
+            SpeechApi::OpenAi
+        );
+        assert_eq!(
+            tts_api_for("custom-voice", Some("other"), Some("openai")),
+            SpeechApi::OpenAi
         );
     }
 

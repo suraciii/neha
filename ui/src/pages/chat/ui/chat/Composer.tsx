@@ -44,10 +44,12 @@ import IconButton from "@/shared/ui/IconButton";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   createDictation,
+  currentTtsApi,
   type DictationFailure,
   dictationFailureMessageKey,
   dictationNoticeMessageKey,
   openVoiceSession,
+  resolveVoiceForApi,
   stopSpeak,
   stopVoiceSession,
   type VoiceSession,
@@ -415,7 +417,9 @@ export default function Composer(props: ComposerProps) {
     const stt = dictationVoiceChoice();
     const tts = speechVoiceChoice();
     const botId = props.bot?.id ?? props.chat?.bot ?? "";
-    const voice = botId === "" ? null : botVoiceChoice(botId);
+    const savedVoice = botId === "" ? null : botVoiceChoice(botId);
+    const voice =
+      savedVoice === null ? null : resolveVoiceForApi(savedVoice, currentTtsApi()) || null;
     const session = openVoiceSession({
       chatId,
       mode: initialMode,

@@ -16,7 +16,6 @@ import {
   type VoiceModelChoice,
   voiceMicDeviceId,
 } from "@/shared/dictation";
-import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { modelEnabled, providerEnabled, safeProviderName } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
@@ -28,6 +27,7 @@ import { LoadingState } from "@/shared/ui/Spinner";
 import {
   currentSpeakId,
   listMicrophones,
+  loadVoiceConfig,
   type MicrophoneDevice,
   type SpeakState,
   speakText,
@@ -160,11 +160,11 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
     }
   }
 
-  async function load() {
+  async function load(force = false) {
     const current = ++generation;
     setStatus("loading");
     try {
-      const result = await api.voiceConfig();
+      const result = await loadVoiceConfig({ force });
       if (current !== generation) return;
       setConfig(result);
       reconcile(result);
@@ -202,11 +202,11 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
       // Model; a Models list with none leaves the voice routes alone until the
       // reader opens the dialog.
       if (previous === undefined) {
-        if (now !== "") void load();
+        if (now !== "") void load(true);
         return;
       }
       if (now === previous) return;
-      void load();
+      void load(true);
     },
   );
   createEffect(
@@ -214,7 +214,7 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
     (visit, previous) => {
       if (previous === undefined || visit === previous) return;
       setOpen(true);
-      void load();
+      void load(true);
     },
   );
 

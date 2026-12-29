@@ -51,8 +51,8 @@ use super::sessions::revocation_ends;
 use super::socket::stopping_close;
 use super::voice::{
     TRANSCRIPTION, Target, acceptable_voice, choose_candidate, conversation_candidates,
-    default_voice_for, http_transcription_target, parse_language_hint, resolve_target,
-    strip_inline, synthesize_with_format_fallback, usage_meter, voice_error,
+    http_transcription_target, parse_language_hint, resolve_target, speech_voice_for, strip_inline,
+    synthesize_with_format_fallback, usage_meter, voice_error,
 };
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 

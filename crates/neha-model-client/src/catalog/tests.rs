@@ -492,7 +492,7 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
 }
 
 #[test]
-fn builtin_speech_defaults_never_overwrite_existing_entries_or_invent_providers() {
+fn builtin_speech_defaults_preserve_existing_entries_and_own_cartesia() {
     let catalog = catalog_from(
         r#"{
             "openai": {
@@ -525,6 +525,47 @@ fn builtin_speech_defaults_never_overwrite_existing_entries_or_invent_providers(
     assert!(openai.models.contains_key("gpt-4o-mini-tts"));
     assert!(openai.models.contains_key("tts-1-hd"));
     assert!(catalog.provider("siliconflow").is_none());
+    assert!(catalog.provider("cartesia").is_some());
+}
+
+#[test]
+fn cartesia_overlay_ships_a_fixed_speech_snapshot_and_price() {
+    let catalog = catalog_from(
+        r#"{
+            "anchor": {
+                "id": "anchor",
+                "name": "Anchor",
+                "npm": "@ai-sdk/openai-compatible",
+                "api": "https://anchor.example/v1",
+                "env": [],
+                "models": {"chat": {"id": "chat", "tool_call": true}}
+            }
+        }"#,
+    );
+    let cartesia = catalog.provider("cartesia").expect("the Cartesia overlay");
+    assert_eq!(cartesia.name, "Cartesia");
+    assert_eq!(
+        cartesia.base_url().as_deref(),
+        Some("https://api.cartesia.ai")
+    );
+    assert!(cartesia.discovery_disabled());
+    assert!(cartesia.supports_speech());
+    assert!(!cartesia.selectable());
+    assert_eq!(cartesia.default_model_name(), None);
+    let model = cartesia
+        .models
+        .get("sonic-3.6-2026-08-27")
+        .expect("the fixed Sonic snapshot");
+    assert_eq!(model.speech, Some(SpeechRole::Synthesize));
+    assert_eq!(model.context_limit, 4096);
+    assert_eq!(model.max_output, 4096);
+    assert_eq!(
+        model
+            .pricing
+            .as_ref()
+            .and_then(|pricing| pricing.tts_per_million_chars),
+        Some(65_000_000)
+    );
 }
 
 #[test]
@@ -631,8 +672,8 @@ fn supports_speech_follows_the_connect_and_voice_rules() {
         "a vendor with only chat Models offers no voice"
     );
     assert!(
-        !speech("speech-only"),
-        "a vendor with no tool-calling Model cannot be connected today"
+        speech("speech-only"),
+        "a speech-only catalog vendor can be connected without a chat default"
     );
     assert!(
         !speech("anthropic-voice"),
@@ -744,8 +785,9 @@ fn malformed_models_are_skipped_individually() {
             }"#,
     );
 
-    assert_eq!(catalog.provider_count(), 3);
-    assert_eq!(catalog.model_count(), 2);
+    // The fixture's three Providers plus the Neha-owned Cartesia overlay.
+    assert_eq!(catalog.provider_count(), 4);
+    assert_eq!(catalog.model_count(), 3);
     let vendor = catalog.provider("vendor").unwrap();
     assert_eq!(
         vendor.models.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1323,7 +1365,7 @@ async fn a_stale_cache_is_reported_as_stale() {
     assert!(status.stale);
     assert!(status.age_seconds.unwrap() >= 2 * 24 * 60 * 60);
     assert_eq!(status.checked_at, Some(old));
-    assert_eq!(status.provider_count, 1);
+    assert_eq!(status.provider_count, 2);
 
     let never = CatalogConfig {
         refresh_hours: 0,
@@ -1349,8 +1391,8 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     assert!(!refresh.status.builtin);
     assert_eq!(refresh.status.source, server.url);
     assert_eq!(refresh.status.etag.as_deref(), Some("v1"));
-    assert_eq!(refresh.status.provider_count, 1);
-    assert_eq!(refresh.status.model_count, 1);
+    assert_eq!(refresh.status.provider_count, 2);
+    assert_eq!(refresh.status.model_count, 2);
     assert!(refresh.status.fetched_at.is_some());
     assert_eq!(refresh.status.fetched_at, refresh.status.checked_at);
     assert!(refresh.status.age_seconds.unwrap() <= 5);
@@ -1367,13 +1409,13 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
 
     let reopened = open(&root, &config);
     let cached = reopened.catalog().await.unwrap();
-    assert_eq!(cached.provider_count(), 1);
+    assert_eq!(cached.provider_count(), 2);
     assert!(cached.provider("fake").is_some());
     let status = reopened.status().await.unwrap();
     assert!(!status.builtin);
     assert_eq!(status.source, server.url);
-    assert_eq!(status.provider_count, 1);
-    assert_eq!(status.model_count, 1);
+    assert_eq!(status.provider_count, 2);
+    assert_eq!(status.model_count, 2);
     assert_eq!(status.fetched_at, refresh.status.fetched_at);
     assert_eq!(status.checked_at, refresh.status.checked_at);
 }
@@ -1393,14 +1435,14 @@ async fn a_not_modified_answer_keeps_the_cached_catalog() {
 
     assert!(!second.changed);
     assert_eq!(second.status.etag.as_deref(), Some("abc"));
-    assert_eq!(second.status.provider_count, 1);
+    assert_eq!(second.status.provider_count, 2);
     assert!(second.status.checked_at >= first.status.checked_at);
     assert_eq!(
         server.seen.lock().unwrap()[1].as_deref(),
         Some("abc"),
         "the second request carries the cached entity tag"
     );
-    assert_eq!(store.catalog().await.unwrap().provider_count(), 1);
+    assert_eq!(store.catalog().await.unwrap().provider_count(), 2);
 }
 
 #[tokio::test]
@@ -1431,7 +1473,7 @@ async fn a_failed_refresh_keeps_the_last_known_good_catalog() {
         );
         assert_eq!(
             store.catalog().await.unwrap().provider_count(),
-            1,
+            2,
             "{expected}: the last good catalog is kept"
         );
         assert_eq!(
@@ -1475,7 +1517,7 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
 
     std::fs::write(&cache_path, &valid).unwrap();
     let store = open(&root, &config);
-    assert_eq!(store.catalog().await.unwrap().provider_count(), 1);
+    assert_eq!(store.catalog().await.unwrap().provider_count(), 2);
     assert!(!store.status().await.unwrap().builtin);
 }
 

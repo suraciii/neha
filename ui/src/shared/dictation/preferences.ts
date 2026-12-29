@@ -1,3 +1,5 @@
+import { createSignal } from "solid-js";
+
 // Device-level Voice preferences. They follow the same `neha.*` localStorage
 // conventions as locale and theme: a browser profile keeps them, and the
 // Space never stores or shares them.
@@ -8,6 +10,14 @@ const SPEECH_VOICE_CHOICE_KEY = "neha.voice.speech.tts";
 const BOT_VOICE_CHOICE_KEY = "neha.voice.speech.botVoice";
 const VOICE_SESSION_MODE_KEY = "neha.voice.session.mode";
 const MICROPHONE_DEVICE_KEY = "neha.voice.mic";
+
+// Surfaces that show the selected TTS API (the Bot voice picker) follow the
+// device's speech Model choice without re-reading localStorage on every frame.
+const [speechChoiceRevision, setSpeechChoiceRevision] = createSignal(0);
+
+export function speechVoiceChoiceRevision(): number {
+  return speechChoiceRevision();
+}
 
 // How a voice conversation decides when the User is speaking: open hands-free
 // with local energy detection, or held down like a walkie-talkie. The Device
@@ -106,6 +116,7 @@ export function speechVoiceChoice(): VoiceModelChoice | null {
 
 export function setSpeechVoiceChoice(choice: VoiceModelChoice | null): void {
   writeVoiceChoice(SPEECH_VOICE_CHOICE_KEY, choice);
+  setSpeechChoiceRevision((current) => current + 1);
 }
 
 // One JSON map of the Bot id to the voice this device reads its replies with.

@@ -1,9 +1,17 @@
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { VoiceConfig, VoiceModelOption } from "@/shared/api";
 import { setBotVoiceChoice, setSpeechVoiceChoice } from "@/shared/dictation";
 import { ApiError, api } from "@/shared/http";
 import { claimAudioChannel } from "./coordinator";
 import { currentSpeakId, type SpeakFailure, type SpeakState, stopSpeak } from "./pcmPlayer";
 import { speakText, speechFailureMessageKey, speechStatusMessageKey } from "./speech";
+import {
+  CARTESIA_DEFAULT_VOICE,
+  CARTESIA_VOICES,
+  currentTtsApi,
+  setVoiceConfigSnapshot,
+} from "./voiceConfig";
 import { stopVoiceSession } from "./voiceSession";
 
 vi.mock("./voiceSession", async (importOriginal) => {
@@ -62,6 +70,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+  setVoiceConfigSnapshot(null);
   URL.createObjectURL = originalCreateObjectURL;
   URL.revokeObjectURL = originalRevokeObjectURL;
 });
@@ -163,6 +172,52 @@ describe("speakText request", () => {
     setBotVoiceChoice("b1", null);
     speakText({ id: "msg-4", text: "Hi", botId: "b1", messageId: "" });
     expect(synthesize.mock.calls[3]?.[0]).toEqual({ text: "Hi", format: "pcm", bot_id: "b1" });
+    stopSpeak();
+  });
+
+  it("resolves a saved Bot voice against the selected TTS Model's API", () => {
+    const option = (
+      providerId: string,
+      modelId: string,
+      api: "openai" | "cartesia",
+    ): VoiceModelOption => ({
+      provider_id: providerId,
+      provider_name: providerId,
+      provider_scope: "space",
+      model_id: modelId,
+      model: modelId,
+      display_name: modelId,
+      api,
+    });
+    const config: VoiceConfig = {
+      available: true,
+      auto: null,
+      models: [],
+      tts: {
+        available: true,
+        auto: option("p-cartesia", "sonic", "cartesia"),
+        models: [option("p-openai", "tts-1", "openai"), option("p-cartesia", "sonic", "cartesia")],
+      },
+    };
+    setVoiceConfigSnapshot(config);
+    flush();
+    expect(currentTtsApi()).toBe("cartesia");
+    const synthesize = vi
+      .spyOn(api, "synthesizeSpeech")
+      .mockReturnValue(new Promise<Response>(() => undefined));
+
+    setBotVoiceChoice("b1", "alloy");
+    speakText({ id: "msg-cartesia", text: "Hi", botId: "b1" });
+    expect(synthesize.mock.calls[0]?.[0]).toMatchObject({ voice: CARTESIA_DEFAULT_VOICE });
+
+    setBotVoiceChoice("b1", CARTESIA_VOICES[1]?.id ?? "");
+    speakText({ id: "msg-cartesia-curated", text: "Hi", botId: "b1" });
+    expect(synthesize.mock.calls[1]?.[0]).toMatchObject({ voice: CARTESIA_VOICES[1]?.id });
+
+    setSpeechVoiceChoice({ providerId: "p-openai", modelId: "tts-1" });
+    setBotVoiceChoice("b1", "alloy");
+    speakText({ id: "msg-openai", text: "Hi", botId: "b1" });
+    expect(synthesize.mock.calls[2]?.[0]).toMatchObject({ voice: "alloy" });
     stopSpeak();
   });
 

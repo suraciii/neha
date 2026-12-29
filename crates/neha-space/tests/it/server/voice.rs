@@ -2269,6 +2269,7 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
 #[derive(Clone, Debug)]
 struct RecordedTts {
     authorization: Option<String>,
+    cartesia_version: Option<String>,
     /// The JSON body the Provider received.
     body: Value,
 }
@@ -2295,6 +2296,7 @@ enum TtsReply {
 
 #[derive(Clone)]
 struct TtsState {
+    cartesia: bool,
     requests: Arc<std::sync::Mutex<Vec<RecordedTts>>>,
     reply: Arc<std::sync::Mutex<TtsReply>>,
     hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
@@ -2321,15 +2323,29 @@ impl Drop for FakeTts {
 
 impl FakeTts {
     async fn start(reply: TtsReply) -> Self {
+        Self::start_with(reply, false).await
+    }
+
+    async fn start_cartesia(reply: TtsReply) -> Self {
+        Self::start_with(reply, true).await
+    }
+
+    async fn start_with(reply: TtsReply, cartesia: bool) -> Self {
         let state = TtsState {
+            cartesia,
             requests: Arc::new(std::sync::Mutex::new(Vec::new())),
             reply: Arc::new(std::sync::Mutex::new(reply)),
             hold: Arc::new(std::sync::Mutex::new(None)),
             cancelled: Arc::new(AtomicBool::new(false)),
             cancelled_notify: Arc::new(Notify::new()),
         };
+        let route = if cartesia {
+            "/tts/bytes"
+        } else {
+            "/v1/audio/speech"
+        };
         let app = Router::new()
-            .route("/v1/audio/speech", post(tts_handler))
+            .route(route, post(tts_handler))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2337,7 +2353,11 @@ impl FakeTts {
             let _ = axum::serve(listener, app).await;
         });
         Self {
-            base_url: format!("http://{addr}/v1"),
+            base_url: if cartesia {
+                format!("http://{addr}")
+            } else {
+                format!("http://{addr}/v1")
+            },
             requests: state.requests,
             reply: state.reply,
             hold: state.hold,
@@ -2387,13 +2407,23 @@ async fn tts_handler(
     headers: HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
-    let requested = body["response_format"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
+    let requested = if state.cartesia {
+        match body["output_format"]["container"].as_str() {
+            Some("raw") => "pcm",
+            Some("mp3") => "mp3",
+            _ => "",
+        }
+    } else {
+        body["response_format"].as_str().unwrap_or_default()
+    }
+    .to_owned();
     state.requests.lock().unwrap().push(RecordedTts {
         authorization: headers
             .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+        cartesia_version: headers
+            .get("cartesia-version")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
         body,
@@ -2409,6 +2439,16 @@ async fn tts_handler(
         .refuse_format
         .is_some_and(|format| format == requested)
     {
+        if state.cartesia {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({
+                    "message": format!("{requested} is not supported"),
+                    "error_code": "invalid_format",
+                })),
+            )
+                .into_response();
+        }
         return (
             StatusCode::BAD_REQUEST,
             axum::Json(json!({"error": {"message": format!("{requested} is not supported")}})),
@@ -2807,6 +2847,326 @@ async fn voice_candidates_use_explicit_speech_roles_and_override_name_fallback()
     socket.close(None).await.unwrap();
     running.shutdown().await;
     drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cartesia_speech_uses_http_bytes_shape_voice_and_price() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start_cartesia(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"\x01\x00".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Cartesia",
+        &tts.base_url,
+        "sonic-3.6-2026-08-27",
+        Some(tts_pricing(65_000_000)),
+    )
+    .await;
+
+    let (status, headers, bytes) = speech(&running, &token, json!({"text": "Hello there."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("pcm")
+    );
+    assert_eq!(bytes.as_ref(), [1, 0]);
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer sk-voice-test")
+    );
+    assert_eq!(requests[0].cartesia_version.as_deref(), Some("2026-08-14"));
+    assert_eq!(
+        requests[0].body,
+        json!({
+            "model_id": "sonic-3.6-2026-08-27",
+            "transcript": "Hello there.",
+            "voice": {"id": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"},
+            "output_format": {
+                "container": "raw",
+                "encoding": "pcm_s16le",
+                "sample_rate": 24000,
+            },
+        })
+    );
+    let rows = ledger_rows(&running, owner).await;
+    let spoken_rows = speech_rows(&rows);
+    assert_eq!(spoken_rows.len(), 1);
+    let row = spoken_rows[0];
+    assert_eq!(row.model_name, "sonic-3.6-2026-08-27");
+    assert_eq!(row.provider_scope, ProviderScope::Space);
+    // 12 characters at $65 per million: 12 * 65 = 780 micro-USD.
+    assert_eq!(row.cost_micro_usd, 780);
+    assert_eq!(row.pricing_status, PricingStatus::Priced);
+
+    // A legacy OpenAI voice saved on a device is ignored for Cartesia.
+    let (status, _, _) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "voice": "alloy"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        tts.requests()[1].body["voice"]["id"],
+        json!("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4")
+    );
+
+    // A real Cartesia voice id passes through.
+    let (status, _, _) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "voice": "my-custom-voice"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        tts.requests()[2].body["voice"]["id"],
+        json!("my-custom-voice")
+    );
+
+    // MP3 maps to Cartesia's mp3 output_format shape.
+    let (status, headers, _) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "format": "mp3"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("mp3")
+    );
+    assert_eq!(
+        tts.requests()[3].body["output_format"],
+        json!({
+            "container": "mp3",
+            "sample_rate": 24000,
+            "bit_rate": 128000,
+        })
+    );
+    assert_eq!(speech_rows(&ledger_rows(&running, owner).await).len(), 4);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cartesia_speech_falls_back_to_mp3_once() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let mp3 = b"ID3\x00\x00\x00\x00fake-mp3-frame".to_vec();
+    let tts = FakeTts::start_cartesia(TtsReply::Chunks(TtsChunks {
+        chunks: vec![mp3.clone()],
+        refuse_format: Some("pcm"),
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Cartesia",
+        &tts.base_url,
+        "sonic-3.6-2026-08-27",
+        Some(tts_pricing(65_000_000)),
+    )
+    .await;
+
+    let (status, headers, bytes) = speech(&running, &token, json!({"text": "Hello there."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("mp3")
+    );
+    assert_eq!(bytes.as_ref(), mp3.as_slice());
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 2, "pcm, then mp3");
+    assert_eq!(requests[0].body["output_format"]["container"], json!("raw"));
+    assert_eq!(requests[1].body["output_format"]["container"], json!("mp3"));
+    let rows = ledger_rows(&running, owner).await;
+    assert_eq!(
+        speech_rows(&rows).len(),
+        1,
+        "only the successful mp3 attempt writes a row"
+    );
+    assert_eq!(speech_rows(&rows)[0].cost_micro_usd, 780);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cartesia_speech_quota_refusal_writes_no_row_and_calls_nothing() {
+    let (_directory, running, mut owner_socket, _owner_token, _owner) = owner_setup().await;
+    let tts = FakeTts::start_cartesia(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"pcm".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut owner_socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut owner_socket,
+        "Cartesia",
+        &tts.base_url,
+        "sonic-3.6-2026-08-27",
+        Some(tts_pricing(65_000_000)),
+    )
+    .await;
+    let (member, member_token) = add_joined_member(&running, "Member").await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    let (status, code, _) =
+        speech_refusal(&running, &member_token, json!({"text": "Hello there."})).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code, "quota");
+    assert_eq!(tts.request_count(), 0);
+    assert!(ledger_rows(&running, member).await.is_empty());
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cartesia_speech_failures_map_without_retry() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start_cartesia(TtsReply::Status(
+        401,
+        r#"{"message":"bad key","error_code":"unauthorized"}"#.to_owned(),
+    ))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Cartesia",
+        &tts.base_url,
+        "sonic-3.6-2026-08-27",
+        Some(tts_pricing(65_000_000)),
+    )
+    .await;
+
+    for (status, body, expected_status, expected_code, expected_message, requests) in [
+        (
+            401,
+            r#"{"message":"bad key","error_code":"unauthorized"}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "rejected its credential",
+            1,
+        ),
+        (
+            403,
+            r#"{"title":"forbidden key","error_code":"forbidden"}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "rejected its credential",
+            2,
+        ),
+        (
+            429,
+            r#"{"message":"slow down"}"#.to_owned(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "busy",
+            3,
+        ),
+        (
+            500,
+            r#"{"error_code":"internal"}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "did not answer",
+            4,
+        ),
+        (
+            400,
+            r#"{"message":"unsupported","error_code":"invalid_format"}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "refused the request",
+            6,
+        ),
+    ] {
+        tts.set_reply(TtsReply::Status(status, body));
+        let (got_status, code, message) =
+            speech_refusal(&running, &token, json!({"text": "Hello there."})).await;
+        assert_eq!(got_status, expected_status, "{message}");
+        assert_eq!(code, expected_code, "{message}");
+        assert!(message.contains(expected_message), "{message}");
+        assert!(
+            !message.contains("bad key"),
+            "no Provider text leaks: {message}"
+        );
+        assert_eq!(
+            tts.request_count(),
+            requests,
+            "status {status}: only a pcm 400 retries as mp3"
+        );
+    }
+    assert!(ledger_rows(&running, owner).await.is_empty());
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cartesia_speech_disconnect_cancels_upstream_and_keeps_its_row() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start_cartesia(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"\x01\x00".to_vec(), b"\x02\x00".to_vec()],
+        hold_at: 1,
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Cartesia",
+        &tts.base_url,
+        "sonic-3.6-2026-08-27",
+        Some(tts_pricing(65_000_000)),
+    )
+    .await;
+
+    let (arrived, _release) = tts.hold_next();
+    let mut response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(&token)
+        .json(&json!({"text": "Hello there."}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("Cartesia sends the first chunk and holds the rest");
+    let first = response.chunk().await.unwrap().unwrap();
+    assert_eq!(first.as_ref(), [1, 0]);
+    drop(response);
+    tokio::time::timeout(Duration::from_secs(5), tts.cancelled_notify.notified())
+        .await
+        .expect("dropping the client response cancels the Cartesia read");
+    assert!(tts.cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        speech_rows(&ledger_rows(&running, owner).await).len(),
+        1,
+        "the row written after 2xx stays even when the listener disconnects"
+    );
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3405,6 +3765,122 @@ async fn concurrent_speech_for_one_account_is_rate_limited_apart_from_dictation(
     assert_eq!(status, reqwest::StatusCode::OK);
     assert_eq!(tts.request_count(), 2);
 
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_config_exposes_each_tts_models_speech_api() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_provider(
+        &mut socket,
+        provider_add(
+            "Voice APIs",
+            "http://127.0.0.1:9/v1",
+            vec![
+                declaration("whisper-1", true, None, None),
+                declaration("tts-1", true, None, None),
+                declaration("sonic-3.6-2026-08-27", true, None, None),
+            ],
+            None,
+            false,
+        ),
+    )
+    .await;
+    let config = voice_config(&running, &token).await;
+    let transcribe = config["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["model"] == "whisper-1")
+        .unwrap();
+    assert!(
+        transcribe.get("api").is_none(),
+        "transcription options carry no synthesis API: {transcribe}"
+    );
+    let api_of = |name: &str| {
+        config["tts"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["model"] == name)
+            .unwrap_or_else(|| panic!("the {name} TTS option is listed"))
+            .get("api")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(api_of("tts-1"), "openai");
+    assert_eq!(api_of("sonic-3.6-2026-08-27"), "cartesia");
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_cartesia_metadata_vendor_selects_cartesia_and_inherits_pricing() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Custom Cartesia".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "https://api.cartesia.ai".to_owned(),
+            api_key: "sk-cartesia".to_owned(),
+            declarations: vec![
+                ModelDeclaration {
+                    name: "sonic-3.6-2026-08-27".to_owned(),
+                    overrides: neha::surface::ModelOverrides::default(),
+                },
+                ModelDeclaration {
+                    name: "my-cartesia-voice".to_owned(),
+                    overrides: neha::surface::ModelOverrides {
+                        speech: Some(SpeechRole::Synthesize),
+                        tools: Some(false),
+                        ..neha::surface::ModelOverrides::default()
+                    },
+                },
+            ],
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            metadata_vendor: Some("cartesia".to_owned()),
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    assert_eq!(added["default_model"], Value::Null);
+    let models = added["models"].as_array().unwrap();
+    let snapshot = models
+        .iter()
+        .find(|model| model["name"] == "sonic-3.6-2026-08-27")
+        .expect("the snapshot Model is recorded");
+    assert_eq!(
+        snapshot["pricing"]["tts_per_million_chars"], 65_000_000,
+        "the catalog metadata vendor supplies Cartesia pricing"
+    );
+    let custom = models
+        .iter()
+        .find(|model| model["name"] == "my-cartesia-voice")
+        .expect("the custom voice Model is recorded");
+    assert_eq!(custom["tools"], false);
+    assert!(custom.get("pricing").is_none());
+
+    let config = voice_config(&running, &token).await;
+    for name in ["sonic-3.6-2026-08-27", "my-cartesia-voice"] {
+        let option = config["tts"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["model"] == name)
+            .unwrap_or_else(|| panic!("the {name} TTS option is listed"));
+        assert_eq!(option["api"], "cartesia", "{option}");
+        assert_eq!(option["model"], name);
+    }
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

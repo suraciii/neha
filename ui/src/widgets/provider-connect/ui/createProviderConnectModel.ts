@@ -115,7 +115,11 @@ export function createProviderConnectModel(
   // what marks that surface: the directory presentation, all-Model enablement,
   // and the reveal action all belong to it.
   const directoryMode = () => props.connectedProviders !== undefined;
-  const selectableVendors = () => props.vendors.filter((entry) => entry.selectable);
+  // A speech-only catalog vendor (Cartesia) can connect without a chat
+  // default; it still belongs in a voice directory and in the metadata vendor
+  // choices for a custom endpoint.
+  const selectableVendors = () =>
+    props.vendors.filter((entry) => entry.selectable || entry.supports_speech === true);
   // A voice connection shows only the vendors whose catalog entry states speech
   // support. A catalog that states the capability nowhere predates the field,
   // so the whole directory stays rather than leaving nothing to connect.
