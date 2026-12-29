@@ -47,7 +47,7 @@ impl RunRecorder<'_, '_> {
             HistoryScope::for_run(&state, self.log.run)?
         };
         let answer = answer_history(
-            self.log.store(),
+            self.log.store().backend(),
             self.log.state(),
             &scope,
             &self.mcp,

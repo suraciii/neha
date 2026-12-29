@@ -343,7 +343,7 @@ pub(super) fn spawn_forwarder(
             visibility: VisibilitySource::Hot(&server.state),
         };
         let mut cursor = match start_subscription(
-            server.store.as_ref(),
+            server.store.backend(),
             &context,
             &mut revocations,
             cursor,
@@ -372,7 +372,7 @@ pub(super) fn spawn_forwarder(
             if let Some(recovery_cursor) = queue.take_overflow(cursor) {
                 crate::metrics::install().ws_events_lagged();
                 match recover_subscription(
-                    server.store.as_ref(),
+                    server.store.backend(),
                     &context,
                     &mut revocations,
                     recovery_cursor,
@@ -395,7 +395,7 @@ pub(super) fn spawn_forwarder(
             }
             if queue.take_gap() {
                 match recover_subscription(
-                    server.store.as_ref(),
+                    server.store.backend(),
                     &context,
                     &mut revocations,
                     cursor,
@@ -467,7 +467,7 @@ pub(super) fn spawn_forwarder(
                     // this subscription was active.
                     if !queue.is_contiguous(cursor, event.seq, contiguous_from) {
                         match recover_subscription(
-                            server.store.as_ref(),
+                            server.store.backend(),
                             &context,
                             &mut revocations,
                             cursor,
@@ -3449,7 +3449,7 @@ mod tests {
             };
             let mut revocations = server.revocations.subscribe();
             start_subscription(
-                server.store.as_ref(),
+                server.store.backend(),
                 &context,
                 &mut revocations,
                 Some(Seq::ZERO),
@@ -3554,7 +3554,7 @@ mod tests {
         };
         let mut revocations = running.server.revocations.subscribe();
         let outcome = start_subscription(
-            running.server.store.as_ref(),
+            running.server.store.backend(),
             &context,
             &mut revocations,
             Some(expired_cursor),
@@ -3588,7 +3588,7 @@ mod tests {
         };
         let mut revocations = running.server.revocations.subscribe();
         let outcome = start_subscription(
-            running.server.store.as_ref(),
+            running.server.store.backend(),
             &context,
             &mut revocations,
             Some(report.floor_seq),

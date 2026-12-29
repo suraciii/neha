@@ -4,8 +4,8 @@ use neha::id::Id;
 use tempfile::tempdir;
 
 use crate::postgres::{test_pool_shared, test_pool_shared_space};
+use crate::store::Store;
 use crate::store::postgres::PostgresStore;
-use crate::store::{RecordBackend, Store};
 
 use super::{ContractFixture, ContractStores};
 
@@ -15,12 +15,12 @@ impl PostgresFixture {
     async fn open_in_pool(pool: &Arc<sqlx::PgPool>) -> ContractStores {
         let directory = tempdir().unwrap();
         let space_id = Id::new();
-        let record: Arc<dyn RecordBackend> = Arc::new(
+        let record = Arc::new(
             PostgresStore::open((**pool).clone(), space_id)
                 .await
                 .unwrap(),
         );
-        let store = Arc::new(Store::from_backend(record));
+        let store = Arc::new(Store::from_postgres(record));
         ContractStores {
             _directory: directory,
             store,

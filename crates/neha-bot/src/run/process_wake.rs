@@ -345,7 +345,7 @@ pub async fn enqueue(
         Some(launch) => {
             crate::run::redaction::inspect_scrubber(
                 &plane.state,
-                plane.store.as_ref(),
+                plane.store.backend(),
                 Some(plane.secrets.as_ref()),
                 row.acting_user_id,
                 computer,

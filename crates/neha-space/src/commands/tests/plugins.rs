@@ -2766,8 +2766,7 @@ async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
     // old server's credential stay intact.
     let before_upgrade = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("upgrade:rollback");
     let failed = refused(
         super::super::unpinned_plugin_install_for_test(
@@ -3418,8 +3417,7 @@ async fn plugin_remove_commits_and_rolls_back_package_and_credentials_atomically
     // An append failure before commit leaves BOTH the installed package and
     // its server credentials untouched.
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("plugin-remove:rollback");
     let failed = refused(
         super::super::plugin_remove(

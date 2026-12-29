@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::seq::Seq;
-use neha_record::store::{AppendRequest, ProjectedStore, RecordBackend as _};
+use neha_record::store::{AppendRequest, ProjectedStore};
 use sqlx::Acquire as _;
 
 use crate::store::read::{HistoryRequest, history_fixture_events, history_update_events};

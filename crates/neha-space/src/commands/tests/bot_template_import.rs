@@ -983,8 +983,7 @@ async fn a_failed_import_rolls_back_its_created_computer_workspace() {
     });
     let file = store_template(&space, &template).await;
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_matching_for_test("import-rollback");
     refused(
         run_import(

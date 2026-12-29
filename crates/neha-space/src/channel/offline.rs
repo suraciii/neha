@@ -157,7 +157,7 @@ impl OfflineSpace {
                     ));
                 }
                 Ok(Self {
-                    inner: Inner::Sqlite(Arc::new(store)),
+                    inner: Inner::Sqlite(store.backend()),
                     home: Some(home),
                     deployment,
                     kek,
@@ -753,7 +753,7 @@ mod tests {
         let kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x5a_u8; 32]));
         let secrets = Secrets::load_with_kek(
             &home,
-            store.clone(),
+            store.backend(),
             scope,
             DeploymentMode::Standalone,
             Some(Arc::clone(&kek)),

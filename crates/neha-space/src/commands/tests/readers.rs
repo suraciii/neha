@@ -951,7 +951,7 @@ impl ProjectionFixture {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path().join("space")).unwrap();
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let projected = ProjectedStore::open(record).await.unwrap();
+        let projected = record.open_projected().await.unwrap();
         Self::Sqlite {
             _directory: directory,
             home,
@@ -967,12 +967,12 @@ impl ProjectionFixture {
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
-        let record = Arc::new(Store::from_backend(Arc::new(
+        let record = Arc::new(Store::from_postgres(Arc::new(
             neha_record_sql::store::postgres::PostgresStore::open((*pool).clone(), space)
                 .await
                 .unwrap(),
         )));
-        let projected = ProjectedStore::open(record).await.unwrap();
+        let projected = record.open_projected().await.unwrap();
         Some(Self::Postgres {
             _directory: directory,
             projected,
@@ -3577,8 +3577,16 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
         .execute(&admin)
         .await
         .unwrap();
-    assert!(quota.reserve(context.store(), limit).await.is_ok());
-    let known = quota.reserve(context.store(), limit + 1).await.unwrap_err();
+    assert!(
+        quota
+            .reserve(context.store().backend(), limit)
+            .await
+            .is_ok()
+    );
+    let known = quota
+        .reserve(context.store().backend(), limit + 1)
+        .await
+        .unwrap_err();
     assert_eq!(known.code(), ErrorCode::Unavailable);
     let stream = futures_util::stream::iter([Ok(bytes::Bytes::from(vec![0; limit as usize + 1]))]);
     let streamed = prepare_file_stream(
@@ -3606,7 +3614,12 @@ async fn postgres_large_files_and_bot_invitation_cards_wait_for_the_reader_floor
         .execute(&admin)
         .await
         .unwrap();
-    assert!(quota.reserve(context.store(), limit + 1).await.is_ok());
+    assert!(
+        quota
+            .reserve(context.store().backend(), limit + 1)
+            .await
+            .is_ok()
+    );
     assert!(
         invitation_card_landing(&fixture.running().server.plane, owner, "bot", bot)
             .await

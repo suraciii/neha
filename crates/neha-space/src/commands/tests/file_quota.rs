@@ -220,8 +220,7 @@ async fn a_failed_record_append_releases_the_reservation_and_records_no_file() {
     let (_owner, _bot, chat, _run, _) = primary_bot_fixture(&space, owner, "Ada", true, &[]).await;
     space.plane.file_quota.set_limit_for_test(Some(10));
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("file.add");
     let prepared = prepare_file(
         &space.context(),
@@ -268,11 +267,11 @@ async fn reservations_release_on_failure_cancellation_and_panic() {
     let quota = space.plane.file_quota.clone();
     let store = space.plane.store.clone();
 
-    let refused = quota.reserve(store.as_ref(), 11).await.unwrap_err();
+    let refused = quota.reserve(store.backend(), 11).await.unwrap_err();
     assert_eq!(refused.code(), ErrorCode::Quota);
     assert_eq!(quota.reserved_bytes(), 0);
 
-    let reservation = quota.reserve(store.as_ref(), 10).await.unwrap();
+    let reservation = quota.reserve(store.backend(), 10).await.unwrap();
     assert_eq!(quota.reserved_bytes(), 10);
     drop(reservation);
     assert_eq!(quota.reserved_bytes(), 0);
@@ -281,7 +280,7 @@ async fn reservations_release_on_failure_cancellation_and_panic() {
     let task_quota = quota.clone();
     let task_store = store.clone();
     let task = tokio::spawn(async move {
-        let _reservation = task_quota.reserve(task_store.as_ref(), 10).await.unwrap();
+        let _reservation = task_quota.reserve(task_store.backend(), 10).await.unwrap();
         started.send(()).unwrap();
         std::future::pending::<()>().await;
     });
@@ -291,7 +290,7 @@ async fn reservations_release_on_failure_cancellation_and_panic() {
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(quota.reserved_bytes(), 0);
 
-    let reservation = quota.reserve(store.as_ref(), 10).await.unwrap();
+    let reservation = quota.reserve(store.backend(), 10).await.unwrap();
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _reservation = reservation;
         panic!("abort while the File reservation is live");
@@ -326,7 +325,7 @@ async fn a_release_during_the_used_bytes_read_retries_before_admitting() {
 
     let quota = space.plane.file_quota.clone();
     quota.set_limit_for_test(Some(10));
-    let reservation = quota.reserve(space.plane.store.as_ref(), 4).await.unwrap();
+    let reservation = quota.reserve(space.plane.store.backend(), 4).await.unwrap();
     let commit = neha_record_sql::store::AppendRequest::new(
         Id::new(),
         "total-file-bytes:racing-commit",
@@ -364,13 +363,13 @@ async fn quota_reservations_are_isolated_between_space_runtimes() {
     let first_reservation = first
         .plane
         .file_quota
-        .reserve(first.plane.store.as_ref(), 6)
+        .reserve(first.plane.store.backend(), 6)
         .await
         .unwrap();
     let second_reservation = second
         .plane
         .file_quota
-        .reserve(second.plane.store.as_ref(), 10)
+        .reserve(second.plane.store.backend(), 10)
         .await
         .unwrap();
     assert_eq!(first.plane.file_quota.reserved_bytes(), 6);

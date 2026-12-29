@@ -43,7 +43,6 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
-use neha_record_sql::store::RecordBackend as _;
 use neha_record_sql::store::read::MessagePageQuery;
 
 /// The most recent unread Board Task results one attention answer lists.

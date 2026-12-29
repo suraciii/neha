@@ -18,7 +18,6 @@ use neha::usage::{ModelPricing, PricingStatus, ProviderScope, UsageCallKind};
 use neha_net::proxy::ProxyConfig;
 use neha_record::billing::UsageRecordRow;
 use neha_record::state::{ModelView, ProviderView};
-use neha_record::store::RecordBackend as _;
 use neha_space::config::{DatabasePlan, WorkerPlan};
 use neha_space::seam::{
     BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,

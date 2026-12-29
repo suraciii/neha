@@ -30,7 +30,6 @@ use crate::postgres::space_semaphore;
 use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
-use neha_record::ownership::OwnershipGuard;
 use neha_record::state::ReplayState;
 #[cfg(test)]
 use neha_record::state::State;
@@ -47,18 +46,20 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::shared::{
-    PAGE_SIZE, StoreTx, common_record_backend_methods, common_store_inherent_methods, corrupt,
+    PAGE_SIZE, StoreTx, common_archive_methods, common_channel_methods, common_process_methods,
+    common_record_backend_methods, common_store_inherent_methods, common_usage_methods, corrupt,
     replay_events,
 };
 use super::sql_error::SqlError;
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
-    PlannedAppend, Projection, QuotaPolicyWrite, RawEventPage, ReadBackend, ReasoningSummary,
-    RecordBackend, Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, WakeupContext,
-    append, archive, auxiliary, background, billing, channel, projection_metadata, reads,
+    AppendPlanner, AppendRequest, AppendResult, ArchiveStore, ChannelStore, CommandRecord,
+    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
+    RawEventPage, ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError,
+    StoreReader, StoredChannelConnection, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredVaultValue, UsageLedger, WakeupContext, append, archive, auxiliary,
+    background, billing, channel, projection_metadata, reads,
 };
 
 #[cfg(test)]
@@ -207,6 +208,54 @@ impl ReadBackend for PostgresReader {
         request: ColdReadRequest,
     ) -> BoxFuture<'_, Result<ColdReadBatch, ColdReadError>> {
         Box::pin(read_cold(&self.pool, self.space_id, request))
+    }
+}
+
+impl PostgresStore {
+    /// Makes the next append matching `prefix` fail before the transaction starts.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn refuse_next_append_matching_for_test(&self, prefix: impl Into<String>) {
+        self.refused_appends
+            .lock()
+            .expect("the refused-append list is not poisoned")
+            .push(prefix.into());
+    }
+
+    /// Makes the next Push subscription save fail before commit.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_push_subscription_save_for_test(&self) {
+        self.refused_push_saves.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Writes one durable wakeup deadline under the lease, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn set_next_wakeup_for_test(&self, at: Option<Timestamp>) -> Result<(), StoreError> {
+        (async move {
+            let _write = self.write_lock.lock().await;
+            let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+            cluster::write_next_wakeup(tx.conn_mut(), self.space_id, at).await?;
+            if let Err(error) = tx.commit().await {
+                *self
+                    .last_persisted_wakeup
+                    .lock()
+                    .expect("wakeup cache lock") = None;
+                return Err(error.into());
+            }
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = Some(at);
+            Ok(())
+        })
+        .await
+        .map_err(|error: SqlError| StoreError::from(error))
+    }
+
+    /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn simulate_crash_for_test(&self) {
+        self.lease.suppress_drop_release_for_test();
+        self.lease.node().stop_heartbeat_for_test().await;
     }
 }
 
@@ -1066,39 +1115,8 @@ impl StoreTx for PostgresStore {
     }
 }
 
-impl RecordBackend for PostgresStore {
-    common_record_backend_methods!();
-
-    fn replay<'a>(
-        &'a self,
-        projection: &'a mut dyn Projection,
-    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
-        Box::pin(async move {
-            (async move {
-                let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
-                let cursor = replay_events(&mut tx.exec(), projection).await?;
-                tx.commit().await?;
-                Ok(cursor)
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    fn reader(&self) -> StoreReader {
-        StoreReader::from_backend(Arc::new(PostgresReader {
-            pool: self.pool.clone(),
-            space_id: self.space_id,
-            read_batch_rows: Arc::clone(&self.read_batch_rows),
-        }))
-    }
-
-    fn space_scope(&self) -> &str {
-        self.space_scope()
-    }
-    fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
-        Some(Arc::new(self.lease.clone()))
-    }
+impl ArchiveStore for PostgresStore {
+    common_archive_methods!();
 
     fn set_wakeup_context(&self, context: Option<WakeupContext>) {
         *self.wakeup_context.lock().expect("wakeup context lock") = context;
@@ -1671,6 +1689,50 @@ impl RecordBackend for PostgresStore {
             .map_err(|error: SqlError| StoreError::from(error))
         })
     }
+}
+
+impl ProcessStore for PostgresStore {
+    common_process_methods!();
+}
+
+impl ChannelStore for PostgresStore {
+    common_channel_methods!();
+}
+
+impl UsageLedger for PostgresStore {
+    common_usage_methods!();
+}
+
+impl RecordBackend for PostgresStore {
+    common_record_backend_methods!();
+
+    fn replay<'a>(
+        &'a self,
+        projection: &'a mut dyn Projection,
+    ) -> BoxFuture<'a, Result<Seq, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+                let cursor = replay_events(&mut tx.exec(), projection).await?;
+                tx.commit().await?;
+                Ok(cursor)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn reader(&self) -> StoreReader {
+        StoreReader::from_backend(Arc::new(PostgresReader {
+            pool: self.pool.clone(),
+            space_id: self.space_id,
+            read_batch_rows: Arc::clone(&self.read_batch_rows),
+        }))
+    }
+
+    fn space_scope(&self) -> &str {
+        self.space_scope()
+    }
 
     fn save_push_subscriptions(
         &self,
@@ -1696,11 +1758,6 @@ impl RecordBackend for PostgresStore {
             .await
             .map_err(|error: SqlError| StoreError::from(error))
         })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn fail_next_push_subscription_save_for_test(&self) {
-        self.refused_push_saves.fetch_add(1, Ordering::SeqCst);
     }
 
     fn prune_events(
@@ -1789,42 +1846,6 @@ impl RecordBackend for PostgresStore {
     #[cfg(any(test, feature = "test-support"))]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move { self.lease.release().await.map_err(StoreError::from) })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn set_next_wakeup_for_test(
-        &self,
-        at: Option<Timestamp>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            (async move {
-                let _write = self.write_lock.lock().await;
-                let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, at).await?;
-                if let Err(error) = tx.commit().await {
-                    *self
-                        .last_persisted_wakeup
-                        .lock()
-                        .expect("wakeup cache lock") = None;
-                    return Err(error.into());
-                }
-                *self
-                    .last_persisted_wakeup
-                    .lock()
-                    .expect("wakeup cache lock") = Some(at);
-                Ok(())
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.lease.suppress_drop_release_for_test();
-            self.lease.node().stop_heartbeat_for_test().await;
-        })
     }
 }
 
@@ -2448,7 +2469,7 @@ mod tests {
 
     /// Appends a minimal valid Space with one far-future Automation.
     async fn append_standing_setup(
-        record: &dyn crate::store::RecordBackend,
+        record: &crate::store::ProjectedStore,
         owner: Id,
         computer: Id,
         bot: Id,
@@ -7204,7 +7225,7 @@ mod runtime_read_tests {
         use crate::store::archive::{
             ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState,
         };
-        use crate::store::{AppendRequest, ProjectedStore, RecordBackend};
+        use crate::store::{AppendRequest, ArchiveStore, ProjectedStore};
 
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
@@ -7385,7 +7406,7 @@ mod runtime_read_tests {
         use crate::store::archive::{
             self, ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState,
         };
-        use crate::store::{RecordBackend, WakeupContext};
+        use crate::store::{ArchiveStore, WakeupContext};
 
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(

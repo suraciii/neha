@@ -90,7 +90,7 @@ async fn mcp_url_scrubber(log: &RunLog<'_>) -> Option<crate::run::redaction::Scr
     };
     crate::run::redaction::computer_mcp_discovery_scrubber(
         log.state(),
-        log.store(),
+        log.store().backend(),
         Some(log.plane.secrets.as_ref()),
         log.acting,
         log.bot,

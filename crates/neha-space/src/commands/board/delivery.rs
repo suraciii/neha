@@ -271,7 +271,7 @@ pub(crate) async fn delivery_decision_locked(
         return Ok(DeliveryDecision::Wait);
     }
     let mut snapshot = crate::board::snapshot(
-        plane.store.as_ref(),
+        plane.store.backend(),
         &plane.state,
         &task,
         &crate::board::Batch::default(),

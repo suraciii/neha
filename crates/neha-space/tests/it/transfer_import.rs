@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::role::Role;
-use neha_record_sql::store::{ProjectedStore, Store};
+use neha_record_sql::store::Store;
 use neha_space::plugins;
 use neha_space::transfer::format::{
     ArchiveWriter, BlobKind, EXPORT_FORMAT, EXPORT_TABLES, ExportBlob, ExportManifest, ExportMeta,
@@ -1748,7 +1748,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             .await
             .unwrap(),
     );
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let projected = record.open_projected().await.unwrap();
     {
         let shared = projected.shared_state();
         let state = shared.read().unwrap();
@@ -2929,7 +2929,7 @@ mod postgres {
 
         // The imported Space opens and hydrates its record.
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let projected = record.open_projected().await.unwrap();
         {
             let shared = projected.shared_state();
             let state = shared.read().unwrap();

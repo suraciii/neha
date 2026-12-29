@@ -71,8 +71,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     // 1. `provider_add`: rollback before commit leaves Event, secret, AND default_deployment_model intact.
     let seq_before = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("provider-add:rollback");
     assert!(
         super::super::provider_add(
@@ -117,8 +116,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     // 2. `provider_update`: rollback leaves old key intact, AND overwriting a corrupt secret self-heals!
     let seq_before = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("provider-update:rollback");
     assert!(
         super::super::provider_edit(
@@ -187,8 +185,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
         .unwrap();
     let seq_before = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("model-default:rollback");
     assert!(
         super::super::model_default(
@@ -228,8 +225,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     // 4. `space_quota_default_set` and `space_quota_member_set`: rollback leaves policy/overrides and command table untouched.
     let quota_rollback_cmd = Id::new();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("quota-default:rollback");
     assert!(
         super::super::billing::space_quota_default_set(
@@ -266,8 +262,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
 
     let member_rollback_cmd = Id::new();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("quota-member:rollback");
     assert!(
         super::super::billing::space_quota_member_set(
@@ -298,8 +293,7 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     // 5. `provider_remove`: rolls back BOTH Event and key on failure, deletes BOTH on commit.
     let seq_before = space.plane.store.last_seq().await.unwrap();
     space
-        .plane
-        .store
+        .record
         .refuse_next_append_before_commit_for_test("provider-remove:rollback");
     assert!(
         super::super::provider_remove(

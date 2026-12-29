@@ -466,7 +466,7 @@ pub async fn capture_conversation(
     };
     let Some(scrubber) = crate::run::redaction::inspect_scrubber(
         &plane.state,
-        plane.store.as_ref(),
+        plane.store.backend(),
         Some(plane.secrets.as_ref()),
         row.acting_user_id,
         computer,
@@ -1933,7 +1933,7 @@ async fn stop_and_forget(
         return;
     }
     let cleanup = Cleanup {
-        store: plane.store.as_ref(),
+        store: plane.store.backend(),
         secrets: plane.secrets.as_ref(),
         links: plane.links.as_ref(),
         sessions: plane.process_sessions(),

@@ -55,7 +55,7 @@ pub(crate) async fn settle_thread_tasks(
             continue;
         }
         let snap = snapshot(
-            store,
+            store.backend(),
             &store.shared_state(),
             &task,
             &Batch::default(),
@@ -81,8 +81,14 @@ pub(crate) async fn settle_thread_tasks(
             completed.insert(task.task);
             if let Some(bot) = task.claimed_by {
                 drafts.extend(
-                    reactor::ready_dependents(store, &task, bot, &mut transitioned, &completed)
-                        .await?,
+                    reactor::ready_dependents(
+                        store.backend(),
+                        &task,
+                        bot,
+                        &mut transitioned,
+                        &completed,
+                    )
+                    .await?,
                 );
             }
         }
