@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::State as AxumState;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, State as AxumState};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
@@ -78,6 +80,7 @@ struct RealtimeScript {
     final_text: String,
     refuse: bool,
     fail_mid: bool,
+    fail_final: bool,
 }
 
 #[derive(Clone)]
@@ -90,6 +93,7 @@ struct SttState {
     realtime_attempts: Arc<AtomicUsize>,
     realtime_sessions: Arc<AtomicUsize>,
     realtime_appends: Arc<AtomicUsize>,
+    realtime_audio_bytes: Arc<AtomicUsize>,
     realtime_commits: Arc<AtomicUsize>,
     realtime_closed: Arc<AtomicUsize>,
     realtime_attempted: Arc<Notify>,
@@ -105,6 +109,7 @@ struct FakeStt {
     realtime_attempts: Arc<AtomicUsize>,
     realtime_sessions: Arc<AtomicUsize>,
     realtime_appends: Arc<AtomicUsize>,
+    realtime_audio_bytes: Arc<AtomicUsize>,
     realtime_commits: Arc<AtomicUsize>,
     realtime_attempted: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
@@ -127,6 +132,7 @@ impl FakeStt {
             realtime_attempts: Arc::new(AtomicUsize::new(0)),
             realtime_sessions: Arc::new(AtomicUsize::new(0)),
             realtime_appends: Arc::new(AtomicUsize::new(0)),
+            realtime_audio_bytes: Arc::new(AtomicUsize::new(0)),
             realtime_commits: Arc::new(AtomicUsize::new(0)),
             realtime_closed: Arc::new(AtomicUsize::new(0)),
             realtime_attempted: Arc::new(Notify::new()),
@@ -134,6 +140,7 @@ impl FakeStt {
         let app = Router::new()
             .route("/v1/audio/transcriptions", post(stt_handler))
             .route("/v1/realtime", get(realtime_handler))
+            .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -150,6 +157,7 @@ impl FakeStt {
             realtime_attempts: state.realtime_attempts,
             realtime_sessions: state.realtime_sessions,
             realtime_appends: state.realtime_appends,
+            realtime_audio_bytes: state.realtime_audio_bytes,
             realtime_commits: state.realtime_commits,
             realtime_attempted: state.realtime_attempted,
             task,
@@ -184,6 +192,7 @@ impl FakeStt {
         script.final_text = final_text.to_owned();
         script.refuse = false;
         script.fail_mid = false;
+        script.fail_final = false;
     }
 
     fn refuse_realtime(&self) {
@@ -204,6 +213,10 @@ impl FakeStt {
         self.realtime.lock().unwrap().fail_mid = true;
     }
 
+    fn fail_realtime_final(&self) {
+        self.realtime.lock().unwrap().fail_final = true;
+    }
+
     fn realtime_attempts(&self) -> usize {
         self.realtime_attempts.load(Ordering::SeqCst)
     }
@@ -218,6 +231,10 @@ impl FakeStt {
 
     fn realtime_commits(&self) -> usize {
         self.realtime_commits.load(Ordering::SeqCst)
+    }
+
+    fn realtime_audio_bytes(&self) -> usize {
+        self.realtime_audio_bytes.load(Ordering::SeqCst)
     }
 
     async fn wait_realtime_attempt(&self) {
@@ -289,6 +306,14 @@ async fn realtime_session(mut socket: WebSocket, state: SttState) {
             }
             "input_audio_buffer.append" => {
                 state.realtime_appends.fetch_add(1, Ordering::SeqCst);
+                if let Some(audio) = frame["audio"]
+                    .as_str()
+                    .and_then(|audio| STANDARD.decode(audio).ok())
+                {
+                    state
+                        .realtime_audio_bytes
+                        .fetch_add(audio.len(), Ordering::SeqCst);
+                }
                 if !appended {
                     appended = true;
                     let _ = socket
@@ -318,6 +343,19 @@ async fn realtime_session(mut socket: WebSocket, state: SttState) {
             }
             "input_audio_buffer.commit" => {
                 state.realtime_commits.fetch_add(1, Ordering::SeqCst);
+                if script.fail_final {
+                    let _ = socket
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "error",
+                                "error": {"message": "the Provider failed the final transcript"},
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    break;
+                }
                 let _ = socket
                     .send(WsMessage::Text(
                         json!({
@@ -4208,6 +4246,13 @@ async fn audio_sent_before_the_realtime_session_opens_is_buffered_and_forwarded(
     // Ready arrives while the upstream handshake is still held.
     expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
     arrived.notified().await;
+    // A silent frame is not forwarded, whether it arrives before or after
+    // the live session opens.
+    dictate
+        .socket
+        .send(ClientMessage::Binary(vec![0_u8; 640].into()))
+        .await
+        .unwrap();
     dictate.send_pcm(&dictate_pcm(400)).await;
     release.notify_one();
     match dictate.next().await.expect("a Partial frame") {
@@ -4221,6 +4266,11 @@ async fn audio_sent_before_the_realtime_session_opens_is_buffered_and_forwarded(
     assert!(!polished);
     assert!(dictate.next().await.is_none());
     assert!(stt.realtime_appends() >= 1);
+    let forwarded_bytes = stt.realtime_audio_bytes();
+    assert!(
+        (400 * 48 - 4..=400 * 48).contains(&forwarded_bytes),
+        "the silent 20 ms frame was not forwarded to the live session: {forwarded_bytes}"
+    );
     assert_eq!(stt.realtime_commits(), 1);
     assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
 
@@ -4558,7 +4608,7 @@ async fn a_second_dictation_while_one_is_in_flight_is_rate_limited() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn dictation_validates_models_language_chat_and_upstream_failures() {
+async fn dictation_validates_models_language_and_chat() {
     let (_directory, running, mut socket, token, owner) = owner_setup().await;
     let stt = FakeStt::start(stt_json("no chat words")).await;
     let (provider, model) = add_stt_space(
@@ -4597,8 +4647,12 @@ async fn dictation_validates_models_language_chat_and_upstream_failures() {
             polish: false,
         })
         .await;
-    let (code, _, _) = expect_error(&mut bad_language).await;
+    let (code, _, recoverable) = expect_error(&mut bad_language).await;
     assert_eq!(code, "invalid_argument");
+    assert!(
+        !recoverable,
+        "a real language error is not POST-recoverable"
+    );
     assert!(bad_language.next().await.is_none());
 
     // An unknown Model id is refused as unavailable.
@@ -4612,8 +4666,9 @@ async fn dictation_validates_models_language_chat_and_upstream_failures() {
             polish: false,
         })
         .await;
-    let (code, _, _) = expect_error(&mut unknown).await;
+    let (code, _, recoverable) = expect_error(&mut unknown).await;
     assert_eq!(code, "invalid_argument");
+    assert!(!recoverable, "an unavailable Model is not POST-recoverable");
     assert!(unknown.next().await.is_none());
 
     // An unreadable Chat degrades to no hotword prompt, not a refusal.
@@ -4634,25 +4689,132 @@ async fn dictation_validates_models_language_chat_and_upstream_failures() {
     );
     assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
 
-    // A Provider failure is reported as a recoverable Error with no row.
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_http_provider_failure_is_not_client_recoverable() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Failing HTTP Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
     stt.set_reply(SttReply::Status(500, "upstream failed".to_owned()));
-    let mut failure = connect_dictation(&running, &token).await;
-    failure
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
         .send(start_frame(provider, model, None, None, false))
         .await;
-    expect_ready(&mut failure, "whisper-1", false).await;
-    failure.send_pcm(&dictate_pcm(400)).await;
-    failure.send(VoiceDictateClientFrame::Finish).await;
-    let (code, message, recoverable) = expect_error(&mut failure).await;
-    assert!(!code.is_empty());
+    expect_ready(&mut dictate, "whisper-1", false).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
     assert!(!message.is_empty());
-    assert!(recoverable);
-    assert!(failure.next().await.is_none());
-    assert_eq!(
-        transcribe_rows(&running, owner).await.len(),
-        1,
-        "the failed Provider call adds no second row"
+    assert!(
+        !recoverable,
+        "a failed finalize must not invite a second POST of the same recording"
     );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 1, "the Provider was called once");
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streaming_finalize_provider_failure_is_not_client_recoverable() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    stt.set_realtime("live partial", "not reached");
+    stt.fail_realtime_final();
+    stt.set_reply(SttReply::Status(500, "fallback failed".to_owned()));
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Failing Live Voice",
+        &stt.base_url,
+        "gpt-4o-transcribe",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    expect_ready(&mut dictate, "gpt-4o-transcribe", true).await;
+    dictate.send_pcm(&dictate_pcm(400)).await;
+    match dictate.next().await.expect("a Partial frame") {
+        VoiceDictateServerFrame::Partial { text } => assert_eq!(text, "live partial"),
+        other => panic!("expected Partial, got {other:?}"),
+    }
+    dictate.send(VoiceDictateClientFrame::Finish).await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "unavailable");
+    assert!(!message.is_empty());
+    assert!(
+        !recoverable,
+        "a failed live finalize and HTTP fallback must not invite another POST"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.realtime_commits(), 1);
+    assert_eq!(
+        stt.request_count(),
+        1,
+        "only the server's fallback POST ran"
+    );
+    assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(_directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_admission_quota_refusal_stays_client_recoverable() {
+    let (_directory, running, mut socket, _owner_token, _owner) = owner_setup().await;
+    let stt = FakeStt::start(stt_json("unused")).await;
+    let (provider, model) = add_stt_space(
+        &mut socket,
+        "Quota Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(0, 0, Some(1_000_000))),
+    )
+    .await;
+    let (_member, member_token) = add_joined_member(&running, "Member").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    let mut dictate = connect_dictation(&running, &member_token).await;
+    dictate
+        .send(start_frame(provider, model, None, None, false))
+        .await;
+    let (code, message, recoverable) = expect_error(&mut dictate).await;
+    assert_eq!(code, "quota");
+    assert!(!message.is_empty());
+    assert!(
+        recoverable,
+        "a Start quota refusal before transcription may fall back to POST"
+    );
+    assert!(dictate.next().await.is_none());
+    assert_eq!(stt.request_count(), 0);
+    assert!(transcribe_rows(&running, _member).await.is_empty());
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -4798,19 +4960,44 @@ async fn dictation_rejects_audio_longer_than_130_seconds() {
         .send(start_frame(provider, model, None, None, false))
         .await;
     expect_ready(&mut dictate, "whisper-1", false).await;
-    // One byte past 130 seconds of 16 kHz mono PCM16.
+    // One byte past 130 seconds of 16 kHz mono PCM16. The socket cap is
+    // recoverable so the client keeps recording and falls back to POST on
+    // Finish; the streaming socket itself makes no Provider call.
+    let long_audio = vec![1_u8; 130_000 * 32 + 32];
     dictate
         .socket
-        .send(ClientMessage::Binary(vec![1_u8; 130_000 * 32 + 32].into()))
+        .send(ClientMessage::Binary(long_audio.clone().into()))
         .await
         .unwrap();
     let (code, message, recoverable) = expect_error(&mut dictate).await;
     assert_eq!(code, "invalid_argument");
     assert!(message.contains("130"), "{message}");
-    assert!(!recoverable);
+    assert!(
+        recoverable,
+        "the 130 s cap must allow the client's POST fallback"
+    );
     assert!(dictate.next().await.is_none());
     assert_eq!(stt.request_count(), 0);
     assert!(transcribe_rows(&running, owner).await.is_empty());
+
+    // The client keeps the retained Blob after a recoverable Error and
+    // finishes through the standalone POST; the socket must not hold the
+    // transcription slot or reservation after sending that Error.
+    let fallback = post_voice(
+        &running,
+        Some(&token),
+        &format!("?provider={provider}&model={model}"),
+        Some("audio/webm"),
+        long_audio,
+    )
+    .await;
+    let fallback_status = fallback.status();
+    let fallback_body: Value = fallback.json().await.unwrap();
+    assert_eq!(fallback_status, reqwest::StatusCode::OK, "{fallback_body}");
+    let body = fallback_body;
+    assert_eq!(body["text"], json!("unused"));
+    assert_eq!(stt.request_count(), 1);
+    assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

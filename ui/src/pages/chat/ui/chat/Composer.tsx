@@ -570,7 +570,6 @@ export default function Composer(props: ComposerProps) {
     voiceSupported,
     polishEnabled: () => dictationPolishEnabled(),
     chatId: () => props.chat?.id ?? props.bot?.chat ?? undefined,
-    language: () => locale(),
     onInsert: insertDictated,
   });
 
@@ -1620,11 +1619,7 @@ export default function Composer(props: ComposerProps) {
                                 </span>
                               }
                             >
-                              <p
-                                class="composer__dictation-partial"
-                                role="status"
-                                aria-live="polite"
-                              >
+                              <p class="composer__dictation-partial" aria-live="off">
                                 {dictationPartial()}
                               </p>
                             </Show>

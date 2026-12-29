@@ -38,9 +38,11 @@ use super::voice::{
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 use crate::identity::Session as Credential;
 
-/// The largest WebSocket message accepted before the handler can answer an
-/// over-limit recording with an Error frame.
-const MAX_DICTATE_MESSAGE_BYTES: usize = super::voice::MAX_VOICE_AUDIO_BYTES + 64 * 1024;
+/// The largest WebSocket message accepted. The HTTP dictation endpoint's
+/// 25 MiB upload ceiling bounds every frame here, so one oversized frame
+/// cannot be buffered without bound; accumulated PCM stays far below it
+/// through the 130-second cap below.
+const MAX_DICTATE_MESSAGE_BYTES: usize = super::voice::MAX_VOICE_AUDIO_BYTES;
 
 /// Bytes of 16 kHz mono 16-bit PCM per millisecond.
 const PCM16_BYTES_PER_MS: usize = 32;
@@ -49,6 +51,9 @@ const PCM16_BYTES_PER_MS: usize = 32;
 const MAX_DICTATE_AUDIO_MS: u64 = 130_000;
 
 /// The most PCM one dictation may accumulate (130 seconds of 16 kHz PCM16).
+/// This is the effective utterance bound: it is well below the HTTP
+/// endpoint's 25 MiB ceiling, which the WebSocket frame limit above bounds
+/// for any single frame.
 const MAX_DICTATE_PCM_BYTES: usize = MAX_DICTATE_AUDIO_MS as usize * PCM16_BYTES_PER_MS;
 
 /// How long a committed realtime transcription may wait for its Final before
@@ -150,9 +155,19 @@ struct Dictation {
     context_terms: Vec<String>,
     prompt: Option<String>,
     pcm: Vec<u8>,
+    /// Non-silent PCM received before the live session opened; forwarded
+    /// once it opens, matching the post-handshake silent-frame filtering.
+    pending_stt_audio: Vec<u8>,
     meter: Option<RunUsageMeter>,
     reservation: Option<ReservationGuard>,
     stt_session: Option<RealtimeSttSession>,
+    /// Whether this dictation has attempted transcription (a live session
+    /// opened or an HTTP finalize request was launched). Terminal failures
+    /// after that are not client-recoverable.
+    transcription_attempted: bool,
+    /// Whether the client has finished the recording. Any refusal after
+    /// Finish is terminal and must not invite a second POST of the audio.
+    finish_requested: bool,
     generation: u64,
     finalize_generation: u64,
     finalize_deadline: Option<Instant>,
@@ -213,9 +228,12 @@ impl Dictation {
             context_terms: Vec::new(),
             prompt: None,
             pcm: Vec::new(),
+            pending_stt_audio: Vec::new(),
             meter: None,
             reservation: None,
             stt_session: None,
+            transcription_attempted: false,
+            finish_requested: false,
             generation: 0,
             finalize_generation: 0,
             finalize_deadline: None,
@@ -485,6 +503,7 @@ impl Dictation {
     }
 
     async fn handle_finish(&mut self) -> bool {
+        self.finish_requested = true;
         if self.pcm.is_empty() || !self.pcm.iter().any(|byte| *byte != 0) {
             self.drop_realtime();
             self.reservation = None;
@@ -524,25 +543,25 @@ impl Dictation {
                     return false;
                 }
                 let total = self.pcm.len().saturating_add(bytes.len());
-                if total > super::voice::MAX_VOICE_AUDIO_BYTES {
-                    self.send_error(ApiError::invalid_argument(
-                        "the recording is larger than 25 MiB",
-                    ))
-                    .await;
-                    return true;
-                }
                 if total > MAX_DICTATE_PCM_BYTES {
-                    self.send_error(ApiError::invalid_argument(
-                        "the recording is longer than 130 seconds",
-                    ))
+                    // The socket's 130-second cap is a streaming limit, not a
+                    // rejection of the recording itself: the HTTP endpoint
+                    // can still transcribe the retained Blob, so let the
+                    // client finish its take and fall back once.
+                    self.send_error_with_fallback(
+                        ApiError::invalid_argument("the recording is longer than 130 seconds"),
+                        true,
+                    )
                     .await;
                     return true;
                 }
                 self.pcm.extend_from_slice(bytes);
-                if bytes.iter().any(|byte| *byte != 0)
-                    && let Some(session) = self.stt_session.as_ref()
-                {
-                    session.send_pcm16(bytes);
+                if bytes.iter().any(|byte| *byte != 0) {
+                    if let Some(session) = self.stt_session.as_ref() {
+                        session.send_pcm16(bytes);
+                    } else if self.tasks.stt_open.is_some() {
+                        self.pending_stt_audio.extend_from_slice(bytes);
+                    }
                 }
                 false
             }
@@ -559,8 +578,10 @@ impl Dictation {
                 self.tasks.stt_open = None;
                 match result {
                     Ok(mut session) => {
-                        if self.pcm.iter().any(|byte| *byte != 0) {
-                            session.send_pcm16(&self.pcm);
+                        self.transcription_attempted = true;
+                        if !self.pending_stt_audio.is_empty() {
+                            session.send_pcm16(&self.pending_stt_audio);
+                            self.pending_stt_audio.clear();
                         }
                         let mut receiver =
                             std::mem::replace(session.events(), mpsc::unbounded_channel().1);
@@ -583,6 +604,7 @@ impl Dictation {
                         self.stt_session = Some(session);
                     }
                     Err(error) => {
+                        self.pending_stt_audio.clear();
                         tracing::info!(
                             target: "neha::voice",
                             event = "voice.dictate.stt_fallback",
@@ -778,6 +800,7 @@ impl Dictation {
         let reservation = self.reservation.take();
         let wav = encode_wav(&self.pcm);
         let measured_ms = (self.pcm.len() / PCM16_BYTES_PER_MS) as u64;
+        self.transcription_attempted = true;
         self.finalize_generation = self.finalize_generation.wrapping_add(1);
         let generation = self.finalize_generation;
         self.phase = Phase::FinalizingHttp;
@@ -853,6 +876,7 @@ impl Dictation {
             handle.abort();
         }
         self.stt_session = None;
+        self.pending_stt_audio.clear();
         self.finalize_deadline = None;
     }
 
@@ -866,16 +890,30 @@ impl Dictation {
     }
 
     async fn send_error(&mut self, error: ApiError) {
+        self.send_error_with_fallback(error, false).await;
+    }
+
+    async fn send_error_with_fallback(&mut self, error: ApiError, client_may_fallback: bool) {
         self.drop_realtime();
         self.tasks.abort_all();
         self.reservation = None;
         self.meter = None;
         self.in_flight = None;
         let code = error.code();
-        let recoverable = matches!(
-            code,
-            ErrorCode::RateLimited | ErrorCode::Quota | ErrorCode::Unavailable
-        );
+        // A caller-supplied fallback override is for socket-only limits
+        // (the 130 s streaming cap) whose retained recording the HTTP
+        // endpoint can still transcribe. Otherwise, once Finish was
+        // requested, or a live session opened or an HTTP finalize request
+        // left the Space, a terminal failure must not invite the client to
+        // POST the same recording again (that would call the Provider
+        // twice). Only admission refusals before any transcription attempt
+        // stay recoverable so the client may fall back to the HTTP endpoint.
+        let recoverable = client_may_fallback
+            || (!(self.transcription_attempted || self.finish_requested)
+                && matches!(
+                    code,
+                    ErrorCode::RateLimited | ErrorCode::Quota | ErrorCode::Unavailable
+                ));
         let _ = self
             .send_frame(VoiceDictateServerFrame::Error {
                 code: code.as_str().to_owned(),

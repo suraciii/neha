@@ -852,7 +852,7 @@ describe("the composer's voice dictation", () => {
     socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
     socket.message({ type: "partial", text: "half a sentence" });
     const partial = await screen.view.findByText("half a sentence");
-    expect(partial.getAttribute("role")).toBe("status");
+    expect(partial.getAttribute("aria-live")).toBe("off");
 
     flush(() =>
       fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
@@ -877,16 +877,16 @@ describe("the composer's voice dictation", () => {
         type: "start",
         stt_provider: "p1",
         stt_model: "m1",
-        language: "en-US",
         chat: "h1",
         polish: true,
       },
     ]);
+    expect(socket.jsonFrames()[0]).not.toHaveProperty("language");
     socket.message({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
     socket.message({ type: "partial", text: "live words" });
 
     const partial = await screen.view.findByText("live words");
-    expect(partial.getAttribute("role")).toBe("status");
+    expect(partial.getAttribute("aria-live")).toBe("off");
     expect(partial.className).toContain("composer__dictation-partial");
     expect(screen.draft()).toBe("");
     expect(query(screen.container, ".composer__dictation-done")).not.toBeNull();

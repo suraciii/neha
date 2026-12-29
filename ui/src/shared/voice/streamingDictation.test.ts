@@ -69,7 +69,6 @@ function setup(overrides: Partial<StreamingDictationOptions> = {}) {
   const session = createStreamingDictation({
     sttProvider: "p1",
     sttModel: "m1",
-    language: "en-US",
     chat: "c1",
     polish: true,
     onPartial: (text) => partials.push(text),
@@ -97,7 +96,7 @@ describe("streaming dictation channel", () => {
     );
   });
 
-  it("sends Start with the chosen Speech Model, language, chat, and polish", () => {
+  it("sends Start with the chosen Speech Model, chat, and polish but no UI language", () => {
     const { session, socket } = setup({ location: { protocol: "https:", host: "space.example" } });
     session.start();
     expect(socket.url).toBe("wss://space.example/api/voice/dictate");
@@ -107,11 +106,11 @@ describe("streaming dictation channel", () => {
         type: "start",
         stt_provider: "p1",
         stt_model: "m1",
-        language: "en-US",
         chat: "c1",
         polish: true,
       },
     ]);
+    expect(socket.textFrames()[0]).not.toHaveProperty("language");
     session.cancel();
   });
 
@@ -119,13 +118,13 @@ describe("streaming dictation channel", () => {
     const { session, socket } = setup({
       sttProvider: undefined,
       sttModel: undefined,
-      language: undefined,
       chat: undefined,
       polish: false,
     });
     session.start();
     socket.open();
     expect(socket.textFrames()).toEqual([{ type: "start", polish: false }]);
+    expect(socket.textFrames()[0]).not.toHaveProperty("language");
     session.cancel();
   });
 

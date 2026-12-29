@@ -29,7 +29,6 @@ export interface StreamingDictationSocket {
 export interface StreamingDictationStart {
   sttProvider?: string;
   sttModel?: string;
-  language?: string;
   chat?: string;
   polish: boolean;
 }
@@ -226,7 +225,6 @@ export function createStreamingDictation(
       type: "start",
       ...(options.sttProvider === undefined ? {} : { stt_provider: options.sttProvider }),
       ...(options.sttModel === undefined ? {} : { stt_model: options.sttModel }),
-      ...(options.language === undefined ? {} : { language: options.language }),
       ...(options.chat === undefined ? {} : { chat: options.chat }),
       polish: options.polish,
     });
