@@ -53,6 +53,24 @@ async fn streams_a_reply_and_normalizes_usage() {
 }
 
 #[tokio::test]
+async fn streams_a_reply_that_begins_with_a_byte_order_mark() {
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(concat!(
+        "\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    ))])
+    .await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client
+        .chat(request(server.base_url(), "sk-test"))
+        .await
+        .unwrap();
+
+    assert_eq!(reply.text, "Hello");
+}
+
+#[tokio::test]
 async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence() {
     let stream = sse_data_done(&[
         serde_json::json!({"choices": [{"delta": {

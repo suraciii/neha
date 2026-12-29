@@ -89,7 +89,7 @@ HEAVY_IO_CRATES = frozenset({
     "aes-gcm",
     "argon2",
     "axum",
-    "eventsource-stream",
+    "eventsource-stream2",
     "hyper",
     "hyper-util",
     "iroh",

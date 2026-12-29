@@ -3,7 +3,7 @@
 //! This module owns the Chat Completions wire shapes and translates its
 //! streaming replies into the shared Model vocabulary.
 
-use eventsource_stream::Eventsource;
+use eventsource_stream2::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
