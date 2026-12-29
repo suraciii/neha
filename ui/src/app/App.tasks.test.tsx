@@ -135,12 +135,41 @@ function taskRows(view: View): HTMLElement[] {
   return [...view.container.querySelectorAll<HTMLElement>(".board-lanes__card")];
 }
 
+function groupViewSwitchItems(view: View): (string | undefined)[] {
+  return [
+    ...element<HTMLFieldSetElement>(view, '[aria-label="Group view"]').querySelectorAll("button"),
+  ].map((button) => button.textContent?.trim());
+}
+
+function openThreadForMessage(view: View, messageId: string): void {
+  const article = element<HTMLElement>(view, `[data-message="${messageId}"]`);
+  const reply = [...article.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
+    button.getAttribute("aria-label")?.startsWith("Reply to "),
+  );
+  if (!reply) throw new Error(`no Reply action on ${messageId}`);
+  flush(() => fireEvent.click(reply));
+}
+
+function threadTaskBar(view: View, task: string): HTMLElement {
+  const found = view.container.querySelector<HTMLElement>(`[data-thread-task="${task}"]`);
+  if (!found) throw new Error(`no task bar for ${task}`);
+  return found;
+}
+
+function taskBarButton(bar: HTMLElement, label: string): HTMLButtonElement {
+  const found = [...bar.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === label || button.getAttribute("aria-label") === label,
+  );
+  if (!found) throw new Error(`no ${label} button in the task bar`);
+  return found;
+}
+
 describe("App Tasks and Boards", () => {
   it("tracks a Group root in place as a Draft Task, reveals the Group Board tab, and transitions Draft to Ready from ThreadView", async () => {
     const root = messageFixture("m1", "Original root text");
     const view = await openGroup({ messages: [root] });
-    // Pure group chat hides the Board switch when there are no Tasks.
-    expect(view.container.querySelector('[aria-label="Group view"]')).toBeNull();
+    // A chat-only Group shows Chat and Threads, never Board noise.
+    expect(groupViewSwitchItems(view)).toEqual(["Chat", "Threads"]);
     expect(
       [...view.container.querySelectorAll("button")].some(
         (known) => known.textContent?.trim() === "Create Task",
@@ -165,10 +194,11 @@ describe("App Tasks and Boards", () => {
       ]),
     );
     await waitFor(() => expect(view.container.querySelector("[data-thread-task]")).toBeTruthy());
-    expect(view.container.querySelector(".thread-view .task-card")).toBeNull();
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
     await waitFor(() =>
       expect(view.container.querySelector('[aria-label="Group view"]')).toBeTruthy(),
     );
+    await waitFor(() => expect(groupViewSwitchItems(view)).toEqual(["Chat", "Threads", "Board"]));
     expect(space.groupMessages.find((message) => message.id === "m1")?.text).toBe(
       "Original root text",
     );
@@ -231,6 +261,25 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[aria-label="Back to Board"]')).toBeTruthy(),
     );
+  });
+
+  it("renders no TaskCard in the Group stream for any Task state", async () => {
+    const view = await openGroup({
+      messages: [
+        messageFixture("m1", "Draft task"),
+        messageFixture("m2", "Claimed task"),
+        messageFixture("m3", "Failed task"),
+        messageFixture("m4", "Completed task"),
+      ],
+      tasks: [
+        taskFixture("t1", "m1", "draft"),
+        taskFixture("t2", "m2", "claimed"),
+        taskFixture("t3", "m3", "failed"),
+        taskFixture("t4", "m4", "completed"),
+      ],
+    });
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    expect(view.container.querySelector("#group-stream-panel")).toBeTruthy();
   });
 
   it("opens a Group Thread directly when clicking a 1:1 Chat task_ref Card and supports Group archive/restore", async () => {
@@ -320,7 +369,7 @@ describe("App Tasks and Boards", () => {
     );
   });
 
-  it("lets a Group manager cancel and the Task owner reopen a completed Task", async () => {
+  it("lets a Group manager cancel and the Task owner reopen a completed Task from ThreadView", async () => {
     const group = groupFixture({
       owner: "u2",
       members: [
@@ -342,14 +391,12 @@ describe("App Tasks and Boards", () => {
         taskFixture("t2", "m2", "completed"),
       ],
     });
-    await waitFor(() => expect(view.container.querySelectorAll(".task-card")).toHaveLength(2));
-    const edit = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(
-        '[data-task="t1"] .task-card__actions button',
-      ),
-    ].find((known) => known.textContent?.trim() === "Edit Task");
-    expect(edit).toBeTruthy();
-    flush(() => fireEvent.click(edit!));
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    expect(view.container.querySelector("#group-stream-panel")).toBeTruthy();
+    openThreadForMessage(view, "m1");
+    const bar = await waitFor(() => threadTaskBar(view, "t1"));
+    expect(bar.textContent).toContain("Ready");
+    flush(() => fireEvent.click(taskBarButton(bar, "Edit Task")));
     const form = taskForm();
     flush(() =>
       fireEvent.input(form.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
@@ -365,25 +412,20 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(space.taskUpdates).toContainEqual({ task: "t1", tags: ["urgent"], needs: ["t2"] }),
     );
-    flush(() => fireEvent.click(element(view, '[data-task="t1"] .task-card__cancel')));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Cancel Task")));
     // Cancelling asks twice: the first press only shows what it will do.
     expect(space.taskCancels).toEqual([]);
-    flush(() => fireEvent.click(element(view, '[data-task="t1"] .inline-confirm .btn--danger')));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Cancel Task")));
     await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
-    await waitFor(() =>
-      expect(element(view, '[data-task="t1"] .task-card__state').textContent).toBe("Canceled"),
-    );
-    const reopen = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(
-        '[data-task="t2"] .task-card__actions button',
-      ),
-    ].find((known) => known.textContent?.trim() === "Reopen Task");
-    expect(reopen).toBeTruthy();
-    flush(() => fireEvent.click(reopen!));
+    await waitFor(() => expect(threadTaskBar(view, "t1").textContent).toContain("Canceled"));
+
+    openThreadForMessage(view, "m2");
+    const completedBar = await waitFor(() => threadTaskBar(view, "t2"));
+    expect(completedBar.textContent).toContain("Completed");
+    flush(() => fireEvent.click(taskBarButton(completedBar, "Reopen Task")));
     await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
-    await waitFor(() =>
-      expect(element(view, '[data-task="t2"] .task-card__state').textContent).toBe("Ready"),
-    );
+    await waitFor(() => expect(threadTaskBar(view, "t2").textContent).toContain("Ready"));
   });
 
   it("shows read-only Tasks without mutation controls", async () => {
@@ -405,8 +447,11 @@ describe("App Tasks and Boards", () => {
       messages: [messageFixture("m1", "Read only Task"), messageFixture("m2", "Plain root")],
       tasks: [taskFixture("t1", "m1", "ready", { owner: "u2" })],
     });
-    await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
-    expect(view.container.querySelector(".task-card__actions")).toBeNull();
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    openThreadForMessage(view, "m1");
+    const bar = await waitFor(() => threadTaskBar(view, "t1"));
+    expect(bar.textContent).toContain("Ready");
+    expect(bar.querySelectorAll("button")).toHaveLength(0);
     // The turn's bar exists, but a read-only reader gets no Task action in it;
     // the light copy control is not a Task action.
     const turnActions = element(view, '[data-message="m2"] .chat__turn-actions');
@@ -531,9 +576,11 @@ describe("App Tasks and Boards", () => {
       messages: [messageFixture("m1", "Reassign me")],
       tasks: [taskFixture("t1", "m1", "ready", { assignee: "b1" })],
     });
-    await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    openThreadForMessage(view, "m1");
+    await waitFor(() => threadTaskBar(view, "t1"));
     const messagesBefore = space.groupMessages.length;
-    flush(() => fireEvent.click(button(view, "Edit Task")));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
     let form = taskForm();
     flush(() =>
       fireEvent.change(form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
@@ -542,10 +589,10 @@ describe("App Tasks and Boards", () => {
     );
     fireEvent.submit(form.querySelector("form")!);
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", assignee: "b2" }));
-    await waitFor(() => expect(element(view, ".task-card").textContent).toContain("Quill"));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
     expect(space.groupMessages).toHaveLength(messagesBefore + 1);
 
-    flush(() => fireEvent.click(button(view, "Edit Task")));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
     form = taskForm();
     flush(() =>
       fireEvent.input(form.querySelector<HTMLInputElement>('input[name="task_tags"]')!, {
@@ -557,28 +604,41 @@ describe("App Tasks and Boards", () => {
     expect(space.groupMessages).toHaveLength(messagesBefore + 1);
     await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
 
-    flush(() => fireEvent.click(button(view, "Edit Task")));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
     form = taskForm();
     const assigneeSelect = form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!;
     // A plain Group Task has no Board claimants, so editing it offers no Unassigned choice.
     expect([...assigneeSelect.options].map((option) => option.value)).not.toContain("");
   });
 
-  it("keeps a same-named assignee apart on the Task card", async () => {
+  it("keeps a same-named assignee apart in the Task editor", async () => {
     // A second Bot called "Scout" leaves a plain "Scout" naming neither one.
     const twin: Bot = { ...space.otherBot, id: "b5", name: "Scout", chat: "h5" };
+    const group = groupFixture();
+    group.members = [
+      ...group.members,
+      {
+        member: { kind: "bot", id: "b5" },
+        added_by: "u1",
+        role: "post",
+        subscription: "mentions",
+      },
+    ];
     const view = await openGroup({
+      group,
       messages: [messageFixture("m1", "Twin work")],
       tasks: [taskFixture("t1", "m1", "ready", { assignee: "b5" })],
       extraBots: [twin],
     });
-    await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
-
-    const rows = [...view.container.querySelectorAll<HTMLElement>(".task-card__facts > div")];
-    const assignee = rows.find((row) => row.querySelector("dt")?.textContent === "Assignee");
-    const shown = assignee?.querySelector("dd")?.textContent?.trim();
-    expect(shown).toContain("Scout");
-    expect(shown).not.toBe("Scout");
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    openThreadForMessage(view, "m1");
+    await waitFor(() => threadTaskBar(view, "t1"));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
+    const form = taskForm();
+    const assigneeSelect = form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!;
+    const option = [...assigneeSelect.options].find((known) => known.value === "b5");
+    expect(option?.textContent).toContain("Scout");
+    expect(option?.textContent?.trim()).not.toBe("Scout");
   });
 
   it("keeps a canceled need visible and removable in the Task editor", async () => {
@@ -589,14 +649,10 @@ describe("App Tasks and Boards", () => {
         taskFixture("t2", "m2", "canceled"),
       ],
     });
-    await waitFor(() => expect(view.container.querySelector(".task-card")).toBeTruthy());
-    const edit = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(
-        '[data-task="t1"] .task-card__actions button',
-      ),
-    ].find((known) => known.textContent?.trim() === "Edit Task");
-    expect(edit).toBeTruthy();
-    flush(() => fireEvent.click(edit!));
+    expect(view.container.querySelectorAll(".task-card")).toHaveLength(0);
+    openThreadForMessage(view, "m1");
+    await waitFor(() => threadTaskBar(view, "t1"));
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
     const form = taskForm();
     const canceled = [...form.querySelectorAll<HTMLLabelElement>("label")].find((label) =>
       label.textContent?.includes("Canceled need"),
@@ -607,9 +663,14 @@ describe("App Tasks and Boards", () => {
     flush(() => fireEvent.click(checkbox));
     fireEvent.submit(form.querySelector("form")!);
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", needs: [] }));
-    await waitFor(() =>
-      expect(element(view, '[data-task="t1"]').textContent).toContain("No needs"),
-    );
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+    flush(() => fireEvent.click(taskBarButton(threadTaskBar(view, "t1"), "Edit Task")));
+    const reopened = taskForm();
+    expect(
+      [...reopened.querySelectorAll<HTMLLabelElement>("label")].some((label) =>
+        label.textContent?.includes("Canceled need"),
+      ),
+    ).toBe(false);
   });
 
   it("tracks a Thread in one click from ThreadView header, guides assignee selection on Ready, and hides Board switch when canceled", async () => {
@@ -686,8 +747,6 @@ describe("App Tasks and Boards", () => {
     );
     flush(() => fireEvent.click(threadButton("Cancel Task")));
     await waitFor(() => expect(space.taskCancels).toEqual(["t1"]));
-    await waitFor(() =>
-      expect(view.container.querySelector('[aria-label="Group view"]')).toBeNull(),
-    );
+    await waitFor(() => expect(groupViewSwitchItems(view)).toEqual(["Chat", "Threads"]));
   });
 });

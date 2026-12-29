@@ -131,6 +131,10 @@ function header(
     group?: Group;
     groupView?: HeaderProps["groupView"];
     onGroupView?: HeaderProps["onGroupView"];
+    hasThreads?: boolean;
+    taskCount?: number;
+    unreadThreadCount?: number;
+    hasWaitingThread?: boolean;
     canvasOpen?: boolean;
     onCanvasToggle?: HeaderProps["onCanvasToggle"];
     onGroupSettings?: HeaderProps["onGroupSettings"];
@@ -209,6 +213,10 @@ function header(
     onGroupSettings,
     groupView: options.groupView ?? ("stream" as const),
     onGroupView,
+    hasThreads: options.hasThreads,
+    taskCount: options.taskCount,
+    unreadThreadCount: options.unreadThreadCount,
+    hasWaitingThread: options.hasWaitingThread,
     canvasOpen: options.canvasOpen ?? false,
     onCanvasToggle,
     audioPlayback: options.audioPlayback,
@@ -252,6 +260,10 @@ function header(
         onGroupAction={base.onGroupAction}
         groupView={base.groupView}
         onGroupView={base.onGroupView}
+        hasThreads={base.hasThreads}
+        taskCount={base.taskCount}
+        unreadThreadCount={base.unreadThreadCount}
+        hasWaitingThread={base.hasWaitingThread}
         canvasOpen={base.canvasOpen}
         onCanvasToggle={base.onCanvasToggle}
       />
@@ -642,6 +654,120 @@ describe("ChatHeader Group surface controls", () => {
       ),
     );
     expect(readOnly.baseElement.querySelector('[data-group-action="settings"]')).toBeNull();
+  });
+
+  it("shows the view switch progressively and deduplicates the Group menu", async () => {
+    const blank = header({ group: group() });
+    expect(blank.container.querySelector('[aria-label="Group view"]')).toBeNull();
+    flush(() => fireEvent.click(blank.getByRole("button", { name: "More actions for Launch" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(blank.baseElement, '[data-group-action="threads"]'),
+      ),
+    );
+    expect(blank.baseElement.querySelector('[data-group-action="board"]')).toBeTruthy();
+    expect(blank.baseElement.querySelector('[data-group-action="stream"]')).toBeNull();
+    cleanup();
+
+    const withThreads = header({
+      group: group(),
+      hasThreads: true,
+      onGroupView: vi.fn(),
+    });
+    const threadsSwitch = element<HTMLFieldSetElement>(
+      withThreads.container,
+      '[aria-label="Group view"]',
+    );
+    expect(
+      [...threadsSwitch.querySelectorAll<HTMLButtonElement>("button")].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Chat", "Threads"]);
+    expect(threadsSwitch.querySelector('[data-value="board"]')).toBeNull();
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(threadsSwitch, '[data-value="threads"]')),
+    );
+    expect(withThreads.onGroupView).toHaveBeenCalledWith("threads");
+    flush(() =>
+      fireEvent.click(withThreads.getByRole("button", { name: "More actions for Launch" })),
+    );
+    await waitFor(() =>
+      expect(withThreads.baseElement.querySelector('[data-group-action="board"]')).toBeTruthy(),
+    );
+    expect(withThreads.baseElement.querySelector('[data-group-action="threads"]')).toBeNull();
+    expect(withThreads.baseElement.querySelector('[data-group-action="stream"]')).toBeNull();
+    cleanup();
+
+    const withTasks = header({
+      group: group(),
+      hasThreads: true,
+      taskCount: 1,
+      onGroupView: vi.fn(),
+    });
+    const tasksSwitch = element<HTMLFieldSetElement>(
+      withTasks.container,
+      '[aria-label="Group view"]',
+    );
+    expect(
+      [...tasksSwitch.querySelectorAll<HTMLButtonElement>("button")].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Chat", "Threads", "Board"]);
+    flush(() => fireEvent.click(element<HTMLButtonElement>(tasksSwitch, '[data-value="board"]')));
+    expect(withTasks.onGroupView).toHaveBeenCalledWith("board");
+    flush(() =>
+      fireEvent.click(withTasks.getByRole("button", { name: "More actions for Launch" })),
+    );
+    await waitFor(() =>
+      expect(withTasks.baseElement.querySelector('[data-group-action="mute"]')).toBeTruthy(),
+    );
+    expect(withTasks.baseElement.querySelector('[data-group-action="threads"]')).toBeNull();
+    expect(withTasks.baseElement.querySelector('[data-group-action="board"]')).toBeNull();
+  });
+
+  it("keeps the switch reachable on Threads and marks waiting over unread on the Threads item", () => {
+    const threads = header({
+      group: group(),
+      hasThreads: true,
+      groupView: "threads",
+      hasWaitingThread: true,
+      unreadThreadCount: 2,
+    });
+    const threadsSwitch = element<HTMLFieldSetElement>(
+      threads.container,
+      '[aria-label="Group view"]',
+    );
+    expect(threadsSwitch.querySelectorAll("button")).toHaveLength(2);
+    const threadsButton = element<HTMLButtonElement>(threadsSwitch, '[data-value="threads"]');
+    expect(threadsButton.getAttribute("aria-pressed")).toBe("true");
+    expect(threadsButton.getAttribute("aria-label")).toBeNull();
+    expect(threadsButton.querySelector("span[aria-hidden='true']")).toBeNull();
+    cleanup();
+
+    const waiting = header({
+      group: group(),
+      hasThreads: true,
+      groupView: "stream",
+      hasWaitingThread: true,
+      unreadThreadCount: 2,
+    });
+    const waitingThreads = waiting.getByRole("button", { name: "Threads — Waiting" });
+    expect(
+      waitingThreads.querySelector("span[aria-hidden='true']")?.getAttribute("class"),
+    ).toContain("segmented__dot--waiting");
+    cleanup();
+
+    const unread = header({
+      group: group(),
+      hasThreads: true,
+      groupView: "board",
+      hasWaitingThread: false,
+      unreadThreadCount: 2,
+    });
+    const unreadThreads = unread.getByRole("button", { name: "Threads — New replies" });
+    expect(
+      unreadThreads.querySelector("span[aria-hidden='true']")?.getAttribute("class"),
+    ).toContain("segmented__dot--default");
   });
 });
 

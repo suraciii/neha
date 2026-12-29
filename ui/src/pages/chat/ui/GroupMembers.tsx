@@ -594,6 +594,13 @@ export default function GroupMembers(props: GroupMembersProps) {
                   {userName(props.group.owner)} · {t("group.members.owner")}
                 </span>
               </Show>
+              <Show when={props.group.description}>
+                {(description) => (
+                  <span class="group-members__description" data-group-description>
+                    {description()}
+                  </span>
+                )}
+              </Show>
             </span>
             <Show when={!props.soloLocal}>
               <Badge>{t("group.role.manage")}</Badge>

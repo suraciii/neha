@@ -13,6 +13,10 @@ export interface SegmentedItem<T extends string> {
   label: string;
   count?: number;
   icon?: IconName;
+  // A 6px status dot after the label; the dot's meaning belongs in dotLabel so
+  // assistive technology receives the state in words as well as color.
+  dot?: "default" | "waiting";
+  dotLabel?: string;
   disabled?: boolean;
 }
 
@@ -117,6 +121,9 @@ export default function SegmentedControl<T extends string>(props: {
                   data-value={value}
                   disabled={props.disabled || current().disabled}
                   aria-pressed={props.value === value ? "true" : "false"}
+                  aria-label={
+                    current().dotLabel ? `${current().label} — ${current().dotLabel}` : undefined
+                  }
                   tabindex={tabStop() === value ? 0 : -1}
                   onClick={() => {
                     if (props.value === value && props.onClear) props.onClear();
@@ -127,6 +134,11 @@ export default function SegmentedControl<T extends string>(props: {
                   {current().label}
                   <Show when={current().count !== undefined}>
                     <span class="chip__count">{current().count}</span>
+                  </Show>
+                  <Show when={current().dot}>
+                    {(dot) => (
+                      <span class={`segmented__dot segmented__dot--${dot()}`} aria-hidden="true" />
+                    )}
                   </Show>
                 </button>
               )}

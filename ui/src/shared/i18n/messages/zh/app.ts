@@ -1832,6 +1832,10 @@ const app: Record<AppKey, string> = {
   "group.composer.writeGroup": "写群消息",
   "group.composer.groupAria": "返回群组并编辑群消息",
   "group.composer.groupDraftAria": "返回群组继续编辑草稿",
+  "group.composer.threadStub": "发起新话题",
+  "group.composer.threadDraft": "话题草稿",
+  "group.composer.threadStubAria": "返回话题视图并编辑新话题",
+  "group.composer.threadDraftAria": "返回话题视图继续编辑草稿",
   "group.delete.action": "删除群组",
   "group.delete.confirm":
     "这会为所有成员结束这个群组。它的运行和等待请求都会停止，成员无法再读取这个群组。",
@@ -1960,6 +1964,7 @@ const app: Record<AppKey, string> = {
   "group.threads.status.idle": "未运行",
   "group.threads.title": "{name} 的话题",
   "group.threads.newReplies": "有新回复",
+  "group.threads.newPlaceholder": "发起新话题…",
   "group.threads.markAllRead": "全部标为已读",
   "group.threads.offscreen.one": "「{preview}」有新回复",
   "group.threads.offscreen.other": "{count} 个话题有新回复",

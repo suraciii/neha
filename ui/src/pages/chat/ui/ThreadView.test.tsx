@@ -1132,6 +1132,64 @@ describe("ThreadView Task bar and archived Group", () => {
     );
   });
 
+  it("reopens completed Tasks and retries failed Tasks while canceled Tasks offer neither", async () => {
+    const baseTask: TaskView = {
+      task: "task-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Align rollout",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "completed",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    for (const [state, label] of [
+      ["completed", "Reopen Task"],
+      ["failed", "Retry"],
+    ] as const) {
+      const view = threadView({ tasks: [{ ...baseTask, state }], background: [] });
+      view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+        if (name === "background_process_list") return { sessions: [] };
+        if (name === "conversation_read") return { messages: [root], has_more: false };
+        if (name === "task_reopen") return { task: args?.task, state: "ready" };
+        throw new Error(`unexpected command ${name}`);
+      });
+      const bar = await waitFor(() => {
+        const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+        if (!found) throw new Error("no thread task bar");
+        return found;
+      });
+      const button = within(bar).getByRole("button", { name: label });
+      if (state === "failed") {
+        expect(button.className).toContain("btn--primary");
+      } else {
+        expect(button.className).toContain("btn--quiet");
+      }
+      flush(() => fireEvent.click(button));
+      await waitFor(() =>
+        expect(view.command).toHaveBeenCalledWith("task_reopen", { task: "task-1" }),
+      );
+      cleanup();
+    }
+
+    const canceled = threadView({
+      tasks: [{ ...baseTask, state: "canceled" }],
+      background: [],
+    });
+    const canceledBar = await waitFor(() => {
+      const found = canceled.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no canceled thread task bar");
+      return found;
+    });
+    expect(within(canceledBar).queryByRole("button", { name: /Reopen Task|Retry/ })).toBeNull();
+  });
+
   it("hides composer and bubble Reply action when the Group is archived", async () => {
     const botReply: Message = {
       ...root,

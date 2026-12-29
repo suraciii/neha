@@ -198,19 +198,21 @@
 
     .chat__group-more .chat__group-view-dot--waiting,
     .group-thread-root__dot--waiting,
+    .group-thread-root__dot--failed,
     .group-threads__dot--waiting,
+    .group-threads__dot--failed,
     .chat__offscreen-threads-dot--waiting {
       background: Highlight;
     }
   }
 
-  /* A Thread takes 440px of the main area. When that leaves the Group header
-   less room, let its controls wrap instead of overflowing under the Thread:
-   an idle header still fits one line, and a waiting or working pill takes a
-   second line only when it needs one. */
+  /* A Thread takes 440px of the main area, and narrow desktops leave the Group
+   header less room. Let its controls wrap instead of squeezing the name into
+   one character or clipping the view switch; an idle header still fits one
+   line, and wrapped controls take a second line only when they need one. */
 
   @media (max-width: 1280px) {
-    .chat--thread .chat__head--group {
+    .chat__head--group {
       flex-wrap: wrap;
       row-gap: 6px;
     }
@@ -220,6 +222,10 @@
     .chat--thread .chat__titles {
       flex: 1 1 auto;
     }
+  }
+
+  .chat--group .chat__titles {
+    min-width: 120px;
   }
 
   /* A root keeps the ordinary Message row and adds the Space's Thread projection
@@ -255,21 +261,21 @@
 
   .group-thread-root::before {
     position: absolute;
-    top: -2px;
-    left: 15px;
-    width: 12px;
-    height: 14px;
-    border-bottom: 1px solid var(--line-strong);
-    border-left: 1px solid var(--line-strong);
+    top: -4px;
+    left: 4px;
+    width: 11px;
+    height: 22px;
+    border-bottom: 2px solid var(--line-strong);
+    border-left: 2px solid var(--line-strong);
     border-bottom-left-radius: var(--r-md);
     content: "";
     pointer-events: none;
   }
 
   .chat__turn--user .group-thread-root::before {
-    right: 15px;
+    right: 4px;
     left: auto;
-    border-right: 1px solid var(--line-strong);
+    border-right: 2px solid var(--line-strong);
     border-bottom-left-radius: 0;
     border-bottom-right-radius: var(--r-md);
     border-left: 0;
@@ -345,6 +351,16 @@
     background: var(--warning-bar);
   }
 
+  .group-thread-root__dot--failed {
+    background: var(--danger);
+  }
+
+  .group-thread-root__failed {
+    flex: none;
+    color: var(--danger);
+    font-weight: 600;
+  }
+
   .group-thread-root__new {
     flex: none;
     color: var(--ink);
@@ -366,6 +382,40 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .group-thread-root__time {
+    flex: none;
+    color: var(--ink-time);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-thread-root__live {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-thread-root__live .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .group-thread-root__chev {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--ink-4);
+  }
+
+  .group-thread-root__live + .group-thread-root__chev {
+    margin-left: 0;
+  }
+
   /* Threads is a main-area view, not a sheet over the Stream. */
 
   .group-threads {
@@ -381,7 +431,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: var(--sp-2) var(--chat-gutter) var(--sp-4);
-    gap: var(--sp-2);
   }
 
   .group-threads__list {
@@ -395,19 +444,49 @@
   }
 
   .group-threads__row {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: var(--sp-3);
     width: 100%;
-    min-height: 44px;
-    padding: 12px 8px;
-    border-radius: var(--r-sm);
+    min-height: calc(var(--h-ctl-md) + var(--sp-6));
+    padding: var(--sp-3);
+    border-radius: var(--r-lg);
     text-align: start;
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .group-threads__row:hover {
-    background: var(--ink-hover-soft);
+  @media (hover: hover) {
+    .group-threads__row:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .group-threads__row.is-selected {
+    background: var(--accent-wash);
+  }
+
+  .group-threads__avatar {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+  }
+
+  .group-threads__avatar .avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+
+  .group-threads__avatar .bav {
+    --bav-size: 36px;
+  }
+
+  .group-threads__row-body {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
   }
 
   .group-threads__title-row {
@@ -418,6 +497,10 @@
   }
 
   .group-threads__row.is-unread .group-threads__preview {
+    font-weight: 600;
+  }
+
+  .group-threads__row.is-waiting .group-threads__preview {
     font-weight: 600;
   }
 
@@ -444,7 +527,7 @@
   }
   .group-threads__preview {
     min-width: 0;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     overflow: hidden;
     color: var(--ink);
     font-size: var(--text-md);
@@ -455,6 +538,14 @@
 
   .group-threads__task-badge {
     flex: 0 0 auto;
+  }
+
+  .group-threads__time {
+    flex: none;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .group-threads__meta {
@@ -508,6 +599,27 @@
     flex: none;
     color: var(--ink-2);
     font-weight: 500;
+  }
+
+  .group-threads__waiting {
+    color: var(--warning);
+    font-weight: 500;
+  }
+
+  .group-threads__coding {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-threads__coding .icon {
+    width: 14px;
+    height: 14px;
   }
 
   /* The wide Thread panel keeps the Chat's reading geometry and owns its scroll
@@ -835,19 +947,6 @@
     line-height: 1.25;
     font-weight: 500;
     letter-spacing: var(--tracking-tight);
-  }
-
-  /* A Group's one-line description sits under its name; a Group without one
-   keeps the header's ordinary single line. */
-  .chat__group-description {
-    margin: 1px 0 0;
-    padding-inline: 2px;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .chat__name--static {
@@ -2367,13 +2466,20 @@
 
   .chat__stream--group .chat__turn--bot .group-thread-root {
     margin-inline-start: var(--group-edge);
-    padding-inline-start: 38px;
+    padding-inline-start: 20px;
   }
 
   .chat__stream--group .chat__turn--user .group-thread-root {
-    flex-direction: row-reverse;
     margin-inline-end: var(--group-edge);
-    padding-inline-end: 38px;
+    padding-inline-end: 20px;
+  }
+
+  .chat__stream--group .msg-links--root {
+    width: 100%;
+  }
+
+  .chat__stream--group .chat__turn--user .msg-links--root {
+    justify-content: flex-end;
   }
 
   /* ------------------------------------------------------------ compact --- */
@@ -4314,14 +4420,6 @@
       --bav-size: 56px;
     }
 
-    /* A Group's description lives in its members and details surfaces on a
-       phone: the single header row has no second line for it, and the tablet
-       row flex would let the paragraph squeeze the name button below its
-       readable width. */
-    .chat__head--group .chat__group-description {
-      display: none;
-    }
-
     .chat__name--static {
       min-height: var(--h-ctl-md);
       gap: 6px;
@@ -4866,43 +4964,15 @@
     padding: 0;
   }
 
-  .group-threads__head {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: 52px;
-    padding: 8px var(--chat-gutter) 4px;
-  }
-
-  .group-threads__head h2 {
-    flex: none;
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .group-threads__count {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .group-threads__back {
-    flex: none;
-  }
-
   .group-threads__filters {
     display: flex;
     flex: none;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--sp-1);
     width: min(100%, var(--chat-read));
     margin: 0 auto;
-    padding: 4px var(--chat-gutter) 10px;
+    padding: var(--sp-2) var(--chat-gutter) var(--sp-1);
   }
 
   /* Desktop layouts: the Thread opens beside the chat or expands across it,
@@ -5051,7 +5121,14 @@
     }
 
     .group-threads__filters {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       padding-inline: var(--chat-gutter);
+    }
+
+    .group-threads__filters .chip {
+      flex: none;
     }
   }
 }
@@ -5318,6 +5395,27 @@
       margin-left: 0;
     }
 
+    /* The phone's top-level Group view switch lives directly under the 52px
+       header, outside the scrolling stream and CodingSummaryBar. The shell
+       owns safe-area insets, so this bar adds none of its own. */
+    .chat__group-views {
+      flex: none;
+      padding: 0 var(--gutter-page) var(--sp-2);
+      border-bottom: 1px solid var(--line-soft);
+      background: var(--bg);
+    }
+
+    .chat__group-views .segmented {
+      display: flex;
+      width: 100%;
+    }
+
+    .chat__group-views .segmented__item {
+      flex: 1 1 0;
+      min-width: 0;
+      padding-inline: var(--sp-2);
+    }
+
     .chat--group .chat__head .chat__group-switch,
     .chat--group .chat__head .chat__canvas-entry,
     .chat--group .chat__head .chat__screen,
@@ -5577,6 +5675,11 @@
       border-left-color: var(--ink);
     }
 
+    .chat__stream--group .group-thread-root[data-thread-state="failed"]::before {
+      border-bottom-color: var(--danger);
+      border-left-color: var(--danger);
+    }
+
     .chat__stream--group .group-thread-root__reply {
       display: inline-flex;
       flex: 1 1 auto;
@@ -5608,7 +5711,7 @@
     }
 
     .chat__stream--group .group-thread-root__time {
-      color: var(--ink-4);
+      color: var(--ink-time);
       font-size: var(--text-sm);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
