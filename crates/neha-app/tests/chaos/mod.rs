@@ -1743,7 +1743,7 @@ async fn seed_automation(
     // canonical tables and marker before any Space process opens this record.
     {
         let mut exec = neha_record_sql::db::DbExec::Postgres {
-            conn: &mut *transaction,
+            conn: &mut transaction,
             space_id: Some(*space_id.as_uuid()),
         };
         neha_record_sql::store::projection_metadata::rebuild_projections_in_tx(&mut exec).await?;
