@@ -1795,7 +1795,7 @@ mod tests {
         fn picture(width: u32, height: u32) -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: Vec::new(),
+                bytes: Vec::new().into(),
                 width,
                 height,
                 display_width: width,
@@ -1912,7 +1912,7 @@ mod tests {
         fn picture(width: u32, height: u32, bytes: &[u8]) -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: bytes.to_vec(),
+                bytes: bytes.to_vec().into(),
                 width,
                 height,
                 display_width: width,
@@ -1975,7 +1975,7 @@ mod tests {
         fn picture(bytes: &[u8]) -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: bytes.to_vec(),
+                bytes: bytes.to_vec().into(),
                 width: 1_920,
                 height: 1_080,
                 display_width: 1_920,
@@ -2035,7 +2035,7 @@ mod tests {
         fn picture(bytes: usize) -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: vec![7; bytes],
+                bytes: vec![7; bytes].into(),
                 width: 1_920,
                 height: 1_080,
                 display_width: 1_920,
@@ -2185,7 +2185,7 @@ mod tests {
         fn picture(bytes: usize) -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: vec![7; bytes],
+                bytes: vec![7; bytes].into(),
                 width: 1_920,
                 height: 1_080,
                 display_width: 1_920,
@@ -2529,7 +2529,7 @@ mod tests {
         fn picture() -> Picture {
             Picture {
                 media_type: "image/jpeg",
-                bytes: vec![1, 2, 3],
+                bytes: vec![1, 2, 3].into(),
                 width: 1_280,
                 height: 800,
                 display_width: 1_280,

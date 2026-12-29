@@ -1,6 +1,7 @@
 //! Shared WebSocket client helpers for `neha-space/tests/it`.
 
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -22,7 +23,7 @@ pub(crate) type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// for deterministic integration-test waits.
 pub(crate) struct Socket {
     stream: WsStream,
-    events: Option<broadcast::Sender<neha::record::Event>>,
+    events: Option<broadcast::Sender<Arc<neha::record::Event>>>,
     links: Option<broadcast::Sender<Id>>,
 }
 
@@ -41,7 +42,7 @@ impl Socket {
         self
     }
 
-    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<neha::record::Event> {
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<Arc<neha::record::Event>> {
         self.events
             .as_ref()
             .expect("Socket opened against a Running Space carries an events bus")

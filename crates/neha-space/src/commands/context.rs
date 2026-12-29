@@ -178,7 +178,7 @@ pub(crate) struct Delivery<'a> {
     /// Live desktop leases and session time zones.
     pub presence: &'a Presence,
     /// The live event stream a command may broadcast on.
-    pub events: &'a broadcast::Sender<neha::record::Event>,
+    pub events: &'a broadcast::Sender<Arc<neha::record::Event>>,
     /// Process-local message cap and per-IP rate limiter for 24-hour temporary
     /// Bot chat links.
     pub temp_chat: &'a TempChatGuard,
@@ -510,7 +510,7 @@ impl<'a> CommandContext<'a> {
     }
 
     /// The live event stream a command may broadcast on.
-    pub fn events(&self) -> &'a broadcast::Sender<neha::record::Event> {
+    pub fn events(&self) -> &'a broadcast::Sender<Arc<neha::record::Event>> {
         self.delivery.events
     }
 

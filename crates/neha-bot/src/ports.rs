@@ -796,7 +796,7 @@ pub struct PlaneHolder {
     /// The in-process projection.
     pub state: SharedState,
     /// The live event stream.
-    pub events: broadcast::Sender<Event>,
+    pub events: broadcast::Sender<Arc<Event>>,
     /// The per-Bot Run queue.
     pub runs: Arc<crate::run::RunQueue>,
     /// The command-plane locks in their global order.

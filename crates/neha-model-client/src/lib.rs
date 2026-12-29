@@ -108,8 +108,8 @@ pub struct ChatToolCall {
 pub struct ChatImage {
     /// The media type, such as `image/jpeg`.
     pub media_type: String,
-    /// The picture's bytes.
-    pub bytes: Vec<u8>,
+    /// The picture's bytes, shared cheaply when the image is cloned.
+    pub bytes: Arc<[u8]>,
 }
 
 /// One Message in a Model request.
@@ -355,31 +355,6 @@ impl ChatRequest<'_> {
             && !delta.is_empty()
         {
             sink(delta);
-        }
-    }
-
-    /// The same request carrying `sink` in place of its own, for one attempt.
-    fn with_text_delta(&self, sink: TextDeltaSink) -> ChatRequest<'_> {
-        ChatRequest {
-            base_url: self.base_url,
-            api_key: self.api_key,
-            model: self.model,
-            provider: self.provider,
-            vendor: self.vendor,
-            provider_scope: self.provider_scope,
-            messages: self.messages.clone(),
-            tools: self.tools.clone(),
-            max_output: self.max_output,
-            protocol: self.protocol,
-            thinking: self.thinking,
-            thinking_map: self.thinking_map,
-            continuation: self.continuation.clone(),
-            allow_empty: self.allow_empty,
-            cache_key: self.cache_key.clone(),
-            disable_tools: self.disable_tools,
-            native_web_search: self.native_web_search,
-            on_text_delta: Some(sink),
-            on_text_restart: self.on_text_restart.clone(),
         }
     }
 }
@@ -877,15 +852,7 @@ impl ModelClient {
             "gen_ai.request.model" = %request.model,
             otel.kind = "client",
         );
-        let started = std::time::Instant::now();
-        let result = self
-            .chat_inner(&request, guard, abort, abort_watch, meter)
-            .instrument(span.clone())
-            .await;
-        let elapsed = started.elapsed();
-        let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         let protocol = protocol_label(request.protocol);
-        let metrics = neha_telemetry::metrics::install();
         // The log carries only classification, never the Provider body: an
         // error body can quote an API key, an org id, or a billing balance.
         // An ordinary call's host carries no secret, so the probe avoids
@@ -897,6 +864,14 @@ impl ModelClient {
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .unwrap_or_default(),
         );
+        let started = std::time::Instant::now();
+        let result = self
+            .chat_inner(request, guard, abort, abort_watch, meter)
+            .instrument(span.clone())
+            .await;
+        let elapsed = started.elapsed();
+        let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        let metrics = neha_telemetry::metrics::install();
         match &result {
             Ok(reply) => {
                 metrics.model_call(protocol, "ok", elapsed.as_secs_f64());
@@ -952,7 +927,7 @@ impl ModelClient {
 
     async fn chat_inner(
         &self,
-        request: &ChatRequest<'_>,
+        mut request: ChatRequest<'_>,
         guard: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
         abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
@@ -960,10 +935,22 @@ impl ModelClient {
     ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
         let mut reported = Usage::default();
-        let estimate = estimate_request(request);
+        let estimate = estimate_request(&request);
         // Whether the current attempt streamed text to the sink. A retry
         // starts the reply over, so the sink hears a restart first.
         let emitted = Arc::new(AtomicBool::new(false));
+        // A registered sink hears each attempt's text through a wrapper that
+        // records whether any was emitted, so the retry below knows to announce
+        // a restart, and that keeps a panicking sink off the Provider stream.
+        // The wrapper is installed once before the retry loop: wrapping the
+        // request again per attempt would nest the wrappers around the sink.
+        if let Some(sink) = request.on_text_delta.take() {
+            let emitted = Arc::clone(&emitted);
+            request.on_text_delta = Some(Arc::new(move |delta: &str| {
+                emitted.store(true, Ordering::SeqCst);
+                contained(|| sink(delta));
+            }));
+        }
         loop {
             if let Some(guard) = guard
                 && let Err(message) = guard()
@@ -1019,28 +1006,9 @@ impl ModelClient {
             // lane until the attempt ends. The Run budget stays on `guard`, so
             // it is checked between attempts and during retry waits rather than
             // cutting a streaming reply off before its next safe point.
-            //
-            // A registered sink hears this attempt's text through a wrapper
-            // that records whether any was emitted, so the retry below knows
-            // to announce a restart, and that keeps a panicking sink off the
-            // Provider stream. Without a sink the request is sent as it is.
-            let outcome = match &request.on_text_delta {
-                Some(sink) => {
-                    let emitted = Arc::clone(&emitted);
-                    let sink = Arc::clone(sink);
-                    let observed: TextDeltaSink = Arc::new(move |delta: &str| {
-                        emitted.store(true, Ordering::SeqCst);
-                        contained(|| sink(delta));
-                    });
-                    let observed = request.with_text_delta(observed);
-                    self.guarded_attempt(&observed, abort.or(guard), abort.and(abort_watch.clone()))
-                        .await
-                }
-                None => {
-                    self.guarded_attempt(request, abort.or(guard), abort.and(abort_watch.clone()))
-                        .await
-                }
-            };
+            let outcome = self
+                .guarded_attempt(&request, abort.or(guard), abort.and(abort_watch.clone()))
+                .await;
             match outcome {
                 Ok(mut reply) => {
                     if let Some(meter) = meter {
@@ -4074,7 +4042,7 @@ mod tests {
     pub(super) fn tool_image() -> ChatImage {
         ChatImage {
             media_type: "image/jpeg".to_owned(),
-            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         }
     }
 
@@ -4084,7 +4052,7 @@ mod tests {
             tool_image(),
             ChatImage {
                 media_type: "image/png".to_owned(),
-                bytes: vec![0x89, 0x50, 0x4e, 0x47],
+                bytes: vec![0x89, 0x50, 0x4e, 0x47].into(),
             },
         ]
     }

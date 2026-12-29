@@ -33,7 +33,7 @@ fn request() -> ModelRequest {
                 "image: photo.png (PNG, 2x2, 80 bytes)",
                 Some(Picture {
                     media_type: "image/jpeg",
-                    bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+                    bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
                     width: 2,
                     height: 2,
                     display_width: 2,

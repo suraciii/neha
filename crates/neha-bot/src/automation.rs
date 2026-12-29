@@ -170,7 +170,7 @@ pub struct AutomationOps<'a> {
     /// The projection.
     pub state: neha_record::state::StateRef<'a>,
     /// The live event stream.
-    pub events: &'a tokio::sync::broadcast::Sender<Event>,
+    pub events: &'a tokio::sync::broadcast::Sender<Arc<Event>>,
     /// The run queue whose Bot gates serialize a stale end with a start.
     pub runs: &'a crate::run::RunQueue,
     /// The live Computer channels, used to distinguish offline from a busy Bot.
@@ -712,7 +712,7 @@ impl<'a> AutomationOps<'a> {
                 Some(host) => host.publish(&appended.events),
                 None => {
                     for event in &appended.events {
-                        let _ = self.events.send(event.clone());
+                        let _ = self.events.send(Arc::new(event.clone()));
                     }
                 }
             }

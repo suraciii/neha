@@ -1423,7 +1423,7 @@ pub mod test_support {
     /// Subscribes to this Space's live recorded-event broadcast stream.
     pub fn subscribe_events_for_test(
         server: &SpaceServer,
-    ) -> tokio::sync::broadcast::Receiver<neha::record::Event> {
+    ) -> tokio::sync::broadcast::Receiver<Arc<neha::record::Event>> {
         server.plane.events.subscribe()
     }
 
@@ -1511,7 +1511,7 @@ pub mod test_support {
         /// The run queue.
         pub(crate) runs: &'a RunQueue,
         /// The live event stream.
-        pub events: &'a tokio::sync::broadcast::Sender<neha::record::Event>,
+        pub events: &'a tokio::sync::broadcast::Sender<Arc<neha::record::Event>>,
         /// The models.dev catalog and its cache.
         pub catalog: &'a Arc<CatalogStore>,
         /// The File store.
@@ -2090,7 +2090,7 @@ pub mod test_support {
         #[must_use]
         pub fn events_sender_for_test(
             &self,
-        ) -> tokio::sync::broadcast::Sender<neha::record::Event> {
+        ) -> tokio::sync::broadcast::Sender<Arc<neha::record::Event>> {
             self.server.plane.events.clone()
         }
 

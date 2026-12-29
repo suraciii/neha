@@ -2200,6 +2200,7 @@ fn test_jpeg() -> Vec<u8> {
     neha_computer::encode_picture(&[0u8; 12], 2, 2)
         .expect("a JPEG")
         .bytes
+        .to_vec()
 }
 
 /// The run one replay test resumes: a screenshot, then a shell that waits.
@@ -2254,7 +2255,7 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
         .pictures
         .first()
         .expect("the replayed result carries the picture the record names");
-    assert_eq!(picture.bytes, bytes);
+    assert_eq!(picture.bytes.as_ref(), bytes.as_slice());
     assert_eq!(
         messages[0].content.as_deref(),
         Some("ok"),
@@ -2335,6 +2336,7 @@ fn test_jpeg_other() -> Vec<u8> {
     neha_computer::encode_picture(&[0xff; 12], 2, 2)
         .expect("a JPEG")
         .bytes
+        .to_vec()
 }
 
 #[test]
@@ -3960,7 +3962,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         .unwrap();
     let picture = neha_computer::Picture {
         media_type: "image/jpeg",
-        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9].into(),
         width: 1280,
         height: 800,
         display_width: 2560,
@@ -3982,7 +3984,10 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
 
     // The bytes are in the Blob store under the digest the record names.
     let digest = neha::blob::digest(&picture.bytes);
-    assert_eq!(space.plane.blobs.get(&digest).await.unwrap(), picture.bytes);
+    assert_eq!(
+        space.plane.blobs.get(&digest).await.unwrap().as_slice(),
+        picture.bytes.as_ref()
+    );
     let state = space.plane.state.read().unwrap();
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));

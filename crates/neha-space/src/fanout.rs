@@ -640,7 +640,7 @@ impl FanoutRouter {
 /// retained for push, expiry, and Automation; WebSocket consumers never
 /// subscribe to it directly.
 pub(crate) fn publish(
-    internal: &broadcast::Sender<Event>,
+    internal: &broadcast::Sender<Arc<Event>>,
     state: neha_record::state::StateRef<'_>,
     router: &FanoutRouter,
     events: &[Event],
@@ -649,7 +649,7 @@ pub(crate) fn publish(
 }
 
 pub(crate) fn publish_with_routing(
-    internal: &broadcast::Sender<Event>,
+    internal: &broadcast::Sender<Arc<Event>>,
     state: neha_record::state::StateRef<'_>,
     router: &FanoutRouter,
     events: &[Event],
@@ -662,7 +662,7 @@ pub(crate) fn publish_with_routing(
         .page_routing()
         .observe(events, routing.map(Arc::as_ref));
     for event in events {
-        let _ = internal.send(event.clone());
+        let _ = internal.send(Arc::new(event.clone()));
         router.enqueue_with_routing(state, event, routing);
     }
 }
@@ -670,7 +670,7 @@ pub(crate) fn publish_with_routing(
 /// The server's [`EventPublisher`](neha_record_sql::store::EventPublisher): the one
 /// bridge from a committed batch to the internal bus and live connections.
 pub(crate) struct ServerEventPublisher {
-    internal: broadcast::Sender<Event>,
+    internal: broadcast::Sender<Arc<Event>>,
     state: neha_record::state::SharedState,
     fanout: Arc<FanoutRouter>,
 }
@@ -678,7 +678,7 @@ pub(crate) struct ServerEventPublisher {
 impl ServerEventPublisher {
     /// Builds the publisher for one opened Space.
     pub(crate) fn new(
-        internal: broadcast::Sender<Event>,
+        internal: broadcast::Sender<Arc<Event>>,
         state: neha_record::state::SharedState,
         fanout: Arc<FanoutRouter>,
     ) -> Self {

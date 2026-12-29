@@ -6814,7 +6814,7 @@ mod tests {
     fn picture_of_len(len: usize, tag: u8) -> Picture {
         Picture {
             media_type: "image/jpeg",
-            bytes: vec![tag; len],
+            bytes: vec![tag; len].into(),
             width: 2,
             height: 2,
             display_width: 2,
@@ -6981,7 +6981,7 @@ mod tests {
         assert_eq!(latest.role, LoopRole::User);
         assert_eq!(latest.pictures.len(), super::MAX_TURN_PICTURES);
         for (index, picture) in latest.pictures.iter().enumerate() {
-            assert_eq!(picture.bytes, vec![index as u8; 8]);
+            assert_eq!(&picture.bytes[..], &[index as u8; 8][..]);
         }
         let calls = blobs.calls();
         assert_eq!(

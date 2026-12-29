@@ -293,7 +293,7 @@ impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures fo
                 height,
                 display_width,
                 display_height,
-                bytes,
+                bytes: bytes.into(),
             })
         })
         .await?
@@ -406,13 +406,13 @@ mod tests {
             u32::from_be_bytes(extended[16..20].try_into().unwrap()) as usize,
             picture.bytes.len()
         );
-        assert_eq!(&extended[20..], picture.bytes.as_slice());
+        assert_eq!(&extended[20..], &picture.bytes[..]);
 
         // Older callers still get the original header and frame bytes.
         let mut legacy = Vec::new();
         write_capture_frame(&mut legacy, &picture, false).unwrap();
         assert_eq!(&legacy[..4], &picture.width.to_be_bytes());
-        assert_eq!(&legacy[12..], picture.bytes.as_slice());
+        assert_eq!(&legacy[12..], &picture.bytes[..]);
         assert_eq!(frame_request(1), Some(false));
         assert_eq!(frame_request(2), Some(true));
         assert_eq!(frame_request(0), None);

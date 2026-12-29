@@ -102,7 +102,7 @@ pub(super) async fn chat_completions(
         let body = request_body(
             request,
             reasoning,
-            messages.clone(),
+            &messages,
             include_cache_key,
             include_disabled_tools,
             include_native,
@@ -187,15 +187,13 @@ pub(super) async fn chat_completions(
             usage,
             reported_cost_micro_usd,
         })?;
-        let chunk: Chunk =
-            serde_json::from_value(raw.clone()).map_err(|_| ModelError::Protocol {
-                usage,
-                reported_cost_micro_usd,
-            })?;
+        // Extract the provider-native observations before decoding the raw
+        // chunk, so the typed chunk consumes the value by move instead of
+        // cloning it. Extraction is not gated on `include_native`: a Provider
+        // can return server tool calls, citations, search results, or usage
+        // counts for a request that enabled no native fields.
         activities.observe(&raw);
-        if let Some(count) = reported_search_requests(&raw) {
-            usage.web_search_requests = usage.web_search_requests.max(count);
-        }
+        let reported_search_count = reported_search_requests(&raw);
         for key in ["server_tool_calls", "annotations"] {
             if let Some(value) = raw
                 .pointer("/choices/0/delta")
@@ -203,6 +201,13 @@ pub(super) async fn chat_completions(
             {
                 append_native_state(&mut native_state, key, value);
             }
+        }
+        let chunk: Chunk = serde_json::from_value(raw).map_err(|_| ModelError::Protocol {
+            usage,
+            reported_cost_micro_usd,
+        })?;
+        if let Some(count) = reported_search_count {
+            usage.web_search_requests = usage.web_search_requests.max(count);
         }
         if let Some(error) = &chunk.error {
             // Only the error's own protocol fields decide what a frame
@@ -397,7 +402,7 @@ fn sends_prompt_cache_key(request: &ChatRequest<'_>) -> bool {
 fn request_body<'a>(
     request: &'a ChatRequest<'_>,
     reasoning: &Reasoning,
-    messages: Vec<WireMessage<'a>>,
+    messages: &'a [WireMessage<'a>],
     include_cache_key: bool,
     include_disabled_tools: bool,
     include_native: bool,
@@ -450,7 +455,7 @@ fn request_body<'a>(
 #[derive(Serialize)]
 struct RequestBody<'a> {
     model: &'a str,
-    messages: Vec<WireMessage<'a>>,
+    messages: &'a [WireMessage<'a>],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

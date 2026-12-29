@@ -72,7 +72,7 @@ pub struct RunExecution<'a, R> {
     pub store: &'a ProjectedStore,
     pub state: neha_record::state::StateRef<'a>,
     pub model: &'a dyn BotModelPort,
-    pub events: &'a tokio::sync::broadcast::Sender<Event>,
+    pub events: &'a tokio::sync::broadcast::Sender<Arc<Event>>,
     pub blobs: &'a dyn BotBlobPort,
     pub computer: &'a dyn BotComputerPort,
     pub pending: PendingRun,

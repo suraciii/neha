@@ -729,7 +729,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     let body = serde_json::to_value(super::request_body(
         &official,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         true,
         true,
         false,
@@ -742,7 +742,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     let body = serde_json::to_value(super::request_body(
         &official,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         true,
         false,
         false,
@@ -762,7 +762,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     let body = serde_json::to_value(super::request_body(
         &proxy,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         false,
         true,
         false,
@@ -1141,7 +1141,7 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     let body = serde_json::to_value(super::request_body(
         &native,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         false,
         false,
         true,
@@ -1159,7 +1159,7 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     let body = serde_json::to_value(super::request_body(
         &native,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         false,
         true,
         include_native,
@@ -1183,7 +1183,7 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     let body = serde_json::to_value(super::request_body(
         &qwen,
         &crate::Reasoning::None,
-        Vec::new(),
+        &[],
         false,
         false,
         true,

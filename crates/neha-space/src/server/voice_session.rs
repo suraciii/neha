@@ -754,7 +754,7 @@ struct LoopChannels<'a> {
     events_rx: &'a mut mpsc::UnboundedReceiver<LoopEvent>,
     audio_rx: &'a mut mpsc::Receiver<AudioEvent>,
     revocations: &'a mut tokio::sync::broadcast::Receiver<Id>,
-    run_events: &'a mut tokio::sync::broadcast::Receiver<Event>,
+    run_events: &'a mut tokio::sync::broadcast::Receiver<Arc<Event>>,
     stopping: &'a mut tokio::sync::broadcast::Receiver<()>,
     liveness: &'a mut tokio::time::Interval,
     writer_done: oneshot::Receiver<()>,
@@ -778,7 +778,7 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
     let mut finalize = Box::pin(tokio::time::sleep(far_ahead));
     let (mut working_armed, mut finalize_armed) = (false, false);
     #[cfg(any(test, feature = "test-support"))]
-    let mut held_record_events: VecDeque<Event> = VecDeque::new();
+    let mut held_record_events: VecDeque<Arc<Event>> = VecDeque::new();
     #[cfg(any(test, feature = "test-support"))]
     let voice_sessions = Arc::clone(&conversation.server.plane.voice);
     loop {

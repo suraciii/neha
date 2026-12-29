@@ -54,7 +54,7 @@ struct Rect {
 struct Frame {
     width: u32,
     height: u32,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 impl Frame {

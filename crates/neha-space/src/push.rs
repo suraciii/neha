@@ -63,7 +63,7 @@ pub(crate) struct PushContext {
     pub(crate) push: Arc<Push>,
     pub(crate) store: Arc<ProjectedStore>,
     pub(crate) state: SharedState,
-    pub(crate) events: tokio::sync::broadcast::Sender<Event>,
+    pub(crate) events: tokio::sync::broadcast::Sender<Arc<Event>>,
     pub(crate) host: Arc<dyn PushHost>,
 }
 
@@ -818,7 +818,7 @@ impl Push {
     }
 
     /// Builds one batch's notifications from one projection snapshot.
-    async fn notices_batch(&self, context: &PushContext, events: &[Event]) -> Vec<Notice> {
+    async fn notices_batch(&self, context: &PushContext, events: &[Arc<Event>]) -> Vec<Notice> {
         self.ensure_subscriptions_loaded().await;
         if !self.subscriptions_loaded.load(Ordering::Acquire)
             || self.store.lock().await.subscriptions.is_empty()
@@ -1482,7 +1482,7 @@ pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
     })
 }
 
-async fn process_batch(context: &PushContext, events: Vec<Event>, cursor: &mut Seq) {
+async fn process_batch(context: &PushContext, events: Vec<Arc<Event>>, cursor: &mut Seq) {
     let Some(last) = events.last().map(|event| event.seq) else {
         return;
     };
@@ -1619,7 +1619,12 @@ async fn catch_up(context: &PushContext, cursor: &mut Seq) {
             Err(_) => return,
         };
         if !page.events.is_empty() {
-            process_batch(context, page.events, cursor).await;
+            process_batch(
+                context,
+                page.events.into_iter().map(Arc::new).collect(),
+                cursor,
+            )
+            .await;
         }
         if page.next <= before {
             return;
@@ -1645,7 +1650,7 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
 /// Collects every projection identifier one batch can name. The backend adds
 /// each Run's source/reply/replied Message and Bot, so this stays
 /// constant-query work.
-fn push_request(events: &[Event]) -> PushNotificationRequest {
+fn push_request(events: &[Arc<Event>]) -> PushNotificationRequest {
     let mut runs = HashSet::new();
     let mut messages = HashSet::new();
     let mut bots = HashSet::new();

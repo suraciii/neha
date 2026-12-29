@@ -830,7 +830,7 @@ pub(crate) async fn finish_run(
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
-    let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let _events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
 
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
@@ -1131,7 +1131,7 @@ pub(crate) async fn finish_run_with(
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
-    let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
     let tool_timeout: Duration = deps.tool_timeout;
     let links: &ComputerLinks = &plane.links;
     let screens: &crate::screens::Screens = &plane.screens;
