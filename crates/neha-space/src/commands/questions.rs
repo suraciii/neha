@@ -7,11 +7,13 @@ use serde_json::json;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{QuestionRefusal, RunStatus};
+use neha_record::state::{QuestionRefusal, RunStatus, StateAccess};
+
+use neha_space_api::responses::{QuestionDecideResult, QuestionDecideStatus};
 
 use crate::commands::{
-    CommandContext, Outcome, append, can_use_bot_or_not_found, recorded_outcome, replay_owned,
-    store_error,
+    CommandContext, Outcome, append, can_use_bot_or_not_found, json_error, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// Answers or skips one Question as its acting User.
@@ -126,14 +128,17 @@ pub(crate) async fn question_decide(
         )
     };
     if let Some(due) = due {
-        let result = json!({
-            "question": question,
-            "run": run.id,
-            "user": account.id,
-            "status": "expired",
-        });
+        let result = serde_json::to_value(QuestionDecideResult {
+            question,
+            run: Some(run.id),
+            user: account.id,
+            decision: None,
+            status: Some(QuestionDecideStatus::Expired),
+        })
+        .map_err(json_error)?;
         let appended = append(
             context.store(),
+            account.id,
             command_id,
             fingerprint,
             vec![neha_bot::expiry::expiry_draft(due)],
@@ -185,14 +190,17 @@ pub(crate) async fn question_decide(
             .into_draft(),
         );
     }
-    let result = json!({
-        "question": question,
-        "run": run.id,
-        "user": account.id,
-        "decision": decision,
-    });
+    let result = serde_json::to_value(QuestionDecideResult {
+        question,
+        run: Some(run.id),
+        user: account.id,
+        decision: Some(decision),
+        status: None,
+    })
+    .map_err(json_error)?;
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -209,5 +217,39 @@ pub(crate) async fn question_decide(
         result,
         queued: vec![view.bot],
         events: appended.events,
+    })
+}
+
+/// Answers `question_list`: every Question of one Conversation the caller
+/// reads. A Conversation the caller cannot read reads as missing.
+pub(crate) async fn question_list_command(
+    context: &CommandContext<'_>,
+    account: &Account,
+    conversation: Id,
+) -> Result<Outcome, ApiError> {
+    {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(conversation, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
+    let views = context
+        .store()
+        .reader()
+        .questions_in(conversation, None)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|view| serde_json::to_value(view).map_err(json_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = serde_json::to_value(views).map_err(json_error)?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }

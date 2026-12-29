@@ -1082,7 +1082,7 @@ async fn an_empty_machine_reset_settles_through_recovery() {
     assert!(
         server
             .store
-            .claim_command(command, "reset")
+            .claim_command(command, "reset", Id::new())
             .await
             .unwrap()
             .is_none(),

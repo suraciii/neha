@@ -19,7 +19,6 @@ use neha::usage::{ProviderScope, UsageCallKind};
 use serde_json::{Value, json};
 
 use super::super::fixtures::{TestSpace, account, bot_view, refused};
-use super::super::responses::ChatSuggestionsResult;
 use super::super::suggestions::{MAX_CONTEXT_TOKENS, SUGGESTION_SYSTEM, estimate_tokens};
 use super::super::*;
 use crate::identity::Session;
@@ -28,6 +27,7 @@ use crate::seam::{
     DeploymentUsageDebit,
 };
 use neha_record::state::{ChatView, ModelView, ProviderView, State, UserView, VaultView};
+use neha_space_api::responses::ChatSuggestionsResult;
 
 const ZH_REPLY: &str =
     r#"["帮我整理发布前的检查清单","用这台电脑把文件归档并命名","把本周的整理安排成定时提醒"]"#;

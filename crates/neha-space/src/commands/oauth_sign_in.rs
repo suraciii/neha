@@ -21,9 +21,11 @@ use serde_json::{Value, json};
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use neha_record_sql::store::{ProjectedStore, SecretWrite};
+use neha_space_api::responses::{McpSignInState, McpSignInStatusResult};
 
 use super::{
-    Account, ApiError, CommandContext, Outcome, mcp_reader_reachable, replay_owned, store_error,
+    Account, ApiError, CommandContext, Outcome, json_error, mcp_reader_reachable, replay_owned,
+    store_error,
 };
 
 /// How long a browser sign-in stays usable, in seconds.
@@ -264,13 +266,10 @@ pub(crate) async fn record_sign_in(
     drafts: Vec<EventDraft>,
     secret_writes: Vec<SecretWrite>,
 ) -> Result<Vec<Event>, super::ApiError> {
-    let appended = super::append_with_secrets(
+    let appended = super::append_request(
         store,
-        Id::new(),
-        "mcp-sign-in".to_owned(),
-        drafts,
-        None,
-        secret_writes,
+        neha_record_sql::store::AppendRequest::new(Id::new(), "mcp-sign-in".to_owned(), drafts)
+            .with_secret_writes(secret_writes),
     )
     .await?;
     if appended.existing {
@@ -882,13 +881,13 @@ pub(super) async fn mcp_sign_in_start(
     // owns the command and is answered from the flow this process still holds.
     // The marker deliberately carries no sign-in id or bind URL: those name a
     // flow that lives in this process's memory, and another process must not
-    // hand them out. The owner field is what `replay_owned` authorizes a replay
-    // through, and recording it immediately keeps the row settled.
+    // hand them out. The receipt's actor is what `replay_owned` authorizes a
+    // replay through, and recording it immediately keeps the row settled.
     let answer = sign_in_start_answer(sign_in, &bind_url);
-    let stored = sign_in_start_marker(account.id);
+    let stored = sign_in_start_marker();
     if let Err(error) = context
         .store()
-        .record_command_result(command_id, &fingerprint, stored)
+        .record_command_result(command_id, &fingerprint, account.id, stored)
         .await
     {
         context
@@ -913,12 +912,12 @@ fn sign_in_start_answer(sign_in: Id, url: &str) -> Value {
 
 /// The durable marker a sign-in start records under its command.
 ///
-/// It names the owner a replay is authorized through and that the start ran.
-/// It deliberately carries no sign-in id or bind URL: those are process
-/// memory, and persisting them would let another process hand out a flow it
-/// cannot finish.
-pub(super) fn sign_in_start_marker(user: Id) -> Value {
-    json!({"user": user, "started": true})
+/// It records only that the start ran. The acting User lives on the receipt's
+/// `actor_id`, and the marker deliberately carries no sign-in id or bind URL:
+/// those are process memory, and persisting them would let another process
+/// hand out a flow it cannot finish.
+pub(super) fn sign_in_start_marker() -> Value {
+    json!({"started": true})
 }
 
 /// Answers a repeated sign-in start from the flow this process still holds.
@@ -1149,9 +1148,13 @@ async fn sign_in_status_result(
             // An admitted flow is still in flight: its callback or command
             // line finish is exchanging the code, so its client keeps reading
             // the same pending answer it read before.
-            SignInStatus::Pending | SignInStatus::Executing => ("pending", pending.server, None),
-            SignInStatus::Finished { server } => ("finished", Some(*server), None),
-            SignInStatus::Failed { reason } => ("failed", pending.server, Some(reason.clone())),
+            SignInStatus::Pending | SignInStatus::Executing => {
+                (McpSignInState::Pending, pending.server, None)
+            }
+            SignInStatus::Finished { server } => (McpSignInState::Finished, Some(*server), None),
+            SignInStatus::Failed { reason } => {
+                (McpSignInState::Failed, pending.server, Some(reason.clone()))
+            }
         };
         let finished = match &pending.status {
             SignInStatus::Finished { server } => Some(*server),
@@ -1166,13 +1169,14 @@ async fn sign_in_status_result(
         None => false,
     };
 
-    Ok(json!({
-        "sign_in": sign_in,
-        "state": state,
-        "server": server,
-        "connected": connected,
-        "reason": reason,
-    }))
+    serde_json::to_value(McpSignInStatusResult {
+        sign_in,
+        state,
+        server,
+        connected,
+        reason,
+    })
+    .map_err(json_error)
 }
 
 /// Whether an authorization response's `iss` fits the plan.

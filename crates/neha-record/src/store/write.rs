@@ -17,6 +17,10 @@ use crate::commit::CommitPlan;
 pub struct AppendRequest {
     /// The command that writes the events.
     pub command: Id,
+    /// The User who ran the command, recorded on the receipt so an idempotent
+    /// replay is authorized from the column alone. `None` for a system append
+    /// (a Run pump, a scheduler) that no User retries.
+    pub actor_id: Option<Id>,
     /// A digest of the command's parameters.
     pub fingerprint: String,
     /// The events to append in order.
@@ -478,6 +482,7 @@ impl AppendRequest {
     pub fn new(command: Id, fingerprint: impl Into<String>, events: Vec<EventDraft>) -> Self {
         Self {
             command,
+            actor_id: None,
             fingerprint: fingerprint.into(),
             events,
             result: None,
@@ -496,6 +501,13 @@ impl AppendRequest {
     #[must_use]
     pub fn with_at(mut self, at: neha::time::Timestamp) -> Self {
         self.at = Some(at);
+        self
+    }
+
+    /// Records the User who ran the command on its receipt.
+    #[must_use]
+    pub fn with_actor(mut self, actor: Id) -> Self {
+        self.actor_id = Some(actor);
         self
     }
 
@@ -634,6 +646,10 @@ pub struct WakeupContext {
 pub struct CommandRecord {
     /// A digest of the command's parameters.
     pub fingerprint: String,
+    /// The User who ran the command, from the schema 78 `actor_id` column.
+    /// `None` for a pre-78 row the backfill could not name; readers then fall
+    /// back to the legacy `result["user"]` marker.
+    pub actor_id: Option<Id>,
     /// The cursor of the command's last event.
     pub last_seq: Seq,
     /// The command's result, once known.

@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::State;
+use neha_space_api::responses::{
+    BotSkillResult, SkillAddResult, SkillDetail, SkillDetailScript, SkillRemoveResult,
+    SkillUpdateSummary,
+};
 
 use super::{
     CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, append, ensure_result_size, json_error,
@@ -90,14 +94,15 @@ pub(super) async fn skill_add(
     }
     let scripts = store_scripts(context.blobs(), named).await?;
     let skill = Id::new();
-    let result = json!({
-        "skill": skill,
-        "library": arguments.library,
-        "bot": arguments.bot,
-        "name": document.name,
-        "description": document.description,
-        "scripts": scripts.iter().map(|script| script.name.as_str()).collect::<Vec<_>>(),
-    });
+    let result = serde_json::to_value(SkillAddResult {
+        skill,
+        library: arguments.library,
+        bot: arguments.bot,
+        name: document.name.clone(),
+        description: document.description.clone(),
+        scripts: scripts.iter().map(|script| script.name.clone()).collect(),
+    })
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::SkillAdded,
         Author::User(account.id),
@@ -113,6 +118,7 @@ pub(super) async fn skill_add(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -223,24 +229,29 @@ pub(super) async fn skill_detail(
         }
         view
     };
-    let mut scripts: Vec<Value> = view
+    let scripts: Vec<SkillDetailScript> = view
         .scripts
         .iter()
-        .map(|script| json!({"name": script.name, "sha256": script.sha256}))
+        .map(|script| SkillDetailScript {
+            name: script.name.clone(),
+            sha256: script.sha256.clone(),
+            content: None,
+        })
         .collect();
-    let mut result = json!({
-        "skill": view.id,
-        "library": view.library,
-        "bot": view.bot,
-        "name": view.name,
-        "description": view.description,
-        "body": view.body,
-        "scripts": scripts.clone(),
-        "references": view.references,
-        "assets": view.assets,
-        "by": view.by,
-        "plugin": view.plugin,
-    });
+    let mut result = SkillDetail {
+        skill: view.id,
+        library: view.library,
+        bot: view.bot,
+        name: view.name,
+        description: view.description,
+        body: view.body,
+        scripts,
+        references: view.references,
+        assets: view.assets,
+        by: view.by,
+        plugin: view.plugin,
+        truncated: None,
+    };
     if let Some(script) = script {
         let found = view
             .scripts
@@ -248,35 +259,32 @@ pub(super) async fn skill_detail(
             .find(|candidate| candidate.name == script)
             .ok_or_else(|| ApiError::not_found("no such script"))?;
         let content = read_skill_text(context, &found.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
-        result["scripts"] = json!([{
-            "name": found.name,
-            "sha256": found.sha256,
-            "content": content,
-        }]);
-        result["truncated"] = json!(false);
+        result.scripts = vec![SkillDetailScript {
+            name: found.name.clone(),
+            sha256: found.sha256.clone(),
+            content: Some(content),
+        }];
+        result.truncated = Some(false);
+        let outcome = Outcome::read(result)?;
         ensure_result_size(
-            &result,
+            &outcome.result,
             "the skill's script is too large to show in one response",
         )?;
-        return Ok(Outcome {
-            committed: None,
-            result,
-            queued: Vec::new(),
-            events: Vec::new(),
-        });
+        return Ok(outcome);
     }
     let mut used_bytes = serde_json::to_vec(&result)
         .map_err(|_| ApiError::internal("bad command result"))?
         .len();
+    let mut scripts = result.scripts;
     let content_budget = MAX_COMMAND_RESULT_BYTES.saturating_sub(64);
     let mut truncated = false;
     for (index, script) in view.scripts.iter().enumerate() {
         let content = read_skill_text(context, &script.sha256, MAX_SKILL_SCRIPT_BYTES).await?;
-        let shown = json!({
-            "name": script.name,
-            "sha256": script.sha256,
-            "content": content,
-        });
+        let shown = SkillDetailScript {
+            name: script.name.clone(),
+            sha256: script.sha256.clone(),
+            content: Some(content),
+        };
         let extra = serde_json::to_vec(&shown)
             .map_err(|_| ApiError::internal("bad command result"))?
             .len()
@@ -292,18 +300,14 @@ pub(super) async fn skill_detail(
         used_bytes += extra;
         scripts[index] = shown;
     }
-    result["scripts"] = Value::Array(scripts);
-    if truncated {
-        result["truncated"] = json!(true);
-    }
-    ensure_result_size(&result, "the skill is too large to show in one response")?;
-
-    Ok(Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    result.scripts = scripts;
+    result.truncated = truncated.then_some(true);
+    let outcome = Outcome::read(result)?;
+    ensure_result_size(
+        &outcome.result,
+        "the skill is too large to show in one response",
+    )?;
+    Ok(outcome)
 }
 
 /// Updates a custom skill without changing its identity or library bindings.
@@ -380,13 +384,14 @@ pub(super) async fn skill_update(
             || script.read_only
             || script.outgoing_draft.is_some()
     });
-    let result = json!({
-        "skill": view.id,
-        "name": view.name,
-        "description": arguments.description,
-        "scripts": scripts.iter().map(|script| script.name.as_str()).collect::<Vec<_>>(),
-        "user": account.id,
-    });
+    let result = serde_json::to_value(SkillUpdateSummary {
+        skill: view.id,
+        name: view.name.clone(),
+        description: arguments.description.clone(),
+        scripts: scripts.iter().map(|script| script.name.clone()).collect(),
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let mut draft = EventDraft::new(
         EventKind::SkillUpdated,
         Author::User(account.id),
@@ -408,6 +413,7 @@ pub(super) async fn skill_update(
     }
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -529,7 +535,11 @@ pub(super) async fn skill_remove(
             .collect::<Vec<_>>();
         (view, rule_drafts)
     };
-    let result = json!({ "skill": skill, "name": view.name });
+    let result = serde_json::to_value(SkillRemoveResult {
+        skill,
+        name: view.name.clone(),
+    })
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::SkillRemoved,
         Author::User(account.id),
@@ -545,6 +555,7 @@ pub(super) async fn skill_remove(
     drafts.push(draft);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -616,18 +627,19 @@ pub(super) async fn bot_skill(
         }
         (skill_view, already == enabled)
     };
-    let result = json!({
-        "bot": bot,
-        "skill": skill,
-        "name": skill_view.name,
-        "enabled": enabled,
-    });
+    let result = serde_json::to_value(BotSkillResult {
+        bot,
+        skill,
+        name: skill_view.name.clone(),
+        enabled,
+    })
+    .map_err(json_error)?;
     if unchanged {
         // The Bot already stands as asked; the answer is recorded so a retry
         // cannot turn into a second change.
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -656,6 +668,7 @@ pub(super) async fn bot_skill(
     let draft = EventDraft::new(kind, Author::User(account.id), data);
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

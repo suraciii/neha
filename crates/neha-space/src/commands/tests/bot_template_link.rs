@@ -11,13 +11,13 @@ use neha::template::{
     BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, BotTemplate, scan_template_secrets,
 };
 
-use super::super::responses::{
-    BotTemplatePublishResult, BotTemplateRevokeResult, BotTemplateStatusResult,
-};
 use crate::commands::{Outcome, execute};
 use crate::config::{AddressMode, DeploymentMode, PublicPagesConfig};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
+use neha_space_api::responses::{
+    BotTemplatePublishResult, BotTemplateRevokeResult, BotTemplateStatusResult,
+};
 
 const PUBLIC_ORIGIN: &str = "https://pages.example.com";
 const HARD_SECRET: &str = "sk-proj-Abc123defGHI456jkl";
@@ -393,7 +393,15 @@ async fn a_published_link_keeps_its_url_and_replaces_the_snapshot_on_update() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(recorded.result.as_ref().unwrap()["user"], json!(owner.id));
+    assert_eq!(
+        recorded.actor_id,
+        Some(owner.id),
+        "the receipt names its actor"
+    );
+    assert!(
+        recorded.result.as_ref().unwrap().get("user").is_none(),
+        "the recorded answer carries no owner marker"
+    );
     assert!(
         !serde_json::to_string(&recorded.result)
             .unwrap()

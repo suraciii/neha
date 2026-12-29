@@ -9,7 +9,9 @@
 use super::update::WORKSPACE_CHANGE_TIMEOUT;
 use super::*;
 use neha::computer::ComputerMcpServerConfig;
-use neha_space_api::responses::{ComputerMcpTestResult, ComputerMcpTestTool};
+use neha_space_api::responses::{
+    ComputerMcpConfigResult, ComputerMcpTestResult, ComputerMcpTestTool,
+};
 
 /// Maximum number of tools included in one `computer_mcp_test` answer.
 const MAX_TEST_TOOLS: usize = 64;
@@ -42,7 +44,7 @@ pub(crate) async fn computer_mcp_config_get(
         }
     };
     let (servers, error) = mcp_config_answer(answer, "read")?;
-    Ok(mcp_config_outcome(servers, error))
+    mcp_config_outcome(servers, error)
 }
 
 /// Replaces one owner's Computer-local MCP server configuration.
@@ -77,7 +79,7 @@ pub(crate) async fn computer_mcp_config_set(
         }
     };
     let (servers, error) = mcp_config_answer(answer, "change")?;
-    Ok(mcp_config_outcome(servers, error))
+    mcp_config_outcome(servers, error)
 }
 
 /// Tests one configured Computer-local MCP server live over the Computer's
@@ -280,15 +282,14 @@ fn mcp_config_answer(
 }
 
 /// Builds the command outcome for one configuration result.
-fn mcp_config_outcome(servers: Vec<ComputerMcpServerConfig>, error: Option<String>) -> Outcome {
-    let mut result = json!({ "servers": servers });
-    if let Some(error) = error {
-        result["error"] = json!(error);
-    }
-    Outcome {
-        committed: None,
-        result,
-        queued: Vec::new(),
-        events: Vec::new(),
-    }
+fn mcp_config_outcome(
+    servers: Vec<ComputerMcpServerConfig>,
+    error: Option<String>,
+) -> Result<Outcome, ApiError> {
+    Outcome::typed(
+        None,
+        ComputerMcpConfigResult { servers, error },
+        Vec::new(),
+        Vec::new(),
+    )
 }

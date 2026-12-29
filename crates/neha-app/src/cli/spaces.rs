@@ -9,11 +9,11 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::{SpaceStatus, SpaceView};
-use neha_space::commands::responses::{
+use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
+use neha_space_api::responses::{
     ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceQuotasUpdateResult,
     SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
 };
-use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
 use sqlx::Connection as _;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
@@ -1156,7 +1156,7 @@ mod tests {
         write_space_info, write_space_quotas, write_space_settings,
     };
     use crate::cli::{Cli, Top};
-    use neha_space::commands::responses::{
+    use neha_space_api::responses::{
         ComputerCapability, EffectiveReviewModel, PreferenceListResult, ReviewModelSource,
         SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh, SpaceQuotasUpdateResult,
     };

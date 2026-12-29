@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 use neha::id::Id;
 use neha::record::NotificationScope;
 use neha::surface::CommandCall;
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     NotificationListResult, NotificationMuteEntry, NotificationMuteResult,
 };
 
@@ -161,7 +161,7 @@ fn notification_change_line(result: &NotificationMuteResult) -> String {
 mod tests {
     use neha::id::Id;
     use neha::record::NotificationScope;
-    use neha_space::commands::responses::{NotificationMuteEntry, NotificationMuteResult};
+    use neha_space_api::responses::{NotificationMuteEntry, NotificationMuteResult};
 
     use super::{notification_change_line, notification_rows};
 

@@ -11,7 +11,7 @@ use neha::surface::{
     ThinkingLevel,
 };
 use neha_record::state::BotView;
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
     BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
     MemorySaveResult,

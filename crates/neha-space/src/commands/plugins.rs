@@ -37,6 +37,10 @@ use crate::plugins::{
 use neha_blob::blobs::{Blobs, BlobsError};
 use neha_record::state::State;
 use neha_record_sql::store::SecretWrite;
+use neha_space_api::responses::{
+    PluginEnabledResult, PluginInstallResult, PluginInstallServer, PluginInstallSkill,
+    PluginRemoveResult,
+};
 
 use super::{
     CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
@@ -2020,6 +2024,7 @@ pub(super) async fn install_read(
 
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         planned.drafts,
@@ -2175,7 +2180,7 @@ async fn finish_package_install(
         })
         .collect();
     let skipped = plan.skipped.clone();
-    let (drafts, result) = install_record(prepared, plan, &components, rule_drafts, account.id);
+    let (drafts, result) = install_record(prepared, plan, &components, rule_drafts, account.id)?;
 
     Ok(PlannedInstall {
         servers,
@@ -2513,6 +2518,7 @@ async fn sync_builtin_plugin(
     };
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         planned.drafts,
@@ -3075,33 +3081,45 @@ fn install_record(
     events: &ComponentEvents,
     rule_drafts: Vec<EventDraft>,
     account: Id,
-) -> (Vec<EventDraft>, Value) {
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
         || prepared.package.mcp_outgoing_drafts_forced;
-    let result = json!({
-        "plugin": plan.plugin,
-        "name": prepared.name,
-        "version": prepared.version,
-        "digest": prepared.digest,
-        "commit": prepared.commit,
-        "source": prepared.source,
-        "servers": plan.servers.iter().zip(&events.server_ids).map(|(server, id)| {
-            let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
-            json!({
-                "server": id,
-                "name": server.name,
-                "url": url,
-                "transport": "streamable-http",
+    let result = serde_json::to_value(PluginInstallResult {
+        plugin: plan.plugin,
+        name: prepared.name.clone(),
+        version: prepared.version.clone(),
+        digest: prepared.digest.clone(),
+        commit: prepared.commit.clone(),
+        source: prepared.source.clone(),
+        servers: plan
+            .servers
+            .iter()
+            .zip(&events.server_ids)
+            .map(|(server, id)| {
+                let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
+                PluginInstallServer {
+                    server: *id,
+                    name: server.name.clone(),
+                    url: Some(url.clone()),
+                    command: None,
+                    transport: Some(McpTransport::StreamableHttp),
+                }
             })
-        }).collect::<Vec<_>>(),
-        "skills": plan.skills.iter().zip(&events.skill_ids).map(|(skill, id)| json!({
-            "skill": id,
-            "name": skill.name,
-        })).collect::<Vec<_>>(),
-        "skipped": plan.skipped,
-        // A recorded command answers only the User whose command it was.
-        "user": account,
-    });
+            .collect::<Vec<_>>(),
+        skills: plan
+            .skills
+            .iter()
+            .zip(&events.skill_ids)
+            .map(|(skill, id)| PluginInstallSkill {
+                skill: *id,
+                name: skill.name.clone(),
+            })
+            .collect::<Vec<_>>(),
+        skipped: plan.skipped.clone(),
+        cleanup: None,
+        user: account,
+    })
+    .map_err(json_error)?;
     let mut drafts = Vec::with_capacity(2 + rule_drafts.len() + events.drafts.len());
     drafts.extend(rule_drafts);
     let mut data = json!({
@@ -3147,7 +3165,7 @@ fn install_record(
             json!({"plugin": plan.plugin, "skipped": plan.skipped}),
         ));
     }
-    (drafts, result)
+    Ok((drafts, result))
 }
 
 /// Lists the built-in official directory and configured package indexes.
@@ -3419,11 +3437,13 @@ pub(super) async fn plugin_remove(
                 .map_err(|_| ApiError::internal("cannot remove the MCP credential"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let result = json!({
-        "plugin": plugin,
-        "name": view.name,
-        "user": account.id,
-    });
+    let result = serde_json::to_value(PluginRemoveResult {
+        plugin,
+        name: view.name.clone(),
+        cleanup: None,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let rule_drafts = {
         let state = context
             .state()
@@ -3458,6 +3478,7 @@ pub(super) async fn plugin_remove(
     ));
     let appended = append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         drafts,
@@ -3514,17 +3535,18 @@ pub(super) async fn plugin_set_enabled(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such package"))?
     };
-    let result = json!({
-        "plugin": plugin,
-        "enabled": enabled,
-        "user": account.id,
-    });
+    let result = serde_json::to_value(PluginEnabledResult {
+        plugin,
+        enabled,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     if view.enabled == enabled {
         // The package already stands as asked; the answer is recorded so a
         // retry cannot turn into a second change.
         context
             .store()
-            .record_command_result(command_id, &fingerprint, result.clone())
+            .record_command_result(command_id, &fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -3547,6 +3569,7 @@ pub(super) async fn plugin_set_enabled(
     let draft = EventDraft::new(kind, Author::User(account.id), json!({"plugin": plugin}));
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],

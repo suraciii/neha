@@ -18,12 +18,12 @@ use super::super::bot_temp_chat_link::{
     MAX_GUARD_ENTRIES, TEMP_CHAT_MAX_MESSAGES, TempChatConsumeError, TempChatGuard,
     TempChatLimitError, consume_temp_chat_message, read_sealed_link,
 };
-use super::super::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 use crate::commands::retention_loop::run_once;
 use crate::commands::{Outcome, execute};
 use crate::config::{AddressMode, DeploymentMode, EventRetentionPolicy, PublicPagesConfig};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
+use neha_space_api::responses::{BotTempChatRevokeResult, BotTempChatStatusResult};
 
 const PUBLIC_ORIGIN: &str = "https://pages.example.com";
 const HARD_SECRET: &str = "sk-proj-Abc123defGHI456jkl";

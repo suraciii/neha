@@ -1942,6 +1942,13 @@ mod tests {
                 .join(neha_space::SPACE_DATABASE_FILE),
         )
         .await;
+        // A source older than schema 78 has no command actor column.
+        if version < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+                .execute(&mut source)
+                .await
+                .unwrap();
+        }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {version}"
         )))
@@ -2613,7 +2620,7 @@ mod tests {
                 assert!(
                     message.contains("migrate-schema --expand")
                         && message.contains(
-                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects"
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects"
                         ),
                     "{case}: {error}"
                 );
@@ -3457,6 +3464,8 @@ mod tests {
             "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)".to_owned(),
             "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)".to_owned(),
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
+            // A schema 77 writer never named a receipt's actor.
+            "ALTER TABLE commands DROP COLUMN actor_id".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
             "DROP INDEX IF EXISTS standing_firings_admitted".to_owned(),
@@ -3733,6 +3742,12 @@ mod tests {
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         {
             let mut source = open_sqlite_rw(&database).await;
+            // Schema 78 retires projection_seq for current readers; keep the
+            // rolling schema-77 gate active while tampering with its marker.
+            sqlx::query("UPDATE meta SET value = '77' WHERE key = 'min_reader_version'")
+                .execute(&mut source)
+                .await
+                .unwrap();
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
@@ -4149,8 +4164,10 @@ mod tests {
             .unwrap();
         store.close().await.unwrap();
         let mut db = open_sqlite_rw(&home.db_path()).await;
+        // A certified schema 76 source: it carries the Memory tombstones and
+        // predates the schema 77 event-fact objects and the schema 78 actor.
         for statement in [
-            "DROP TABLE memory_tombstones",
+            "ALTER TABLE commands DROP COLUMN actor_id",
             "DROP TABLE run_steers",
             "ALTER TABLE tasks DROP COLUMN external_taint",
             "ALTER TABLE tasks DROP COLUMN origin_message_id",
@@ -4158,8 +4175,8 @@ mod tests {
             "ALTER TABLE runs DROP COLUMN origin_automation_id",
             "ALTER TABLE runs DROP COLUMN queued_at",
             "ALTER TABLE runs DROP COLUMN locale",
-            "PRAGMA user_version = 75",
-            "UPDATE meta SET value = '75' WHERE key = 'min_reader_version'",
+            "PRAGMA user_version = 76",
+            "UPDATE meta SET value = '76' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(statement).execute(&mut db).await.unwrap();
         }
@@ -5086,14 +5103,16 @@ mod tests {
             (bot, started_at.expect("started Run records started_at"))
         };
 
-        // Rewind the certified SQLite source cleanly to schema 75 (without the
-        // additive schema 76 memory_tombstones table, schema 77 event-fact
-        // columns, run_steers table, or runs_queued_at index) while keeping
-        // its trust markers certified and seeding auxiliary rows so migration
-        // copies everything directly without rebuilding projections.
+        // Rewind the certified SQLite source cleanly to schema 76 (without the
+        // additive schema 77 event-fact columns, run_steers table, or
+        // runs_queued_at index, and without the schema 78 command actor) while
+        // keeping its trust markers certified and seeding auxiliary rows so
+        // migration copies everything directly without rebuilding projections.
+        // Schema 75 is the refused source floor now; the oldest supported
+        // source already carries memory_tombstones.
         let mut source = open_sqlite_rw(&database).await;
         for statement in [
-            "DROP TABLE memory_tombstones",
+            "ALTER TABLE commands DROP COLUMN actor_id",
             "DROP TABLE run_steers",
             "ALTER TABLE tasks DROP COLUMN external_taint",
             "ALTER TABLE tasks DROP COLUMN origin_message_id",
@@ -5133,11 +5152,11 @@ mod tests {
             .await
             .unwrap();
         assert!(source_bots > 0, "the seed corpus carries a Bot row");
-        sqlx::query("PRAGMA user_version = 75")
+        sqlx::query("PRAGMA user_version = 76")
             .execute(&mut source)
             .await
             .unwrap();
-        sqlx::query("UPDATE meta SET value = '75' WHERE key = 'min_reader_version'")
+        sqlx::query("UPDATE meta SET value = '76' WHERE key = 'min_reader_version'")
             .execute(&mut source)
             .await
             .unwrap();
@@ -5205,8 +5224,8 @@ mod tests {
             .unwrap();
         assert!(run_count > 0, "v70 runs must copy into v72 runs");
         assert!(
-            migrated.contains("memory_tombstones: 0 -> 1"),
-            "a schema 75 source backfills memory_tombstones: {migrated}"
+            migrated.contains("memory_tombstones: 1 -> 1"),
+            "a schema 76 source copies the memory_tombstones row it carries: {migrated}"
         );
         assert_backfilled_memory_tombstone(
             &target,
@@ -5339,7 +5358,44 @@ mod tests {
             );
             return;
         };
-        for version in [76_i64, 75_i64] {
+        // Schema 75 is below the supported source floor and is refused; the
+        // oldest supported source (76) predates the schema 77 event facts.
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+            materialize_sqlite_projections(&seed.root, seed.space).await;
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            for statement in [
+                "ALTER TABLE commands DROP COLUMN actor_id",
+                "DROP TABLE memory_tombstones",
+                "DROP TABLE run_steers",
+                "ALTER TABLE tasks DROP COLUMN external_taint",
+                "ALTER TABLE tasks DROP COLUMN origin_message_id",
+                "DROP INDEX runs_queued_at",
+                "ALTER TABLE runs DROP COLUMN origin_automation_id",
+                "ALTER TABLE runs DROP COLUMN queued_at",
+                "ALTER TABLE runs DROP COLUMN locale",
+                "PRAGMA user_version = 75",
+                "UPDATE meta SET value = '75' WHERE key = 'min_reader_version'",
+            ] {
+                sqlx::query(statement).execute(&mut source).await.unwrap();
+            }
+            source.close().await.unwrap();
+            let target = TestTarget::fresh(&url).await;
+            let refused = match run_migration(&seed.root, &target, false, false).await {
+                Ok(_) => {
+                    panic!("a schema 75 source is below the supported floor and must be refused")
+                }
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                refused.contains("not a supported baseline"),
+                "unexpected refusal: {refused}"
+            );
+            target.cleanup().await;
+        }
+        for version in [76_i64] {
             let directory = tempfile::tempdir().unwrap();
             let seed = seed_space(&directory.path().join("home"), Id::new()).await;
             let facts = append_event_facts_corpus(&seed).await;
@@ -5375,6 +5431,7 @@ mod tests {
                 .unwrap();
             }
             let mut rewind = vec![
+                "ALTER TABLE commands DROP COLUMN actor_id",
                 "DROP TABLE run_steers",
                 "ALTER TABLE tasks DROP COLUMN external_taint",
                 "ALTER TABLE tasks DROP COLUMN origin_message_id",
@@ -5479,7 +5536,7 @@ mod tests {
                 (
                     facts.run5,
                     (Some(facts.run5_queued_at), None, None, None),
-                    "schema 75/76 Watcher standing_works row grants no lineage",
+                    "schema 76 Watcher standing_works row grants no lineage",
                 ),
             ] {
                 let actual: (Option<i64>, Option<String>, Option<String>, Option<i64>) =

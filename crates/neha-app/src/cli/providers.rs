@@ -15,7 +15,7 @@ use neha::surface::{
 use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
 use neha_record::state::{ModelView, ProviderView};
 use neha_space::catalog::{CatalogRefresh, CatalogStatus};
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     CatalogModelMatch, CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult,
     PreviewModel, ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult,
     ProviderPreviewResult, ProviderRefreshResult, ProviderTestResult, ProviderWriteResult,
@@ -1738,7 +1738,7 @@ mod tests {
     use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol};
     use neha::usage::ProviderScope;
     use neha_record::state::{ModelView, ProviderView};
-    use neha_space::commands::responses::{ModelDefaultResult, RecordedModel};
+    use neha_space_api::responses::{ModelDefaultResult, RecordedModel};
 
     /// One Provider whose owner and scope can disagree, as a Deployment
     /// Provider's do: no owner, but the authoritative `deployment` scope.

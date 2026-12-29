@@ -290,6 +290,56 @@ async fn provider_and_quota_commands_commit_and_roll_back_atomically() {
     );
     assert!(space.plane.store.member_quotas().await.unwrap().is_empty());
 
+    let quota_default_cmd = Id::new();
+    super::super::billing::space_quota_default_set(
+        &context,
+        &owner,
+        quota_default_cmd,
+        "quota-default:ok".to_owned(),
+        SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(750_000),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .store
+            .command(quota_default_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner.id)
+    );
+
+    let quota_member_cmd = Id::new();
+    super::super::billing::space_quota_member_set(
+        &context,
+        &owner,
+        quota_member_cmd,
+        "quota-member:ok".to_owned(),
+        SpaceQuotaMemberSet {
+            user: member.id,
+            mode: MemberQuotaMode::Custom,
+            monthly_limit_micro_usd: Some(123_000),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .store
+            .command(quota_member_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner.id)
+    );
+
     // 5. `provider_remove`: rolls back BOTH Event and key on failure, deletes BOTH on commit.
     let seq_before = space.plane.store.last_seq().await.unwrap();
     space

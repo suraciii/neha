@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 77 rollout objects upgrade an existing
+//! list. The additive schema 70 through 78 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -19,11 +19,12 @@ use crate::db::DbExec;
 pub use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, BOT_TEMPLATE_LINKS_SCHEMA_VERSION,
     BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
-    CODING_CONVERSATION_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
-    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
-    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    CODING_CONVERSATION_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
+    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
+    MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    SCHEMA_VERSION, SchemaError, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -389,7 +390,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "answer_app_context_json",
         ],
     ),
-    ("commands", &["created_at"]),
+    ("commands", &["created_at", "actor_id"]),
     (
         "library_pins",
         &["user_id", "scope_id", "item_kind", "item_id", "pinned_at"],
@@ -1124,6 +1125,18 @@ pub const VERSION_SEVENTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS runs_queued_at ON runs(queued_at)",
 ];
 
+/// Version 78 adds the nullable `commands.actor_id` column.
+///
+/// A receipt's actor is the User who ran the command. Writers fill it when
+/// they record the receipt; readers authorize an idempotent replay from it and
+/// fall back to the legacy `result["user"]` marker only while the column reads
+/// `NULL`. The column is additive, so a schema 77 reader keeps its explicit
+/// column lists during a mixed-version rollout. The fresh baseline does not
+/// name it: a version-0 database reaches the column through this same step,
+/// so a fresh and an upgraded Space share one shape.
+pub const VERSION_SEVENTY_EIGHT_STATEMENTS: &[&str] =
+    &["ALTER TABLE commands ADD COLUMN actor_id TEXT"];
+
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1555,6 +1568,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_FIVE_STATEMENTS,
     VERSION_SEVENTY_SIX_STATEMENTS,
     VERSION_SEVENTY_SEVEN_STATEMENTS,
+    VERSION_SEVENTY_EIGHT_STATEMENTS,
 ];
 
 async fn read_version_and_gate(
@@ -1816,6 +1830,17 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 other => SchemaError::Database(other.to_string()),
             })?;
         crate::projection::backfill_run_steers(&mut DbExec::Sqlite(&mut transaction))
+            .await
+            .map_err(|error| match error {
+                crate::store::SqlError::Database(error) => schema_database(error),
+                other => SchemaError::Database(other.to_string()),
+            })?;
+    }
+    if version < COMMAND_ACTOR_SCHEMA_VERSION {
+        // Seed each pre-78 receipt's actor from its legacy `result["user"]`
+        // marker. A row whose marker is absent or malformed keeps `NULL`, and
+        // the update never overwrites a value a newer writer already stored.
+        crate::store::backfill_command_actor_ids(&mut DbExec::Sqlite(&mut transaction))
             .await
             .map_err(|error| match error {
                 crate::store::SqlError::Database(error) => schema_database(error),

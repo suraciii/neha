@@ -1479,3 +1479,17 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
         serde_json::json!("unknown")
     );
 }
+
+/// Pins the result map's size to the `CommandCall` variant count.
+///
+/// `every_command_variant_has_a_declared_result` proves the map and the
+/// variants agree exhaustively; this pin makes a variant added without a test
+/// arm fail loudly instead of silently widening the surface.
+#[test]
+fn result_map_pins_the_command_variant_count() {
+    assert_eq!(
+        commands().len(),
+        221,
+        "the result map and the CommandCall variants disagree; update this pin with the next variant"
+    );
+}

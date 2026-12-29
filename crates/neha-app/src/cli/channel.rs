@@ -11,8 +11,8 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
-use neha_space::commands::responses::BotListEntry;
 use neha_space_api::channel::{ChannelSummary, ChannelsResponse};
+use neha_space_api::responses::BotListEntry;
 use qrcodegen::{QrCode, QrCodeEcc};
 
 use super::escape_text;

@@ -414,6 +414,7 @@ async fn record_provider(
         ));
     }
     let mut request = AppendRequest::new(command_id, fingerprint, drafts)
+        .with_actor(account.id)
         .with_result(result.clone())
         .with_secret_writes(vec![secret_write]);
     // If a Space Provider sets an explicit Space default Model, clear any

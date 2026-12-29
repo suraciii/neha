@@ -7,6 +7,10 @@
 //!
 //! A command that is already recorded never writes or creates anything
 //! again: its recorded result is the answer.
+//!
+//! This root admits a command and finishes its edges; `dispatch` classifies
+//! the call into one of the command domains and hands it to that domain's
+//! dispatcher, which owns the arms that call the handlers.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -53,8 +57,10 @@ use neha_record::conversation::drafts::MessageDraft;
 
 use crate::error::ApiError;
 use crate::workers::WorkerRuntime;
-use neha_record::state::{BotView, ComputerView, RuleView, State, StateAccess};
+use neha_record::state::{BotView, ComputerView, State};
 use neha_record_sql::store::{CommandRecord, ProjectedStore};
+
+use dispatch::RouteCommand as _;
 
 pub(crate) use crate::commit::append;
 pub(crate) use crate::commit::{
@@ -86,6 +92,7 @@ pub(crate) mod bot_template_fetch;
 mod bot_template_import;
 mod bot_template_link;
 pub(crate) mod bots;
+mod dispatch;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
 mod chats;
@@ -110,7 +117,8 @@ pub(crate) use context::CommandContextBuilder;
 pub(crate) mod process_sessions_loop;
 pub(crate) mod processes;
 mod read_state;
-pub mod responses;
+#[cfg(any(test, feature = "test-support"))]
+use neha_space_api::responses;
 pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
@@ -161,9 +169,7 @@ pub(crate) mod subagents;
 pub(crate) mod suggestions;
 mod vault;
 mod web_search;
-use crate::commands::approvals::{
-    RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
-};
+use crate::commands::approvals::{RuleInput, approval_decide, rule_add, rule_remove};
 use crate::commands::automation::{
     create as automation_create, history as automation_history, list as automation_list,
     remove as automation_remove, run_now as automation_run, update as automation_update,
@@ -172,7 +178,9 @@ pub(crate) use crate::commands::bots::ensure_primary_bot;
 use crate::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
 };
-use crate::commands::memory::{memory_list_with, memory_remove, memory_save};
+#[cfg(test)]
+use crate::commands::memory::memory_list_with;
+use crate::commands::memory::{memory_list_command, memory_remove, memory_save};
 use crate::commands::questions::question_decide;
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::runs::RunRuntime;
@@ -183,6 +191,8 @@ use crate::commands::runs::VaultSelection;
 #[cfg(test)]
 use crate::commands::runs::finish_completion;
 pub(crate) use crate::commands::runs::hot_is_newer;
+#[cfg(feature = "test-support")]
+use crate::commands::runs::load_resume_continuation;
 #[cfg(test)]
 use crate::commands::runs::may_stop_run;
 pub(crate) use crate::commands::runs::prepare_recovery;
@@ -195,6 +205,8 @@ pub(crate) use crate::commands::runs::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
+#[cfg(any(test, feature = "test-support"))]
+use crate::commands::runs::verify_recovered_action;
 #[cfg(test)]
 use crate::commands::runs::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
@@ -229,8 +241,6 @@ use crate::commands::runs::{
 use crate::commands::runs::{history_messages, system_prompt, system_prompt_with_memories};
 #[cfg(test)]
 use crate::commands::runs::{lasting_rule_path_at, path_covers, persistable_grant};
-#[cfg(any(test, feature = "test-support"))]
-use crate::commands::runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 #[cfg(test)]
@@ -322,15 +332,16 @@ use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
     provider_list, provider_remove,
 };
-use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
-    vault_decline, vault_list_json, vault_listing, vault_remove, vault_replace, vault_set,
-    vault_submit, vault_update,
+    vault_decline, vault_list_command, vault_remove, vault_replace, vault_set, vault_submit,
+    vault_update,
 };
+#[cfg(test)]
+use vault::{vault_list_json, vault_listing};
 
 const RESULT_RUNNING: &str = "running";
 pub(crate) const RESULT_QUEUED: &str = "queued";
@@ -370,6 +381,35 @@ pub struct Outcome {
     pub queued: Vec<Id>,
     /// The events this command just wrote.
     pub events: Vec<Event>,
+}
+
+impl Outcome {
+    /// Builds the outcome of a handler whose answer is a declared response type.
+    ///
+    /// The value reaches its wire shape once, here at the edge, so a handler
+    /// answers with a `neha_space_api::responses` type instead of a hand-built
+    /// JSON body. A replay never takes this path: a recorded row passes through
+    /// as the `Value` it was stored as, so an older row missing a newer field
+    /// is never forced through the type.
+    pub(crate) fn typed<T: serde::Serialize>(
+        committed: Option<Seq>,
+        value: T,
+        queued: Vec<Id>,
+        events: Vec<Event>,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            committed,
+            result: serde_json::to_value(value).map_err(json_error)?,
+            queued,
+            events,
+        })
+    }
+
+    /// Builds the read-only outcome of a handler whose answer is a declared
+    /// response type: nothing is committed, queued, or written.
+    pub(crate) fn read<T: serde::Serialize>(value: T) -> Result<Self, ApiError> {
+        Self::typed(None, value, Vec::new(), Vec::new())
+    }
 }
 
 /// A File a client sends to a Chat.
@@ -725,1431 +765,18 @@ async fn execute_inner(
     let source_channel = session.channel_kind;
     let ui_interaction = ui_interaction_kind(&command);
 
-    let outcome = match command {
-        CommandCall::NotificationList => notification_list(context, account),
-        CommandCall::NotificationMute { scope, muted } => {
-            notification_mute(context, account, command_id, fingerprint, scope, muted).await
-        }
-        CommandCall::PreferenceList => preferences::preference_list(context, account).await,
-        CommandCall::PreferenceSet { in_flight_mode } => {
-            preferences::preference_set(context, account, command_id, fingerprint, in_flight_mode)
-                .await
-        }
-        CommandCall::PreferenceApprovalModeSet { approval_mode } => {
-            preferences::preference_set_approval_mode(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                approval_mode,
-            )
-            .await
-        }
-        CommandCall::ApprovalExceptionAdd { effect, text } => {
-            approval_exceptions::add(context, account, command_id, fingerprint, effect, text).await
-        }
-        CommandCall::ApprovalExceptionRemove { id } => {
-            approval_exceptions::remove(context, account, command_id, fingerprint, id).await
-        }
-        CommandCall::ApprovalExceptionToggle { id, enabled } => {
-            approval_exceptions::toggle(context, account, command_id, fingerprint, id, enabled)
-                .await
-        }
-        CommandCall::SpaceReviewModelSet { model } => {
-            preferences::space_review_model_set(context, account, command_id, fingerprint, model)
-                .await
-        }
-        CommandCall::WebSearchGet => web_search::web_search_get(context, account).await,
-        CommandCall::WebSearchTest { personal } => {
-            web_search::web_search_test(context, account, personal).await
-        }
-        CommandCall::SpaceWebSearchSet {
-            config,
-            api_key,
-            clear_api_key,
-        } => {
-            web_search::space_web_search_set(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                config,
-                api_key,
-                clear_api_key,
-            )
-            .await
-        }
-        CommandCall::PersonalWebSearchSet {
-            config,
-            api_key,
-            clear_api_key,
-        } => {
-            web_search::personal_web_search_set(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                config,
-                api_key,
-                clear_api_key,
-            )
-            .await
-        }
-        CommandCall::PresenceReport {
-            active,
-            conversation,
-            thread,
-        } => presence_report(context, account, active, conversation, thread),
-        CommandCall::ReadStateList => read_state::read_state_list(context, account).await,
-        CommandCall::ReadMark {
-            conversation,
-            thread,
-            seq,
-        } => read_state::read_mark(context, account, conversation, thread, seq).await,
-        CommandCall::ReadMarkUnread {
-            conversation,
-            thread,
-            unread,
-        } => read_state::read_mark_unread(context, account, conversation, thread, unread).await,
-        CommandCall::ReadMarkAllThreads { conversation } => {
-            read_state::read_mark_all_threads(context, account, conversation).await
-        }
-        CommandCall::AutomationList { bot } => automation_list(context, account.id, bot),
-        CommandCall::SubagentList { chat, limit } => {
-            crate::commands::subagents::list(context, account, chat, limit).await
-        }
-        CommandCall::SubagentShow { subagent } => {
-            crate::commands::subagents::show(context, account, subagent).await
-        }
-        CommandCall::SubagentStop { subagent } => {
-            crate::commands::subagents::stop(context, account, command_id, fingerprint, subagent)
-                .await
-        }
-        CommandCall::AutomationCreate(arguments) => {
-            automation_create(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::AutomationUpdate(arguments) => {
-            automation_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::AutomationRemove { work } => {
-            automation_remove(context, account, command_id, fingerprint, work).await
-        }
-        CommandCall::AutomationRun { work } => {
-            automation_run(context, account, command_id, fingerprint, work).await
-        }
-        CommandCall::AutomationHistory { work, limit } => {
-            automation_history(context, account.id, work, limit).await
-        }
-        CommandCall::ProviderAdd(arguments) => {
-            provider_add(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ProviderConnect(arguments) => {
-            provider_connect(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ProviderRefresh { provider } => {
-            provider_refresh(context, account, command_id, fingerprint, provider).await
-        }
-        CommandCall::ProviderEdit(arguments) => {
-            provider_edit(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ProviderRemove { provider } => {
-            provider_remove(context, account, command_id, fingerprint, provider).await
-        }
-        CommandCall::CatalogList => catalog_list(context).await,
-        CommandCall::CatalogShow { vendor, protocol } => {
-            catalog_show(context, vendor, protocol).await
-        }
-        CommandCall::CatalogSearch(search) => {
-            catalog_search(context, search.query, search.protocol, search.limit).await
-        }
-        CommandCall::CatalogStatus => catalog_status(context).await,
-        CommandCall::CatalogRefresh => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin refreshes the catalog"));
-            }
-            catalog_refresh(context, account, command_id, fingerprint).await
-        }
-        CommandCall::ProviderList => provider_list(context, account).await,
-        CommandCall::ModelList => model_list(context, account).await,
-        CommandCall::ModelDefault { model } => {
-            if !account.is_admin {
-                return Err(ApiError::forbidden("only the Admin sets the default Model"));
-            }
-            model_default(context, account, command_id, fingerprint, model).await
-        }
-        CommandCall::ModelSet(set) => {
-            model_set(context, account, command_id, fingerprint, set).await
-        }
-        CommandCall::ModelSetEnabled(set) => {
-            model_set_enabled(context, account, command_id, fingerprint, set).await
-        }
-        CommandCall::ModelReset { model, fields } => {
-            model_reset(context, account, command_id, fingerprint, model, fields).await
-        }
-        CommandCall::ProviderPreview(preview) => {
-            let allow_personal = context
-                .state()
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?
-                .allow_personal_providers();
-            if !account.is_admin && !allow_personal {
-                return Err(ApiError::forbidden("only the Admin previews a Provider"));
-            }
-            provider_preview(context, preview).await
-        }
-        CommandCall::ProviderTest(test) => provider_test(context, account, test).await,
-        CommandCall::ComputerAdd {
-            code,
-            grant_primary,
-        } => {
-            computer_add(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                code,
-                grant_primary.unwrap_or(true),
-            )
-            .await
-        }
-        CommandCall::ComputerList => list_computers(context, account.id).await,
-        CommandCall::BackgroundProcessList(filter) => {
-            processes::background_process_list(context, account.id, filter).await
-        }
-        CommandCall::BackgroundProcessInspect(request) => {
-            processes::background_process_inspect(context, account.id, request).await
-        }
-        CommandCall::BackgroundProcessStop(request) => {
-            processes::background_process_stop(context, account.id, request).await
-        }
-        CommandCall::ComputerCreate(arguments) => {
-            computer_create(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ComputerUpdate(arguments) => {
-            computer_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ComputerExecutionPolicySet { computer, policy } => {
-            computer_execution_policy_set(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                computer,
-                policy,
-            )
-            .await
-        }
-        CommandCall::ComputerSetUpdatePolicy { computer, policy } => {
-            computer_set_update_policy(context, account, command_id, fingerprint, computer, policy)
-                .await
-        }
-        CommandCall::ComputerApplyUpdate { computer } => {
-            computer_apply_update(context, account, computer).await
-        }
-        CommandCall::ComputerPermissionRequest {
-            computer,
-            permission,
-            open_settings,
-        } => {
-            computer_permission_request(context, account, computer, permission, open_settings).await
-        }
-        CommandCall::ComputerMcpConfigGet { computer } => {
-            computer_mcp_config_get(context, account, computer).await
-        }
-        CommandCall::ComputerMcpConfigSet { computer, servers } => {
-            let servers = servers.into_iter().map(Into::into).collect();
-            computer_mcp_config_set(context, account, computer, servers).await
-        }
-        CommandCall::ComputerMcpTest { computer, server } => {
-            computer_mcp_test(context, account, computer, server).await
-        }
-        CommandCall::ComputerRename { computer, name } => {
-            computer_rename(context, account, command_id, fingerprint, computer, name).await
-        }
-        CommandCall::ComputerReset { computer } => {
-            computer_reset(context, account, command_id, fingerprint, computer).await
-        }
-        CommandCall::ComputerRevoke { computer } => {
-            computer_revoke(context, account, computer).await
-        }
-        CommandCall::ComputerGrantAdd { computer, bot } => {
-            computer_grant_add(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                computer,
-                bot,
-                true,
-            )
-            .await
-        }
-        CommandCall::ComputerGrantRemove { computer, bot } => {
-            computer_grant_remove(context, account, command_id, fingerprint, computer, bot).await
-        }
-        CommandCall::ComputerCapabilities => computer_capabilities(context, account).await,
-        CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
-        CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
-        CommandCall::ComputerAdminInventory => computer_admin_inventory(context, account),
-        CommandCall::ComputerAdminStop { computer } => {
-            computer_admin_stop(context, account, computer).await
-        }
-        CommandCall::ComputerDelete { computer } => {
-            computer_delete(context, account, command_id, fingerprint, computer).await
-        }
-        CommandCall::ComputerSshProbe(arguments) => {
-            computer_ssh_probe(context, account, arguments).await
-        }
-        CommandCall::ComputerSshCreate(arguments) => {
-            computer_ssh_create(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::ComputerSshUpdate(arguments) => {
-            computer_ssh_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::BotCreate(arguments) => {
-            bot_create(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::BotMove { bot, computer } => {
-            bot_move(context, account, command_id, fingerprint, bot, computer).await
-        }
-        CommandCall::BotUpdate(arguments) => {
-            bot_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::BotSharing(arguments) => {
-            bot_sharing(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::BotDelete { bot } => {
-            bot_delete(context, account, command_id, fingerprint, bot).await
-        }
-        CommandCall::BotList => bot_list(context, account).await,
-        CommandCall::BotShow { bot } => bot_show(context, account, bot).await,
-        CommandCall::BotTemplateExport(arguments) => {
-            bot_template::bot_template_export(context, account, command_id, fingerprint, arguments)
-                .await
-        }
-        CommandCall::BotTemplatePreview(arguments) => {
-            bot_template::bot_template_preview(context, account, command_id, fingerprint, arguments)
-                .await
-        }
-        CommandCall::BotTemplateImport(arguments) => {
-            bot_template_import::bot_template_import(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTemplatePublish(arguments) => {
-            bot_template_link::bot_template_publish(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTemplateStatus(arguments) => {
-            bot_template_link::bot_template_status(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTemplateRevoke(arguments) => {
-            bot_template_link::bot_template_revoke(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTempChatCreate(arguments) => {
-            bot_temp_chat_link::bot_temp_chat_create(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTempChatStatus(arguments) => {
-            bot_temp_chat_link::bot_temp_chat_status(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::BotTempChatRevoke(arguments) => {
-            bot_temp_chat_link::bot_temp_chat_revoke(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                arguments,
-            )
-            .await
-        }
-        CommandCall::ChatList => chat_list(context, account).await,
-        CommandCall::ConversationList => conversation_list(context, account).await,
-        CommandCall::GroupCreate(arguments) => {
-            group_create(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::GroupUpdate(arguments) => {
-            group_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::GroupList => group_list(context, account).await,
-        CommandCall::GroupShow { group } => group_show(context, account, group),
-        CommandCall::GroupGrantSet {
-            group,
-            principal,
-            role,
-        } => {
-            group_grant_set(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                group,
-                principal,
-                role,
-            )
-            .await
-        }
-        CommandCall::GroupGrantRevoke { group, principal } => {
-            group_grant_revoke(context, account, command_id, fingerprint, group, principal).await
-        }
-        CommandCall::GroupBotSubscribe {
-            group,
-            bot,
-            subscription,
-        } => {
-            group_bot_subscribe(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                group,
-                bot,
-                subscription,
-            )
-            .await
-        }
-        CommandCall::GroupThreadsList { group } => {
-            group_threads_list(context, account, group).await
-        }
-        CommandCall::GroupMemberAdd { group, member } => {
-            group_member_add(context, account, command_id, fingerprint, group, member).await
-        }
-        CommandCall::GroupMemberRemove { group, member } => {
-            group_member_remove(context, account, command_id, fingerprint, group, member).await
-        }
-        CommandCall::GroupLeave { group } => {
-            group_leave(context, account, command_id, fingerprint, group).await
-        }
-        CommandCall::GroupDelete { group } => {
-            group_delete(context, account, command_id, fingerprint, group).await
-        }
-        CommandCall::GroupArchive { group, archived } => {
-            group_archive(context, account, command_id, fingerprint, group, archived).await
-        }
-        CommandCall::TaskCreate {
-            group,
-            title,
-            text,
-            state,
-            start_run,
-            assignee,
-            tags,
-            needs,
-            file_ids,
-            source_chat,
-        } => {
-            board::task_create(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                group,
-                text,
-                assignee,
-                tags,
-                needs,
-                TaskCreateOptions {
-                    title,
-                    state,
-                    start_run: start_run.unwrap_or(false),
-                    file_ids: file_ids.unwrap_or_default(),
-                    source_chat,
-                },
-            )
-            .await
-        }
-        CommandCall::TaskPromote {
-            message,
-            board,
-            title,
-            state,
-            assignee,
-            tags,
-            needs,
-        } => {
-            board::task_promote(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                message,
-                board,
-                title,
-                state,
-                assignee,
-                tags,
-                needs,
-            )
-            .await
-        }
-        CommandCall::TaskUpdate {
-            task,
-            title,
-            clear_title,
-            clear_assignee,
-            assignee,
-            tags,
-            needs,
-        } => {
-            board::task_update(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                task,
-                title,
-                clear_title.unwrap_or(false),
-                clear_assignee.unwrap_or(false),
-                assignee,
-                tags,
-                needs,
-            )
-            .await
-        }
-        CommandCall::TaskSetState { task, state, title } => {
-            board::task_set_state(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                task,
-                state,
-                title,
-            )
-            .await
-        }
-        CommandCall::TaskList {
-            group,
-            board,
-            after_task,
-            limit,
-        } => board::task_list(context, account, group, board, after_task, limit).await,
-        CommandCall::TaskShow { task } => board::task_show(context, account, task).await,
-        CommandCall::TaskCancel { task } => {
-            board::task_cancel(context, account, command_id, fingerprint, task).await
-        }
-        CommandCall::TaskReopen { task } => {
-            board::task_reopen(context, account, command_id, fingerprint, task).await
-        }
-        CommandCall::BoardCreate {
-            name,
-            description,
-            users,
-            bots,
-            claimants,
-            tags,
-            public,
-        } => {
-            board::board_create(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                BoardCreateInput {
-                    name,
-                    description,
-                    users,
-                    bots,
-                    claimants,
-                    tags,
-                    public,
-                },
-            )
-            .await
-        }
-        CommandCall::BoardGrantSet {
-            board,
-            principal,
-            role,
-        } => {
-            board::board_grant(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                principal,
-                Some(role),
-            )
-            .await
-        }
-        CommandCall::BoardGrantRevoke { board, principal } => {
-            board::board_grant(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                principal,
-                None,
-            )
-            .await
-        }
-        CommandCall::BoardArchive { board, archived } => {
-            board::board_archive(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                archived,
-            )
-            .await
-        }
-        CommandCall::BoardCanvasSave {
-            board,
-            expected_revision,
-            content,
-        } => {
-            board::board_canvas_save(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                expected_revision,
-                content,
-            )
-            .await
-        }
-        CommandCall::BoardLibrary {
-            board,
-            pages_cursor,
-            files_cursor,
-            limit,
-        } => page::board_library(context, account, board, pages_cursor, files_cursor, limit).await,
-        CommandCall::BoardFileDelete { board, file } => {
-            board::board_file_delete(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                file,
-            )
-            .await
-        }
-        CommandCall::BoardUpdate {
-            board,
-            name,
-            claimants,
-            tags,
-            description,
-            clear_description,
-        } => {
-            board::board_update(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                board,
-                name,
-                claimants,
-                tags,
-                description,
-                clear_description,
-            )
-            .await
-        }
-        CommandCall::BoardDelete { board } => {
-            board::board_delete(context, account, command_id, fingerprint, board).await
-        }
-        CommandCall::BoardList { archived } => board::board_list(context, account, archived),
-        CommandCall::BoardShow { board } => board::board_show(context, account, board),
-        CommandCall::GroupCanvasSave {
-            group,
-            expected_revision,
-            content,
-        } => {
-            chats::group_canvas_save(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                group,
-                expected_revision,
-                content,
-            )
-            .await
-        }
-        CommandCall::ChatOpen { bot } => {
-            chat_open(context, account, command_id, fingerprint, bot).await
-        }
-        CommandCall::FileList {
-            chat,
-            before_seq,
-            limit,
-        } => file_list(context, account, chat, before_seq, limit).await,
-        CommandCall::PageShow { page } => page_show(context, account, page).await,
-        CommandCall::PageLibrary { bot } => page_library(context, account, bot).await,
-        CommandCall::PageRename { page, title } => {
-            page_rename(context, account, command_id, fingerprint, page, title).await
-        }
-        CommandCall::PageSharing { page, access } => {
-            page_sharing(context, account, command_id, fingerprint, page, access).await
-        }
-        CommandCall::PageDelete { page } => {
-            page_delete(context, account, command_id, fingerprint, page).await
-        }
-        CommandCall::PagePublicLinkEnable { page } => {
-            page_public_link_enable(context, account, command_id, fingerprint, page).await
-        }
-        CommandCall::PagePublicLinkRevoke { page } => {
-            page_public_link_revoke(context, account, command_id, fingerprint, page).await
-        }
-        CommandCall::LibraryPinSet {
-            scope,
-            item_kind,
-            item_id,
-            pinned,
-        } => {
-            library_pin_set(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                scope,
-                item_kind,
-                item_id,
-                pinned,
-            )
-            .await
-        }
-        CommandCall::ChatRead {
-            chat,
-            from,
-            before_seq,
-            limit,
-            message,
-        } => chat_read(context, account, chat, from, before_seq, limit, message).await,
-        CommandCall::ConversationRead {
-            conversation,
-            from,
-            thread,
-            before_seq,
-            limit,
-            roots_only,
-            message,
-        } => {
-            conversation_read(
-                context,
-                account,
-                conversation,
-                from,
-                thread,
-                before_seq,
-                limit,
-                roots_only,
-                message,
-            )
-            .await
-        }
-        CommandCall::Search(arguments) => {
-            let result = search(context, account.id, &arguments).await?;
-            Ok(Outcome {
-                committed: None,
-                result: serde_json::to_value(result).map_err(json_error)?,
-                queued: Vec::new(),
-                events: Vec::new(),
-            })
-        }
-        CommandCall::MessageSend(arguments) => {
-            message_send(
-                context,
-                account,
-                session.id,
-                command_id,
-                fingerprint,
-                arguments,
-                source_channel,
-            )
-            .await
-        }
-        CommandCall::RunStop { run } => {
-            run_stop(context, account, command_id, fingerprint, run).await
-        }
-        CommandCall::RunShow { run } => run_show(context, account, run).await,
-        CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
-        CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
-        CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
-        CommandCall::AttentionList => attention::attention_list_command(context, account).await,
-        CommandCall::ChatSuggestions { bot, locale } => {
-            suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
-        }
-        CommandCall::DigestSnapshot { locale } => {
-            attention::digest_snapshot(context, account, locale.as_deref()).await
-        }
-        CommandCall::DigestAck { up_to_seq } => {
-            attention::digest_ack(context, account, up_to_seq).await
-        }
-        CommandCall::ApprovalList { chat } => {
-            let pending_approvals = context
-                .store()
-                .reader()
-                .pending_approvals(chat, false)
-                .await
-                .map_err(store_error)?;
-            read(context.state(), |state| {
-                let mut shown = Vec::new();
-                if chat.is_none_or(|id| state.chats.contains_key(&id)) {
-                    shown.extend(
-                        pending_approvals
-                            .iter()
-                            .filter(|view| {
-                                view.acting == account.id
-                                    && view.decided.is_none()
-                                    && !view.expired
-                                    && chat.is_none_or(|id| view.chat == id)
-                                    && state.runs.get(&view.run).is_some_and(|run| {
-                                        run.status == neha_record::state::RunStatus::Waiting
-                                    })
-                            })
-                            .filter(|view| state.chats.contains_key(&view.chat))
-                            // A card the account may no longer answer (lost Bot
-                            // access) leaves the list instead of showing a
-                            // read-only Card whose answer would be refused.
-                            .filter(|view| state.approval_refusal(view, account.id).is_none())
-                            .map(|view| {
-                                serde_json::to_value(state.approval_for_viewer(view, account.id))
-                                    .map_err(json_error)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?,
-                    );
-                }
-                if let Some(group) = chat {
-                    if state.is_threaded_container(group) {
-                        shown.extend(approval_cards_in(
-                            state,
-                            group,
-                            account.id,
-                            &pending_approvals,
-                        )?);
-                    }
-                } else {
-                    for id in &state.group_order {
-                        if state.reads_group(*id, account.id).is_some() {
-                            shown.extend(approval_cards_in(
-                                state,
-                                *id,
-                                account.id,
-                                &pending_approvals,
-                            )?);
-                        }
-                    }
-                    // Board Runs may need the same approval as a Group Run.
-                    for id in state.boards.keys() {
-                        if state.reads_board(*id, account.id).is_some() {
-                            shown.extend(approval_cards_in(
-                                state,
-                                *id,
-                                account.id,
-                                &pending_approvals,
-                            )?);
-                        }
-                    }
-                }
-                serde_json::to_value(shown).map_err(json_error)
-            })
-        }
-        CommandCall::ApprovalDecide {
-            approval,
-            allow,
-            lasting,
-            outgoing_draft,
-        } => {
-            approval_decide(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                approval,
-                allow,
-                lasting,
-                outgoing_draft,
-            )
-            .await
-        }
-        CommandCall::QuestionDecide { question, decision } => {
-            question_decide(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                question,
-                decision,
-                source_channel,
-            )
-            .await
-        }
-        CommandCall::QuestionList { conversation } => {
-            {
-                let state = context
-                    .state()
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                if !state.reads_container(conversation, account.id) {
-                    return Err(ApiError::not_found("no such Conversation"));
-                }
-            }
-            let views = context
-                .store()
-                .reader()
-                .questions_in(conversation, None)
-                .await
-                .map_err(store_error)?
-                .into_iter()
-                .map(|view| serde_json::to_value(view).map_err(json_error))
-                .collect::<Result<Vec<_>, _>>()?;
-            let result = serde_json::to_value(views).map_err(json_error)?;
-            Ok(Outcome {
-                committed: None,
-                result,
-                queued: Vec::new(),
-                events: Vec::new(),
-            })
-        }
-        CommandCall::ControlDecide {
-            run,
-            request,
-            take_control,
-        } => {
-            control_decide(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                run,
-                request,
-                take_control,
-                source_channel,
-            )
-            .await
-        }
-        CommandCall::ControlRelease { bot } => {
-            control_release(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                bot,
-                source_channel,
-            )
-            .await
-        }
-        CommandCall::RuleList { bot } => read(context.state(), |state| {
-            let rules: Vec<&RuleView> = state
-                .rules
-                .iter()
-                .filter(|rule| {
-                    rule.user == account.id || state.owned_bot(rule.bot, account.id).is_some()
-                })
-                .filter(|rule| bot.is_none_or(|bot| rule.bot == bot))
-                .collect();
-            let mut shown = Vec::with_capacity(rules.len());
-            for rule in rules {
-                let mut value = serde_json::to_value(rule).map_err(json_error)?;
-                // A script rule names its skill by identifier in the record;
-                // a reader shows the name it can check against the library.
-                if let Some(skill) = rule.skill {
-                    value["skill_name"] = json!(state.skill(skill).map(|view| view.name.clone()));
-                }
-                if let Some(server) = rule.server {
-                    let name = state.mcp(server).map(|view| view.name.clone()).or_else(|| {
-                        // A Computer MCP server has no Space record; its
-                        // synthetic id is shown by the name the Computer still
-                        // reports, exactly as the model sees it.
-                        let computer = rule.computer?;
-                        context
-                            .links()
-                            .mcp_servers(computer)
-                            .into_iter()
-                            .find(|known| {
-                                neha::computer::computer_mcp_server_id(computer, &known.name)
-                                    == server
-                            })
-                            .map(|known| format!("computer:{}", known.name))
-                    });
-                    value["server_name"] = json!(name);
-                }
-                shown.push(value);
-            }
-            Ok(Value::Array(shown))
-        }),
-        CommandCall::RuleAdd {
-            bot,
-            computer,
-            effect,
-            tool,
-            command_prefix,
-            path_prefix,
-            skill,
-            script,
-            server,
-        } => {
-            rule_add(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                bot,
-                effect,
-                RuleInput {
-                    computer,
-                    tool,
-                    command_prefix,
-                    path_prefix,
-                    skill,
-                    script,
-                    server,
-                },
-            )
-            .await
-        }
-        CommandCall::RuleRemove { rule } => {
-            rule_remove(context, account, command_id, fingerprint, rule).await
-        }
-        CommandCall::McpAdd(arguments) => {
-            mcp_add(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::McpPreviewUrl(request) => mcp_preview_url(context, account, request).await,
-        CommandCall::McpList => mcp_list(context, account).await,
-        CommandCall::McpTools { server } => mcp_tools(context, account, server).await,
-        CommandCall::McpAppCall(arguments) => {
-            mcp_app::mcp_app_call(context, account, arguments).await
-        }
-        CommandCall::McpAppResource(arguments) => {
-            mcp_app::mcp_app_resource(context, account, arguments).await
-        }
-        CommandCall::McpRemove { server } => {
-            mcp_remove(context, account, command_id, fingerprint, server).await
-        }
-        CommandCall::McpConnect { server, credential } => {
-            mcp_connect(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                server,
-                credential,
-            )
-            .await
-        }
-        CommandCall::McpSignInStart(arguments) => {
-            mcp_sign_in_start(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::McpSignInStatus { sign_in } => {
-            mcp_sign_in_status(context, account, sign_in).await
-        }
-        CommandCall::McpSignInFinish {
-            sign_in,
-            code,
-            state,
-            path,
-            iss,
-        } => mcp_sign_in_finish(context, account, sign_in, code, state, path, iss).await,
-        CommandCall::McpOAuthClientSet {
-            server,
-            client_id,
-            client_secret,
-            scopes,
-            auth_method,
-            send_resource,
-        } => {
-            oauth_client::mcp_oauth_client_set(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                server,
-                client_id,
-                client_secret,
-                scopes,
-                auth_method,
-                send_resource,
-            )
-            .await
-        }
-        CommandCall::McpOAuthClientClear { server } => {
-            oauth_client::mcp_oauth_client_clear(
-                CommandEnvelope {
-                    context,
-                    account,
-                    command_id,
-                    fingerprint,
-                },
-                server,
-            )
-            .await
-        }
-        CommandCall::McpOAuthInfo { server } => {
-            oauth_client::mcp_oauth_info(context, account, server).await
-        }
-        CommandCall::BotMcpEnable { bot, server } | CommandCall::BotMcpDisable { bot, server } => {
-            let enabled = matches!(command, CommandCall::BotMcpEnable { .. });
-            bot_mcp(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                bot,
-                server,
-                enabled,
-            )
-            .await
-        }
-        CommandCall::SkillAdd(arguments) => {
-            skill_add(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::SkillList { bot } => {
-            read(context.state(), |state| skills_list(state, account.id, bot))
-        }
-        CommandCall::SkillDetail { skill, script } => {
-            skill_detail(context, account, skill, script).await
-        }
-        CommandCall::SkillUpdate(arguments) => {
-            skill_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::SkillRemove { skill } => {
-            skill_remove(context, account, command_id, fingerprint, skill).await
-        }
-        CommandCall::BotSkillEnable { bot, skill }
-        | CommandCall::BotSkillDisable { bot, skill } => {
-            let enabled = matches!(command, CommandCall::BotSkillEnable { .. });
-            bot_skill(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                bot,
-                skill,
-                enabled,
-            )
-            .await
-        }
-        CommandCall::SkillDraftConfirm(arguments) => {
-            skill_draft_confirm(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::SkillDraftDismiss(arguments) => {
-            skill_draft_dismiss(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::SkillDraftShow(show) => skill_draft_show(context, account, show.draft).await,
-        CommandCall::SkillSaveUndo(arguments) => {
-            skill_save_undo(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::PluginInstallPinned { source, digest } => {
-            plugin_install(context, account, command_id, fingerprint, source, digest).await
-        }
-        CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin).await,
-        CommandCall::PluginPreview { source } => plugin_preview(context, account, source).await,
-        CommandCall::PluginBrowse { refresh } => plugin_browse(context, account, refresh).await,
-        CommandCall::PluginPreviewIndex { index, name } => {
-            plugin_preview_index(context, account, index, name).await
-        }
-        CommandCall::PluginInstallIndex {
-            index,
-            name,
-            expected_digest,
-            expected_source,
-            expected_installed_digest,
-        } => {
-            plugin_install_index(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                index,
-                name,
-                expected_digest,
-                expected_source,
-                expected_installed_digest,
-            )
-            .await
-        }
-        CommandCall::PluginPreviewUrl(request) => {
-            plugin_preview_url(context, account, request).await
-        }
-        CommandCall::PluginInstallUrl(request) => {
-            plugin_install_url(context, account, command_id, fingerprint, request).await
-        }
-        CommandCall::PublicDirectorySearch { query } => {
-            public_directory_search(context, account, query).await
-        }
-        CommandCall::PluginList => plugin_list(context, account).await,
-        CommandCall::PluginRemove { plugin } => {
-            plugin_remove(context, account, command_id, fingerprint, plugin).await
-        }
-        CommandCall::PluginEnable { plugin } => {
-            plugin_set_enabled(context, account, command_id, fingerprint, plugin, true).await
-        }
-        CommandCall::PluginDisable { plugin } => {
-            plugin_set_enabled(context, account, command_id, fingerprint, plugin, false).await
-        }
-        CommandCall::MemoryList { bot } => {
-            {
-                let state = context
-                    .state()
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                if state.can_use_bot(bot, account.id).is_none() {
-                    return Err(ApiError::not_found("no such Bot"));
-                }
-            }
-            let active_memories = context
-                .store()
-                .reader()
-                .bot_memories(bot, true)
-                .await
-                .map_err(store_error)?;
-            read(context.state(), |state| {
-                let bot = state
-                    .can_use_bot(bot, account.id)
-                    .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-                memory_list_with(state, bot, account.id, &active_memories)
-            })
-        }
-        CommandCall::MemorySave {
-            bot,
-            kind,
-            scope,
-            scope_id,
-            text,
-            replaces,
-        } => {
-            memory_save(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                bot,
-                kind,
-                scope,
-                scope_id,
-                text,
-                replaces,
-            )
-            .await
-        }
-        CommandCall::MemoryRemove { bot, memory } => {
-            memory_remove(context, account, command_id, fingerprint, bot, memory).await
-        }
-        CommandCall::VaultList { chat } => {
-            let requests = match chat {
-                Some(chat) => context
-                    .store()
-                    .reader()
-                    .vault_requests_in_chat(account.id, chat, None)
-                    .await
-                    .map_err(store_error)?,
-                None => context
-                    .store()
-                    .reader()
-                    .pending_vault_requests(Some(account.id), None, false)
-                    .await
-                    .map_err(store_error)?,
-            };
-            // The projection is read under the lock; the readable probes query
-            // SQLite after it is released and re-read only changed entries.
-            let listing = {
-                let state = context
-                    .state()
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                vault_listing(&state, account.id, chat, &requests)
-            };
-            Ok(Outcome {
-                committed: None,
-                result: vault_list_json(
-                    listing,
-                    context.store().backend(),
-                    context.secrets(),
-                    context.state(),
-                )
-                .await,
-                queued: Vec::new(),
-                events: Vec::new(),
-            })
-        }
-        CommandCall::VaultSet(arguments) => {
-            vault_set(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::VaultRemove { entry } => {
-            vault_remove(context, account, command_id, fingerprint, entry).await
-        }
-        CommandCall::VaultSubmit { request, value } => {
-            vault_submit(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                request,
-                Some(value),
-                None,
-                None,
-                None,
-                false,
-            )
-            .await
-        }
-        CommandCall::VaultSubmitScoped(submission) => {
-            vault_submit(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                submission.request,
-                submission.value,
-                submission.secrets,
-                submission.values,
-                submission.grant,
-                submission.ephemeral,
-            )
-            .await
-        }
-        CommandCall::VaultDecline { request } => {
-            vault_decline(context, account, command_id, fingerprint, request).await
-        }
-        CommandCall::VaultUpdate(arguments) => {
-            vault_update(context, account, command_id, fingerprint, arguments).await
-        }
-        CommandCall::VaultReplace {
-            entry,
-            value,
-            secrets,
-        } => {
-            vault_replace(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                entry,
-                value,
-                secrets,
-            )
-            .await
-        }
-        CommandCall::SpaceSettings => space_settings(context, Some(account.id)).await,
-        CommandCall::SpaceInfo => space_info::space_info_command(context).await,
-        CommandCall::FeatureFlags => feature_flags::feature_flags_command(context, account).await,
-        CommandCall::LabsSet(input) => {
-            feature_flags::labs_set_command(context, account, command_id, fingerprint, input).await
-        }
-        CommandCall::SpaceUpdate {
-            welcome_bot,
-            automations_paused,
-            allow_personal_providers,
-        } => {
-            space_update(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                welcome_bot,
-                automations_paused,
-                allow_personal_providers,
-            )
-            .await
-        }
-        CommandCall::SpaceQuotasUpdate {
-            hosted_computers_per_user,
-            hosted_computers_per_space,
-        } => {
-            space_quotas_update(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                hosted_computers_per_user,
-                hosted_computers_per_space,
-            )
-            .await
-        }
-        CommandCall::UserList => user_list(context).await,
-        CommandCall::UserSetRole { user, role } => {
-            user_set_role(context, account, command_id, fingerprint, user, role).await
-        }
-        CommandCall::UserTransfer { user } => {
-            user_transfer(context, account, command_id, fingerprint, user).await
-        }
-        CommandCall::UsageSummary(arguments) => {
-            billing::usage_summary(context, account, arguments).await
-        }
-        CommandCall::QuotaStatus => billing::quota_status(context, account).await,
-        CommandCall::SpaceQuotaGet => billing::space_quota_get(context, account).await,
-        CommandCall::SpaceQuotaDefaultSet(arguments) => {
-            billing::space_quota_default_set(context, account, command_id, fingerprint, arguments)
-                .await
-        }
-        CommandCall::SpaceQuotaMemberSet(arguments) => {
-            billing::space_quota_member_set(context, account, command_id, fingerprint, arguments)
-                .await
-        }
-    }?;
+    let outcome = dispatch::dispatch(
+        dispatch::Route {
+            context,
+            account,
+            session,
+            source_channel,
+            command_id,
+            fingerprint,
+        },
+        command.route(),
+    )
+    .await?;
     // A Neha-client answer or steering is the User coming back to the client
     // on their own; the same act over the external channel hands the Run back
     // to the phone. Vault answers are never here: credentials cannot be typed
@@ -2598,6 +1225,7 @@ pub(crate) async fn bot_page_save(
     ensure_bot_token_live(state, runtime, token)?;
     let appended = append(
         store,
+        token.acting,
         save.command,
         fingerprint,
         drafts,
@@ -2694,6 +1322,7 @@ pub(crate) async fn bot_message(
     let message = Id::new();
     let appended = append(
         store,
+        token.acting,
         Id::new(),
         format!("bot.message:{message}"),
         vec![
@@ -2936,6 +1565,47 @@ fn settle_retired_policy(value: &mut Value) {
     }
 }
 
+/// The User a recorded command receipt names as its actor.
+///
+/// The schema 78 `actor_id` column is authoritative. A row written before it
+/// has no column value, so its legacy `result["user"]` marker is read instead:
+/// that one field only, never the whole result, so a historical row is never
+/// deserialized into a response type. `fallback` reads an older result's
+/// command-specific owner marker when the standard one is absent.
+///
+/// Rolling-upgrade note: the legacy fallback exists for rows an N-1 (schema
+/// 77) Pod wrote before this build served commands. New receipts
+/// intentionally stop carrying the non-contract `"user"` marker — only a
+/// response type's own `user` field stays — so during the expand→contract
+/// window a retry of a new receipt that lands on an N-1 Pod is refused with
+/// 403 for the modules that used to inject the marker; the command itself
+/// already committed, and the refusal disappears once contract retires the
+/// N-1 readers.
+pub(crate) fn recorded_actor(
+    record: &CommandRecord,
+    fallback: impl FnOnce(&Value) -> Option<Id>,
+) -> Result<Option<Id>, ApiError> {
+    if let Some(actor) = record.actor_id {
+        return Ok(Some(actor));
+    }
+    let Some(result) = record.result.as_ref() else {
+        return Ok(None);
+    };
+    match result.get("user").and_then(Value::as_str) {
+        Some(user) => user
+            .parse::<Id>()
+            .map(Some)
+            .map_err(|_| ApiError::internal("a recorded command has an invalid User")),
+        None => Ok(fallback(result)),
+    }
+}
+
+/// The User a recorded command receipt names as its actor, when the result
+/// carries no older owner marker to fall back on.
+pub(crate) fn recorded_actor_strict(record: &CommandRecord) -> Result<Option<Id>, ApiError> {
+    recorded_actor(record, |_| None)
+}
+
 /// Returns a recorded command's outcome, but only to the User who ran it.
 pub(crate) async fn replay_owned(
     store: &ProjectedStore,
@@ -2946,19 +1616,11 @@ pub(crate) async fn replay_owned(
     let Some(record) = store.command(command_id).await.map_err(store_error)? else {
         return Ok(None);
     };
-    let Some(user) = record
-        .result
-        .as_ref()
-        .and_then(|result| result.get("user"))
-        .and_then(Value::as_str)
-    else {
+    let Some(user) = recorded_actor_strict(&record)? else {
         return Err(ApiError::forbidden(
             "a recorded command has no owner; its result cannot be replayed",
         ));
     };
-    let user = user
-        .parse::<Id>()
-        .map_err(|_| ApiError::internal("a recorded command has an invalid User"))?;
     if user != account.id {
         return Err(ApiError::forbidden(
             "a recorded command belongs to another User",
@@ -3710,15 +2372,27 @@ pub mod test_support {
     }
 
     /// Commits one test command directly through the Space's projected store.
+    ///
+    /// `actor` is the User the receipt names, exactly as a live handler would.
     pub async fn commit_append_for_test(
         store: &neha_record_sql::store::ProjectedStore,
+        actor: Id,
         command: Id,
         fingerprint: String,
         drafts: Vec<neha::record::EventDraft>,
         result: Option<serde_json::Value>,
         confirmation: Option<(Id, serde_json::Value)>,
     ) -> Result<neha_record_sql::store::AppendResult, ApiError> {
-        crate::commit::append(store, command, fingerprint, drafts, result, confirmation).await
+        crate::commit::append(
+            store,
+            actor,
+            command,
+            fingerprint,
+            drafts,
+            result,
+            confirmation,
+        )
+        .await
     }
 
     /// A test seam: pauses the next User send with one command id after its

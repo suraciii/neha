@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 77;
+pub const SCHEMA_VERSION: i64 = 78;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -156,6 +156,17 @@ pub const MEMORY_TOMBSTONES_SCHEMA_VERSION: i64 = 76;
 /// mixed-version rollout; new-table reads gate on this version.
 pub const EVENT_FACTS_SCHEMA_VERSION: i64 = 77;
 
+/// Space schema version that added the nullable `commands.actor_id` column.
+///
+/// A command receipt names the User who ran it. Writers fill the column with
+/// `account.id` when they record the receipt; readers authorize an idempotent
+/// replay from it and fall back to the legacy `result["user"]` marker only for
+/// a pre-78 row whose column is `NULL`. The column is additive, so a schema 77
+/// reader keeps working during a mixed-version rollout; SQLite backfills it at
+/// open, and PostgreSQL backfills it during `--contract` and offline migration
+/// (never during `--expand`, while an N-1 writer still inserts rows without it).
+pub const COMMAND_ACTOR_SCHEMA_VERSION: i64 = 78;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -172,6 +183,7 @@ const _: () = assert!(READ_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MEMORY_TOMBSTONES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_FACTS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(COMMAND_ACTOR_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

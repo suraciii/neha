@@ -1103,7 +1103,7 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     assert_eq!(
         own.result["user"],
         json!(user.id),
-        "the recorded answer belongs to the command's owner"
+        "the answer names the User whose credential the server holds"
     );
     assert_eq!(
         own.result["scope"],
@@ -1176,8 +1176,8 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     );
     assert_eq!(
         attached.result["user"],
-        json!(admin.id),
-        "the recorded answer belongs to the command's owner, not the server's"
+        Value::Null,
+        "a Space credential belongs to no User; the receipt names the actor"
     );
     assert_eq!(attached.result["scope"], json!("space"));
     assert_eq!(
@@ -2178,10 +2178,22 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
         .unwrap();
     assert_eq!(
         added.result["user"],
-        json!(admin.id),
-        "the recorded answer belongs to the command's owner"
+        Value::Null,
+        "a Space server holds no User's credential"
     );
     assert_eq!(added.result["scope"], json!("space"));
+    assert_eq!(
+        space
+            .plane
+            .store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(admin.id),
+        "the receipt names the User who ran the command"
+    );
     let cursor = space.plane.store.last_seq().await.unwrap();
 
     let replayed = super::super::mcp_add(&context, &admin, command, "add".to_owned(), call())

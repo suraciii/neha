@@ -22,9 +22,9 @@ use neha_record::state::State;
 use neha_record_sql::store::SecretWrite;
 use serde_json::{Value, json};
 
-use crate::commands::responses::BotTemplateImportResult;
 use crate::error::ApiError;
 use crate::identity::Account;
+use neha_space_api::responses::BotTemplateImportResult;
 
 use super::bot_template::{
     TemplateSource, read_template_file, read_template_link, refuse_hard_blocks, template_source,
@@ -90,11 +90,8 @@ struct ImportDrafts {
     drafts: Vec<EventDraft>,
     /// The credentials that leave atomically with removed servers.
     secret_writes: Vec<SecretWrite>,
-    /// The answer the caller reads.
+    /// The answer the caller reads and the receipt records.
     public_result: Value,
-    /// The recorded answer, which names its User so a retry replays only to
-    /// the account that ran the command.
-    recorded_result: Value,
     /// Whether any official package was installed.
     installed_any: bool,
 }
@@ -201,10 +198,11 @@ pub(super) async fn bot_template_import(
     };
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint.clone(),
         built.drafts,
-        Some(built.recorded_result),
+        Some(built.public_result.clone()),
         built.secret_writes,
     )
     .await
@@ -475,13 +473,10 @@ async fn build_import(
         skipped_plugins: plugins.skipped_plugins,
     };
     let public_result = serde_json::to_value(&result).map_err(json_error)?;
-    let mut recorded_result = public_result.clone();
-    recorded_result["user"] = json!(account.id);
     Ok(ImportDrafts {
         drafts,
         secret_writes: plugins.secret_writes,
         public_result,
-        recorded_result,
         installed_any: plugins.installed_any,
     })
 }
@@ -605,7 +600,8 @@ fn extend_plugin_enables(
 }
 
 /// Answers a retried import from its recorded result, hiding the internal
-/// owner marker the way the first answer did.
+/// owner marker a receipt recorded before schema 78 carried. No new result
+/// carries the marker: the receipt's `actor_id` authorizes the replay.
 async fn replay_import(
     context: &CommandContext<'_>,
     command_id: Id,

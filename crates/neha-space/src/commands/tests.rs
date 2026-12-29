@@ -28,6 +28,7 @@ mod landing;
 mod library_search;
 mod mcp;
 mod memory;
+mod notifications;
 mod oauth;
 mod oauth_client;
 mod page;

@@ -16,7 +16,7 @@ use neha::surface::{
     CommandCall, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, SshAuthInput,
 };
 use neha_record::state::ComputerView;
-use neha_space::commands::responses::SshProbeResult;
+use neha_space_api::responses::SshProbeResult;
 
 use crate::cli::account::read_secret_input;
 use crate::cli::escape_text;

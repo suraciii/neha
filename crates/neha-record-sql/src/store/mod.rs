@@ -45,6 +45,7 @@ mod sqlite_history_test;
 #[cfg(test)]
 mod tests;
 
+pub use auxiliary::backfill_command_actor_ids;
 pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 pub use sqlite::{SqliteDurability, SqliteOpenOptions};

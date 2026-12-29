@@ -5,7 +5,7 @@ use clap::Subcommand;
 use neha::flags::{FlagReason, FlagStage, LabsScope};
 use neha::surface::{CommandCall, LabsSet};
 use neha_record::state::UserView;
-use neha_space::commands::responses::{FeatureFlagsResult, LabsSetResult, SpaceInfoResult};
+use neha_space_api::responses::{FeatureFlagsResult, LabsSetResult, SpaceInfoResult};
 
 use crate::client::{self, Credential};
 

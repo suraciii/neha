@@ -818,7 +818,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
         neha::record::AutomationOutcome::Started { run, check: None }
     );
 
-    let page: neha_space::commands::responses::MessagePage = neha_app::client::command_typed(
+    let page: neha_space_api::responses::MessagePage = neha_app::client::command_typed(
         &credential,
         neha::surface::CommandCall::ChatRead {
             chat,
@@ -838,7 +838,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
     assert_eq!(messages[0].handoff.as_ref().unwrap().hop, 1);
     assert_eq!(messages[0].automation.as_ref().unwrap().id, work);
 
-    let shown: neha_space::commands::responses::RunShowResult =
+    let shown: neha_space_api::responses::RunShowResult =
         neha_app::client::command_typed(&credential, neha::surface::CommandCall::RunShow { run })
             .await
             .expect("run_show decodes additive fields on run, usage, and plan entries");

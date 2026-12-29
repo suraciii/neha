@@ -16,14 +16,14 @@ use neha::record::{
 use neha::surface::VaultSecret;
 use serde_json::json;
 
-use super::responses::{
-    McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
-};
 use super::{
     CommandContext, CommandEnvelope, Outcome, append_with_secrets, recorded_outcome, replay_owned,
 };
 use crate::error::ApiError;
 use crate::identity::Account;
+use neha_space_api::responses::{
+    McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
+};
 
 /// The fixed text a sign-in's metadata read answers on failure.
 ///
@@ -250,6 +250,7 @@ pub(super) async fn mcp_oauth_client_set(
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
         context.store(),
+        envelope.account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -345,6 +346,7 @@ pub(super) async fn mcp_oauth_client_clear(
     .map_err(|_| ApiError::internal("cannot build the OAuth client answer"))?;
     let appended = append_with_secrets(
         context.store(),
+        envelope.account.id,
         command_id,
         fingerprint,
         vec![draft],

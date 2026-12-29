@@ -9,7 +9,7 @@ use super::{
     V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX,
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
-    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA,
+    V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -74,6 +74,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v71_probe_refuses_gaps(&admin).await;
     assert_v76_probe_refuses_gaps(&admin).await;
     assert_v77_probe_refuses_gaps(&admin).await;
+    assert_v78_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -195,6 +196,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V75_SCHEMA)
             .chain(V76_SCHEMA)
             .chain(V77_SCHEMA)
+            .chain(V78_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -380,6 +382,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V75_SCHEMA)
         .chain(V76_SCHEMA)
         .chain(V77_SCHEMA)
+        .chain(V78_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -751,6 +754,7 @@ async fn assert_missing_expanded_objects_require_expand(
         "ALTER TABLE runs DROP COLUMN origin_automation_id",
         "ALTER TABLE runs DROP COLUMN queued_at",
         "ALTER TABLE runs DROP COLUMN locale",
+        "ALTER TABLE commands DROP COLUMN actor_id",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -846,6 +850,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v77_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 77 event-fact columns and run-steers table"
     );
+    assert!(
+        !super::v78_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 78 command actor column"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -869,6 +877,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v71_schema_present(&mut connection).await.unwrap());
     assert!(super::v76_schema_present(&mut connection).await.unwrap());
     assert!(super::v77_schema_present(&mut connection).await.unwrap());
+    assert!(super::v78_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1249,6 +1258,28 @@ async fn assert_v77_probe_refuses_gaps(admin: &sqlx::PgPool) {
             "{case}: restored schema 77 object must pass the probe"
         );
     }
+}
+
+/// The schema 78 probe fails closed on a `commands` table without the actor
+/// column and passes once the column is restored.
+async fn assert_v78_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        !super::v78_schema_present(&mut connection).await.unwrap(),
+        "schema 78 probe accepted a missing command actor column"
+    );
+    sqlx::query("ALTER TABLE commands ADD COLUMN actor_id TEXT")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        super::v78_schema_present(&mut connection).await.unwrap(),
+        "restored schema 78 command actor column must pass the probe"
+    );
 }
 
 async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {
@@ -2751,7 +2782,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [75_i64, 76_i64] {
+    for release in [76_i64, 77_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2826,17 +2857,23 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             .unwrap();
 
         let mut connection = admin.acquire().await.unwrap();
-        let mut statements = vec![
-            "DROP TABLE IF EXISTS run_steers".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
-            "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
-        ];
-        if release == 75 {
+        let mut statements = Vec::new();
+        if release < 77 {
+            statements.extend([
+                "DROP TABLE IF EXISTS run_steers".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
+                "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
+            ]);
+        }
+        if release < 76 {
             statements.push("DROP TABLE IF EXISTS memory_tombstones".to_owned());
+        }
+        if release < 78 {
+            statements.push("ALTER TABLE commands DROP COLUMN IF EXISTS actor_id".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

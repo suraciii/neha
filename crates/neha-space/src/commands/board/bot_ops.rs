@@ -471,6 +471,7 @@ async fn write_bot_tasks(
 
     let appended = append(
         store,
+        acting,
         command,
         fingerprint,
         drafts,
@@ -796,6 +797,7 @@ pub(crate) async fn attach_from_bot(
     )?;
     let _ = append(
         store,
+        acting,
         command,
         format!("board.tool.attach:{command}"),
         vec![draft],
@@ -1037,6 +1039,7 @@ pub(crate) async fn set_state_from_bot(
     let context = plane.context(Id::new());
     let appended = append(
         store,
+        acting,
         command,
         format!("board.tool.set_state:{command}"),
         drafts,
@@ -1201,6 +1204,7 @@ pub(crate) async fn settle_from_bot(
     }
     let appended = append(
         store,
+        acting,
         command,
         format!("board.tool.settle:{command}"),
         drafts,

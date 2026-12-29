@@ -109,8 +109,11 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
         openai["supports_speech"], true,
         "a connectable vendor with shipped speech Models offers voice"
     );
-    assert_eq!(
-        google["supports_speech"], false,
+    // CatalogVendor skips serializing the false value, so an unconnectable
+    // vendor carries no `supports_speech` field rather than a literal false.
+    assert_ne!(
+        google["supports_speech"],
+        json!(true),
         "a vendor the Space cannot connect offers no voice"
     );
     for provider in providers {

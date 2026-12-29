@@ -314,7 +314,7 @@ async fn resolve_bot(credential: &Credential, reference: &str) -> Result<Id> {
     if let Ok(id) = reference.parse::<Id>() {
         return Ok(id);
     }
-    let bots: Vec<neha_space::commands::responses::BotListEntry> =
+    let bots: Vec<neha_space_api::responses::BotListEntry> =
         client::command_typed(credential, CommandCall::BotList).await?;
     let matching: Vec<_> = bots
         .iter()

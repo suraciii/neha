@@ -432,24 +432,29 @@ async fn postgres_total_file_bytes_rls_hides_rows_without_a_space_scope() {
 async fn claimed_commands_settle_once<F: ContractFixture>() {
     let fixture = F::open().await;
     let command = Id::new();
+    let actor = Id::new();
     assert!(
         fixture
             .store
-            .claim_command(command, "effect:v1")
+            .claim_command(command, "effect:v1", actor)
             .await
             .unwrap()
             .is_none()
     );
     let pending = fixture
         .store
-        .claim_command(command, "effect:v1")
+        .claim_command(command, "effect:v1", actor)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(pending.fingerprint, "effect:v1");
+    assert_eq!(pending.actor_id, Some(actor));
     assert!(pending.result.is_none());
     assert!(matches!(
-        fixture.store.claim_command(command, "effect:v2").await,
+        fixture
+            .store
+            .claim_command(command, "effect:v2", actor)
+            .await,
         Err(StoreError::IdempotencyConflict(id)) if id == command
     ));
 
@@ -465,6 +470,76 @@ async fn claimed_commands_settle_once<F: ContractFixture>() {
         .unwrap();
     let settled = fixture.store.command(command).await.unwrap().unwrap();
     assert_eq!(settled.result, Some(json!({"done": true})));
+    assert_eq!(
+        settled.actor_id,
+        Some(actor),
+        "settle keeps the claimed actor"
+    );
+
+    // A recorded result names its actor, and a repeated record by another
+    // caller neither replaces the result nor moves the actor.
+    let recorded = Id::new();
+    fixture
+        .store
+        .record_command_result(recorded, "effect:recorded", actor, json!({"ok": true}))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_command_result(
+            recorded,
+            "effect:recorded",
+            Id::new(),
+            json!({"ok": "later"}),
+        )
+        .await
+        .unwrap();
+    let row = fixture.store.command(recorded).await.unwrap().unwrap();
+    assert_eq!(row.actor_id, Some(actor));
+    assert_eq!(row.result, Some(json!({"ok": true})));
+}
+
+/// A command's receipt names the User who ran it; a system append names no
+/// one, and confirming another command's result never changes its actor.
+async fn command_receipts_keep_their_actor_across_confirmations<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let actor = Id::new();
+    let command = Id::new();
+    let confirmed = Id::new();
+    fixture
+        .store
+        .append(AppendRequest::new(confirmed, "confirmed", vec![event()]))
+        .await
+        .unwrap();
+    let appended = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "confirming", vec![event()])
+                .with_actor(actor)
+                .with_result(json!({"ok": true}))
+                .with_confirmation(confirmed, json!({"done": true})),
+        )
+        .await
+        .unwrap();
+    assert!(!appended.existing);
+    let receipt = fixture.store.command(command).await.unwrap().unwrap();
+    assert_eq!(receipt.actor_id, Some(actor));
+    assert_eq!(receipt.result, Some(json!({"ok": true})));
+    let system = fixture.store.command(confirmed).await.unwrap().unwrap();
+    assert_eq!(system.result, Some(json!({"done": true})));
+    assert_eq!(
+        system.actor_id, None,
+        "a confirmation fills the result and never invents an actor"
+    );
+
+    // The replay of the same command reports the stored receipt, not a new one.
+    let replayed = fixture
+        .store
+        .append(AppendRequest::new(command, "confirming", vec![event()]))
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(replayed.result, Some(json!({"ok": true})));
 }
 
 async fn sequence_allocation_is_monotonic_and_unique<F: ContractFixture>() {
@@ -1199,6 +1274,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 rolled_cmd,
                 "quota-policy:rollback",
+                owner,
                 json!({"default_monthly_limit_micro_usd": 1_000_000}),
             )
             .await
@@ -1228,11 +1304,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 limit_cmd,
                 "quota-policy:limit",
+                owner,
                 json!({"limit": 1_000_000}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(limit_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let dep_cmd = Id::new();
     assert!(
@@ -1246,11 +1333,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 dep_cmd,
                 "quota-policy:dep",
+                owner,
                 json!({"default_model": dep_model}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(dep_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let policy = fixture.store.quota_policy().await.unwrap();
     assert_eq!(policy.default_monthly_limit_micro_usd, Some(1_000_000));
@@ -1267,6 +1365,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
             },
             limit_cmd,
             "quota-policy:limit",
+            owner,
             json!({"limit": 9_999_999}),
         )
         .await
@@ -1295,6 +1394,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 },
                 limit_cmd,
                 "quota-policy:different",
+                owner,
                 json!({}),
             )
             .await,
@@ -1328,6 +1428,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 }),
                 member_rollback,
                 "member-quota:rollback",
+                owner,
                 json!({"ok": true}),
             )
             .await
@@ -1358,11 +1459,22 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 }),
                 member_cmd,
                 "member-quota:set",
+                owner,
                 json!({"member": member, "limit": 250_000}),
             )
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .command(member_cmd)
+            .await
+            .unwrap()
+            .unwrap()
+            .actor_id,
+        Some(owner)
     );
     let member_replay = fixture
         .store
@@ -1370,6 +1482,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
             MemberQuotaWrite::Delete { user: member },
             member_cmd,
             "member-quota:set",
+            owner,
             json!({"member": member, "limit": null}),
         )
         .await
@@ -1388,6 +1501,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 MemberQuotaWrite::Delete { user: member },
                 member_cmd,
                 "member-quota:other",
+                owner,
                 json!({}),
             )
             .await,
@@ -1403,6 +1517,7 @@ async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFi
                 MemberQuotaWrite::Delete { user: member },
                 delete_cmd,
                 "member-quota:delete",
+                owner,
                 json!({"deleted": true}),
             )
             .await
@@ -10562,7 +10677,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(reset_command, "archive-reset:v1")
+            .claim_command(reset_command, "archive-reset:v1", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -10665,7 +10780,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(cleanup_command, "archive-reset:v2")
+            .claim_command(cleanup_command, "archive-reset:v2", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -10682,7 +10797,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert!(
         first
             .store
-            .claim_command(settled_command, "archive-reset:v3")
+            .claim_command(settled_command, "archive-reset:v3", Id::new())
             .await
             .unwrap()
             .is_none()
@@ -15554,6 +15669,7 @@ macro_rules! contract_tests {
             contract_case!(total_file_bytes_deduplicates_and_isolates_spaces);
 
             contract_case!(claimed_commands_settle_once);
+            contract_case!(command_receipts_keep_their_actor_across_confirmations);
 
             contract_case!(sequence_allocation_is_monotonic_and_unique);
 

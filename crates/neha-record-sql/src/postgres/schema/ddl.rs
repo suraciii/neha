@@ -806,6 +806,15 @@ pub(crate) const V77_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS runs_queued_at ON runs(space_id, queued_at)",
 ];
 
+/// The additive schema 78 `commands.actor_id` column, also used by `--expand`
+/// and convergence.
+///
+/// The column is nullable: a schema 77 writer inserts receipts without it, and
+/// the contract and offline phases backfill it from the legacy `result["user"]`
+/// marker once those writers have drained.
+pub(crate) const V78_SCHEMA: &[&str] =
+    &["ALTER TABLE commands ADD COLUMN IF NOT EXISTS actor_id TEXT"];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1016,6 +1025,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V77_SCHEMA {
+        push(statement);
+    }
+    for statement in V78_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

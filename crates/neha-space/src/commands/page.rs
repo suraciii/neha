@@ -30,6 +30,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{HasGrants, StateAccess};
 use neha_record_sql::store::SecretWrite;
+use neha_space_api::responses::PageDeleteResult;
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
@@ -222,7 +223,7 @@ pub(super) async fn page_rename(
     if !changed {
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -240,6 +241,7 @@ pub(super) async fn page_rename(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -305,7 +307,7 @@ pub(super) async fn page_sharing(
     if !changed {
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -327,6 +329,7 @@ pub(super) async fn page_sharing(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -371,7 +374,11 @@ pub(super) async fn page_delete(
         delete_public_link_assets(context, page, &link.token_hash).await?;
     }
     let (access, source_chat) = (view.access, Some(view.chat));
-    let result = json!({"page": page, "user": account.id});
+    let result = serde_json::to_value(PageDeleteResult {
+        page,
+        user: account.id,
+    })
+    .map_err(json_error)?;
     let data = PageDeleted {
         page,
         access,
@@ -384,6 +391,7 @@ pub(super) async fn page_delete(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -453,7 +461,7 @@ pub(super) async fn page_public_link_enable(
                 let _ = context.blobs().delete_public_page(&link.token_hash).await;
                 return Err(error.into());
             }
-            let result = serde_json::to_value(crate::commands::responses::PageWriteResult {
+            let result = serde_json::to_value(neha_space_api::responses::PageWriteResult {
                 page: PageView {
                     public_link: None,
                     ..view
@@ -463,7 +471,7 @@ pub(super) async fn page_public_link_enable(
             .map_err(json_error)?;
             context
                 .store()
-                .record_command_result(command_id, fingerprint, result.clone())
+                .record_command_result(command_id, fingerprint, account.id, result.clone())
                 .await
                 .map_err(store_error)?;
             return Ok(Outcome {
@@ -512,7 +520,7 @@ pub(super) async fn page_public_link_enable(
         })
         .map_err(json_error)?,
     );
-    let result = serde_json::to_value(crate::commands::responses::PageWriteResult {
+    let result = serde_json::to_value(neha_space_api::responses::PageWriteResult {
         page: PageView {
             public_link: None,
             ..view
@@ -524,6 +532,7 @@ pub(super) async fn page_public_link_enable(
     pause_public_link_enable(command_id).await;
     let appended = match append_with_secrets(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -582,7 +591,7 @@ pub(super) async fn page_public_link_revoke(
         .page_public_link(page)
         .await
         .map_err(store_error)?;
-    let result = serde_json::to_value(crate::commands::responses::PageWriteResult {
+    let result = serde_json::to_value(neha_space_api::responses::PageWriteResult {
         page: PageView {
             public_link: None,
             ..view
@@ -593,7 +602,7 @@ pub(super) async fn page_public_link_revoke(
     let Some(link) = existing else {
         context
             .store()
-            .record_command_result(command_id, fingerprint, result.clone())
+            .record_command_result(command_id, fingerprint, account.id, result.clone())
             .await
             .map_err(store_error)?;
         return Ok(Outcome {
@@ -615,6 +624,7 @@ pub(super) async fn page_public_link_revoke(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -658,12 +668,7 @@ pub(super) async fn page_show(
     if page.owner == account.id {
         page.public_link = owner_public_link(context, page.id).await?;
     }
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(page).map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
-    })
+    Outcome::read(page)
 }
 
 /// Reads up to `MAX_LIBRARY_ITEMS` Pages of one Conversation the viewer may
@@ -983,7 +988,7 @@ pub(crate) async fn container_library(
                 LibraryPinKind::File => files.iter().any(|file| file.id == pin.item_id),
             })
             .collect::<Vec<_>>();
-        Ok(json!(super::responses::BoardLibraryResult {
+        Ok(json!(neha_space_api::responses::BoardLibraryResult {
             pages,
             files,
             pins,
@@ -1070,17 +1075,11 @@ pub(super) async fn page_library(
         .filter(|file| state.reads_container(file.chat, account.id))
         .collect::<Vec<_>>();
     let pins = pins_among(pins, &pages, &files);
-    Ok(Outcome {
-        committed: None,
-        result: serde_json::to_value(PageLibraryView {
-            bot,
-            pages,
-            files,
-            pins,
-        })
-        .map_err(json_error)?,
-        queued: Vec::new(),
-        events: Vec::new(),
+    Outcome::read(PageLibraryView {
+        bot,
+        pages,
+        files,
+        pins,
     })
 }
 
@@ -1212,7 +1211,7 @@ pub(super) async fn library_pin_set(
             "a User may pin at most {MAX_LIBRARY_PINS_PER_SCOPE} items in one Library"
         )));
     }
-    let result = serde_json::to_value(super::responses::LibraryPinSetResult {
+    let result = serde_json::to_value(neha_space_api::responses::LibraryPinSetResult {
         user: account.id,
         scope,
         item_kind,
@@ -1222,7 +1221,7 @@ pub(super) async fn library_pin_set(
     .map_err(json_error)?;
     context
         .store()
-        .record_command_result(command_id, fingerprint, result.clone())
+        .record_command_result(command_id, fingerprint, envelope.account.id, result.clone())
         .await
         .map_err(store_error)?;
     Ok(Outcome {

@@ -9,7 +9,7 @@ use neha::surface::{
     CommandCall, SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
     SkillSaveUndo, SkillUpdate,
 };
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     Skill, SkillAddResult, SkillDetail, SkillDraftConfirmResult, SkillDraftDismissResult,
     SkillDraftView, SkillRemoveResult, SkillSaveUndoResult, SkillUpdateSummary,
 };
@@ -1203,7 +1203,7 @@ mod tests {
     #[test]
     fn skill_draft_show_renders_the_summary_reminders_and_commands() {
         use neha::record::{SkillLibrary, SkillSaveReason};
-        use neha_space::commands::responses::{SkillDraftScriptView, SkillDraftView};
+        use neha_space_api::responses::{SkillDraftScriptView, SkillDraftView};
 
         let draft = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let view = SkillDraftView {

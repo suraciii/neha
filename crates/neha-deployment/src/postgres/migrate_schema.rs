@@ -17,7 +17,8 @@ use neha_record_sql::postgres::schema::{
     v63_schema_present, v64_schema_present, v65_schema_present, v66_schema_present,
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
-    v75_schema_present, v76_schema_present, v77_schema_present, validate_runtime_role,
+    v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
+    validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -404,7 +405,7 @@ async fn apply_offline_contract_with_role(
     verify_contract_objects_present(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
     let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
-    if effective_space_min < neha::schema::EVENT_FACTS_SCHEMA_VERSION {
+    if effective_space_min < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
         reconcile_space_rollouts(connection, true).await?;
     }
     if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
@@ -575,9 +576,11 @@ async fn apply_with_role(
                     // Reconcile every idle Space an N-1 Pod wrote during Expand
                     // before flipping `min_reader_version`, seed the schema 76
                     // `memory_tombstones` rows while the gate is still below
-                    // 76, and backfill the schema 77 event-fact columns and
-                    // `run_steers` table while the gate is still below 77. The
-                    // helper locks each Space's
+                    // 76, backfill the schema 77 event-fact columns and
+                    // `run_steers` table while the gate is still below 77, and
+                    // backfill the schema 78 `commands.actor_id` column from the
+                    // legacy `result["user"]` marker while the gate is still
+                    // below 78. The helper locks each Space's
                     // `space_cursors` row FOR UPDATE once, serializing with any
                     // Pod that is concurrently opening or appending to an idle
                     // Space. It runs before the usage-total table locks so the
@@ -663,9 +666,10 @@ async fn workspace_dir_table_lagging(
 /// `seed_rollout_backfills` is set (contract and offline rollouts), the schema
 /// 76 `memory_tombstones` rows while `min_reader_version < 76` and the schema
 /// 77 event-fact columns and `run_steers` rows from the retained events while
-/// `min_reader_version < 77`.
+/// `min_reader_version < 77`, and the schema 78 `commands.actor_id` column from
+/// the legacy `result["user"]` marker while `min_reader_version < 78`.
 ///
-/// Once `min_reader_version >= 77`, live writers own every table and column,
+/// Once `min_reader_version >= 78`, live writers own every table and column,
 /// so this helper is a strict no-op: otherwise a repeated `--expand`,
 /// offline run, or Host-only `--contract` would rebuild from stale/empty
 /// legacy metadata or rewrite post-contract facts.
@@ -687,7 +691,10 @@ async fn reconcile_space_rollouts(
         seed_rollout_backfills && effective_min < neha::schema::MEMORY_TOMBSTONES_SCHEMA_VERSION;
     let backfill_event_facts =
         seed_rollout_backfills && effective_min < neha::schema::EVENT_FACTS_SCHEMA_VERSION;
-    if !reconcile_dirs && !backfill_tombstones && !backfill_event_facts {
+    let backfill_command_actors =
+        seed_rollout_backfills && effective_min < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION;
+    if !reconcile_dirs && !backfill_tombstones && !backfill_event_facts && !backfill_command_actors
+    {
         return Ok(());
     }
     let spaces: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
@@ -701,6 +708,7 @@ async fn reconcile_space_rollouts(
         if reconcile_dirs
             && !backfill_tombstones
             && !backfill_event_facts
+            && !backfill_command_actors
             && !workspace_dir_table_lagging(connection, uuid).await?
         {
             continue;
@@ -745,6 +753,18 @@ async fn reconcile_space_rollouts(
                     other => PostgresError::Schema(SchemaError::Database(other.to_string())),
                 })?;
             neha_record_sql::projection::backfill_run_steers(&mut exec)
+                .await
+                .map_err(|error| match error {
+                    SqlError::Database(error) => PostgresError::Database(error),
+                    other => PostgresError::Schema(SchemaError::Database(other.to_string())),
+                })?;
+        }
+        if backfill_command_actors {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(uuid),
+            };
+            neha_record_sql::store::backfill_command_actor_ids(&mut exec)
                 .await
                 .map_err(|error| match error {
                     SqlError::Database(error) => PostgresError::Database(error),
@@ -831,11 +851,12 @@ async fn verify_contract_objects_present(
         || !v75_schema_present(connection).await?
         || !v76_schema_present(connection).await?
         || !v77_schema_present(connection).await?
+        || !v78_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects and valid clean indexes) and Host schema 15 through 23 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1041,6 +1062,8 @@ async fn read_version(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use neha_record_sql::postgres::schema::{
         OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, SPACE_TABLES,
     };
@@ -1054,7 +1077,7 @@ mod tests {
 
     use super::{
         ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
-        read_version,
+        read_version, v78_schema_present,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_host::HOST_SCHEMA_VERSION;
@@ -2645,8 +2668,12 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    /// A schema 75 writer predates the Memory tombstone projection. Online
+    /// expand no longer reaches it (the window is the previous two schemas),
+    /// so its deletions are caught up by the offline contract, which still
+    /// serves every supported source.
     #[tokio::test]
-    async fn contract_catches_up_memory_deletions_from_a_previous_writer() {
+    async fn offline_contract_catches_up_memory_deletions_from_a_previous_writer() {
         use neha::id::Id;
         use neha::memory::MemoryScope;
         use neha::record::{Author, EventDraft, EventKind};
@@ -2660,115 +2687,161 @@ mod tests {
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
-        sqlx::query("DROP TABLE memory_tombstones")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 75, min_reader_version = 75")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        run_migrate_schema(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
         let (space, bot, user, memory) = (Id::new(), Id::new(), Id::new(), Id::new());
         sqlx::query(
             "INSERT INTO host_spaces (id, address, name, owner_account_id, status, created_at) \
                      VALUES ($1, 'memories', 'Memories', 'owner', 'active', 0)",
         )
-        .bind(space.to_string())
+        .bind(*space.as_uuid())
         .execute(&mut *conn)
         .await
         .unwrap();
+        // Establish the live Bot and User that the memory belongs to before
+        // rewinding to the previous release's schema gate.
+        let (computer, chat) = (Id::new(), Id::new());
         let store = Arc::new(
             Store::open_postgres((*runtime).clone(), space)
                 .await
                 .unwrap(),
         );
-        // Establish the live Bot and User that the memory belongs to.
-        let (computer, chat) = (Id::new(), Id::new());
-        let projected = store.open_projected().await.unwrap();
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "old-memory-writer:setup",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(user),
-                        json!({"display_name": "Ada", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(user),
-                        json!({
-                            "computer": computer,
-                            "owner": user,
-                            "kind": "hosted",
-                            "workspace": "/tmp/workspace",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(user),
-                        json!({
-                            "bot": bot,
-                            "owner": user,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": chat,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(user),
-                        json!({"chat": chat, "owner": user, "bot": bot}),
-                    ),
-                ],
-            ))
+        {
+            let projected = store.open_projected().await.unwrap();
+            projected
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "old-memory-writer:setup",
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(user),
+                            json!({"display_name": "Ada", "is_admin": true}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(user),
+                            json!({
+                                "computer": computer,
+                                "owner": user,
+                                "kind": "hosted",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(user),
+                            json!({
+                                "bot": bot,
+                                "owner": user,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(user),
+                            json!({"chat": chat, "owner": user, "bot": bot}),
+                        ),
+                    ],
+                ))
+                .await
+                .unwrap();
+        }
+        drop(store);
+        // A pre-76 writer records the memory events without updating the new
+        // table. Rewind the schema gate and seed them the way its append left
+        // them, after the live setup rows exist.
+        sqlx::query("UPDATE neha_schema SET version = 75, min_reader_version = 75")
+            .execute(&mut *conn)
             .await
             .unwrap();
-        drop(projected);
-        // A pre-76 writer records the events without updating the new table.
-        store
-            .append(AppendRequest::new(
-                Id::new(),
-                "old-memory-writer",
-                vec![
-                    EventDraft::new(
-                        EventKind::MemoryAdded,
-                        Author::Bot(bot),
-                        json!({
-                            "memory":memory, "bot":bot, "kind":"note", "scope":"owner",
-                            "acting":user, "author":bot, "author_bot":true, "source":Id::new(),
-                            "source_kind":"run", "text":"removed during rollout"
-                        }),
-                    )
-                    .acting(user),
-                    EventDraft::new(
-                        EventKind::MemoryRemoved,
-                        Author::User(user),
-                        json!({"memory":memory}),
-                    ),
-                ],
-            ))
+        let last_seq: i64 =
+            sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        let events = [
+            (
+                EventKind::MemoryAdded,
+                Author::Bot(bot),
+                Some(user),
+                json!({
+                    "memory":memory, "bot":bot, "kind":"note", "scope":"owner",
+                    "acting":user, "author":bot, "author_bot":true, "source":Id::new(),
+                    "source_kind":"run", "text":"removed during rollout"
+                }),
+            ),
+            (
+                EventKind::MemoryRemoved,
+                Author::User(user),
+                None,
+                json!({"memory":memory}),
+            ),
+        ];
+        let event_count = events.len() as i64;
+        {
+            let mut tx = conn.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            for (offset, (kind, author, acting, data)) in events.into_iter().enumerate() {
+                let seq = last_seq + offset as i64 + 1;
+                sqlx::query(
+                    "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
+                     VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)",
+                )
+                .bind(*space.as_uuid())
+                .bind(seq)
+                .bind(kind.as_str())
+                .bind(kind.class().as_str())
+                .bind(i64::from(neha::record::KIND_VERSION))
+                .bind(serde_json::to_string(&author).unwrap())
+                .bind(acting.map(|id| id.to_string()))
+                .bind(Id::new().to_string())
+                .bind(serde_json::to_string(&data).unwrap())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            sqlx::query("UPDATE space_cursors SET last_seq = $2 WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .bind(last_seq + event_count)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        // Offline migration requires every Pod stopped; the setup Store's
+        // lease row is the only live heartbeat in this disposable database.
+        sqlx::query("DELETE FROM cluster_nodes")
+            .execute(&mut *conn)
             .await
             .unwrap();
-        let reader = store.reader();
-        let removed = || reader.user_removed_memories(bot, MemoryScope::Owner, None, user, 1);
         assert_eq!(
             count_space_rows(&mut conn, space, "memory_tombstones").await,
             0
         );
-        assert_eq!(removed().await.unwrap(), ["removed during rollout"]);
-        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+        run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap();
         assert_eq!(
             count_space_rows(&mut conn, space, "memory_tombstones").await,
             1
         );
-        assert_eq!(removed().await.unwrap(), ["removed during rollout"]);
+        let store = Store::open_postgres((*runtime).clone(), space)
+            .await
+            .unwrap();
+        let reader = store.reader();
+        assert_eq!(
+            reader
+                .user_removed_memories(bot, MemoryScope::Owner, None, user, 1)
+                .await
+                .unwrap(),
+            ["removed during rollout"]
+        );
         drop(store);
         drop(conn);
         admin.close().await;
@@ -3319,6 +3392,156 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    /// `--expand` installs the nullable schema 78 `commands.actor_id` column
+    /// without touching the rows an N-1 writer keeps inserting; `--contract`
+    /// seeds each legacy receipt's actor from its `result["user"]` marker once
+    /// those writers drained, and never overwrites a value a new writer stored.
+    #[tokio::test]
+    async fn contract_backfills_schema_78_command_actors_from_a_previous_writer() {
+        use neha::id::Id;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 77, min_reader_version = 77")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        let owner = Id::new();
+        let new_writer_actor = Id::new();
+        let legacy_owned = Id::new();
+        let legacy_malformed = Id::new();
+        let legacy_markerless = Id::new();
+        let new_writer = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'command-actors', 'Command Actors', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 4)")
+            .bind(*space.as_uuid())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert!(
+            v78_schema_present(&mut conn).await.unwrap(),
+            "expand installs the command actor column"
+        );
+
+        // The N-1 writer names only the columns it knows and records the
+        // acting User inside the result JSON; the schema 78 writer fills the
+        // column and its result carries no marker.
+        for (command, result) in [
+            (
+                legacy_owned,
+                serde_json::json!({"user": owner, "status": "done"}).to_string(),
+            ),
+            (
+                legacy_malformed,
+                serde_json::json!({"user": "not-an-id"}).to_string(),
+            ),
+            (
+                legacy_markerless,
+                serde_json::json!({"status": "done"}).to_string(),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO commands (space_id, command_id, fingerprint, first_seq, last_seq, result) \
+                 VALUES ($1, $2, 'legacy', 0, 0, $3)",
+            )
+            .bind(*space.as_uuid())
+            .bind(command.to_string())
+            .bind(result)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO commands (space_id, command_id, fingerprint, first_seq, last_seq, result, actor_id) \
+             VALUES ($1, $2, 'new', 0, 0, $3, $4)",
+        )
+        .bind(*space.as_uuid())
+        .bind(new_writer.to_string())
+        .bind(serde_json::json!({"user": owner}).to_string())
+        .bind(new_writer_actor.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // Expand stays N-1 compatible: it never backfills while a schema 77
+        // writer may still insert a marker-less row the backfill would miss.
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        let actors = actor_map(read_command_actors(&mut conn, space).await);
+        assert_eq!(
+            actors,
+            actor_map(vec![
+                (new_writer.to_string(), Some(new_writer_actor.to_string())),
+                (legacy_markerless.to_string(), None),
+                (legacy_malformed.to_string(), None),
+                (legacy_owned.to_string(), None),
+            ]),
+            "expand must not backfill command actors before contract"
+        );
+
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        let actors = actor_map(read_command_actors(&mut conn, space).await);
+        assert_eq!(
+            actors,
+            actor_map(vec![
+                (new_writer.to_string(), Some(new_writer_actor.to_string())),
+                (legacy_markerless.to_string(), None),
+                (legacy_malformed.to_string(), None),
+                (legacy_owned.to_string(), Some(owner.to_string())),
+            ]),
+            "contract seeds a valid legacy marker, skips the rest, and keeps a stored actor"
+        );
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    fn actor_map(actors: Vec<(String, Option<String>)>) -> BTreeMap<String, Option<String>> {
+        actors.into_iter().collect()
+    }
+
+    /// Reads one Space's `(command_id, actor_id)` receipts in command order.
+    async fn read_command_actors(
+        conn: &mut sqlx::PgConnection,
+        space: neha::id::Id,
+    ) -> Vec<(String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT command_id, actor_id FROM commands \
+             WHERE space_id = $1::uuid ORDER BY command_id",
+        )
+        .bind(space.to_string())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap()
+    }
+
     async fn count_space_rows(
         conn: &mut sqlx::PgConnection,
         space: neha::id::Id,
@@ -3843,7 +4066,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),

@@ -5933,6 +5933,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
     ];
     append(
         space.plane.store.as_ref(),
+        owner,
         Id::new(),
         format!("wait:{first}"),
         waiting_events,
@@ -6097,6 +6098,7 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
     ];
     append(
         space.plane.store.as_ref(),
+        owner,
         Id::new(),
         format!("group-approval-thread:{group}"),
         drafts,

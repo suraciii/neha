@@ -17,7 +17,7 @@ use neha_computer::daemon::bot::open_upload_body;
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
-use neha_space::commands::responses::RunShowResult;
+use neha_space_api::responses::RunShowResult;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1414,7 +1414,7 @@ impl BotSession {
     }
 
     /// Lists readable Pages and Files in the token's Conversation or Board Library.
-    pub async fn library(&self) -> Result<neha_space::commands::responses::BoardLibraryResult> {
+    pub async fn library(&self) -> Result<neha_space_api::responses::BoardLibraryResult> {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
@@ -1436,7 +1436,7 @@ impl BotSession {
     pub async fn board_read(
         &self,
         include_canvas: bool,
-    ) -> Result<neha_space::commands::responses::BotBoardReadResult> {
+    ) -> Result<neha_space_api::responses::BotBoardReadResult> {
         let response = accepted(
             self.request(reqwest::Method::GET, format!("{}/api/bot/board", self.url))
                 .query(&[("include_canvas", include_canvas)])
@@ -1453,7 +1453,7 @@ impl BotSession {
     }
 
     /// Lists the Tasks in the Container this Bot's shell is bound to.
-    pub async fn task_list(&self) -> Result<neha_space::commands::responses::BotTaskListResult> {
+    pub async fn task_list(&self) -> Result<neha_space_api::responses::BotTaskListResult> {
         let response = accepted(
             self.request(reqwest::Method::GET, format!("{}/api/bot/tasks", self.url))
                 .bearer_auth(&self.token)
@@ -1473,7 +1473,7 @@ impl BotSession {
         &self,
         task: Id,
         tail: usize,
-    ) -> Result<neha_space::commands::responses::BotTaskReadResult> {
+    ) -> Result<neha_space_api::responses::BotTaskReadResult> {
         let response = accepted(
             self.request(
                 reqwest::Method::GET,
@@ -1498,7 +1498,7 @@ impl BotSession {
         thread: Id,
         tail: usize,
         before_seq: Option<neha::seq::Seq>,
-    ) -> Result<neha_space::commands::responses::BotThreadReadResult> {
+    ) -> Result<neha_space_api::responses::BotThreadReadResult> {
         let mut query = vec![("tail", tail.to_string())];
         if let Some(seq) = before_seq {
             query.push(("before_seq", seq.to_string()));
@@ -2029,7 +2029,7 @@ fn check_declared_result<T: DeserializeOwned>(command: &CommandCall) -> Result<(
         .get("name")
         .and_then(Value::as_str)
         .context("the command has no name")?;
-    let declared = neha_space::commands::responses::CommandResultMap::result_type(name)
+    let declared = neha_space_api::responses::CommandResultMap::result_type(name)
         .with_context(|| format!("the command {name} has no declared result type"))?;
     let requested = std::any::type_name::<T>();
     if declared != requested {
@@ -2196,8 +2196,8 @@ pub mod test_support {
         credential: &Credential,
         run: Id,
         timeout: Duration,
-        on_view: impl FnMut(&neha_space::commands::responses::RunShowResult),
-    ) -> anyhow::Result<neha_space::commands::responses::RunShowResult> {
+        on_view: impl FnMut(&neha_space_api::responses::RunShowResult),
+    ) -> anyhow::Result<neha_space_api::responses::RunShowResult> {
         super::wait_for_run_within(credential, run, timeout, on_view).await
     }
 

@@ -9,12 +9,12 @@ use neha::id::Id;
 use neha::plugin::{McpUrlPreviewRequest, McpUrlPreviewView};
 use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
 use neha::surface::{CommandCall, McpAdd, VaultSecret};
-use neha_space::commands::responses::{
+use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
+use neha_space_api::responses::{
     McpAddResult, McpConnectResult, McpConnectionReason, McpOAuthClientResult,
     McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
     McpToolsResult,
 };
-use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
 use super::escape_text;
 use super::operator::OAuthClientAuthMethod;
@@ -1065,11 +1065,11 @@ mod tests {
     use neha::plugin::{McpUrlPreviewView, UrlToolView};
     use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
     use neha::surface::{CommandCall, McpAdd, McpSignInStart};
-    use neha_space::commands::responses::{
+    use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
+    use neha_space_api::responses::{
         McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
         McpOAuthClientView, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
     };
-    use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
     use crate::cli::{Cli, Top};
 

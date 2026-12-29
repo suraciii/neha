@@ -1827,7 +1827,7 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         .await
         .unwrap()
         .unwrap();
-    let winner_result = serde_json::to_value(crate::commands::responses::PageWriteResult {
+    let winner_result = serde_json::to_value(neha_space_api::responses::PageWriteResult {
         page: neha::surface::PageView {
             public_link: None,
             ..page_view
@@ -1874,6 +1874,7 @@ async fn a_replayed_public_link_enable_keeps_the_winning_snapshot_and_secret() {
         );
         super::super::append_with_secrets(
             space.plane.store.as_ref(),
+            owner.id,
             command,
             fingerprint,
             vec![draft],

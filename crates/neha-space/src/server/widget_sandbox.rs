@@ -826,6 +826,7 @@ pub(super) async fn widget_promote(
         .store
         .append(
             AppendRequest::new(command_id, fingerprint, vec![created, saved])
+                .with_actor(account.id)
                 .with_result(result_json),
         )
         .await

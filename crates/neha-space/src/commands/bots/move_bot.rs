@@ -200,28 +200,29 @@ pub(crate) async fn bot_move(
         )
     };
     moved.access = access;
-    let mut result = json!({
-        "bot": moved,
-        "from": viewed_computer(
-                &from_view,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
-            ),
-        "to": viewed_computer(
-                &to_view,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
-            ),
-    });
-    if !visible_folder && let Some(object) = result["bot"].as_object_mut() {
-        object.remove("working_dir");
+    if !visible_folder {
+        moved.working_dir = None;
     }
+    let result = serde_json::to_value(neha_space_api::responses::BotMoveResult {
+        bot: moved,
+        from: viewed_computer(
+            &from_view,
+            context.runtime(),
+            context.links(),
+            context.ssh(),
+            context.worker(),
+            context.compute_meter(),
+        ),
+        to: viewed_computer(
+            &to_view,
+            context.runtime(),
+            context.links(),
+            context.ssh(),
+            context.worker(),
+            context.compute_meter(),
+        ),
+    })
+    .map_err(json_error)?;
     let draft = EventDraft::new(
         EventKind::BotMoved,
         Author::User(account.id),
@@ -229,6 +230,7 @@ pub(crate) async fn bot_move(
     );
     let appended = append(
         context.store(),
+        account.id,
         command_id,
         fingerprint,
         vec![draft],
@@ -266,10 +268,8 @@ pub(crate) async fn bot_move(
         .map_err(|_| ApiError::internal("state lock"))?;
     let ended = context.screens().close_for_bot_locked(bot);
     for screen in &ended.sessions {
-        if let Some(link) = context.links().link(screen.computer) {
-            link.notify(neha_computer::HostFrame::ScreenClose {
-                session: screen.session.clone(),
-            });
+        if let Some(channel) = context.links().channel(screen.computer) {
+            channel.close_screen(&screen.session);
         }
     }
     // A run of the Bot that stood aside for the screen it left resumes too:
@@ -300,6 +300,7 @@ pub(crate) async fn bot_move(
     if !drafts.is_empty() {
         let recorded = append(
             context.store(),
+            account.id,
             Id::new(),
             format!("screen.control:move:{bot}"),
             drafts,

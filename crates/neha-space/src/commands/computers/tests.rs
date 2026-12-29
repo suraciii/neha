@@ -365,7 +365,7 @@ async fn an_existing_command_rolls_back_the_uncommitted_runtime_workspace() {
         space
             .plane
             .store
-            .claim_command(command, "create")
+            .claim_command(command, "create", account.id)
             .await
             .unwrap()
             .is_none()

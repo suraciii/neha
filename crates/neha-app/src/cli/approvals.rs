@@ -12,7 +12,7 @@ use neha::time::Timestamp;
 use neha_record::state::{
     ApprovalAudienceView, ApprovalExceptionView, ConversationView, QuestionView,
 };
-use neha_space::commands::responses::{
+use neha_space_api::responses::{
     ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult,
     ApprovalExceptionsResult, BotListEntry, PreferenceListResult, QuestionDecideResult, Rule,
     RuleAddResult, RuleRemoveResult,
@@ -297,7 +297,7 @@ pub(super) fn approval_decision_line(
     allow: bool,
     approval: Id,
 ) -> Result<String> {
-    if result.status == neha_space::commands::responses::ApprovalDecisionStatus::Expired {
+    if result.status == neha_space_api::responses::ApprovalDecisionStatus::Expired {
         bail!("Approval {approval} expired; no action was executed.");
     }
     let run = result.run.to_string();
@@ -580,7 +580,7 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
                 .filter(|view| pending_question_for(view, credential.account.id))
             {
                 let run = view.run;
-                let shown: neha_space::commands::responses::RunShowResult =
+                let shown: neha_space_api::responses::RunShowResult =
                     client::command_typed(&credential, CommandCall::RunShow { run }).await?;
                 if shown.status == neha::record::RunStatus::Waiting
                     && shown.question == Some(view.question)
@@ -649,7 +649,7 @@ pub(super) fn print_question_decision(
     question: Id,
     skipped: bool,
 ) -> Result<()> {
-    if result.status == Some(neha_space::commands::responses::QuestionDecideStatus::Expired) {
+    if result.status == Some(neha_space_api::responses::QuestionDecideStatus::Expired) {
         bail!("Question {question} expired; no answer was recorded.");
     }
     match (skipped, result.run) {

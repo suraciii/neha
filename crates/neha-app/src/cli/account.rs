@@ -12,8 +12,8 @@ use neha_host::{
     AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView, SpaceStatus,
 };
 use neha_record::state::UserView;
-use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
+use neha_space_api::responses::UserRoleResult;
 
 use crate::cli::resolve::confirm_destructive;
 use crate::client::{self, Credential};

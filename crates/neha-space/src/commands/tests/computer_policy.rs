@@ -162,6 +162,7 @@ async fn a_replayed_result_folds_the_removed_paused_policy() {
     let context = space.context();
     let record = neha_record_sql::store::CommandRecord {
         fingerprint: "old-policy".to_owned(),
+        actor_id: None,
         last_seq: neha::seq::Seq::ZERO,
         result: Some(json!({
             "computers": [

@@ -344,6 +344,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
                 },
                 Id::new(),
                 "stale-quota-policy",
+                owner.id,
                 serde_json::json!({"ok": true}),
             )
             .await,
@@ -361,6 +362,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
                 }),
                 Id::new(),
                 "stale-member-quota",
+                owner.id,
                 serde_json::json!({"ok": true}),
             )
             .await,
