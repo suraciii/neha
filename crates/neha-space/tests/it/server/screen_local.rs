@@ -3037,3 +3037,136 @@ async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn granted_local_app_act_forwards_screen_generation_and_refuses_when_user_holds_control() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        // Turn 1: granted Local `app_act` executes and forwards `Some(screen_generation)`.
+        tool(
+            "app_act",
+            json!({
+                "app": "WeChat",
+                "actions": [{"kind": "click", "target": "@obs-1:e1"}]
+            }),
+        ),
+        text("clicked"),
+        // Turn 2: User holds control of the Local Computer's screen -> refused
+        // cleanly without reaching the daemon.
+        tool(
+            "app_act",
+            json!({
+                "app": "WeChat",
+                "actions": [{"kind": "click", "target": "@obs-1:e1"}]
+            }),
+        ),
+        text("blocked"),
+    ])
+    .await;
+    let CommandCall::ProviderAdd(mut vision_provider) = provider_add(base) else {
+        unreachable!();
+    };
+    vision_provider.declarations[0] = declared_model(
+        "test-model",
+        128_000,
+        8_192,
+        true,
+        true,
+        ThinkingOverride::Disabled,
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(vision_provider),
+    )
+    .await;
+    enable_local_app_control(&mut socket).await;
+
+    let created = command(&mut socket, Id::new(), add_bot("Neha", None)).await;
+    let hosted_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let hosted_chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let (local_computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(114)).await;
+    let (local_bot_id, _local_chat) = local_bot(&mut socket, local_computer, "LocalDesk").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local_computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: local_computer,
+            bot: hosted_bot,
+        },
+    )
+    .await;
+    let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
+    wait_online(&mut socket, local_computer).await;
+
+    // Turn 1: `app_act` on the granted Local Computer forwards `Some(screen_generation)`.
+    let expected_gen = running
+        .test_fields()
+        .state
+        .read()
+        .unwrap()
+        .screen_generation(local_computer, hosted_bot);
+    let run1 = run_of(&submit(&mut socket, hosted_chat, "click ok", None).await);
+    let (id, screen_generation) = loop {
+        match next_host_frame(&mut device).await {
+            HostFrame::Action {
+                id,
+                action:
+                    neha_computer::channel::WireAction::Screen {
+                        command: ScreenCommand::AppAct { .. },
+                    },
+                screen_generation,
+                ..
+            } => break (id, screen_generation),
+            HostFrame::QueryPermissions | HostFrame::ScreenClose { .. } => {}
+            other => panic!("expected granted AppAct frame, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        screen_generation,
+        Some(expected_gen),
+        "granted Local app_act must forward the target Computer's screen_generation"
+    );
+    reply_action(&mut device, id, ActionStatus::Succeeded, "clicked").await;
+    let done1 = wait_run(&mut socket, run1).await;
+    assert_eq!(done1["status"], "succeeded", "{done1}");
+    assert_eq!(done1["actions"][0]["status"], "succeeded");
+
+    // Turn 2: User opens a viewer on the Local Computer and claims control ->
+    // granted Local `app_act` is refused cleanly and never reaches the daemon.
+    let mut viewer = open_viewer(&running, local_bot_id, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected control mode on claim, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    let run2 = run_of(&submit(&mut socket, hosted_chat, "click while controlled", None).await);
+    let done2 = wait_run(&mut socket, run2).await;
+    assert_eq!(done2["status"], "succeeded", "{done2}");
+    assert_eq!(done2["actions"][0]["status"], "failed");
+    let refusal = done2["actions"][0]["output"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("holds control"),
+        "expected User-control refusal, got: {refusal}"
+    );
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

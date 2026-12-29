@@ -479,10 +479,20 @@ pub fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -
         .collect()
 }
 
+/// Whether this Run is allowed Local application-control tools
+/// (`app_windows`, `app_observe`, `app_act`).
+///
+/// Interactive desktop control is offered only to non-Subagent Runs watched
+/// by the machine owner.
+#[must_use]
+pub fn run_allows_app_control(state: &State, run: &RunView) -> bool {
+    run.subagent.is_none() && state.attended_for_management(run)
+}
+
 /// The eligible granted Local Computers that currently offer application-control
 /// tools (`app_windows`, `app_observe`, `app_act`) to this Run.
 ///
-/// Subagents never receive interactive desktop tools.
+/// Subagents and unattended Runs never receive interactive desktop tools.
 #[must_use]
 pub fn eligible_granted_app_computers(
     state: &State,
@@ -490,7 +500,7 @@ pub fn eligible_granted_app_computers(
     bot: &BotView,
     links: &dyn BotLinksPort,
 ) -> Vec<Id> {
-    if run.subagent.is_some() {
+    if !run_allows_app_control(state, run) {
         return Vec::new();
     }
     eligible_granted_computers(state, run, bot)
@@ -514,17 +524,16 @@ pub fn run_offers_app_tools(
     state: &State,
     run: &RunView,
     bot: &BotView,
-    acting: Id,
     links: &dyn BotLinksPort,
 ) -> bool {
-    if run.subagent.is_some() {
+    if !run_allows_app_control(state, run) {
         return false;
     }
     let home = home_computer(run, bot);
     if state
         .computers
         .get(&home)
-        .is_some_and(|view| view.kind == "local" && links.offers_apps(state, view, acting))
+        .is_some_and(|view| view.kind == "local" && links.offers_apps(state, view, run.acting))
     {
         return true;
     }

@@ -2195,6 +2195,163 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     }
 }
 
+#[tokio::test]
+async fn unattended_app_act_is_refused_in_preflight_even_with_ask_rule_or_secret_fill() {
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha::record::RuleEffect;
+    use neha::vault::{VaultBots, VaultKind, VaultTemplate};
+    use neha_computer::ComputerRuntime as _;
+    use neha_loop::Recorder as _;
+    use neha_record::state::{RuleView, VaultView};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    // Leave `run` out of `state.attended_runs` so it is an unattended Run.
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    space.plane.links.connect_with_origin(
+        runtime.computer,
+        tx,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            available: Some(false),
+            local_viewing: false,
+            local_control: false,
+            apps: true,
+            has_app_driver: true,
+            supports_text_input: false,
+            supports_horizontal_wheel: false,
+            supports_app_scroll_target: true,
+            os: None,
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "atspi".into(),
+                state: "granted".into(),
+            }],
+        },
+    );
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let view = state.computers.get_mut(&runtime.computer).unwrap();
+        view.kind = "local".into();
+        view.owner = owner;
+        state
+            .first_use_allowed
+            .insert((bot, owner, runtime.computer));
+        // Add an explicit Ask rule for `app_act` AND a saved Vault secret so
+        // both the explicit-Ask and forced-secret-fill branches would wait for
+        // approval if preflight failed to refuse the unattended Run first.
+        state.rules.push(RuleView {
+            rule: Id::new(),
+            bot,
+            user: owner,
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::APP_ACT.to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server: None,
+            skill: None,
+            script: None,
+            screen: false,
+            app_computer: None,
+            computer: Some(runtime.computer),
+            seq: Seq::from_i64(10).unwrap(),
+        });
+        state.vault.push(VaultView {
+            entry: Id::new(),
+            owner,
+            kind: VaultKind::Secret,
+            name: "github_login".to_owned(),
+            label: "GitHub".to_owned(),
+            hint: String::new(),
+            bots: VaultBots::All,
+            template: Some(VaultTemplate::Login),
+            schema: None,
+            values: None,
+            ephemeral_run: None,
+            sealed: Some(Id::new()),
+            seq: Seq::from_i64(11).unwrap(),
+        });
+    }
+    let mut owner_account = account(false);
+    owner_account.id = owner;
+    crate::commands::feature_flags::labs_set_command(
+        &space.context(),
+        &owner_account,
+        Id::new(),
+        "enable-local-app-control-unattended".into(),
+        neha::surface::LabsSet {
+            key: "local_app_control".to_owned(),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+
+    let click_call = LoopCall {
+        call: "click-unattended".into(),
+        tool: neha_loop::tools::APP_ACT.into(),
+        arguments: json!({
+            "app": "WeChat",
+            "actions": [{"kind": "click", "target": "@obs-1:e1"}]
+        }),
+        ..LoopCall::default()
+    };
+    let secret_call = LoopCall {
+        call: "secret-unattended".into(),
+        tool: neha_loop::tools::APP_ACT.into(),
+        arguments: json!({
+            "app": "WeChat",
+            "actions": [{
+                "kind": "type_secret",
+                "target": "@obs-1:e2",
+                "entry": "github_login",
+                "field": "password"
+            }]
+        }),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, run),
+        vec![click_call.clone(), secret_call.clone()],
+    );
+    for (index, call) in [(0, &click_call), (1, &secret_call)] {
+        let auth = recorder
+            .approve(1, call, Id::new(), &[], false)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                auth,
+                neha_loop::Authorization::Refuse(ref reason)
+                    if reason == "app control requires the machine owner watching this conversation"
+            ),
+            "case {index} must refuse in preflight instead of creating an Approval Card: {auth:?}"
+        );
+        assert!(
+            space.plane.state.read().unwrap().runs[&run]
+                .approval
+                .is_none(),
+            "case {index} must not leave a waiting Approval Card"
+        );
+    }
+    // Dispatch must also refuse an unattended Run even if reached directly.
+    let refused_action = runtime
+        .execute(neha_loop::tools::action("app_windows", "{}").unwrap())
+        .await;
+    assert_eq!(refused_action.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        refused_action.output.text,
+        neha::computer::LOCAL_APP_CONTROL_REFUSAL
+    );
+}
+
 /// One real JPEG, as a Computer sends it.
 fn test_jpeg() -> Vec<u8> {
     neha_computer::encode_picture(&[0u8; 12], 2, 2)

@@ -207,13 +207,7 @@ impl RedactingRuntime<'_> {
                     return Err(format!("the Bot has no skill named {name:?}"));
                 };
                 let screen_tools = self.log.as_ref().is_some_and(|log| {
-                    neha_bot::run::screen_tools_visible(
-                        &state,
-                        self.bot,
-                        self.acting,
-                        self.run,
-                        log.links(),
-                    )
+                    neha_bot::run::screen_tools_visible(&state, self.bot, self.run, log.links())
                 });
                 let hosted_browser = self
                     .log
@@ -375,7 +369,7 @@ impl RedactingRuntime<'_> {
             return neha_computer::ActionResult::failed(reason);
         }
         let screen_action = matches!(&action, neha_computer::Action::Screen { .. });
-        let screen_generation = (target == self.computer)
+        let mut screen_generation = (target == self.computer)
             .then(|| self.screen_input_generation(&action))
             .flatten();
         let screen_input = matches!(
@@ -391,11 +385,9 @@ impl RedactingRuntime<'_> {
         }
         if screen_action
             && target != self.computer
-            && self.screens.blocks_action(target, self.bot, true)
+            && let Err(reason) = self.granted_screen_check(target, false).await
         {
-            return neha_computer::ActionResult::failed(
-                "the User currently holds control of that Computer's screen",
-            );
+            return neha_computer::ActionResult::failed(reason);
         }
         // Fail fast before Vault resolution or Worker wake when another active
         // Run already holds this screen's Run-level lease.
@@ -509,13 +501,11 @@ impl RedactingRuntime<'_> {
             self.require_observation();
             return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
         }
-        if screen_action
-            && target != self.computer
-            && self.screens.blocks_action(target, self.bot, true)
-        {
-            return neha_computer::ActionResult::failed(
-                "the User currently holds control of that Computer's screen",
-            );
+        if screen_action && target != self.computer {
+            match self.granted_screen_check(target, screen_input).await {
+                Ok(generation) => screen_generation = generation,
+                Err(reason) => return neha_computer::ActionResult::failed(reason),
+            }
         }
         // Acquire the Run-level screen lease atomically after User takeover
         // and geometry checks pass and before any Vault audit or screen frame
@@ -1002,7 +992,7 @@ impl RedactingRuntime<'_> {
             let screen = self
                 .plane
                 .is_some_and(|plane| plane.links.offers_screen(id, &view.kind));
-            let app_control = run.subagent.is_none()
+            let app_control = neha_bot::computer_access::run_allows_app_control(&state, run)
                 && self
                     .log
                     .as_ref()
@@ -1011,6 +1001,8 @@ impl RedactingRuntime<'_> {
                 let flag = neha::flags::FeatureFlag::LocalAppControl;
                 Some(if run.subagent.is_some() {
                     "subagent"
+                } else if !state.attended_for_management(run) {
+                    "unattended"
                 } else if view.owner != self.acting {
                     "owner_only"
                 } else if self.plane.is_some_and(|plane| {

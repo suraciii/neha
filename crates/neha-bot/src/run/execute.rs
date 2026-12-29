@@ -240,7 +240,7 @@ pub async fn compact_history(
         .find(|view| {
             view.bot == pending.bot.id && view.thread == thread && view.up_to_seq < snapshot.cutoff
         })
-        .map(|view| view.seq);
+        .map(|view| crate::run::journal::compaction_reply_anchor(view, snapshot.cutoff));
     let bot_replied = match prior_seq {
         None => true,
         Some(seq) => match store
@@ -442,8 +442,15 @@ pub async fn finish_recovered_final(
     if current.status != RunStatus::Running {
         runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
         if run.subagent.is_none() {
-            runs.flush_pending_background_compaction(store, run.bot, run.chat, run.thread_id)
-                .await;
+            runs.flush_pending_background_compaction(
+                store,
+                state,
+                host,
+                run.bot,
+                run.chat,
+                run.thread_id,
+            )
+            .await;
         }
         return Ok(Finished::Cancelled);
     }
@@ -513,8 +520,15 @@ pub async fn finish_recovered_final(
         .map_err(BotError::from_store_error)?;
     runs.clear_active_run(run.bot, run.chat, run.thread_id, run.id, run.subagent);
     if run.subagent.is_none() {
-        runs.flush_pending_background_compaction(store, run.bot, run.chat, run.thread_id)
-            .await;
+        runs.flush_pending_background_compaction(
+            store,
+            state,
+            host,
+            run.bot,
+            run.chat,
+            run.thread_id,
+        )
+        .await;
     }
     Ok(Finished::Completed(Vec::new()))
 }
@@ -522,8 +536,11 @@ pub async fn finish_recovered_final(
 /// Clears the lane's active Run marker and flushes any staged background
 /// compaction while holding the Bot's gate so no concurrent Run start or
 /// background staging can race the transition.
+#[allow(clippy::too_many_arguments)]
 async fn release_active_run_and_flush_pending(
     store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    host: &dyn BotHost,
     runs: &RunQueue,
     bot: Id,
     chat: Id,
@@ -537,10 +554,8 @@ async fn release_active_run_and_flush_pending(
     }
     let _gate = runs.gate(bot).await;
     runs.clear_active_run(bot, chat, thread_id, run, None);
-    if runs.active_run(bot, chat, thread_id).is_none() {
-        runs.flush_pending_background_compaction(store, bot, chat, thread_id)
-            .await;
-    }
+    runs.flush_pending_background_compaction(store, state, host, bot, chat, thread_id)
+        .await;
 }
 
 /// Writes the wait one standing-aside run records.
@@ -619,35 +634,21 @@ pub async fn finish_completion(
             error_code,
             error,
         } => (text, usage, succeeded, error_code, error),
-        RunOutcome::Waiting { .. } => {
-            release_active_run_and_flush_pending(
-                store,
-                runs,
+        RunOutcome::Waiting { .. } | RunOutcome::StandingAside { .. } => {
+            runs.clear_active_run(
                 pending.bot.id,
                 pending.chat.id(),
                 pending.thread_id,
                 pending.run,
                 pending.subagent,
-            )
-            .await;
-            return Ok(Finished::Waiting);
-        }
-        RunOutcome::StandingAside { .. } => {
-            release_active_run_and_flush_pending(
-                store,
-                runs,
-                pending.bot.id,
-                pending.chat.id(),
-                pending.thread_id,
-                pending.run,
-                pending.subagent,
-            )
-            .await;
+            );
             return Ok(Finished::Waiting);
         }
         RunOutcome::Cancelled => {
             release_active_run_and_flush_pending(
                 store,
+                state,
+                host,
                 runs,
                 pending.bot.id,
                 pending.chat.id(),
@@ -683,6 +684,8 @@ pub async fn finish_completion(
         if pending.subagent.is_none() {
             runs.flush_pending_background_compaction(
                 store,
+                state,
+                host,
                 pending.bot.id,
                 pending.chat.id(),
                 pending.thread_id,
@@ -752,13 +755,11 @@ pub async fn finish_completion(
     // The lane is idle under the same gate: a background summary staged while
     // this Main-lane Run was active can commit before the next Run reads its
     // history. A finishing Subagent never flushes its parent Main lane.
-    if pending.subagent.is_none()
-        && runs
-            .active_run(pending.bot.id, pending.chat.id(), pending.thread_id)
-            .is_none()
-    {
+    if pending.subagent.is_none() {
         runs.flush_pending_background_compaction(
             store,
+            state,
+            host,
             pending.bot.id,
             pending.chat.id(),
             pending.thread_id,
@@ -1417,13 +1418,8 @@ pub fn screens_offered(
     // eligible granted Local Computers; the Local branch above serves as a
     // fallback for minimal unit fixtures without a RunView in `state.runs`.
     if let Some(run) = state.runs.get(&pending.run) {
-        offer.app_tools = crate::computer_access::run_offers_app_tools(
-            &state,
-            run,
-            &pending.bot,
-            pending.acting,
-            links,
-        );
+        offer.app_tools =
+            crate::computer_access::run_offers_app_tools(&state, run, &pending.bot, links);
     }
     offer
 }
@@ -2026,18 +2022,7 @@ async fn background_compaction_inner(
         .find(|view| {
             view.bot == job.bot && view.thread == job.thread && view.up_to_seq < snapshot.cutoff
         })
-        // A staged background compaction flushed immediately after this Run's
-        // completion carries `view.seq > snapshot.cutoff` even though its
-        // summarized span ended at `view.up_to_seq` on an earlier turn; anchor
-        // the Bot-reply check at `view.up_to_seq` in that case instead of
-        // inverting `after > upto`.
-        .map(|view| {
-            if view.seq >= snapshot.cutoff {
-                view.up_to_seq
-            } else {
-                view.seq
-            }
-        });
+        .map(|view| crate::run::journal::compaction_reply_anchor(view, snapshot.cutoff));
     let bot_replied = match prior_after {
         None => true,
         Some(seq) => store
@@ -2077,6 +2062,18 @@ async fn background_compaction_inner(
             && StateAccess::container_kind(&*state, job.chat).is_some()
     });
     if !alive {
+        return Skipped;
+    }
+    if !matches!(
+        super::queue::compaction_accounts_active(
+            state,
+            deps.plane.host.as_ref(),
+            job.bot,
+            job.acting,
+        )
+        .await,
+        Ok(true)
+    ) {
         return Skipped;
     }
 
@@ -2139,70 +2136,78 @@ async fn background_compaction_inner(
         let notes = compactor
             .flush_with_tombstones(&conversation, &job.web_tools, &tombstones)
             .await;
-        // An inactive member gets no silent notes; the compaction may still
-        // finish and summarize.
-        if deps.plane.host.admit_write(job.acting, true).await.is_ok() {
-            let blocked: std::collections::HashSet<String> = tombstones
-                .iter()
-                .map(|text| neha::memory::normalize_memory_match_key(text))
-                .filter(|text| !text.is_empty())
-                .collect();
-            for note in notes {
-                if !blocked.is_empty()
-                    && blocked.contains(&neha::memory::normalize_memory_match_key(&note.text))
-                {
-                    continue;
-                }
-                let planned = match plan_flushed_note(
-                    &deps.plane.locks,
-                    store,
-                    state,
-                    job.bot,
-                    job.acting,
-                    job.chat,
-                    job.run,
-                    &note,
-                )
+        if !matches!(
+            super::queue::compaction_accounts_active(
+                state,
+                deps.plane.host.as_ref(),
+                job.bot,
+                job.acting,
+            )
+            .await,
+            Ok(true)
+        ) {
+            return Skipped;
+        }
+        let blocked: std::collections::HashSet<String> = tombstones
+            .iter()
+            .map(|text| neha::memory::normalize_memory_match_key(text))
+            .filter(|text| !text.is_empty())
+            .collect();
+        for note in notes {
+            if !blocked.is_empty()
+                && blocked.contains(&neha::memory::normalize_memory_match_key(&note.text))
+            {
+                continue;
+            }
+            let planned = match plan_flushed_note(
+                &deps.plane.locks,
+                store,
+                state,
+                job.bot,
+                job.acting,
+                job.chat,
+                job.run,
+                &note,
+            )
+            .await
+            {
+                Err(()) => break,
+                Ok(None) => continue,
+                Ok(Some(planned)) => planned,
+            };
+            let (_write, draft) = planned;
+            // The approvals lock is held across the Bot gate, the same
+            // order a foreground memory write takes. Unlike a live Run's
+            // append, this path checks draining and liveness instead of
+            // Run activity.
+            let _gate = runs.gate(job.bot).await;
+            if runs.draining() || deps.is_closed() {
+                return Skipped;
+            }
+            let alive = state.read().is_ok_and(|state| {
+                state.bots.contains_key(&job.bot)
+                    && StateAccess::container_kind(&*state, job.chat).is_some()
+            });
+            if !alive {
+                return Skipped;
+            }
+            let command = Id::new();
+            if let Err(error) = store
+                .append(AppendRequest::new(
+                    command,
+                    format!("run.record:{command}"),
+                    vec![draft],
+                ))
                 .await
-                {
-                    Err(()) => break,
-                    Ok(None) => continue,
-                    Ok(Some(planned)) => planned,
-                };
-                let (_write, draft) = planned;
-                // The approvals lock is held across the Bot gate, the same
-                // order a foreground memory write takes. Unlike a live Run's
-                // append, this path checks draining and liveness instead of
-                // Run activity.
-                let _gate = runs.gate(job.bot).await;
-                if runs.draining() || deps.is_closed() {
-                    return Skipped;
-                }
-                let alive = state.read().is_ok_and(|state| {
-                    state.bots.contains_key(&job.bot)
-                        && StateAccess::container_kind(&*state, job.chat).is_some()
-                });
-                if !alive {
-                    return Skipped;
-                }
-                let command = Id::new();
-                if let Err(error) = store
-                    .append(AppendRequest::new(
-                        command,
-                        format!("run.record:{command}"),
-                        vec![draft],
-                    ))
-                    .await
-                {
-                    tracing::warn!(
-                        target: "neha::store",
-                        event = "store.fail",
-                        operation = "record_compaction_note",
-                        error_message = scrub_error(&error.to_string()).as_str(),
-                        "cannot record a compaction note"
-                    );
-                    break;
-                }
+            {
+                tracing::warn!(
+                    target: "neha::store",
+                    event = "store.fail",
+                    operation = "record_compaction_note",
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "cannot record a compaction note"
+                );
+                break;
             }
         }
     }
@@ -2262,7 +2267,23 @@ async fn background_compaction_inner(
     if runs.draining() || deps.is_closed() {
         return Skipped;
     }
-    if runs.active_run(job.bot, job.chat, job.thread).is_some() {
+    if !matches!(
+        super::queue::compaction_accounts_active(
+            state,
+            deps.plane.host.as_ref(),
+            job.bot,
+            job.acting,
+        )
+        .await,
+        Ok(true)
+    ) {
+        return Skipped;
+    }
+    let lane_busy = match state.read() {
+        Ok(guard) => runs.main_lane_busy(&guard, job.bot, job.chat, job.thread),
+        Err(_) => return Skipped,
+    };
+    if lane_busy {
         runs.store_pending_background_compaction(job.bot, job.chat, job.thread, prepared);
         return Done;
     }
@@ -2730,6 +2751,8 @@ pub async fn execute_run<R: RunActionRuntime>(
         let Some(loop_result) = loop_result else {
             release_active_run_and_flush_pending(
                 store,
+                state,
+                deps.plane.host.as_ref(),
                 runs,
                 pending.bot.id,
                 pending.chat.id(),
@@ -2744,16 +2767,13 @@ pub async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
-                release_active_run_and_flush_pending(
-                    store,
-                    runs,
+                runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                )
-                .await;
+                );
                 return Ok(Finished::Waiting);
             }
             // The stop command already recorded the end; the loop wrote
@@ -2761,6 +2781,8 @@ pub async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::Cancelled) => {
                 release_active_run_and_flush_pending(
                     store,
+                    state,
+                    deps.plane.host.as_ref(),
                     runs,
                     pending.bot.id,
                     pending.chat.id(),
@@ -2794,16 +2816,13 @@ pub async fn execute_run<R: RunActionRuntime>(
                 if !recorder.recorded_control_request_wait {
                     record_standing_aside(store, state, &pending, &reason, &skipped).await?;
                 }
-                release_active_run_and_flush_pending(
-                    store,
-                    runs,
+                runs.clear_active_run(
                     pending.bot.id,
                     pending.chat.id(),
                     pending.thread_id,
                     pending.run,
                     pending.subagent,
-                )
-                .await;
+                );
                 return Ok(Finished::Waiting);
             }
             Ok(RunOutcome::Reply {
@@ -2824,6 +2843,8 @@ pub async fn execute_run<R: RunActionRuntime>(
             Err(LoopError::Cancelled) => {
                 release_active_run_and_flush_pending(
                     store,
+                    state,
+                    deps.plane.host.as_ref(),
                     runs,
                     pending.bot.id,
                     pending.chat.id(),
@@ -3685,7 +3706,9 @@ mod tests {
                     last_message_preview: None,
                 },
             );
-            guard.runs.insert(hosted_run.id, hosted_run);
+            let hosted_run_id = hosted_run.id;
+            guard.runs.insert(hosted_run_id, hosted_run);
+            guard.attended_runs.insert(hosted_run_id);
             guard.computer_order.push(hosted);
             guard.computer_order.push(granted_local);
             guard.computer_grants.insert((granted_local, hosted_bot));

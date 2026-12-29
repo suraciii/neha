@@ -1649,6 +1649,8 @@ async fn a_staged_background_summary_commits_before_the_next_run_started_and_nev
     );
     runs.flush_background_compaction_for_test(
         &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        fixture.space.plane.as_ref(),
         fixture.bot,
         fixture.chat,
         None,
@@ -1735,6 +1737,695 @@ async fn a_post_run_snapshot_includes_the_reply_and_excludes_later_messages() {
             .iter()
             .all(|message| message.text != "later question"),
         "a Message written after the Run completed stays out"
+    );
+    fixture.shutdown().await;
+}
+
+/// Starting a Subagent Run never flushes a background compaction staged on its
+/// parent Main lane while the parent Main Run is still running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_start_does_not_flush_parent_main_lanes_staged_compaction() {
+    use neha_bot::run::journal::PreparedCompaction;
+
+    let (gate_entered, gate_release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let entered = Arc::clone(&gate_entered);
+    let release = Arc::clone(&gate_release);
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(_body): axum::Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            async move {
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                if attempt == 1 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": "the answer"}}]})
+                );
+                axum::response::Response::builder()
+                    .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                    .body(axum::body::Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture =
+        RunSpace::open_with_provider(format!("http://{addr}/v1"), requests, provider_task).await;
+    let first = fixture.send("hello").await;
+    wait_run_terminal(&fixture.space, first).await;
+    let messages = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .messages_after(fixture.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    let bot_reply = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::Bot(_)))
+        .expect("the Bot reply");
+
+    // Start a real Main-lane Run and hold it in flight on the provider gate,
+    // then stage a background compaction on that same Main lane.
+    let parent_run = fixture.send("parent turn").await;
+    tokio::time::timeout(Duration::from_secs(5), gate_entered.notified())
+        .await
+        .expect("parent Main Run reached provider");
+    let parent_message = fixture.space.plane.state.read().unwrap().runs[&parent_run].message;
+    let runs = Arc::clone(&fixture.space.plane.runs);
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        PreparedCompaction {
+            chat: fixture.chat,
+            thread: None,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            up_to_seq: bot_reply.seq,
+            summary: "staged while parent runs".to_owned(),
+        },
+    );
+
+    // Queue and run a Subagent under the same `(bot, chat, None)`. Its
+    // `start_run` must leave the parent Main lane's staged compaction untouched.
+    let subagent = Id::new();
+    let child_run = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            &format!("subagent-start-no-flush:{child_run}"),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child_run,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": child_run,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Child helper",
+                        "subagent_parent": parent_run,
+                        "input": "do quick task",
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    runs.enqueue_subagent_for_test(fixture.space.deps(), fixture.bot, subagent);
+    let child_done = wait_run_terminal(&fixture.space, child_run).await;
+    assert_eq!(child_done.status, RunStatus::Succeeded, "{child_done:?}");
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "Subagent start_run must not flush parent Main lane's staged compaction"
+    );
+
+    // Releasing the parent Main Run lets it finish and flush the staged summary.
+    let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
+    gate_release.notify_one();
+    let parent_done = wait_run_terminal(&fixture.space, parent_run).await;
+    assert_eq!(parent_done.status, RunStatus::Succeeded, "{parent_done:?}");
+    let committed =
+        wait_for_chat_compaction(&fixture.space, fixture.bot, fixture.chat, &compacted).await;
+    assert_eq!(committed.summary, "staged while parent runs");
+    fixture.shutdown().await;
+}
+
+/// Pausing a Main-lane Run into `Waiting` does not flush a staged background
+/// compaction mid-Run; it remains staged until the Run reaches a terminal end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_run_does_not_flush_staged_compaction_until_completion() {
+    use neha::record::RuleEffect;
+    use neha_bot::run::journal::PreparedCompaction;
+    use neha_record::state::RuleView;
+
+    let (gate_entered, gate_release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let entered = Arc::clone(&gate_entered);
+    let release = Arc::clone(&gate_release);
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(_body): axum::Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            async move {
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                let body = match attempt {
+                    0 => format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices": [{"delta": {"content": "turn 1 reply"}}]})
+                    ),
+                    1 => {
+                        entered.notify_one();
+                        release.notified().await;
+                        let tool_call = json!({"choices": [{
+                            "delta": {"tool_calls": [{
+                                "index": 0,
+                                "id": "call-wait",
+                                "type": "function",
+                                "function": {"name": "shell", "arguments": "{\"command\":\"echo hi\"}"},
+                            }]},
+                            "finish_reason": "tool_calls",
+                        }]});
+                        format!("data: {tool_call}\n\ndata: [DONE]\n\n")
+                    }
+                    _ => format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices": [{"delta": {"content": "turn 2 done"}}]})
+                    ),
+                };
+                axum::response::Response::builder()
+                    .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                    .body(axum::body::Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let fixture =
+        RunSpace::open_with_provider(format!("http://{addr}/v1"), requests, provider_task).await;
+    let first = fixture.send("turn 1").await;
+    wait_run_terminal(&fixture.space, first).await;
+    let messages = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .messages_after(fixture.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    let bot_reply = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::Bot(_)))
+        .expect("turn 1 Bot reply");
+
+    // Force Turn 2's shell call into `RunStatus::Waiting`.
+    let computer = fixture.space.plane.state.read().unwrap().bots[&fixture.bot].computer;
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .rules
+        .push(RuleView {
+            rule: Id::new(),
+            bot: fixture.bot,
+            user: fixture.owner,
+            effect: RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server: None,
+            skill: None,
+            script: None,
+            screen: false,
+            app_computer: None,
+            computer: Some(computer),
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+        });
+
+    let second = fixture.send("turn 2").await;
+    tokio::time::timeout(Duration::from_secs(5), gate_entered.notified())
+        .await
+        .expect("turn 2 reached provider");
+
+    // Stage a background compaction while Turn 2 is executing, then release
+    // Turn 2 to transition into `RunStatus::Waiting`.
+    let runs = Arc::clone(&fixture.space.plane.runs);
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        PreparedCompaction {
+            chat: fixture.chat,
+            thread: None,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            up_to_seq: bot_reply.seq,
+            summary: "staged during waiting run".to_owned(),
+        },
+    );
+    gate_release.notify_one();
+
+    let waiting = wait_run_status(&fixture.space, second, RunStatus::Waiting).await;
+    let approval = waiting.approval.expect("shell call awaits approval");
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "entering RunStatus::Waiting must not flush staged compaction mid-Run"
+    );
+
+    // An explicit flush while the Run is still `Waiting` must also keep it
+    // staged (`main_lane_busy` sees the `Waiting` Run).
+    runs.flush_background_compaction_for_test(
+        &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        fixture.space.plane.as_ref(),
+        fixture.bot,
+        fixture.chat,
+        None,
+    )
+    .await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "a Waiting Run keeps the Main lane busy against background compaction flush"
+    );
+
+    // Approving the card lets Turn 2 finish, which flushes the staged summary.
+    let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
+    let mut owner = account(true);
+    owner.id = fixture.owner;
+    let outcome = crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &owner,
+        Id::new(),
+        format!("approve-wait:{approval}"),
+        approval,
+        true,
+        false,
+        None,
+    )
+    .await
+    .expect("approval decided");
+    let deps = fixture.space.deps().clone();
+    for bot in &outcome.queued {
+        deps.plane.runs.enqueue_deps(&deps, *bot);
+    }
+    let finished = wait_run_terminal(&fixture.space, second).await;
+    assert_eq!(finished.status, RunStatus::Succeeded, "{finished:?}");
+    let committed =
+        wait_for_chat_compaction(&fixture.space, fixture.bot, fixture.chat, &compacted).await;
+    assert_eq!(committed.summary, "staged during waiting run");
+    fixture.shutdown().await;
+}
+
+/// A frozen/inactive delegated Account drops staged compactions instead of
+/// committing them, and background pre-compaction skips without making Model
+/// calls or writing `ChatCompacted`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction() {
+    use neha_bot::run::journal::PreparedCompaction;
+    use std::sync::atomic::AtomicBool;
+
+    struct ToggleMemberAuthority {
+        active: Arc<AtomicBool>,
+        inactive_observed: Arc<tokio::sync::Notify>,
+    }
+
+    impl crate::server::SessionAuthority for ToggleMemberAuthority {
+        fn session_cookie_name(&self, _space_id: &str) -> String {
+            "neha_toggle_session".to_owned()
+        }
+        fn resolve_token<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _token: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Option<crate::server::DelegatedIdentity>, String>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+        fn exchange_handoff<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _code: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Option<crate::server::DelegatedSignIn>, String>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+        fn live_sessions<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn all_live_sessions<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Vec<Id>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn space_session_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+            _host_session_id: Id,
+            _source: crate::server::DelegatedCredentialSource,
+        ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+            let active = self.active.load(Ordering::SeqCst);
+            Box::pin(async move { Ok(active) })
+        }
+        fn member_active<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _subject: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<bool, String>> {
+            let active = self.active.load(Ordering::SeqCst);
+            if !active {
+                self.inactive_observed.notify_waiters();
+            }
+            Box::pin(async move { Ok(active) })
+        }
+        fn touch_session<'a>(
+            &'a self,
+            _session: Id,
+        ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn root_origin<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn space_name<'a>(
+            &'a self,
+            _space_id: &'a str,
+        ) -> crate::server::BoxFuture<'a, Result<Option<String>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn revoke_session<'a>(
+            &'a self,
+            _session: Id,
+        ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revoke_space_session<'a>(
+            &'a self,
+            _space_id: &'a str,
+            _session: Id,
+        ) -> crate::server::BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn revoke_all<'a>(
+            &'a self,
+            _subject: &'a str,
+            _caller: Id,
+        ) -> crate::server::BoxFuture<'a, Result<Option<Vec<Id>>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn requires_delegated_subject(&self) -> bool {
+            true
+        }
+    }
+
+    let member_active = Arc::new(AtomicBool::new(true));
+    let inactive_observed = Arc::new(tokio::sync::Notify::new());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let freeze_on_turn_2 = Arc::clone(&member_active);
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(_body): axum::Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            let freeze_on_turn_2 = Arc::clone(&freeze_on_turn_2);
+            async move {
+                let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                // Freeze the Account right as Turn 2 answers, before
+                // background pre-compaction begins.
+                if attempt == 1 {
+                    freeze_on_turn_2.store(false, Ordering::SeqCst);
+                }
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": "the answer"}}]})
+                );
+                axum::response::Response::builder()
+                    .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                    .body(axum::body::Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let space = TestSpace::builder()
+        .authority(Arc::new(ToggleMemberAuthority {
+            active: Arc::clone(&member_active),
+            inactive_observed: Arc::clone(&inactive_observed),
+        }))
+        .live_runs()
+        .open()
+        .await;
+    let delegated = space
+        .plane
+        .identity
+        .create_delegated_account("neha-host", "sub-ada", "Ada", neha::role::Role::Owner)
+        .await
+        .unwrap();
+    let owner = delegated.id;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "frozen-account-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let provider = Id::new();
+    let model = Id::new();
+    let provider_view: ProviderView = serde_json::from_value(json!({
+        "id": provider,
+        "protocol": "chat_completions",
+        "base_url": format!("http://{addr}/v1"),
+        "enabled": true,
+    }))
+    .unwrap();
+    let model_view: ModelView = serde_json::from_value(json!({
+        "id": model,
+        "provider": provider,
+        "name": "atlas",
+        "context_limit": 128_000,
+        "max_output": 8_192,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "is_default": true,
+    }))
+    .unwrap();
+    space
+        .plane
+        .secrets
+        .store_provider_key(provider, "sk-test")
+        .await
+        .unwrap();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.providers.insert(provider, provider_view);
+        state.models.insert(model, model_view);
+        state.bots.get_mut(&bot).unwrap().model = Some(model);
+    }
+    let fixture = RunSpace {
+        space,
+        owner,
+        bot,
+        chat,
+        provider_requests: requests,
+        provider_task,
+    };
+
+    // Turn 1: completes while Account is active.
+    let filler = "context ".repeat(20_000);
+    let first = fixture.send(&format!("first turn {filler}")).await;
+    wait_run_terminal(&fixture.space, first).await;
+    let messages = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .messages_after(fixture.chat, None, neha::seq::Seq::ZERO, None)
+        .await
+        .unwrap();
+    let first_reply = messages
+        .iter()
+        .find(|message| matches!(message.author, Author::Bot(_)))
+        .expect("turn 1 Bot reply");
+
+    // Part 1: a staged compaction is dropped (not committed and not restored)
+    // when flushed while the Account is frozen.
+    let runs = Arc::clone(&fixture.space.plane.runs);
+    runs.stage_background_compaction_for_test(
+        fixture.bot,
+        fixture.chat,
+        None,
+        PreparedCompaction {
+            chat: fixture.chat,
+            thread: None,
+            bot: fixture.bot,
+            acting: fixture.owner,
+            up_to_seq: first_reply.seq,
+            summary: "staged before freeze".to_owned(),
+        },
+    );
+    member_active.store(false, Ordering::SeqCst);
+    runs.flush_background_compaction_for_test(
+        &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        fixture.space.plane.as_ref(),
+        fixture.bot,
+        fixture.chat,
+        None,
+    )
+    .await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "frozen Account must not commit a staged compaction"
+    );
+    // Re-activating and flushing again confirms the staged summary was dropped.
+    member_active.store(true, Ordering::SeqCst);
+    runs.flush_background_compaction_for_test(
+        &fixture.space.plane.store,
+        &fixture.space.plane.state,
+        fixture.space.plane.as_ref(),
+        fixture.bot,
+        fixture.chat,
+        None,
+    )
+    .await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "a staged compaction dropped for a frozen Account must stay dropped"
+    );
+
+    // Part 2: Turn 2 crosses the soft line and freezes the Account right as
+    // it finishes; the spawned background pre-compaction checks account
+    // activity, observes inactive, and skips without any extra Model calls or
+    // `ChatCompacted` writes.
+    let observed = inactive_observed.notified();
+    tokio::pin!(observed);
+    let second = fixture.send(&format!("second turn {filler}")).await;
+    wait_run_terminal(&fixture.space, second).await;
+    tokio::time::timeout(Duration::from_secs(10), observed.as_mut())
+        .await
+        .expect("background pre-compaction checked frozen account activity");
+    assert_eq!(
+        fixture.provider_requests.load(Ordering::SeqCst),
+        2,
+        "frozen Account background pre-compaction must not invoke flush or summary Model calls"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .compaction(fixture.chat, None, fixture.bot)
+            .await
+            .unwrap()
+            .is_none(),
+        "frozen Account background pre-compaction must not write ChatCompacted"
     );
     fixture.shutdown().await;
 }

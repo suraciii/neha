@@ -4253,20 +4253,14 @@ pub fn guide_scene(
 /// Computer that only speaks the legacy tool family, or a Hosted Computer
 /// that offers screen/browser tools instead, does not advertise Local app
 /// guidance it cannot follow.
-pub fn screen_tools_visible(
-    state: &State,
-    bot: Id,
-    acting: Id,
-    run: Id,
-    links: &dyn BotLinksPort,
-) -> bool {
+pub fn screen_tools_visible(state: &State, bot: Id, run: Id, links: &dyn BotLinksPort) -> bool {
     let Some(run) = state.runs.get(&run) else {
         return false;
     };
     let Some(bot) = state.bots.get(&bot) else {
         return false;
     };
-    crate::computer_access::run_offers_app_tools(state, run, bot, acting, links)
+    crate::computer_access::run_offers_app_tools(state, run, bot, links)
 }
 
 /// Whether this scene may read one named reference of one built-in guide.

@@ -317,6 +317,29 @@ impl RedactingRuntime<'_> {
             .is_some_and(|expected| state.screen_generation(self.computer, self.bot) != expected)
     }
 
+    /// Checks whether a granted Computer's screen allows one screen action
+    /// under its control guard, returning the screen generation to attach when
+    /// `screen_input` is true.
+    pub(super) async fn granted_screen_check(
+        &self,
+        target: Id,
+        screen_input: bool,
+    ) -> Result<Option<u64>, &'static str> {
+        let Ok(_ordering) = self.screens.lock_control(target, self.bot).await else {
+            return Err("the Space is closed");
+        };
+        if self.screens.blocks_action(target, self.bot, true) {
+            return Err("the User currently holds control of that Computer's screen");
+        }
+        if !screen_input {
+            return Ok(None);
+        }
+        let Ok(state) = self.state.read() else {
+            return Err("the Space state is locked");
+        };
+        Ok(Some(state.screen_generation(target, self.bot)))
+    }
+
     /// Records that one run owes a fresh screenshot after a refused input.
     pub(super) fn require_observation(&self) {
         if let Ok(mut state) = self.state.write() {
@@ -743,10 +766,8 @@ impl RedactingRuntime<'_> {
                     "the screen changed hands before the action ran",
                 ));
             }
-        } else if self.screens.blocks_action(target, self.bot, true) {
-            return Some(ActionResult::failed(
-                "the User currently holds control of that Computer's screen",
-            ));
+        } else if let Err(reason) = self.granted_screen_check(target, false).await {
+            return Some(ActionResult::failed(reason));
         }
 
         None

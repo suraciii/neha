@@ -3013,7 +3013,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 .bot_replied_since(BotReplyQuery {
                     chat: self.log.chat,
                     thread,
-                    after: view.seq,
+                    after: super::compaction_reply_anchor(view, cutoff),
                     upto: cutoff,
                 })
                 .await
