@@ -36,7 +36,9 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
     channels on Smart sync. `介`, `旅`, `票`, `酒`, `店`, `神`, and `扮` moved
     from `common` to `core` for the New Bot form and picture controls. `积`
     (U+79EF), `扣` (U+6263), and `耗` (U+8017) moved from `common` to `core`
-    for Account Credits copy.
+    for Account Credits copy. `剪` (U+526A), `核` (U+6838), `涉` (U+6D89), and
+    `尽` (U+5C3D) moved from `common` to `core` for the Auto review approval
+    copy.
   - `common` (2,891 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters

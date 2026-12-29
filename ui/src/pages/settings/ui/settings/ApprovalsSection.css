@@ -23,17 +23,28 @@
     line-height: 1.5;
   }
 
+  .approvals-group__note {
+    padding-block: 0;
+    color: var(--ink-3);
+    line-height: 20px;
+  }
+
+  .approvals-mode-title {
+    margin: 0;
+    padding-inline: var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 20px;
+  }
+
   .approvals-box {
     min-width: 0;
     padding-inline: var(--sp-3);
-    border: 1px solid var(--card-line);
     border-radius: var(--r-card-phone);
     background: var(--raised);
+    box-shadow: var(--elev-composer);
     overflow-wrap: anywhere;
-  }
-
-  .approvals-box + .approvals-box {
-    margin-top: var(--sp-1);
   }
 
   .approvals-row,
@@ -73,6 +84,119 @@
     min-width: 0;
   }
 
+  /* Each approval mode is one whole-row radio with its plain-language
+     explanation underneath, so the choice reads without opening a picker. */
+  .approvals-mode {
+    width: 100%;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-1);
+    cursor: pointer;
+  }
+
+  .approvals-mode .approvals-row__copy {
+    flex: 1;
+    gap: var(--gap-detail);
+    justify-items: start;
+  }
+
+  .approvals-mode .approvals-row__label {
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  .approvals-mode .approvals-row__hint {
+    color: var(--ink-3);
+    line-height: 20px;
+  }
+
+  .approvals-mode input[type="radio"] {
+    appearance: none;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: calc(var(--sp-1) / 4) 0 0;
+    border: 1px solid var(--ink-4);
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .approvals-mode input[type="radio"]::before {
+    content: none;
+  }
+
+  .approvals-mode input[type="radio"]:checked {
+    border: 5px solid var(--ink);
+  }
+
+  .approvals-mode:has(input[type="radio"]:checked) .approvals-row__label {
+    font-weight: 600;
+  }
+
+  .approvals-mode input[type="radio"]:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
+  .approvals-mode input[type="radio"]:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .approvals-mode:has(input[type="radio"]:disabled) {
+    cursor: not-allowed;
+  }
+
+  :where(html:not([data-touch])) .approvals-mode:hover .approvals-row__label {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .approvals-model {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--gap-cluster);
+    align-items: center;
+    padding: var(--sp-3) var(--sp-1) var(--sp-1);
+  }
+
+  .approvals-model .approvals-row__label {
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  .approvals-model .permission-choice,
+  .approvals-model .approvals-readonly {
+    justify-self: end;
+    max-width: 100%;
+  }
+
+  .approvals-model__effective {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--sp-1));
+    margin: var(--sp-2) var(--sp-1) 0;
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-pill);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+  }
+
+  .approvals-model__hint {
+    margin: var(--sp-2) var(--sp-1) var(--sp-3);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 20px;
+  }
+
   .approvals-row__hint,
   .approvals-box__state,
   .approvals-box__assist,
@@ -86,7 +210,7 @@
     line-height: 1.5;
   }
 
-  .approvals-row :is(.permission-choice, .approvals-readonly) {
+  .approvals-row:not(.approvals-model) :is(.permission-choice, .approvals-readonly) {
     flex: 0 1 auto;
     max-width: 52%;
   }
@@ -448,6 +572,24 @@
 
     .approvals-device .permission-choice {
       max-width: 42%;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .approvals-box {
+      outline: 1px solid CanvasText;
+      box-shadow: none;
+    }
+
+    .approvals-mode input[type="radio"] {
+      appearance: auto;
+    }
+
+    .approvals-mode input[type="radio"]:focus-visible,
+    .approvals-model .permission-choice__trigger:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+      box-shadow: none;
     }
   }
 }

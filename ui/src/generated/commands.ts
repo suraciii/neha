@@ -158,6 +158,11 @@ review_context?: ApprovalReviewContext | null,
  */
 review_unavailable?: boolean,
 /**
+ * Whether Auto review was selected but the reviewer did not finish, so
+ * the card asks the User.
+ */
+review_failed?: boolean,
+/**
  * The editable outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft | null,

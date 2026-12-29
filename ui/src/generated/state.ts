@@ -144,6 +144,11 @@ review_context?: ApprovalReviewContext,
  */
 review_unavailable?: boolean,
 /**
+ * Whether Auto review was selected but the reviewer did not finish, so
+ * the card asks the User.
+ */
+review_failed?: boolean,
+/**
  * The outgoing draft, when this card asks to send externally.
  */
 outgoing_draft?: OutgoingDraft,

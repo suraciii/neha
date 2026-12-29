@@ -483,6 +483,7 @@ impl RunRecorder<'_, '_> {
         };
         let mut review_reason = None;
         let mut review_unavailable = false;
+        let mut review_failed = false;
         match web_fetch_gate(mode, self.external_taint, minimal_may_skip) {
             WebFetchGate::Allow => {
                 return Ok(neha_loop::Authorization::Allow(
@@ -524,9 +525,11 @@ impl RunRecorder<'_, '_> {
                     AutoReviewOutcome::Ask {
                         reason,
                         review_unavailable: unavailable,
+                        review_failed: failed,
                     } => {
                         review_reason = reason;
                         review_unavailable = unavailable;
+                        review_failed = failed;
                     }
                 }
             }
@@ -544,6 +547,7 @@ impl RunRecorder<'_, '_> {
             &target.url,
             review_reason,
             review_unavailable,
+            review_failed,
         );
         if let Some(refusal) = record_approval_requested(
             &self.log,
@@ -752,6 +756,7 @@ fn web_fetch_card_draft(
     url: &str,
     review_reason: Option<String>,
     review_unavailable: bool,
+    review_failed: bool,
 ) -> ApprovalCardDraft {
     let summary = neha_record::approval_text::clip_summary(&format!(
         "web_fetch: {}",
@@ -762,6 +767,7 @@ fn web_fetch_card_draft(
         lasting_scope_display: None,
         review_reason,
         review_unavailable,
+        review_failed,
         ..ApprovalCardDraft::new(
             bot,
             computer,
@@ -1602,6 +1608,7 @@ impl Recorder for RunRecorder<'_, '_> {
         // that behavior when the reviewer is unavailable or errors.
         let mut review_reason = None;
         let mut review_unavailable = false;
+        let mut review_failed = false;
         // Another User's Local action is answered by the machine's owner and
         // never handed to a reviewer Model, even if a card claimed otherwise.
         let local_owner_only = matches!(
@@ -1688,9 +1695,11 @@ impl Recorder for RunRecorder<'_, '_> {
                 AutoReviewOutcome::Ask {
                     reason,
                     review_unavailable: unavailable,
+                    review_failed: failed,
                 } => {
                     review_reason = reason;
                     review_unavailable = unavailable;
+                    review_failed = failed;
                 }
             }
         }
@@ -1749,6 +1758,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     script_sha256,
                     review_reason: review_reason.clone(),
                     review_unavailable,
+                    review_failed,
                     outgoing_draft: card.outgoing_draft.clone(),
                     ..ApprovalCardDraft::new(
                         card.bot,
@@ -2523,6 +2533,7 @@ impl Recorder for RunRecorder<'_, '_> {
             AutoReviewOutcome::Ask {
                 reason,
                 review_unavailable,
+                review_failed,
             } => {
                 self.write_review_card(
                     step,
@@ -2532,6 +2543,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     handoff,
                     reason.as_deref(),
                     review_unavailable,
+                    review_failed,
                 )
                 .await
             }
@@ -3748,6 +3760,7 @@ mod tests {
             chat,
             "https://news.example/story?q=rust",
             Some("the reviewer asked".to_owned()),
+            false,
             false,
         );
 

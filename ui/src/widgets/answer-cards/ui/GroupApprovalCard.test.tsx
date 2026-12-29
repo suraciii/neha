@@ -92,7 +92,7 @@ describe("GroupApprovalCard", () => {
     expect(section.container.textContent).not.toContain("\u0000");
   });
 
-  it("says concisely when Auto review is unavailable", () => {
+  it("says concisely when no review model is available", () => {
     const unavailable = {
       ...review,
       review_unavailable: true,
@@ -101,10 +101,12 @@ describe("GroupApprovalCard", () => {
       <GroupApprovalCard approval={unavailable} botName="Scout" waitingName="Ada" canAnswer />
     ));
 
-    expect(section.container.textContent).toContain("Auto review is unavailable");
+    expect(section.container.textContent).toContain(
+      "No review model is available, so this step needs your confirmation.",
+    );
   });
 
-  it("keeps the system headline with an attributed quote and folds routine details until asked, remembering the choice", () => {
+  it("keeps the system headline with an attributed quote and opens shared details by default", () => {
     localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
     const section = render(() => (
       <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
@@ -120,32 +122,18 @@ describe("GroupApprovalCard", () => {
     );
     const details = () => element<HTMLDivElement>(section.container, ".approval__details");
     const summary = () => element<HTMLPreElement>(section.container, ".approval__summary");
-    expect(details().className).toContain("approval__details--collapsed");
+    expect(details().className).not.toContain("approval__details--collapsed");
     expect(summary().textContent).toBe("npm test");
     const toggle = () => element<HTMLButtonElement>(section.container, ".approval__toggle");
-    expect(toggle().textContent).toBe("Details");
-    expect(toggle().getAttribute("aria-expanded")).toBe("false");
-
-    flush(() => fireEvent.click(toggle()));
-    expect(details().className).not.toContain("approval__details--collapsed");
     expect(toggle().textContent).toBe("Show less");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("true");
 
-    // The browser preference opens the next foldable Group card too.
-    section.unmount();
-    const next = render(() => (
-      <GroupApprovalCard
-        approval={{ ...routine, approval: "a3" }}
-        botName="Scout"
-        waitingName="Ada"
-        canAnswer
-      />
-    ));
-    expect(element(next.container, ".approval__details").className).not.toContain(
+    flush(() => fireEvent.click(toggle()));
+    expect(element(section.container, ".approval__details").className).toContain(
       "approval__details--collapsed",
     );
-    expect(element(next.container, ".approval__toggle").textContent).toBe("Show less");
+    expect(toggle().textContent).toBe("View details");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps destructive and opaque Group cards open by default, escapes cwd, and shows cautions in settled details", () => {
@@ -229,9 +217,9 @@ describe("GroupApprovalCard", () => {
     await waitFor(() =>
       expect(element(section.container, ".approval__quote").textContent).toBe("运行单元测试"),
     );
-    expect(element(section.container, ".approval__toggle").textContent).toBe("详情");
-    flush(() => fireEvent.click(element(section.container, ".approval__toggle")));
     expect(element(section.container, ".approval__toggle").textContent).toBe("收起");
+    flush(() => fireEvent.click(element(section.container, ".approval__toggle")));
+    expect(element(section.container, ".approval__toggle").textContent).toBe("查看详情");
     expect(section.container.textContent).not.toContain("计算机");
   });
 

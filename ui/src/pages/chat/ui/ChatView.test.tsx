@@ -2769,7 +2769,7 @@ describe("ChatView", () => {
     const toggle = () => screen.getByRole("button", { name: "Show less" });
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     flush(() => fireEvent.click(toggle()));
-    expect(screen.getByRole("button", { name: "Details" }).getAttribute("aria-expanded")).toBe(
+    expect(screen.getByRole("button", { name: "View details" }).getAttribute("aria-expanded")).toBe(
       "false",
     );
 

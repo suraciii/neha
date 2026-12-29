@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Approval, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -239,7 +239,7 @@ function texts(container: HTMLElement, selector: string) {
 
 function button(container: HTMLElement, text: string): HTMLButtonElement {
   const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (known) => known.textContent === text,
+    (known) => known.textContent === text || known.getAttribute("aria-label") === text,
   );
   if (!found) throw new Error(`no ${text} button in the card`);
   return found;
@@ -316,14 +316,16 @@ describe("ApprovalCard", () => {
       cwd: "/Users/ada/.neha/local/uuid-1",
     });
     expect(element(internal.container, ".approval__head h2").textContent).toBe("Check milestones");
+    expect(internal.queryByText("dsh-724836-milestones.cjs")).toBeNull();
+    expect(element(internal.container, ".approval__details").className).toContain(
+      "approval__details--collapsed",
+    );
+    expect(internal.getByRole("button", { name: "View details" })).toBeTruthy();
+    flush(() => fireEvent.click(internal.getByRole("button", { name: "View details" })));
     expect(element(internal.container, ".approval__fact").textContent).toBe(
       "dsh-724836-milestones.cjs",
     );
     expect(element(internal.container, ".approval__fact").textContent).not.toContain(".neha");
-    expect(element(internal.container, ".approval__details").className).toContain(
-      "approval__details--collapsed",
-    );
-    flush(() => fireEvent.click(element(internal.container, ".approval__toggle")));
     expect(element(internal.container, ".approval__summary").textContent).toBe(
       "node /Users/ada/.neha/local/uuid-1/dsh-724836-milestones.cjs",
     );
@@ -355,7 +357,7 @@ describe("ApprovalCard", () => {
 
     flush(() => fireEvent.click(toggle));
 
-    const reopen = screen.getByRole("button", { name: "Details" });
+    const reopen = screen.getByRole("button", { name: "View details" });
     expect(reopen.getAttribute("aria-expanded")).toBe("false");
 
     flush(() => fireEvent.click(reopen));
@@ -415,21 +417,18 @@ describe("ApprovalCard", () => {
     expect(screen.container.querySelector(".approval__intent-label")).toBeNull();
     expect(screen.container.querySelector(".approval__quote")).toBeNull();
     expect(element(screen.container, ".approval__head h2").textContent).toBe("运行单元测试");
-    expect(element(screen.container, ".approval__fact").textContent).toBe(
-      "npm test · projects / web",
-    );
+    expect(screen.queryByText("npm test")).toBeNull();
     expect(texts(screen.container, ".approval__caution")).toEqual([]);
 
-    const details = () => element<HTMLDivElement>(screen.container, ".approval__details");
-    const summary = () => element<HTMLPreElement>(screen.container, ".approval__summary");
-    expect(details().className).toContain("approval__details--collapsed");
-    expect(summary().textContent).toBe("npm test");
     const toggle = () => element<HTMLButtonElement>(screen.container, ".approval__toggle");
-    expect(toggle().textContent).toBe("Details");
+    expect(toggle().textContent).toBe("View details");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
 
     flush(() => fireEvent.click(toggle()));
-    expect(details().className).not.toContain("approval__details--collapsed");
+    expect(element(screen.container, ".approval__fact").textContent).toBe(
+      "npm test · projects / web",
+    );
+    expect(element(screen.container, ".approval__summary").textContent).toBe("npm test");
     expect(toggle().textContent).toBe("Show less");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("true");
@@ -444,10 +443,8 @@ describe("ApprovalCard", () => {
 
     flush(() => fireEvent.click(element(next.container, ".approval__toggle")));
     expect(localStorage.getItem(APPROVAL_EXPAND_DETAILS_KEY)).toBe("false");
-    expect(element(next.container, ".approval__details").className).toContain(
-      "approval__details--collapsed",
-    );
-    expect(element(next.container, ".approval__toggle").textContent).toBe("Details");
+    expect(next.queryByText("npm test")).toBeNull();
+    expect(element(next.container, ".approval__toggle").textContent).toBe("View details");
   });
 
   it("keeps system-authored headlines, attributed quotes, and open details on high-risk and review cards", () => {
@@ -516,6 +513,7 @@ describe("ApprovalCard", () => {
       "检查\\u{202e}部署 配置",
     );
     expect(screen.container.textContent).not.toContain("\u202e");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__summary").textContent).toBe("npm test");
     expect(element(screen.container, ".approval__cwd").textContent).toBe(
       "Runs in projects/\\u{202e}web",
@@ -576,7 +574,7 @@ describe("ApprovalCard", () => {
       expect(element(screen.container, ".approval__head h2").textContent).toBe("运行单元测试"),
     );
     expect(screen.container.querySelector(".approval__intent-label")).toBeNull();
-    expect(element(screen.container, ".approval__toggle").textContent).toBe("详情");
+    expect(element(screen.container, ".approval__toggle").textContent).toBe("查看详情");
     flush(() => fireEvent.click(element(screen.container, ".approval__toggle")));
     expect(element(screen.container, ".approval__toggle").textContent).toBe("收起");
     expect(element(screen.container, ".approval__details").className).not.toContain(
@@ -611,6 +609,7 @@ describe("ApprovalCard", () => {
       "Allow Scout to use shell from an MCP server?",
     );
     expect(element(screen.container, ".approval__source").textContent).toBe("From an MCP server");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__summary").textContent).toBe(
       "docs: shell: run a search",
     );
@@ -628,8 +627,7 @@ describe("ApprovalCard", () => {
       cautions: ["not_undoable", "shares_data"],
     });
     expect(texts(shares.container, ".approval__caution")).toEqual([
-      "Sends data externally",
-      "To api.example.com",
+      "Sends data externally · To api.example.com",
     ]);
 
     // Destructive commands surface specific danger pills, and unknown cautions are dropped.
@@ -656,6 +654,7 @@ describe("ApprovalCard", () => {
       summary: "browser_navigate: https://github.com/org/repo",
       cautions: [],
     });
+    flush(() => fireEvent.click(nav.getByRole("button", { name: "View details" })));
     expect(element(nav.container, ".approval__fact").textContent).toBe("github.com");
     expect(nav.container.querySelector(".approval__cautions")).toBeNull();
   });
@@ -1155,7 +1154,10 @@ describe("ApprovalCard", () => {
     expect(element(once.container, ".approval__actions .btn--primary").textContent).toBe(
       "Allow once",
     );
-    expect(once.container.querySelector(".approval__actions .btn--quiet")).toBeNull();
+    expect(once.getByRole("button", { name: "Deny" }).className).toContain("btn--quiet");
+    expect(once.getAllByRole("button").some((item) => item.className.includes("btn--danger"))).toBe(
+      false,
+    );
   });
 
   it("keeps an unknown first-use Computer identifier out of the card", () => {
@@ -1681,6 +1683,7 @@ describe("ApprovalCard", () => {
       [],
       { homeComputer: "c3", computer: ssh ?? ({} as Computer) },
     );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__computer").textContent).toBe(
       "Runs on Build Server · SSH Computer",
     );
@@ -1702,6 +1705,7 @@ describe("ApprovalCard", () => {
       true,
       computers,
     );
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
     expect(element(screen.container, ".approval__computer").textContent).toBe(
       "Runs on My MacBook · Local Computer",
     );
@@ -1771,24 +1775,158 @@ describe("ApprovalCard", () => {
       reason: "review",
       review_reason: "the write follows external content",
     });
-    expect(texts(reviewed.container, ".approval__reason")).toEqual([
+    expect(reviewed.getByText("Auto review paused this action")).toBeTruthy();
+    expect(element(reviewed.container, "blockquote").textContent).toBe(
       "the write follows external content",
-    ]);
+    );
   });
 
   it("says concisely when Auto review is unavailable", () => {
     const unavailable = card({ ...byRule, review_unavailable: true });
     expect(texts(unavailable.container, ".approval__reason")).toEqual([
-      "A rule you set asks before this action.",
-      "Auto review is unavailable",
+      "No review model is available, so this step needs your confirmation.",
     ]);
 
     const normal = card(byRule);
-    expect(normal.container.textContent).not.toContain("Auto review is unavailable");
+    expect(normal.container.textContent).not.toContain("No review model is available");
 
     flush(() => setLocale("zh-CN"));
     const chinese = card({ ...byRule, review_unavailable: true });
-    expect(chinese.container.textContent).toContain("自动审批暂时不可用");
+    expect(chinese.container.textContent).toContain("尚未配置可用的审核模型，需要你确认这一步。");
+  });
+
+  it("explains the three Auto review attributions and the rule fallback apart", () => {
+    const paused = card({
+      ...byRule,
+      reason: "review",
+      review_reason: "This changes a repository setting you did not ask about.",
+    });
+    expect(paused.getByText("Auto review paused this action")).toBeTruthy();
+    expect(element(paused.container, "blockquote").textContent).toBe(
+      "This changes a repository setting you did not ask about.",
+    );
+    expect(
+      paused.queryByText(
+        "Auto review didn't finish in time, so this step needs your confirmation.",
+      ),
+    ).toBeNull();
+    paused.unmount();
+
+    const failed = card({ ...byRule, review_failed: true });
+    expect(
+      failed.getByText("Auto review didn't finish in time, so this step needs your confirmation."),
+    ).toBeTruthy();
+    expect(failed.queryByText("Auto review paused this action")).toBeNull();
+    failed.unmount();
+
+    const unavailable = card({ ...byRule, review_unavailable: true });
+    expect(
+      unavailable.getByText("No review model is available, so this step needs your confirmation."),
+    ).toBeTruthy();
+    unavailable.unmount();
+
+    const rule = card(byRule);
+    expect(rule.getByText("A rule you set asks before this action.")).toBeTruthy();
+    expect(rule.queryByText("Auto review paused this action")).toBeNull();
+  });
+
+  it("shows compound commands as steps only after expanding and copies the complete original", async () => {
+    const command = "git status --short && git diff --stat";
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const approval: Approval = {
+      ...lowRisk,
+      approval: "a-steps",
+      arguments: { command, summary: "查看改动范围" },
+      summary: `shell: ${command}`,
+    };
+    const screen = card(approval);
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.queryByText(command)).toBeNull();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View details" })));
+
+    const steps = screen.getAllByRole("listitem");
+    expect(steps.map((step) => step.textContent)).toEqual([
+      "git status --short &&",
+      "git diff --stat",
+    ]);
+    expect(steps.map((step) => (step as HTMLElement).dataset.n)).toEqual(["1", "2"]);
+    // No raw/steps switch or step count remains next to the single copy control.
+    expect(screen.container.textContent).not.toMatch(/Show raw|Steps|·\s*2\s*steps/);
+    const copy = screen.getByRole("button", { name: "Copy command" });
+    expect(copy.hasAttribute("title")).toBe(false);
+    flush(() => fireEvent.click(copy));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Command copied" })).toBeTruthy(),
+    );
+  });
+
+  it("keeps the recorded attribution when a settled card is expanded", () => {
+    const failed = card({
+      ...byRule,
+      decided: true,
+      review_failed: true,
+      cwd: "projects/web",
+    });
+    expect(
+      failed.queryByText(
+        "Auto review didn't finish in time, so this step needs your confirmation.",
+      ),
+    ).toBeNull();
+    flush(() => fireEvent.click(failed.getByRole("button", { name: "Details" })));
+    expect(
+      failed.getByText("Auto review didn't finish in time, so this step needs your confirmation."),
+    ).toBeTruthy();
+    failed.unmount();
+
+    const paused = card({
+      ...byRule,
+      decided: false,
+      reason: "review",
+      review_reason: "The action changes a setting outside the request.",
+    });
+    flush(() => fireEvent.click(paused.getByRole("button", { name: "Details" })));
+    expect(paused.getByText("Auto review paused this action")).toBeTruthy();
+    expect(element(paused.container, "blockquote").textContent).toBe(
+      "The action changes a setting outside the request.",
+    );
+    paused.unmount();
+
+    const unavailable = card({
+      ...byRule,
+      decided: true,
+      review_unavailable: true,
+    });
+    flush(() => fireEvent.click(unavailable.getByRole("button", { name: "Details" })));
+    expect(
+      unavailable.getByText("No review model is available, so this step needs your confirmation."),
+    ).toBeTruthy();
+  });
+
+  it("uses a quiet outline for Deny and red strips only for recorded risk facts", () => {
+    const screen = card(firstUse);
+    const deny = screen.getByRole("button", { name: "Deny" });
+    expect(deny.className).toContain("btn--quiet");
+    expect(deny.className).not.toContain("btn--danger");
+    expect(
+      screen.getAllByRole("button").some((button) => button.className.includes("btn--danger")),
+    ).toBe(false);
+
+    const neutralHost = card({
+      ...byRule,
+      tool: "shell",
+      arguments: { command: "curl https://api.example.com/data" },
+      summary: "shell: curl https://api.example.com/data",
+      cautions: [],
+    });
+    const host = neutralHost.getByText("To api.example.com").closest("li");
+    if (!host) throw new Error("no host caution");
+    expect(host.className).not.toContain("approval__caution--danger");
+    expect(host.textContent).toBe("To api.example.com");
   });
 
   it("offers the top-right approval settings icon button only when writable with a callback", () => {

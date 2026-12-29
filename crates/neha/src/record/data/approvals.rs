@@ -818,8 +818,8 @@ pub enum ApprovalReason {
     FirstMcpCall,
     /// A Space management write asked for by a Bot acting for its owner.
     SpaceManagement,
-    /// Auto review asked about a call Standard would have run, because the
-    /// Run had read untrusted text first.
+    /// Auto review asked about a call Standard would have run: the reviewer
+    /// paused it, did not finish, or no review Model was available.
     Review,
     /// The Run read something outside the granted Local Computer and now asks
     /// to run or write there, so the User must answer once for this Run.
@@ -1284,6 +1284,12 @@ pub struct ApprovalRequested {
     /// A record written before the marker existed reads as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_unavailable: bool,
+    /// Whether Auto review was selected but the reviewer did not finish
+    /// (for example it timed out or errored), so the card asks the User.
+    ///
+    /// A record written before the marker existed reads as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_failed: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1407,6 +1413,9 @@ pub(crate) struct ApprovalRequestedWire {
     /// Whether Auto review was selected but no review Model was available.
     #[serde(default)]
     pub review_unavailable: bool,
+    /// Whether Auto review was selected but the reviewer did not finish.
+    #[serde(default)]
+    pub review_failed: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outgoing_draft: Option<OutgoingDraft>,
@@ -1496,6 +1505,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             cautions,
             review_reason: wire.review_reason,
             review_unavailable: wire.review_unavailable,
+            review_failed: wire.review_failed,
             outgoing_draft: wire.outgoing_draft,
         })
     }
@@ -2821,5 +2831,19 @@ mod read_card_tests {
         assert_eq!(card.read_grant_folder.as_deref(), Some("/home/ada"));
         assert_eq!(card.grant_folder, None);
         assert_eq!(card.cautions, Vec::new());
+        assert!(!card.review_failed);
+
+        let mut failed = value.clone();
+        failed["review_failed"] = serde_json::json!(true);
+        let EventData::ApprovalRequested(card) =
+            EventKind::ApprovalRequested.decode(&failed).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert!(card.review_failed);
+        assert_eq!(
+            serde_json::to_value(&card).unwrap()["review_failed"],
+            serde_json::json!(true)
+        );
     }
 }

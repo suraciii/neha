@@ -1080,6 +1080,8 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
     });
 
     await waitFor(() => expect(view.container.textContent).toContain("Step 3"));
+    const reveal = view.queryByRole("button", { name: "View details" });
+    if (reveal) flush(() => fireEvent.click(reveal));
     expect(view.container.textContent).toContain("cargo test thread-1");
     expect(view.container.textContent).toContain("Thread One Token");
     expect(view.container.textContent).not.toContain("Step 9");

@@ -298,6 +298,8 @@ pub(super) struct ApprovalCardDraft {
     /// Whether Auto review was chosen but no review Model was usable, so the
     /// card asks the User instead of reviewing.
     pub(super) review_unavailable: bool,
+    /// Whether Auto review was chosen but the reviewer did not finish.
+    pub(super) review_failed: bool,
     /// The editable outgoing draft, when this card asks to send externally.
     pub(super) outgoing_draft: Option<OutgoingDraft>,
 }
@@ -340,6 +342,7 @@ impl ApprovalCardDraft {
             script_sha256: None,
             review_reason: None,
             review_unavailable: false,
+            review_failed: false,
             outgoing_draft: None,
         }
     }
@@ -526,6 +529,7 @@ pub(super) async fn record_approval_requested(
         expires_at: log.expires_at().await?,
         review_reason: draft.review_reason,
         review_unavailable: draft.review_unavailable,
+        review_failed: draft.review_failed,
         outgoing_draft: draft.outgoing_draft,
     };
     let data = approval_requested_value(&requested, card.handoff)?;
@@ -552,6 +556,7 @@ impl AutoReviewPolicy {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: false,
+                review_failed: false,
             }
         }
     }
@@ -564,6 +569,7 @@ impl AutoReviewPolicy {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: true,
+                review_failed: false,
             }
         }
     }
@@ -576,6 +582,7 @@ impl AutoReviewPolicy {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: false,
+                review_failed: true,
             }
         }
     }
@@ -599,6 +606,9 @@ pub(super) enum AutoReviewOutcome {
         /// Whether Auto review had no usable Model, so the card explains the
         /// switch to human confirmation.
         review_unavailable: bool,
+        /// Whether Auto review could not finish (for example it timed out or
+        /// errored), so the card names that fallback.
+        review_failed: bool,
     },
 }
 
@@ -631,6 +641,7 @@ pub(super) async fn run_auto_review(
         ReviewDecision::Ask { reason } => AutoReviewOutcome::Ask {
             reason,
             review_unavailable: false,
+            review_failed: false,
         },
         ReviewDecision::Error => policy.after_error(),
     })
@@ -763,6 +774,7 @@ mod tests {
             expires_at: None,
             review_reason: None,
             review_unavailable: false,
+            review_failed: false,
             outgoing_draft: None,
         }
     }
@@ -845,6 +857,16 @@ mod tests {
                 .review_unavailable
         );
 
+        let mut failed = requested.clone();
+        failed.review_failed = true;
+        let value = approval_requested_value(&failed, false).unwrap();
+        assert_eq!(value["review_failed"], json!(true));
+        assert!(
+            serde_json::from_value::<ApprovalRequested>(value)
+                .unwrap()
+                .review_failed
+        );
+
         plain.handoff = true;
         plain.skipped.push(SkippedCall {
             call: "skipped".to_owned(),
@@ -864,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unavailable_auto_review_marks_the_card() {
+    fn auto_review_fallbacks_mark_unavailable_and_failed_apart() {
         let strict = AutoReviewPolicy {
             allow_without_target: false,
             allow_on_error: false,
@@ -874,6 +896,7 @@ mod tests {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: true,
+                review_failed: false,
             }
         ));
         assert!(matches!(
@@ -881,6 +904,7 @@ mod tests {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: false,
+                review_failed: false,
             }
         ));
         assert!(matches!(
@@ -888,6 +912,7 @@ mod tests {
             AutoReviewOutcome::Ask {
                 reason: None,
                 review_unavailable: false,
+                review_failed: true,
             }
         ));
         // A review-only call that Standard would run falls back to Allow

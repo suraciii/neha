@@ -82,6 +82,15 @@ async function pick(view: View, label: RegExp, choice: string) {
   flush(() => fireEvent.click(item));
 }
 
+async function chooseApprovalMode(view: View, label: string) {
+  const radio = await waitFor(() => {
+    const input = within(view.baseElement).getByRole("radio", { name: label }) as HTMLInputElement;
+    expect(input.disabled).toBe(false);
+    return input;
+  });
+  flush(() => fireEvent.click(radio));
+}
+
 function offerReviewModels() {
   const base = space.models[0];
   if (!base) throw new Error("no default Model");
@@ -93,7 +102,7 @@ function offerReviewModels() {
 }
 
 async function saveReviewModel(view: View) {
-  await pick(view, /^Approval model:/, "Mini");
+  await pick(view, /^Review model:/, "Mini");
   const confirm = await within(view.baseElement).findByRole("button", { name: "Change" });
   expect(space.reviewModelSets).toEqual([]);
   flush(() => fireEvent.click(confirm));
@@ -119,7 +128,7 @@ describe("the Settings dialog", () => {
     const view = await openPermissions();
     await saveReviewModel(view);
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
+    await waitFor(() => expect(permissionButton(view, /^Review model: Mini$/)).toBeTruthy());
     expect(space.reviewModelConfigured).toBe("m2");
   });
 
@@ -129,9 +138,9 @@ describe("the Settings dialog", () => {
     space.refuse.space_review_model_set = new Error("denied");
     await saveReviewModel(view);
     await waitFor(() =>
-      expect(panelText(view, "Approvals")).toContain("The approval model was not saved."),
+      expect(panelText(view, "Approvals")).toContain("The review model was not saved."),
     );
-    expect(permissionButton(view, /^Approval model: Default model/)).toBeTruthy();
+    expect(permissionButton(view, /^Review model: Default model/)).toBeTruthy();
     expect(space.reviewModelSets).toEqual([]);
     expect(space.reviewModelConfigured).toBeNull();
   });
@@ -144,7 +153,7 @@ describe("the Settings dialog", () => {
     space.providers = [{ ...provider, scope: "personal" }];
     space.models = [{ ...base, scope: "personal" }];
     const view = await openPermissions();
-    flush(() => fireEvent.click(permissionButton(view, /^Approval model:/)));
+    flush(() => fireEvent.click(permissionButton(view, /^Review model:/)));
     // A personal Model is never offered as the Space's review Model.
     const menu = within(await within(view.baseElement).findByRole("menu"));
     expect(menu.getAllByRole("menuitemradio")).toEqual([
@@ -158,7 +167,7 @@ describe("the Settings dialog", () => {
     const view = await openPermissions();
     const content = panelText(view, "Approvals");
     expect(content).toContain("Approval mode");
-    expect(content).toContain("No usable approval model");
+    expect(content).toContain("No usable review model");
   });
 
   it("does not report an older Space's unstated review model as none", async () => {
@@ -168,10 +177,10 @@ describe("the Settings dialog", () => {
     const view = await openPermissions();
     await waitFor(() =>
       expect(panelText(view, "Approvals")).toContain(
-        "This Space does not report its approval model.",
+        "This Space does not report its review model.",
       ),
     );
-    expect(panelText(view, "Approvals")).not.toContain("No usable approval model");
+    expect(panelText(view, "Approvals")).not.toContain("No usable review model");
   });
 
   it("confirms before relaxing the payment rule and can restore it directly", async () => {
@@ -246,11 +255,11 @@ describe("the Settings dialog", () => {
         { effect: "allow", text: "Allow routine status updates" },
       ]),
     );
-    await pick(view, /^Approval mode: Auto review/, "Standard");
+    await chooseApprovalMode(view, "Standard");
     await waitFor(() => expect(space.approvalMode).toBe("standard"));
     expect(scope.getByText("Allow routine status updates")).toBeTruthy();
     expect(scope.queryByRole("button", { name: addAllow })).toBeNull();
-    await pick(view, /^Approval mode: Standard/, "Auto review");
+    await chooseApprovalMode(view, "Auto review");
     await waitFor(() => expect(space.approvalMode).toBe("auto"));
     expect(scope.getByText("Allow routine status updates")).toBeTruthy();
     expect(permissionButton(view, addAllow)).toBeTruthy();
@@ -361,12 +370,12 @@ describe("the Settings dialog", () => {
   it("follows another client's review Model change while Permissions is open", async () => {
     offerReviewModels();
     const view = await openPermissions();
-    await waitFor(() => expect(panelText(view, "Approvals")).toContain("No usable approval model"));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("No usable review model"));
 
     space.reviewModelConfigured = "m2";
     space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
     record("neha.space.review_model", { model: "m2" });
-    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
+    await waitFor(() => expect(permissionButton(view, /^Review model: Mini$/)).toBeTruthy());
   });
 
   it("reads another client's review Model change only while Permissions is open", async () => {
@@ -396,7 +405,7 @@ describe("the Settings dialog", () => {
 
     flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
     await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
-    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
+    await waitFor(() => expect(permissionButton(view, /^Review model: Mini$/)).toBeTruthy());
   });
 
   it("does not let a review Model event race the save in flight", async () => {
@@ -415,7 +424,7 @@ describe("the Settings dialog", () => {
       release();
     }
     await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
-    await waitFor(() => expect(permissionButton(view, /^Approval model: Mini$/)).toBeTruthy());
+    await waitFor(() => expect(permissionButton(view, /^Review model: Mini$/)).toBeTruthy());
   });
 
   it("follows another client's switch to Auto review while Permissions is open", async () => {
@@ -424,7 +433,9 @@ describe("the Settings dialog", () => {
       user: space.account.id,
       approval_mode: "auto",
     });
-    await waitFor(() => expect(permissionButton(view, /^Approval mode: Auto review/)).toBeTruthy());
+    await waitFor(() =>
+      expect(within(view.baseElement).getByRole("radio", { name: "Auto review" })).toBeTruthy(),
+    );
   });
 
   it("follows another client's approval exception change while Permissions is open", async () => {

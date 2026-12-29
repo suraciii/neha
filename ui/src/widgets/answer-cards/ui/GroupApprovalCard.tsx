@@ -11,17 +11,20 @@ import {
   oneLine,
   outgoingDraftSourceLabel,
   rawApprovalDetail,
-  readApprovalExpandDetails,
-  rememberApprovalExpandDetails,
-  shouldShowDetailsByDefault,
+  splitShellCommandSteps,
   type VisibleApprovalCaution,
   visibleApprovalCautions,
   visibleExternalHosts,
 } from "@/shared/lib/chat";
 import { escapeControls } from "@/shared/lib/format";
+import { selectElementText } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
+import type { IconName } from "@/shared/ui/Icon";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import ApprovalAttribution, { hasReviewAttribution } from "./ApprovalAttribution";
 import OutgoingDraftCard from "./OutgoingDraftCard";
 import "./ApprovalCard.css";
 
@@ -32,11 +35,32 @@ const VISIBLE_CAUTIONS: Record<VisibleApprovalCaution, MessageKey> = {
   shares_data: "approval.caution.sharesData",
 };
 
-const DANGER_CAUTIONS: ReadonlySet<VisibleApprovalCaution> = new Set([
-  "deletes_files",
-  "not_undoable",
-  "changes_security",
-]);
+const CAUTION_ICONS: Record<VisibleApprovalCaution, IconName> = {
+  deletes_files: "trash",
+  not_undoable: "lock",
+  changes_security: "shield",
+  shares_data: "globe",
+};
+
+const SHELL_COMMAND_TOOLS = new Set(["shell", "process_start"]);
+const COMMAND_TOOLS = new Set(["shell", "process_start", "run_skill_script"]);
+
+function parseCommandStep(step: string): {
+  text: string;
+  operator: string | null;
+  separator: boolean;
+} {
+  let text = step;
+  let operator: string | null = null;
+  if (step.endsWith(" &&")) {
+    text = step.slice(0, -3);
+    operator = " &&";
+  } else if (step.endsWith(";")) {
+    text = step.slice(0, -1);
+    operator = ";";
+  }
+  return { text, operator, separator: /^echo(?:\s|$)/.test(text.trimStart()) };
+}
 
 interface GroupApprovalCardProps {
   approval: ApprovalAudienceView & { expired?: boolean };
@@ -61,19 +85,22 @@ interface GroupApprovalCardProps {
 export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const summaryId = createUniqueId();
   const intent = () => approvalIntent(props.approval);
-  const defaultOpen = () => shouldShowDetailsByDefault(props.approval, intent());
+  // Shared cards keep the real command open by default so no untrusted
+  // details hide behind a fold.
+  const defaultOpen = () => true;
 
-  const [detailsOpen, setDetailsOpen] = createSignal(
-    untrack(() => defaultOpen() || readApprovalExpandDetails()),
-  );
+  const [detailsOpen, setDetailsOpen] = createSignal(untrack(() => defaultOpen()));
   const [settledOpen, setSettledOpen] = createSignal(false);
+  const [copyFailed, setCopyFailed] = createSignal(false);
+  let commandElement: HTMLElement | undefined;
 
   createEffect(
     () => ({ id: props.approval.approval, openByDefault: defaultOpen() }),
     (next, previous) => {
       if (previous !== undefined && previous.id !== next.id) {
-        setDetailsOpen(next.openByDefault || readApprovalExpandDetails());
+        setDetailsOpen(next.openByDefault);
         setSettledOpen(false);
+        setCopyFailed(false);
       }
     },
   );
@@ -81,14 +108,17 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const toggleDetails = () => {
     const next = !detailsOpen();
     setDetailsOpen(next);
-    if (!defaultOpen()) {
-      rememberApprovalExpandDetails(next);
+    setCopyFailed(false);
+  };
+
+  const onCopyResult = (outcome: "copied" | "failed") => {
+    setCopyFailed(outcome === "failed");
+    if (outcome === "failed") {
+      queueMicrotask(() => selectElementText(commandElement));
     }
   };
 
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
-  const reviewUnavailable = () =>
-    (props.approval as { review_unavailable?: unknown }).review_unavailable === true;
   const tool = () => toolDisplayName(props.approval.tool, external());
   // Group approval cards always keep the system-authored headline and show any
   // model-authored intent underneath as a quiet attributed quote.
@@ -100,9 +130,19 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const shortCwd = () => formatApprovalCwd(cwd());
   const detailText = () => rawApprovalDetail(props.approval, tool());
   const hasDetails = () => detailText() !== "" || cwd() !== null;
+  const shellCommand = () => !external() && SHELL_COMMAND_TOOLS.has(props.approval.tool);
+  const commandSteps = () => {
+    const text = detailText();
+    if (text === "" || !shellCommand()) return [text];
+    return splitShellCommandSteps(text);
+  };
+  const useSteps = () => !copyFailed() && commandSteps().length > 1;
 
   const visibleCautions = () => visibleApprovalCautions(props.approval);
   const externalHosts = () => visibleExternalHosts(props.approval);
+  const sharesData = () => visibleCautions().includes("shares_data");
+  const otherCautions = () => visibleCautions().filter((caution) => caution !== "shares_data");
+  const externalHostPrefix = () => t("approval.externalHost", { host: "" }).trim();
 
   const outcome = () => {
     if (props.approval.decided === true) return t("approval.outcome.allowed");
@@ -121,12 +161,128 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     headline();
   const hasSettledDetails = () =>
     hasDetails() ||
-    Boolean(props.approval.review_reason) ||
+    hasReviewAttribution(props.approval) ||
     Boolean(props.approval.subagent_title) ||
-    visibleCautions().length > 0;
+    otherCautions().length > 0 ||
+    sharesData() ||
+    externalHosts().length > 0;
 
   const total = () => props.total ?? 0;
   const place = () => (props.position ?? 0) + 1;
+
+  const copyControl = () => (
+    <CopyButton
+      class="approval__copy"
+      size="sm"
+      variant="ghost"
+      value={detailText()}
+      label={t("approval.copyCommand")}
+      copiedLabel={t("approval.commandCopied")}
+      failedLabel={t("approval.copyFailed")}
+      onResult={onCopyResult}
+    />
+  );
+
+  const commandBody = (allowSteps: boolean) => (
+    <Show when={detailText()}>
+      {(text) => (
+        <Show
+          when={allowSteps && useSteps()}
+          fallback={
+            <pre
+              ref={(element) => {
+                commandElement = element;
+              }}
+              class="approval__summary"
+            >
+              {text()}
+            </pre>
+          }
+        >
+          <ol
+            ref={(element) => {
+              commandElement = element;
+            }}
+            class="approval__summary approval__steps"
+            dir="ltr"
+          >
+            <For each={commandSteps()}>
+              {(step, index) => {
+                const parts = () => parseCommandStep(step);
+                const command = () => parts().text.match(/^(\S+)([\s\S]*)$/);
+                return (
+                  <li
+                    class={`approval__step${parts().separator ? " approval__step--separator" : ""}`}
+                    data-n={String(index() + 1)}
+                  >
+                    <code>
+                      <Show when={command()} fallback={parts().text}>
+                        {(match) => (
+                          <>
+                            <b>{match()[1]}</b>
+                            {match()[2]}
+                          </>
+                        )}
+                      </Show>
+                      <Show when={parts().operator}>
+                        {(operator) => <span class="approval__operator">{operator()}</span>}
+                      </Show>
+                    </code>
+                  </li>
+                );
+              }}
+            </For>
+          </ol>
+        </Show>
+      )}
+    </Show>
+  );
+
+  const cautionsList = () => (
+    <Show when={otherCautions().length > 0 || sharesData() || externalHosts().length > 0}>
+      <ul class="approval__cautions">
+        <For each={otherCautions()}>
+          {(caution) => (
+            <li class="approval__caution approval__caution--danger">
+              <Icon name={CAUTION_ICONS[caution]} size="sm" />
+              <span>{t(VISIBLE_CAUTIONS[caution])}</span>
+            </li>
+          )}
+        </For>
+        <Show when={sharesData() && externalHosts().length > 0}>
+          <li class="approval__caution approval__caution--danger approval__caution--host">
+            <Icon name="globe" size="sm" />
+            <span>
+              {t("approval.caution.sharesData")} · {externalHostPrefix()}{" "}
+              <For each={externalHosts()}>
+                {(host, index) => (
+                  <>
+                    <Show when={index() > 0}>{", "}</Show>
+                    <code>{host}</code>
+                  </>
+                )}
+              </For>
+            </span>
+          </li>
+        </Show>
+        <Show when={sharesData() && externalHosts().length === 0}>
+          <li class="approval__caution approval__caution--danger">
+            <Icon name="globe" size="sm" />
+            <span>{t("approval.caution.sharesData")}</span>
+          </li>
+        </Show>
+        <Show when={!sharesData()}>
+          <For each={externalHosts()}>
+            {(host) => (
+              <li class="approval__caution approval__caution--host">
+                <span>{t("approval.externalHost", { host })}</span>
+              </li>
+            )}
+          </For>
+        </Show>
+      </ul>
+    </Show>
+  );
 
   return (
     <Show
@@ -163,7 +319,10 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                     ariaExpanded={settledOpen()}
                     ariaControls={summaryId}
                     iconEnd={settledOpen() ? "chevron-up" : "chevron-down"}
-                    onClick={() => setSettledOpen(!settledOpen())}
+                    onClick={() => {
+                      setSettledOpen(!settledOpen());
+                      setCopyFailed(false);
+                    }}
                   >
                     {settledOpen() ? t("approval.showLess") : t("approval.details")}
                   </Button>
@@ -171,6 +330,12 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
               <Show when={settledOpen() && hasSettledDetails()}>
                 <div id={summaryId} class="approval__settled-details">
+                  <Show when={detailText() !== ""}>
+                    <div class="approval__fact-row">
+                      <span />
+                      {copyControl()}
+                    </div>
+                  </Show>
                   <Show when={props.approval.subagent_title}>
                     {(title) => (
                       <p class="approval__source">
@@ -178,9 +343,12 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                       </p>
                     )}
                   </Show>
-                  <Show when={detailText()}>
-                    {(text) => <pre class="approval__summary">{text()}</pre>}
+                  <Show when={copyFailed()}>
+                    <p class="approval__copy-error" role="status">
+                      {t("approval.copyFailed")}
+                    </p>
                   </Show>
+                  {commandBody(false)}
                   <Show when={cwd()}>
                     {(path) => (
                       <p class="approval__cwd">
@@ -188,21 +356,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                       </p>
                     )}
                   </Show>
-                  <Show when={visibleCautions().length > 0}>
-                    <ul class="approval__cautions">
-                      <For each={visibleCautions()}>
-                        {(caution) => (
-                          <li
-                            class={`approval__caution${DANGER_CAUTIONS.has(caution) ? " approval__caution--danger" : ""}`}
-                          >
-                            {t(VISIBLE_CAUTIONS[caution])}
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </Show>
-                  <Show when={props.approval.review_reason}>
-                    {(reviewed) => <p class="approval__reason">{escapeControls(reviewed())}</p>}
+                  {cautionsList()}
+                  <Show when={hasReviewAttribution(props.approval)}>
+                    <ApprovalAttribution approval={props.approval} />
                   </Show>
                 </div>
               </Show>
@@ -243,36 +399,40 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
             </header>
 
-            <div class="approval__action">
-              <div class="approval__fact-row">
-                <span class={`approval__fact${external() ? " mono" : ""}`}>
-                  {displayFact()}
-                  <Show when={shortCwd()}>
-                    {(dir) => <span class="approval__fact-cwd"> · {dir()}</span>}
-                  </Show>
-                </span>
-                <Show when={hasDetails()}>
-                  <Button
-                    variant="link"
-                    size="sm"
-                    class="approval__toggle"
-                    ariaExpanded={detailsOpen()}
-                    ariaControls={summaryId}
-                    iconEnd={detailsOpen() ? "chevron-up" : "chevron-down"}
-                    onClick={toggleDetails}
-                  >
-                    {detailsOpen() ? t("approval.showLess") : t("approval.details")}
-                  </Button>
+            <Show when={detailsOpen() && hasDetails()}>
+              <div class="approval__action">
+                <div class="approval__fact-row">
+                  <span class={`approval__fact${external() ? " mono" : ""}`}>
+                    <Show when={COMMAND_TOOLS.has(props.approval.tool) && !external()}>
+                      <Icon name="terminal" size="sm" />
+                    </Show>
+                    {displayFact()}
+                    <Show when={shortCwd()}>
+                      {(dir) => <span class="approval__fact-cwd"> · {dir()}</span>}
+                    </Show>
+                  </span>
+                  <div class="approval__command-tools">
+                    <Show when={detailText()}>{copyControl()}</Show>
+                    <Button
+                      variant="link"
+                      size="sm"
+                      class="approval__toggle"
+                      ariaExpanded={true}
+                      ariaControls={summaryId}
+                      iconEnd="chevron-up"
+                      onClick={toggleDetails}
+                    >
+                      {t("approval.showLess")}
+                    </Button>
+                  </div>
+                </div>
+                <Show when={copyFailed()}>
+                  <p class="approval__copy-error" role="status">
+                    {t("approval.copyFailed")}
+                  </p>
                 </Show>
-              </div>
-              <Show when={hasDetails()}>
-                <div
-                  id={summaryId}
-                  class={`approval__details${detailsOpen() ? "" : " approval__details--collapsed"}`}
-                >
-                  <Show when={detailText()}>
-                    {(text) => <pre class="approval__summary">{text()}</pre>}
-                  </Show>
+                <div id={summaryId} class="approval__details">
+                  {commandBody(true)}
                   <Show when={cwd()}>
                     {(path) => (
                       <p class="approval__cwd">
@@ -281,41 +441,33 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                     )}
                   </Show>
                 </div>
-              </Show>
-            </div>
-
-            <Show when={visibleCautions().length > 0 || externalHosts().length > 0}>
-              <ul class="approval__cautions">
-                <For each={visibleCautions()}>
-                  {(caution) => (
-                    <li
-                      class={`approval__caution${DANGER_CAUTIONS.has(caution) ? " approval__caution--danger" : ""}`}
-                    >
-                      {t(VISIBLE_CAUTIONS[caution])}
-                    </li>
-                  )}
-                </For>
-                <For each={externalHosts()}>
-                  {(host) => (
-                    <li class="approval__caution approval__caution--host">
-                      {t("approval.externalHost", { host })}
-                    </li>
-                  )}
-                </For>
-              </ul>
+              </div>
             </Show>
 
-            <Show when={props.approval.review_reason}>
-              {(reviewed) => <p class="approval__reason">{escapeControls(reviewed())}</p>}
-            </Show>
-            <Show when={reviewUnavailable()}>
-              <p class="approval__reason approval__unavailable" role="status">
-                {t("chat.approval.reviewUnavailable")}
-              </p>
+            {cautionsList()}
+            <Show when={hasReviewAttribution(props.approval)}>
+              <ApprovalAttribution approval={props.approval} />
             </Show>
             <p class="approval__reason" role="status">
               {t("group.approval.waiting", { name: props.waitingName })}
             </p>
+
+            <Show when={!detailsOpen() && hasDetails()}>
+              <div class="approval__disclosure">
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="approval__toggle"
+                  ariaExpanded={false}
+                  ariaControls={summaryId}
+                  iconEnd="chevron-down"
+                  onClick={toggleDetails}
+                >
+                  {t("approval.viewDetails")}
+                </Button>
+                <div id={summaryId} class="approval__details approval__details--collapsed" hidden />
+              </div>
+            </Show>
             <Show when={props.canAnswer}>
               <div class="approval__actions">
                 <Button
@@ -326,7 +478,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                   {t("chat.approval.allowOnce")}
                 </Button>
                 <Button
-                  variant="danger"
+                  variant="quiet"
+                  class="approval__deny"
                   disabled={props.pending}
                   onClick={() => props.onDecide?.(props.approval, false)}
                 >
@@ -339,12 +492,22 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                 <span class="approval__stack-place" role="status">
                   {t("approval.stack.position", { position: place(), total: total() })}
                 </span>
-                <Button disabled={place() <= 1} onClick={() => props.onNavigate?.(place() - 2)}>
-                  {t("approval.stack.previous")}
-                </Button>
-                <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
-                  {t("approval.stack.next")}
-                </Button>
+                <IconButton
+                  icon="chevron-left"
+                  size="sm"
+                  variant="quiet"
+                  label={t("approval.stack.previous")}
+                  disabled={place() <= 1}
+                  onClick={() => props.onNavigate?.(place() - 2)}
+                />
+                <IconButton
+                  icon="chevron-right"
+                  size="sm"
+                  variant="quiet"
+                  label={t("approval.stack.next")}
+                  disabled={place() >= total()}
+                  onClick={() => props.onNavigate?.(place())}
+                />
               </div>
             </Show>
           </article>
@@ -412,12 +575,22 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               <span class="approval__stack-place" role="status">
                 {t("approval.stack.position", { position: place(), total: total() })}
               </span>
-              <Button disabled={place() <= 1} onClick={() => props.onNavigate?.(place() - 2)}>
-                {t("approval.stack.previous")}
-              </Button>
-              <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
-                {t("approval.stack.next")}
-              </Button>
+              <IconButton
+                icon="chevron-left"
+                size="sm"
+                variant="quiet"
+                label={t("approval.stack.previous")}
+                disabled={place() <= 1}
+                onClick={() => props.onNavigate?.(place() - 2)}
+              />
+              <IconButton
+                icon="chevron-right"
+                size="sm"
+                variant="quiet"
+                label={t("approval.stack.next")}
+                disabled={place() >= total()}
+                onClick={() => props.onNavigate?.(place())}
+              />
             </div>
           </Show>
         </article>

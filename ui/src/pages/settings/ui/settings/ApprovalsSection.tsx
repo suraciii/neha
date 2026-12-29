@@ -22,6 +22,7 @@ import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Radio from "@/shared/ui/Radio";
 import type { SettingsReadStatus } from "../../model/store";
 import { recordedExecutionPolicy } from "./computers/presentation";
 import PermissionChoice from "./PermissionChoice";
@@ -156,26 +157,14 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
   const activeMode = () => modeDraft() ?? props.approvalMode;
   const isAuto = () => activeMode() === "auto";
 
-  function modeHint(mode: ApprovalMode): string {
-    return t(MODE_COPY[mode].hint);
-  }
-
-  const modeOptions = createMemo(() =>
-    MODE_ORDER.map((mode) => ({
-      value: mode,
-      label: t(MODE_COPY[mode].label),
-    })),
-  );
-
-  async function chooseMode(mode: string) {
+  async function chooseMode(mode: ApprovalMode) {
     if (modeDraft() !== null || props.busy) return;
-    const next = mode as ApprovalMode;
-    if (next === props.approvalMode) return;
+    if (mode === props.approvalMode) return;
     setApprovalError(null);
-    setModeDraft(next);
+    setModeDraft(mode);
     let saved = false;
     try {
-      saved = await props.onApprovalMode(next);
+      saved = await props.onApprovalMode(mode);
     } catch {
       saved = false;
     } finally {
@@ -255,12 +244,10 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
       return props.autoReviewAvailable === false ? null : t("settings.approvals.model.unreported");
     }
     const name = effectiveName() ?? current.name;
-    if (current.source === "space" && props.reviewModelConfigured === current.id) {
-      return t("settings.approvals.model.spaceScope");
-    }
-    return current.source === "default"
-      ? t("settings.approvals.model.current", { name })
-      : t("settings.approvals.model.effective", { name, source: sourceLabel(current.source) });
+    return t("settings.approvals.model.effective", {
+      name,
+      source: sourceLabel(current.source),
+    });
   };
   const modelWarning = (): string | null => {
     if (effectiveUnavailable()) return t("settings.approvals.model.unavailable");
@@ -835,22 +822,30 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
               <h3 class="approvals-group__title" id="approvals-approvals-title">
                 {t("settings.approvals.group.approvals")}
               </h3>
-              <div class="approvals-box">
-                <div class="approvals-row">
-                  <span class="approvals-row__copy">
-                    <span class="approvals-row__label">{t("settings.approvals.mode.title")}</span>
-                    <span class="approvals-row__hint">{modeHint(activeMode())}</span>
-                  </span>
-                  <PermissionChoice
-                    label={t("settings.approvals.mode.title")}
-                    name="approval_mode"
-                    value={activeMode()}
-                    options={modeOptions()}
-                    disabled={props.busy || modeDraft() !== null}
-                    onChange={(value) => void chooseMode(value)}
-                    onOpenChange={(open) => choiceLayer("mode", open)}
-                  />
-                </div>
+              <p class="approvals-mode-title">{t("settings.approvals.mode.title")}</p>
+              <div
+                class="approvals-box approvals-modes"
+                role="radiogroup"
+                aria-label={t("settings.approvals.mode.title")}
+              >
+                <For each={MODE_ORDER}>
+                  {(mode) => (
+                    <Radio
+                      name="approval_mode"
+                      value={mode}
+                      checked={activeMode() === mode}
+                      disabled={props.busy || modeDraft() !== null}
+                      ariaLabel={t(MODE_COPY[mode].label)}
+                      class="approvals-row approvals-mode"
+                      onChange={() => void chooseMode(mode)}
+                    >
+                      <span class="approvals-row__copy">
+                        <span class="approvals-row__label">{t(MODE_COPY[mode].label)}</span>
+                        <span class="approvals-row__hint">{t(MODE_COPY[mode].hint)}</span>
+                      </span>
+                    </Radio>
+                  )}
+                </For>
                 <div class="approvals-row">
                   <span class="approvals-row__copy">
                     <span class="approvals-row__label">
@@ -868,16 +863,11 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                     onOpenChange={(open) => choiceLayer("payment", open)}
                   />
                 </div>
-                <Show when={isAuto()}>
+              </div>
+              <Show when={isAuto()}>
+                <div class="approvals-box approvals-model-box">
                   <div class="approvals-row approvals-model">
-                    <span class="approvals-row__copy">
-                      <span class="approvals-row__label">
-                        {t("settings.approvals.model.title")}
-                      </span>
-                      <Show when={currentLine()}>
-                        {(line) => <span class="approvals-row__hint">{line()}</span>}
-                      </Show>
-                    </span>
+                    <span class="approvals-row__label">{t("settings.approvals.model.title")}</span>
                     <Show
                       when={props.account.is_admin}
                       fallback={<span class="approvals-readonly">{modelValueLabel()}</span>}
@@ -896,8 +886,18 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                       />
                     </Show>
                   </div>
-                </Show>
-              </div>
+                  <Show when={currentLine()}>
+                    {(line) => (
+                      <p class="approvals-model__effective" role="status">
+                        {line()}
+                      </p>
+                    )}
+                  </Show>
+                  <p class="approvals-row__hint approvals-model__hint">
+                    {t("settings.approvals.auto.fallbackHint")}
+                  </p>
+                </div>
+              </Show>
               <Show when={isAuto() && modelWarning()}>
                 {(warning) => (
                   <Banner tone="warning" class="approvals-banner">
@@ -926,6 +926,7 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                   </p>
                 )}
               </Show>
+              <p class="approvals-group__note">{t("settings.approvals.alwaysAskNote")}</p>
             </section>
 
             <section class="approvals-group" aria-labelledby="approvals-exceptions-title">

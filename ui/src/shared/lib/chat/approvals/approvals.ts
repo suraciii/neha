@@ -218,6 +218,11 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
     card.review_unavailable = true;
   }
+  // Auto review was chosen but the reviewer did not finish. Older Spaces omit
+  // the field.
+  if ((data as { review_failed?: unknown }).review_failed === true) {
+    card.review_failed = true;
+  }
   // The editable outgoing draft, when this card asks to send externally. An
   // older Space strips the field and the card keeps the ordinary shape.
   const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
@@ -283,6 +288,9 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (reviewContext) view.review_context = reviewContext;
   if ((data as { review_unavailable?: unknown }).review_unavailable === true) {
     (view as unknown as { review_unavailable?: boolean }).review_unavailable = true;
+  }
+  if ((data as { review_failed?: unknown }).review_failed === true) {
+    (view as unknown as { review_failed?: boolean }).review_failed = true;
   }
   const reason = data.reason;
   if (typeof reason === "string" && APPROVAL_REASONS.has(reason as ApprovalReason)) {
@@ -719,6 +727,104 @@ function splitShellStages(command: string, windows: boolean): string[] {
   }
   flush();
   return stages;
+}
+
+/**
+ * Splits one shell command into display-only steps at reliable top-level
+ * `&&`, `;`, and newline boundaries, keeping the separator on the step it
+ * ends. Pipes and redirections stay inside their step. Quotes are respected;
+ * an unterminated quote, heredoc, subshell, command substitution, comment,
+ * background operator, or any backslash falls back to the complete original
+ * command. It never rewrites the command's tokens: the original string stays
+ * the one copied and executed.
+ */
+export function splitShellCommandSteps(command: string): string[] {
+  const original = command;
+  const source = command.trim();
+  if (source === "") return [original];
+  // A Space-bounded summary appends an ellipsis note; its newline is not a
+  // shell step boundary.
+  if (source.split(/\r?\n/).some((line) => line.trimStart().startsWith("…"))) {
+    return [original];
+  }
+  const steps: string[] = [];
+  let start = 0;
+  let single = false;
+  let double = false;
+
+  const flush = (end: number, operator: "&&" | ";" | "\n" | null): boolean => {
+    if (single || double) return false;
+    const part = source.slice(start, end).trim();
+    if (part === "") return false;
+    if (operator === "&&") steps.push(`${part} &&`);
+    else if (operator === ";") steps.push(`${part};`);
+    else steps.push(part);
+    return true;
+  };
+
+  for (let index = 0; index < source.length; index++) {
+    const ch = source.charAt(index);
+    if (single) {
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (double) {
+      if (ch === '"') double = false;
+      else if (ch === "\\" || ch === "`") return [original];
+      else if (ch === "$" && (source.charAt(index + 1) === "(" || source.charAt(index + 1) === "{"))
+        return [original];
+      continue;
+    }
+    if (ch === "'") {
+      single = true;
+      continue;
+    }
+    if (ch === '"') {
+      double = true;
+      continue;
+    }
+    if (ch === "\\" || ch === "`") return [original];
+    if (ch === "$") {
+      const next = source.charAt(index + 1);
+      if (next === "(" || next === "{") return [original];
+      continue;
+    }
+    if (ch === "(" || ch === ")") return [original];
+    if (ch === "<" && source.charAt(index + 1) === "<") return [original];
+    if (ch === "#" && (index === 0 || /\s/.test(source.charAt(index - 1)))) return [original];
+    if (ch === "\r") {
+      if (source.charAt(index + 1) !== "\n") return [original];
+      if (!flush(index, "\n")) return [original];
+      start = index + 2;
+      index++;
+      continue;
+    }
+    if (ch === "\n") {
+      if (!flush(index, "\n")) return [original];
+      start = index + 1;
+      continue;
+    }
+    if (ch === ";") {
+      if (!flush(index, ";")) return [original];
+      start = index + 1;
+      continue;
+    }
+    if (ch === "&") {
+      const prev = source.charAt(index - 1);
+      const next = source.charAt(index + 1);
+      if (next === "&") {
+        if (!flush(index, "&&")) return [original];
+        start = index + 2;
+        index++;
+        continue;
+      }
+      if (prev === ">" || prev === "<" || next === ">") continue;
+      return [original];
+    }
+  }
+  if (single || double) return [original];
+  if (!flush(source.length, null)) return [original];
+  return steps.length > 1 ? steps : [original];
 }
 
 function skipWrapperFlags(
