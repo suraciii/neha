@@ -323,6 +323,21 @@ function createLocalSpaceRecovery({ ctx, lib }) {
     }
   }
 
+  /** @param {string} target */
+  async function unlinkWithRetry(target) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.unlinkSync(target);
+        return;
+      } catch (error) {
+        const code = /** @type {{ code?: string }} */ (error)?.code;
+        const retryable = code === "EPERM" || code === "EBUSY";
+        if (!retryable || attempt >= recoveryRenameAttempts - 1) throw error;
+        await sleep(40 * 2 ** attempt);
+      }
+    }
+  }
+
   /** @param {string} from @param {string} to */
   async function moveFile(from, to) {
     try {
@@ -348,7 +363,7 @@ function createLocalSpaceRecovery({ ctx, lib }) {
       } catch {}
       throw error;
     }
-    fs.unlinkSync(from);
+    await unlinkWithRetry(from);
   }
 
   /** @param {Array<{ live: string, quarantined: string }>} moved */

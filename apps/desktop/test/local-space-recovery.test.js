@@ -628,3 +628,44 @@ test("restores a missing Host database when node:sqlite is unavailable", async (
   assert.equal(readLive(main), "backup-main");
   assert.deepEqual(hostIds(pathsOf(main).hostDb), [SPACE_ID]);
 });
+
+test("retries a Windows-locked unlink during a cross-device EXDEV move", async (t) => {
+  const sleeps = [];
+  let unlinkFailures = 0;
+  const crossDeviceLockedFs = {
+    ...fs,
+    renameSync(from, to) {
+      if (path.dirname(from) !== path.dirname(to)) {
+        const error = new Error("cross-device link");
+        error.code = "EXDEV";
+        throw error;
+      }
+      return fs.renameSync(from, to);
+    },
+    unlinkSync(target) {
+      if (String(target).endsWith("neha.sqlite3") && unlinkFailures < 2) {
+        unlinkFailures += 1;
+        const error = new Error("file is busy");
+        error.code = "EBUSY";
+        throw error;
+      }
+      return fs.unlinkSync(target);
+    },
+  };
+  const { main } = recoveryShell(t, {
+    fs: crossDeviceLockedFs,
+    lib: {
+      sleep: async (milliseconds) => sleeps.push(milliseconds),
+      recoveryRenameAttempts: 3,
+    },
+  });
+  writeLive(main);
+  writeHostDb(pathsOf(main).hostDb, [SPACE_ID]);
+  writeBackup(main);
+
+  const state = main.ctx.localRecoveryState();
+  assert.deepEqual(await main.ctx.restoreLocalSpaceBackup(confirmationFor(state)), { ok: true });
+  assert.equal(unlinkFailures, 2);
+  assert.deepEqual(sleeps, [40, 80]);
+  assert.equal(readLive(main), "backup-main");
+});
