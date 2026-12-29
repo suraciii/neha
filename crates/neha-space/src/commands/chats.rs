@@ -26,7 +26,7 @@ use neha_blob::blobs::BlobsError;
 use neha_record::conversation::access::require_group_bot_access;
 use neha_record::conversation::drafts::file_added;
 use neha_record::state::{
-    ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State, StateAccess,
+    ChatListEntry, ChatStatus, ChatView, ConversationView, State, StateAccess,
 };
 use neha_record_sql::store::ProjectedStore;
 use neha_space_api::responses::{
@@ -37,8 +37,8 @@ use neha_space_api::responses::{
 
 use super::{
     CommandContext, FileReservation, FileUpload, Outcome, append, can_use_bot_or_not_found,
-    fill_run_summaries, json_error, read, recorded_outcome, replay_owned, stop_end_events,
-    store_error,
+    fill_run_summaries, json_error, read, read_json, recorded_outcome, replay_owned,
+    stop_end_events, store_error,
 };
 
 /// Creates a Group and its initial membership in one transaction.
@@ -1239,6 +1239,7 @@ pub(crate) async fn chat_list(
             .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let mut backgrounds = state.background_for_chats(Some(account.id));
         state
             .chats
             .values()
@@ -1259,7 +1260,7 @@ pub(crate) async fn chat_list(
                     bot_name: bot.name.clone(),
                     bot_picture: bot.picture,
                     bot_usable: state.can_use_bot(chat.bot, account.id).is_some(),
-                    background: Some(state.background_for_chat(chat.id, Some(account.id))),
+                    background: Some(backgrounds.remove(&chat.id).unwrap_or_default()),
                     last_message_preview: None,
                 }
             })
@@ -1275,9 +1276,9 @@ pub(crate) async fn chat_list(
     for chat in &mut chats {
         chat.last_message_preview = previews.remove(&chat.id);
     }
-    read(context.state(), |state| {
+    read_json(context.state(), |state| {
         chats.retain(|chat| state.owned_chat(chat.id, account.id).is_some());
-        serde_json::to_value(chats).map_err(json_error)
+        Ok(chats)
     })
 }
 
@@ -1291,29 +1292,28 @@ pub(crate) async fn conversation_list(
             .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let mut backgrounds = state.background_for_chats(Some(account.id));
         let mut conversations = Vec::new();
         let mut preview_ids = Vec::new();
         for chat in state.chats.values().filter(|chat| {
             chat.owner == account.id && state.can_use_bot(chat.bot, account.id).is_some()
         }) {
             let mut chat = chat.clone();
-            chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
+            chat.background = Some(backgrounds.remove(&chat.id).unwrap_or_default());
             preview_ids.push(chat.id);
             conversations.push(ConversationView::Chat(chat));
         }
         for id in &state.group_order {
             if let Some(group) = state.reads_group(*id, account.id) {
-                let mut group = listed_group(group.clone());
-                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
+                let mut group = group.listed();
+                group.background = Some(backgrounds.remove(&group.id).unwrap_or_default());
                 preview_ids.push(group.id);
                 conversations.push(ConversationView::Group(group));
             }
         }
         for id in state.boards.keys() {
             if let Some(board) = state.reads_board(*id, account.id) {
-                conversations.push(ConversationView::Board(super::board::listed_board(
-                    board.clone(),
-                )));
+                conversations.push(ConversationView::Board(board.listed()));
             }
         }
         (conversations, preview_ids)
@@ -1335,7 +1335,7 @@ pub(crate) async fn conversation_list(
             ConversationView::Board(_) => {}
         }
     }
-    read(context.state(), |state| {
+    read_json(context.state(), |state| {
         conversations.retain(|conversation| match conversation {
             ConversationView::Chat(chat) => {
                 state.owned_chat(chat.id, account.id).is_some()
@@ -1344,7 +1344,7 @@ pub(crate) async fn conversation_list(
             ConversationView::Group(group) => state.reads_group(group.id, account.id).is_some(),
             ConversationView::Board(board) => state.reads_board(board.board, account.id).is_some(),
         });
-        serde_json::to_value(conversations).map_err(json_error)
+        Ok(conversations)
     })
 }
 
@@ -1358,13 +1358,14 @@ pub(crate) async fn group_list(
             .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        let mut backgrounds = state.background_for_chats(Some(account.id));
         state
             .group_order
             .iter()
             .filter_map(|id| state.reads_group(*id, account.id))
             .map(|group| {
-                let mut group = listed_group(group.clone());
-                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
+                let mut group = group.listed();
+                group.background = Some(backgrounds.remove(&group.id).unwrap_or_default());
                 group
             })
             .collect::<Vec<_>>()
@@ -1379,28 +1380,10 @@ pub(crate) async fn group_list(
     for group in &mut groups {
         group.last_message_preview = previews.remove(&group.id);
     }
-    read(context.state(), |state| {
+    read_json(context.state(), |state| {
         groups.retain(|group| state.reads_group(group.id, account.id).is_some());
-        serde_json::to_value(groups).map_err(json_error)
+        Ok(groups)
     })
-}
-
-/// Returns one Group's list entry without the Canvas body.
-///
-/// A list may carry many Groups, and a 64 KiB Canvas body in each would
-/// overflow one response frame. The entry carries only `canvas_present`; the
-/// Canvas object, revision, writer, and time belong to `group_show` and to
-/// live save events. An empty Canvas reads as absent here, as it has nothing
-/// to open.
-pub(crate) fn listed_group(mut group: GroupView) -> GroupView {
-    group.canvas_present = Some(
-        group
-            .canvas
-            .as_ref()
-            .is_some_and(|canvas| !canvas.content.trim().is_empty()),
-    );
-    group.canvas = None;
-    group
 }
 
 /// Reads one Group the caller may see.

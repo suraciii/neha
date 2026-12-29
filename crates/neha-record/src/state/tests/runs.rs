@@ -3627,6 +3627,19 @@ fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
     assert_eq!(background[0].run, first, "waiting outranks the queued turn");
     assert_eq!(background[0].status, RunStatus::Waiting);
     assert_eq!(background[0].can_stop, Some(true));
+
+    let (other_conversation, other_run) = (Id::new(), Id::new());
+    let mut queued = state.runs[&second].clone();
+    queued.chat = other_conversation;
+    queued.id = other_run;
+    state.runs.insert(other_run, queued);
+    let backgrounds = state.background_for_chats(Some(owner));
+    assert_eq!(backgrounds.len(), 2);
+    assert_eq!(backgrounds[&chat][0].run, first);
+    assert_eq!(
+        backgrounds[&other_conversation][0].run, other_run,
+        "each Conversation keeps its own Subagents"
+    );
 }
 
 #[test]

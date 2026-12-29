@@ -926,6 +926,39 @@ impl GroupView {
         self.everyone
             .is_some_and(|role| role.includes(GroupRole::Read))
     }
+
+    /// Returns this Group as a list entry, without its Canvas body.
+    ///
+    /// A list may carry many Groups, and a 64 KiB Canvas body in each would
+    /// overflow one response frame. The entry carries only `canvas_present`;
+    /// the Canvas object, revision, writer, and time belong to `group_show`
+    /// and to live save events. An empty Canvas reads as absent here, as it
+    /// has nothing to open.
+    #[must_use]
+    pub fn listed(&self) -> Self {
+        Self {
+            id: self.id,
+            owner: self.owner,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            created: self.created,
+            members: self.members.clone(),
+            everyone: self.everyone,
+            status: self.status,
+            active_runs: self.active_runs.clone(),
+            deleted_bots: self.deleted_bots.clone(),
+            board_id: self.board_id,
+            archived: self.archived,
+            background: self.background.clone(),
+            canvas: None,
+            canvas_present: Some(
+                self.canvas
+                    .as_ref()
+                    .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+            ),
+            last_message_preview: self.last_message_preview.clone(),
+        }
+    }
 }
 
 /// One Task's projected state.
@@ -1021,6 +1054,41 @@ pub struct BoardView {
     /// Bots that were deleted after writing in this Board.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_bots: Vec<BotTombstone>,
+}
+
+impl BoardView {
+    /// Returns this Board as a list entry, without its Canvas body.
+    ///
+    /// A standalone Board reports whether a non-empty Canvas exists through
+    /// `canvas_present`. A legacy attached Board keeps the answer it already
+    /// carries, as only standalone Boards own a Canvas.
+    #[must_use]
+    pub fn listed(&self) -> Self {
+        Self {
+            board: self.board,
+            owner: self.owner,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            claimants: self.claimants.clone(),
+            tags: self.tags.clone(),
+            created: self.created,
+            standalone: self.standalone,
+            members: self.members.clone(),
+            everyone: self.everyone,
+            archived: self.archived,
+            canvas: None,
+            canvas_present: if self.standalone {
+                Some(
+                    self.canvas
+                        .as_ref()
+                        .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+                )
+            } else {
+                self.canvas_present
+            },
+            deleted_bots: self.deleted_bots.clone(),
+        }
+    }
 }
 
 /// The latest reply a Thread shows in its list row.

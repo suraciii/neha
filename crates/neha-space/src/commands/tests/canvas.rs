@@ -356,10 +356,7 @@ fn a_group_list_stays_bounded_with_full_canvases() {
         "the unbounded list overflows one frame"
     );
 
-    let listed: Vec<GroupView> = full
-        .into_iter()
-        .map(super::super::chats::listed_group)
-        .collect();
+    let listed: Vec<GroupView> = full.iter().map(GroupView::listed).collect();
     assert!(
         listed
             .iter()
