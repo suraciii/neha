@@ -142,6 +142,14 @@ services:
       NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR: ${NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR:-0}
       NEHA_HOSTED_COMPUTERS_PER_USER: ${NEHA_HOSTED_COMPUTERS_PER_USER:-3}
       NEHA_HOSTED_COMPUTERS_PER_SPACE: ${NEHA_HOSTED_COMPUTERS_PER_SPACE:-10}
+      # Optional Operator ceilings for the three Space concurrency limits that
+      # Settings -> Preferences and `neha space limits set` adjust without a
+      # restart. Unset or blank leaves each limit bounded only by its hard
+      # maximum (64 / 64 / 100). A multi-tenant deployment usually uncomments
+      # these with the recommended ceilings 12 / 12 / 10:
+      # NEHA_CEILING_CONCURRENT_RUNS_PER_BOT: ${NEHA_CEILING_CONCURRENT_RUNS_PER_BOT:-12}
+      # NEHA_CEILING_CONCURRENT_SUBAGENTS: ${NEHA_CEILING_CONCURRENT_SUBAGENTS:-12}
+      # NEHA_CEILING_AUTOMATIONS_CONCURRENT: ${NEHA_CEILING_AUTOMATIONS_CONCURRENT:-10}
       NEHA_LOG: ${NEHA_LOG:-info}
       NEHA_LOG_FORMAT: ${NEHA_LOG_FORMAT:-json}
       NEHA_ENV: ${NEHA_ENV:-production}
@@ -184,6 +192,12 @@ services:
       NEHA_WORKER_PIDS: ${NEHA_WORKER_PIDS:-2048}
       NEHA_WORKER_SHM_SIZE: ${NEHA_WORKER_SHM_SIZE:-256m}
       NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS: ${NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS:-1800}
+      # Optional caps on concurrently active Workers and on queued wakes.
+      # Blank or unset means automatic or unlimited: Local has no active cap,
+      # Standalone estimates one from host memory (at least 2), and the queue
+      # derives from the active cap (twice the cap, at least 16).
+      NEHA_MAX_ACTIVE_WORKERS: ${NEHA_MAX_ACTIVE_WORKERS:-}
+      NEHA_MAX_QUEUE_SIZE: ${NEHA_MAX_QUEUE_SIZE:-}
       NEHA_LOG: ${NEHA_LOG:-info}
       NEHA_LOG_FORMAT: ${NEHA_LOG_FORMAT:-json}
       NEHA_ENV: ${NEHA_ENV:-production}

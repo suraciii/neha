@@ -365,16 +365,35 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
         {
             continue;
         }
-        let parked_behind_capacity = current.subagent.is_none()
-            && (server.state.read().ok().is_some_and(|state| {
-                server
+        let parked_behind_capacity = current.subagent.is_none() && {
+            let (lane_busy, max_main) = server
+                .state
+                .read()
+                .ok()
+                .map(|state| {
+                    let busy = server
+                        .runs
+                        .active_run_for_thread(&state, current.bot, current.chat, current.thread_id)
+                        .is_some_and(|active| active != current.id);
+                    let max_main = server
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_runs_per_bot as usize;
+                    (busy, max_main)
+                })
+                .unwrap_or((
+                    false,
+                    server
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_runs_per_bot as usize,
+                ));
+            lane_busy
+                || server
                     .runs
-                    .active_run_for_thread(&state, current.bot, current.chat, current.thread_id)
-                    .is_some_and(|active| active != current.id)
-            }) || server
-                .runs
-                .executing_main_count(current.bot, Some(current.id))
-                >= server.automation.limits.max_concurrent_runs_per_bot as usize);
+                    .executing_main_count(current.bot, Some(current.id))
+                    >= max_main
+        };
         if parked_behind_capacity {
             // A resumed Main Run legitimately parked behind another active
             // Run in its lane or behind `max_concurrent_runs_per_bot` is not
@@ -436,7 +455,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                         server.locks.groups(),
                         &server.runs,
                         current.bot,
-                        server.automation.limits.max_concurrent_runs_per_bot,
+                        server.effective_max_concurrent_runs_per_bot(),
                     )
                     .await
                     {

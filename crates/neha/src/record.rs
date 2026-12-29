@@ -303,6 +303,7 @@ impl EventKind {
             | Self::UserTransferred
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
+            | Self::SpaceLimitsUpdated
             | Self::ProviderAdded
             | Self::ProviderUpdated
             | Self::ProviderModelsUpdated
@@ -762,6 +763,11 @@ impl EventKind {
             Self::InvitationChanged => EventData::InvitationChanged(decode(data)?),
             Self::SpaceUpdated => EventData::SpaceUpdated(decode(data)?),
             Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
+            Self::SpaceLimitsUpdated => {
+                let data: SpaceLimitsUpdated = decode(data)?;
+                data.validate()?;
+                EventData::SpaceLimitsUpdated(data)
+            }
             Self::SpaceReviewModel => EventData::SpaceReviewModel(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
@@ -1156,6 +1162,7 @@ impl EventKind {
             | Self::InvitationChanged
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
+            | Self::SpaceLimitsUpdated
             | Self::SpaceReviewModel
             | Self::ProviderAdded
             | Self::ProviderUpdated
@@ -1695,6 +1702,56 @@ pub struct SpaceQuotasUpdated {
     /// How many Hosted Computers the whole Space may hold.
     #[serde(alias = "desktops_per_space")]
     pub hosted_computers_per_space: u32,
+}
+
+/// The data of `neha.space.limits_updated`.
+///
+/// Each field is the Space's resulting override for that limit; `None` means
+/// the Space inherits the configured baseline. Every field `None` clears all
+/// Space-level custom limits.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceLimitsUpdated {
+    /// The Space's override for `max_concurrent_runs_per_bot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_runs_per_bot: Option<u32>,
+    /// The Space's override for `max_concurrent_subagents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_subagents: Option<u32>,
+    /// The Space's override for `automations_concurrent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automations_concurrent: Option<u32>,
+}
+
+impl SpaceLimitsUpdated {
+    /// Returns whether this event clears every Space-level override.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.max_concurrent_runs_per_bot.is_none()
+            && self.max_concurrent_subagents.is_none()
+            && self.automations_concurrent.is_none()
+    }
+
+    /// Returns the stored override this event leaves behind.
+    #[must_use]
+    pub const fn to_override(&self) -> crate::config::SpaceLimitsOverride {
+        crate::config::SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: self.max_concurrent_runs_per_bot,
+            max_concurrent_subagents: self.max_concurrent_subagents,
+            automations_concurrent: self.automations_concurrent,
+        }
+    }
+
+    /// Checks each named limit fits its hard range.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if !self.to_override().is_in_range() {
+            return Err(EventDataError::Data(
+                "Space concurrency limits must be within their allowed ranges".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The data of `neha.space.review_model`.

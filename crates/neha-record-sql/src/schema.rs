@@ -23,8 +23,9 @@ pub use neha::schema::{
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_UPDATE_POLICY_SCHEMA_VERSION,
     DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
     MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version,
-    parse_schema_build_label, schema_build_label,
+    SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION, SchemaError,
+    WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 pub use neha_sql::db::schema_database;
@@ -360,7 +361,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "locale",
         ],
     ),
-    ("space_settings", &["web_search_json"]),
+    ("space_settings", &["web_search_json", "limits_json"]),
     ("user_preferences", &["web_search_json"]),
     ("usage_records", &["web_search_requests"]),
     ("run_actions", &["computer_id", "screenshot_generation"]),
@@ -1138,6 +1139,15 @@ pub const VERSION_SEVENTY_EIGHT_STATEMENTS: &[&str] =
 pub const VERSION_SEVENTY_NINE_STATEMENTS: &[&str] =
     &["ALTER TABLE computer_workspace_archives ADD COLUMN multipart_upload_id TEXT"];
 
+/// Version 80 adds the nullable `space_settings.limits_json` column holding
+/// the Space's concurrency-limit overrides.
+///
+/// The column is additive and nullable, so a schema 79 reader keeps its
+/// explicit column lists during a mixed-version rollout. Writers wait for
+/// `min_reader_version` to reach this version before emitting
+/// `EventKind::SpaceLimitsUpdated`.
+pub const VERSION_EIGHTY_STATEMENTS: &[&str] =
+    &["ALTER TABLE space_settings ADD COLUMN limits_json TEXT"];
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1571,6 +1581,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_SEVENTY_SEVEN_STATEMENTS,
     VERSION_SEVENTY_EIGHT_STATEMENTS,
     VERSION_SEVENTY_NINE_STATEMENTS,
+    VERSION_EIGHTY_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

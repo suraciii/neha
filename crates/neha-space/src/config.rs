@@ -26,7 +26,7 @@ pub use neha::config::{
     AddressMode, AuthConfig, DEFAULT_SPACE_ADDRESS, DeploymentPolicy, ExternalProvider,
     ExternalProviderKind, MicrosoftTenantMode, UxMode, is_tenant_id,
 };
-pub use neha::config::{ApprovalsConfig, LimitsConfig};
+pub use neha::config::{ApprovalsConfig, LimitsConfig, SpaceLimitCeilings};
 pub use neha::config::{
     DeploymentPluginSeed, MAX_OAUTH_CLIENTS, McpConfig, OAuthClientConfig, PluginsConfig,
     PublicDirectoryKind, PublicPagesConfig, mcp_url_matches_allowed_domains,
@@ -54,6 +54,8 @@ pub struct Config {
     pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
+    /// Optional Operator ceilings for the user-adjustable concurrency limits.
+    pub ceilings: SpaceLimitCeilings,
     /// Which remote MCP servers the Operator preconfigured an OAuth client for.
     pub mcp: McpConfig,
     /// Whether public Page snapshots are served, and from which origin.
@@ -80,6 +82,8 @@ pub struct SpaceConfig {
     pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
+    /// Optional Operator ceilings for the user-adjustable concurrency limits.
+    pub ceilings: SpaceLimitCeilings,
     /// Which remote MCP servers the Operator preconfigured an OAuth client for.
     pub mcp: McpConfig,
     /// Whether public Page snapshots are served, and from which origin.
@@ -1071,6 +1075,7 @@ impl Config {
         };
         let public_pages_env = PublicPagesSettings::from_env_lookup(&mut env)?;
         let allowed_mcp_domains_env = allowed_mcp_domains_from_lookup(&mut env)?;
+        let ceilings = space_limit_ceilings_from_lookup(&mut env)?;
         let file_features = document.features.into_ruleset(strict_unknown)?;
         let env_features = features_from_env_entries(env_pairs, strict_unknown)?;
         let features = file_features.merge_over(&env_features);
@@ -1083,6 +1088,10 @@ impl Config {
             },
         };
 
+        let limits = document
+            .limits
+            .into_limits(max_space_file_bytes_from_lookup(&mut env)?)?;
+        warn_when_baseline_exceeds_ceilings(&limits, &ceilings);
         Ok(Self {
             storage,
             catalog: document.catalog.into_catalog()?,
@@ -1091,9 +1100,8 @@ impl Config {
             },
             plugins: document.plugins.into_plugins()?,
             approvals: document.approvals.into_approvals()?,
-            limits: document
-                .limits
-                .into_limits(max_space_file_bytes_from_lookup(&mut env)?)?,
+            limits,
+            ceilings,
             mcp: document.mcp.into_mcp(allowed_mcp_domains_env)?,
             public_pages: document.public_pages.resolve(public_pages_env)?,
             features,
@@ -1109,6 +1117,7 @@ impl Config {
             plugins: self.plugins.clone(),
             approvals: self.approvals.clone(),
             limits: self.limits,
+            ceilings: self.ceilings,
             mcp: self.mcp.clone(),
             public_pages: self.public_pages.clone(),
             features: self.features.clone(),
@@ -2493,6 +2502,100 @@ pub(crate) fn max_space_file_bytes_from_lookup(
         ))
     })?;
     Ok(Some(parsed))
+}
+
+/// Reads the optional Operator concurrency ceilings from the environment.
+///
+/// An unset or blank variable leaves that limit bounded only by its hard
+/// maximum. A non-integer or out-of-range value refuses startup with the
+/// variable's name.
+pub(crate) fn space_limit_ceilings_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<SpaceLimitCeilings, ConfigError> {
+    fn read(
+        lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+        name: &str,
+        range: std::ops::RangeInclusive<u32>,
+    ) -> Result<Option<u32>, ConfigError> {
+        let Some(raw) = lookup(name) else {
+            return Ok(None);
+        };
+        let text = raw
+            .into_string()
+            .map_err(|_| ConfigError::Invalid(format!("{name} is not UTF-8")))?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let value = text.parse::<u32>().map_err(|_| {
+            ConfigError::Invalid(format!(
+                "{name} must be an integer from {} through {}",
+                range.start(),
+                range.end()
+            ))
+        })?;
+        if !range.contains(&value) {
+            return Err(ConfigError::Invalid(format!(
+                "{name} must be an integer from {} through {}",
+                range.start(),
+                range.end()
+            )));
+        }
+        Ok(Some(value))
+    }
+    Ok(SpaceLimitCeilings {
+        max_concurrent_runs_per_bot: read(
+            &mut lookup,
+            "NEHA_CEILING_CONCURRENT_RUNS_PER_BOT",
+            neha::config::MAX_CONCURRENT_RUNS_PER_BOT_RANGE,
+        )?,
+        max_concurrent_subagents: read(
+            &mut lookup,
+            "NEHA_CEILING_CONCURRENT_SUBAGENTS",
+            neha::config::MAX_CONCURRENT_SUBAGENTS_RANGE,
+        )?,
+        automations_concurrent: read(
+            &mut lookup,
+            "NEHA_CEILING_AUTOMATIONS_CONCURRENT",
+            neha::config::AUTOMATIONS_CONCURRENT_RANGE,
+        )?,
+    })
+}
+
+/// Warns when a configured baseline exceeds an Operator ceiling.
+///
+/// Startup does not fail: the runtime resolves `min(baseline, ceiling)` so an
+/// Operator can lower a ceiling before rebuilding every Space's config file.
+fn warn_when_baseline_exceeds_ceilings(limits: &LimitsConfig, ceilings: &SpaceLimitCeilings) {
+    for (name, baseline, ceiling) in [
+        (
+            "max_concurrent_runs_per_bot",
+            limits.max_concurrent_runs_per_bot,
+            ceilings.max_concurrent_runs_per_bot,
+        ),
+        (
+            "max_concurrent_subagents",
+            limits.max_concurrent_subagents,
+            ceilings.max_concurrent_subagents,
+        ),
+        (
+            "automations_concurrent",
+            limits.automations_concurrent,
+            ceilings.automations_concurrent,
+        ),
+    ] {
+        if let Some(ceiling) = ceiling
+            && baseline > ceiling
+        {
+            tracing::warn!(
+                target: "neha::config",
+                limit = name,
+                baseline,
+                ceiling,
+                "configured concurrency baseline exceeds the Operator ceiling; the runtime clamps it"
+            );
+        }
+    }
 }
 
 fn validate_max_space_file_bytes(

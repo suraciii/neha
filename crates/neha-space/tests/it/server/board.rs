@@ -6054,3 +6054,156 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raising_subagent_limit_wakes_a_queued_subagent_run() {
+    use neha::surface::SpaceLimitPatch;
+
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_subagents = 1\n").await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "First", "prompt": "Find first"}),
+            ),
+            text("first parent done"),
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Second", "prompt": "Find second"}),
+            ),
+            text("second parent done"),
+            text(neha_loop::silent::NO_REPLY),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("first child finished"), hold("second child finished")],
+    )
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let send_root = |text: &str| {
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+
+    let first_parent = run_of(&command(&mut socket, Id::new(), send_root("first parent")).await);
+    wait_status(&mut socket, first_parent, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 1).await;
+    let first_child = children[0];
+    wait_status(&mut socket, first_child, "running").await;
+
+    let second_parent = run_of(&command(&mut socket, Id::new(), send_root("second parent")).await);
+    wait_status(&mut socket, second_parent, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 2).await;
+    let second_child = children[1];
+    assert_eq!(
+        show_run(&mut socket, second_child).await["status"],
+        "queued",
+        "the second Subagent parks behind max_concurrent_subagents = 1"
+    );
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SpaceLimitsUpdate {
+            max_concurrent_runs_per_bot: SpaceLimitPatch::Keep,
+            max_concurrent_subagents: SpaceLimitPatch::Set(2),
+            automations_concurrent: SpaceLimitPatch::Keep,
+        },
+    )
+    .await;
+    assert_eq!(
+        updated["limits"]["max_concurrent_subagents"]["value"],
+        json!(2)
+    );
+    wait_status(&mut socket, second_child, "running").await;
+
+    child_gates[0].open();
+    child_gates[1].open();
+    wait_status(&mut socket, first_child, "succeeded").await;
+    wait_status(&mut socket, second_child, "succeeded").await;
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raising_main_limit_claims_a_ready_board_task() {
+    use neha::surface::SpaceLimitPatch;
+
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, recorded) =
+        gated_provider(vec![hold("chat active"), hold("board task answer")]).await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+
+    let chat_run = run_of(&submit(&mut socket, chat, "occupy the slot", None).await);
+    wait_status(&mut socket, chat_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            title: None,
+            text: "wait for the second slot".to_owned(),
+            state: None,
+            start_run: None,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    assert_eq!(
+        task_show(&mut socket, task).await["state"],
+        "ready",
+        "a Ready Task waits while the Bot is at its concurrency cap"
+    );
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SpaceLimitsUpdate {
+            max_concurrent_runs_per_bot: SpaceLimitPatch::Set(2),
+            max_concurrent_subagents: SpaceLimitPatch::Keep,
+            automations_concurrent: SpaceLimitPatch::Keep,
+        },
+    )
+    .await;
+    assert_eq!(
+        updated["limits"]["max_concurrent_runs_per_bot"]["value"],
+        json!(2)
+    );
+    let claimed = wait_task_state(&mut socket, task, "claimed").await;
+    assert_eq!(claimed["claimed_by"], json!(bot));
+    wait_for_requests(&recorded, 2).await;
+    gates[1].open();
+    wait_task_state(&mut socket, task, "completed").await;
+
+    gates[0].open();
+    wait_run(&mut socket, chat_run).await;
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

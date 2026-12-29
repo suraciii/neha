@@ -344,6 +344,28 @@ pub(crate) async fn workspace_archive_multipart_writable(
     }
 }
 
+/// Returns whether schema 80 Space concurrency-limit writes may be recorded
+/// right now.
+///
+/// SQLite migrates synchronously on open, so it always may — including a
+/// Space restored from a schema 79 SQLite archive, whose preserved
+/// `meta.min_reader_version` cannot be raised by `migrate-schema` because that
+/// command does not exist for SQLite. PostgreSQL runs a rolling upgrade: an
+/// older reader treats `SpaceLimitsUpdated` (an Authority event) as
+/// `UpgradeRequired`, so writes wait until `neha_schema.min_reader_version`
+/// reaches schema 80.
+pub(crate) async fn space_limits_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::SPACE_LIMITS_SCHEMA_VERSION)
+        }
+    }
+}
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

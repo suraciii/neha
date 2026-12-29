@@ -14,8 +14,8 @@ use neha::surface::{
     AUTOMATION_WORKDAYS_CAPABILITY, BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY,
     ClientFrame, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES,
     MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
-    READ_STATE_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VOICE_INPUT_CAPABILITY,
-    VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
+    READ_STATE_CAPABILITY, SPACE_LIMITS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
+    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
     protocol_version_supported,
 };
 use tokio::sync::mpsc;
@@ -654,7 +654,13 @@ async fn handle_socket(
                             queue,
                             server.clone(),
                             out.clone(),
-                            SubscriptionRequest { cursor, tail, limit },
+                            SubscriptionRequest {
+                                cursor,
+                                tail,
+                                limit,
+                                supports_space_limits: capabilities
+                                    .contains(SPACE_LIMITS_CAPABILITY),
+                            },
                             (account.id, session.clone()),
                         ));
                     }
@@ -1142,6 +1148,7 @@ fn negotiate_hello(
             VOICE_SPEECH_CAPABILITY.to_owned(),
             VOICE_SESSION_CAPABILITY.to_owned(),
             READ_STATE_CAPABILITY.to_owned(),
+            SPACE_LIMITS_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1376,6 +1383,7 @@ mod tests {
                 super::VOICE_SPEECH_CAPABILITY.to_owned(),
                 super::VOICE_SESSION_CAPABILITY.to_owned(),
                 super::READ_STATE_CAPABILITY.to_owned(),
+                super::SPACE_LIMITS_CAPABILITY.to_owned(),
             ],
             "the hello advertises the protocol-44 capabilities, including the voice conversation"
         );

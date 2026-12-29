@@ -137,7 +137,7 @@ async fn write_bot_tasks(
                     groups,
                     runs,
                     group,
-                    plane.automation.limits.max_concurrent_runs_per_bot,
+                    plane.effective_max_concurrent_runs_per_bot(),
                 )
                 .await?;
                 return Ok((record.result.unwrap_or_else(|| json!({})), queued));
@@ -493,7 +493,7 @@ async fn write_bot_tasks(
             groups,
             runs,
             group,
-            plane.automation.limits.max_concurrent_runs_per_bot,
+            plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?;
         return Ok((stored, queued));
@@ -526,7 +526,7 @@ async fn write_bot_tasks(
             groups,
             runs,
             group,
-            plane.automation.limits.max_concurrent_runs_per_bot,
+            plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?;
     }
@@ -814,7 +814,7 @@ pub(crate) async fn attach_from_bot(
             groups,
             runs,
             group,
-            plane.automation.limits.max_concurrent_runs_per_bot,
+            plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?
     } else {
@@ -1065,7 +1065,7 @@ pub(crate) async fn set_state_from_bot(
             groups,
             runs,
             group,
-            plane.automation.limits.max_concurrent_runs_per_bot,
+            plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?
     } else {
@@ -1229,7 +1229,7 @@ pub(crate) async fn settle_from_bot(
             groups,
             runs,
             view.group,
-            plane.automation.limits.max_concurrent_runs_per_bot,
+            plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?
     } else {

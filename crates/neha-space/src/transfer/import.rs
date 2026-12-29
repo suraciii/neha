@@ -186,6 +186,29 @@ fn validate_imported_web_search(
     Ok(())
 }
 
+/// Validates an imported Space's concurrency-limit overrides.
+///
+/// The strict struct refuses unknown fields, and every set value must stay
+/// inside the hard range so a malformed archive cannot install limits that
+/// runtime resolution would clamp silently.
+fn validate_imported_space_limits(
+    row: &Row,
+    schema: &TableSchema,
+    table: &str,
+) -> Result<(), TransferError> {
+    let Some(text) = optional_text(row, schema, "limits_json")? else {
+        return Ok(());
+    };
+    let limits: neha::config::SpaceLimitsOverride = serde_json::from_str(text)
+        .map_err(|error| archive_error(format!("{table}.limits_json is invalid: {error}")))?;
+    if !limits.is_in_range() {
+        return Err(archive_error(format!(
+            "{table}.limits_json is outside the allowed concurrency ranges"
+        )));
+    }
+    Ok(())
+}
+
 fn archive_error(message: impl Into<String>) -> TransferError {
     TransferError::archive(message.into())
 }
@@ -952,6 +975,7 @@ fn apply_inline_transform(
                 .map_err(|error| archive_error(format!("cannot encode computer order: {error}")))?;
             set_text(row, schema, "computer_order_json", order)?;
             validate_imported_web_search(row, schema, "space_settings")?;
+            validate_imported_space_limits(row, schema, "space_settings")?;
         }
         "user_preferences" => {
             validate_imported_web_search(row, schema, "user_preferences")?;

@@ -147,6 +147,17 @@ spec:
             # production deployment with an S3 store sets 7 or 14 here.
             - name: NEHA_WORKING_DIR_ARCHIVE_IDLE_DAYS
               value: "0"
+            # Optional Operator ceilings for the three Space concurrency limits
+            # that Settings -> Preferences and `neha space limits set` adjust
+            # without a restart. Unset or blank keeps the hard maximums
+            # (64 / 64 / 100); a multi-tenant deployment usually sets the
+            # recommended 12 / 12 / 10:
+            # - name: NEHA_CEILING_CONCURRENT_RUNS_PER_BOT
+            #   value: "12"
+            # - name: NEHA_CEILING_CONCURRENT_SUBAGENTS
+            #   value: "12"
+            # - name: NEHA_CEILING_AUTOMATIONS_CONCURRENT
+            #   value: "10"
             - name: NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR
               value: "0"
             - name: NEHA_LOG

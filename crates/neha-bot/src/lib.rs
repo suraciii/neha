@@ -16,6 +16,7 @@
 pub mod approval;
 pub mod automation;
 pub mod computer_access;
+pub mod concurrency;
 pub mod error;
 pub mod expiry;
 pub mod memory;

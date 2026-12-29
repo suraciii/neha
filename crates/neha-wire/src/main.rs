@@ -185,6 +185,7 @@ fn main() {
         neha::record::ShellOutput,
         neha::record::SpaceUpdated,
         neha::record::SpaceQuotasUpdated,
+        neha::record::SpaceLimitsUpdated,
         neha::record::SpaceReviewModel,
         neha::record::AutomationDaily,
         neha::record::AutomationMonthly,

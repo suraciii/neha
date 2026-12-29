@@ -672,15 +672,19 @@ mod tests {
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
     use sqlx::{Connection as _, SqliteConnection};
 
-    const REWIND_TO_SCHEMA_77: [&str; 4] = [
+    /// Rewinds a fresh current SQLite database to an authentic schema 78
+    /// source by removing the additive schema 79 and 80 objects (the
+    /// supported source floor is the previous-but-one schema; older ones are
+    /// refused).
+    const REWIND_TO_SCHEMA_78: [&str; 4] = [
         "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
-        "ALTER TABLE commands DROP COLUMN actor_id",
-        "PRAGMA user_version = 77",
-        "UPDATE meta SET value = '77' WHERE key = 'min_reader_version'",
+        "ALTER TABLE space_settings DROP COLUMN limits_json",
+        "PRAGMA user_version = 78",
+        "UPDATE meta SET value = '78' WHERE key = 'min_reader_version'",
     ];
 
-    fn assert_v77_source(source: &SpaceSource) {
-        assert_eq!(source.schema_version(), 77);
+    fn assert_v78_source(source: &SpaceSource) {
+        assert_eq!(source.schema_version(), 78);
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
@@ -689,7 +693,7 @@ mod tests {
         assert!(source.can_copy_v74());
         assert!(source.can_copy_v76());
         assert!(source.can_copy_v77());
-        assert!(!source.can_copy_v78());
+        assert!(source.can_copy_v78());
         let columns = source.columns();
         for table in ["p2p_peers", "bot_template_links", "run_steers"] {
             assert!(columns.contains_key(table), "missing {table}");
@@ -703,8 +707,14 @@ mod tests {
         ] {
             assert!(columns[table].contains(column), "missing {table}.{column}");
         }
-        assert!(!columns["commands"].contains("actor_id"));
+        assert!(columns["commands"].contains("actor_id"));
         assert!(!columns["computer_workspace_archives"].contains("multipart_upload_id"));
+        assert!(
+            columns
+                .get("space_settings")
+                .is_none_or(|cols| !cols.contains("limits_json")),
+            "schema 78 space_settings carries no limits_json column"
+        );
     }
 
     /// Restores the markers the previous release's writer would have persisted
@@ -766,7 +776,7 @@ mod tests {
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')".to_owned(),
-            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id".to_owned(),
+            "ALTER TABLE space_settings DROP COLUMN limits_json".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
         ] {
@@ -836,11 +846,11 @@ mod tests {
             assert!(refused.contains(&expected), "unexpected refusal: {refused}");
         }
 
-        // A certified N-2 source still loads without rebuilding.
+        // A certified N-2 schema 78 source still loads without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_77 {
+        for sql in REWIND_TO_SCHEMA_78 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         restore_legacy_markers(&mut conn).await;
@@ -848,8 +858,8 @@ mod tests {
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a certified N-2 source loads");
-        assert_v77_source(&source);
+            .expect("a certified N-2 schema 78 source loads");
+        assert_v78_source(&source);
 
         // Removing a required projection must still fail closed.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
@@ -864,7 +874,7 @@ mod tests {
         let error = load_space_source(dir.path(), None)
             .await
             .err()
-            .expect("a schema 77 source missing page_public_links must be refused");
+            .expect("a schema 78 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
             message.contains("page_public_links") && message.contains("previous release"),
@@ -873,7 +883,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn previous_source_carries_command_actors_but_not_multipart_uploads() {
+    async fn previous_source_carries_command_actors_and_multipart_uploads_but_not_space_limits() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -901,22 +911,29 @@ mod tests {
             .await
             .unwrap();
         for sql in [
-            "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
-            "PRAGMA user_version = 78",
-            "UPDATE meta SET value = '78' WHERE key = 'min_reader_version'",
+            "ALTER TABLE space_settings DROP COLUMN limits_json",
+            "PRAGMA user_version = 79",
+            "UPDATE meta SET value = '79' WHERE key = 'min_reader_version'",
         ] {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
         let source = load_space_source(dir.path(), None).await.unwrap();
-        assert_eq!(source.schema_version(), 78);
+        assert_eq!(source.schema_version(), 79);
         assert!(source.can_copy_v78());
         assert!(source.columns()["commands"].contains("actor_id"));
-        assert!(!source.columns()["computer_workspace_archives"].contains("multipart_upload_id"));
+        assert!(
+            source.columns()["computer_workspace_archives"].contains("multipart_upload_id"),
+            "a schema 79 source carries the Workspace archive multipart upload column"
+        );
+        assert!(
+            !source.columns()["space_settings"].contains("limits_json"),
+            "a schema 79 source predates the Space limits column"
+        );
     }
 
     #[tokio::test]
-    async fn pruned_v77_source_copies_without_rebuilding() {
+    async fn pruned_v78_source_copies_without_rebuilding() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -950,7 +967,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_77.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_78.into_iter().chain([
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
         ]) {
@@ -962,11 +979,11 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("the pruned source must load without rebuilding");
-        assert_v77_source(&source);
+        assert_v78_source(&source);
     }
 
     #[tokio::test]
-    async fn v77_source_without_additive_indexes_copies_directly() {
+    async fn v78_source_without_additive_indexes_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -994,7 +1011,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_77.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_78.into_iter().chain([
             "DROP INDEX IF EXISTS runs_active_bot_chat",
             "DROP INDEX runs_queued_at",
         ]) {
@@ -1006,6 +1023,6 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("missing indexes do not require a rebuild");
-        assert_v77_source(&source);
+        assert_v78_source(&source);
     }
 }

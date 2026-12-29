@@ -158,15 +158,18 @@ pub struct AdmissionSettings {
 /// Parses an optional positive integer Worker limit.
 ///
 /// `NEHA_MAX_ACTIVE_WORKERS` and `NEHA_MAX_QUEUE_SIZE` accept a positive
-/// whole number; `None` keeps the mode's default. Zero, negative, fractional,
-/// empty, and non-numeric values are refused with the setting's name so a
-/// startup refusal names the offending value.
+/// whole number; `None`, an unset variable, or a blank value keeps the mode's
+/// default. Zero, negative, fractional, and non-numeric values are refused
+/// with the setting's name so a startup refusal names the offending value.
 pub fn parse_worker_limit(value: Option<&str>, name: &str) -> Result<Option<usize>, ConfigError> {
     let Some(raw) = value else {
         return Ok(None);
     };
-    raw.trim()
-        .parse::<usize>()
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    raw.parse::<usize>()
         .ok()
         .filter(|limit| *limit > 0)
         .map(Some)
@@ -893,7 +896,12 @@ mod tests {
         assert_eq!(parse_orphan_disconnect(None).unwrap(), None);
         assert_eq!(parse_orphan_disconnect(Some("1800")).unwrap(), Some(1800));
         assert_eq!(parse_orphan_disconnect(Some(" 900 ")).unwrap(), Some(900));
-        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
+        assert_eq!(
+            parse_worker_limit(Some("  "), "NEHA_MAX_QUEUE_SIZE").unwrap(),
+            None,
+            "blank compose passthrough means unset"
+        );
+        for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
             let error = parse_orphan_disconnect(Some(raw)).unwrap_err();
             assert!(
                 error
@@ -1054,7 +1062,12 @@ mod tests {
             parse_worker_limit(Some(" 4 "), "NEHA_MAX_ACTIVE_WORKERS").unwrap(),
             Some(4)
         );
-        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
+        assert_eq!(
+            parse_worker_limit(Some("  "), "NEHA_MAX_QUEUE_SIZE").unwrap(),
+            None,
+            "blank compose passthrough means unset"
+        );
+        for raw in ["0", "-1", "1.5", "abc", "18446744073709551616"] {
             let error = parse_worker_limit(Some(raw), "NEHA_MAX_ACTIVE_WORKERS").unwrap_err();
             let message = error.to_string();
             assert!(message.contains("NEHA_MAX_ACTIVE_WORKERS"), "{message}");

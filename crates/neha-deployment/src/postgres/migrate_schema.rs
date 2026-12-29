@@ -18,7 +18,7 @@ use neha_record_sql::postgres::schema::{
     v67_schema_present, v68_schema_present, v69_schema_present, v70_schema_present,
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
     v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
-    v79_schema_present, validate_runtime_role,
+    v79_schema_present, v80_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -949,11 +949,12 @@ async fn verify_contract_objects_present(
         || !v77_schema_present(connection).await?
         || !v78_schema_present(connection).await?
         || !v79_schema_present(connection).await?
+        || !v80_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1174,7 +1175,7 @@ mod tests {
 
     use super::{
         ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
-        read_version, v78_schema_present,
+        read_version, v78_schema_present, v79_schema_present, v80_schema_present,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_host::HOST_SCHEMA_VERSION;
@@ -1591,6 +1592,7 @@ mod tests {
             .unwrap();
         for statement in [
             "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE space_settings DROP COLUMN limits_json",
             "ALTER TABLE user_preferences DROP COLUMN web_search_json",
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
@@ -3479,6 +3481,134 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn expand_and_contract_preserve_space_limits_from_a_previous_writer() {
+        use neha::id::Id;
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut conn = admin.acquire().await.unwrap();
+        sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 79, min_reader_version = 79")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, 'space-limits-contract', 'Space Limits', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // The schema-79 writer names no limits_json column, leaving NULL.
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO space_settings \
+                 (space_id, singleton, standing_work_paused, user_order_json, \
+                  computer_order_json, group_order_json, updated_seq) \
+                 VALUES ($1, 'singleton', 0, '[]', '[]', '[]', 7)",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        assert!(super::v80_schema_present(&mut conn).await.unwrap());
+
+        // A schema-80 writer records limits while the N-1 writer can still
+        // insert rows that omit the column; expand and contract preserve both.
+        let limits = serde_json::json!({"max_concurrent_runs_per_bot": 5}).to_string();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE space_settings SET limits_json = $2 WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .bind(&limits)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT limits_json FROM space_settings WHERE space_id = $1")
+                    .bind(*space.as_uuid())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(
+                stored.as_deref(),
+                Some(limits.as_str()),
+                "expand keeps the previous writer's limits JSON"
+            );
+            tx.commit().await.unwrap();
+        }
+
+        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        let versions: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            versions,
+            (
+                neha_record_sql::schema::SCHEMA_VERSION,
+                neha_record_sql::schema::SCHEMA_VERSION
+            )
+        );
+        {
+            let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+                .await
+                .unwrap();
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT limits_json FROM space_settings WHERE space_id = $1")
+                    .bind(*space.as_uuid())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(
+                stored.as_deref(),
+                Some(limits.as_str()),
+                "contract never rewrites or clears limits_json"
+            );
+            tx.commit().await.unwrap();
+        }
+
+        drop(conn);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
     /// `--expand` installs the nullable schema 78 `commands.actor_id` column
     /// without touching the rows an N-1 writer keeps inserting; `--contract`
     /// seeds each legacy receipt's actor from its `result["user"]` marker once
@@ -3494,6 +3624,10 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
         sqlx::query("ALTER TABLE commands DROP COLUMN actor_id")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -3535,6 +3669,14 @@ mod tests {
         assert!(
             v78_schema_present(&mut conn).await.unwrap(),
             "expand installs the command actor column"
+        );
+        assert!(
+            v79_schema_present(&mut conn).await.unwrap(),
+            "expand installs the archive multipart upload column"
+        );
+        assert!(
+            v80_schema_present(&mut conn).await.unwrap(),
+            "expand installs the space limits column"
         );
 
         // The N-1 writer names only the columns it knows and records the
@@ -4134,6 +4276,7 @@ mod tests {
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN starter_prompts_json",
             "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE space_settings DROP COLUMN limits_json",
             "ALTER TABLE user_preferences DROP COLUMN web_search_json",
             "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN web_search_requests",
@@ -4158,7 +4301,7 @@ mod tests {
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error
                     .to_string()
-                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79 objects")
+                    .contains("schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80 objects")
                 && contract_error
                     .to_string()
                     .contains("migrate-schema --expand"),
@@ -4179,6 +4322,8 @@ mod tests {
         assert!(super::v74_schema_present(&mut conn).await.unwrap());
         assert!(super::v75_schema_present(&mut conn).await.unwrap());
         assert!(super::v76_schema_present(&mut conn).await.unwrap());
+        assert!(super::v79_schema_present(&mut conn).await.unwrap());
+        assert!(super::v80_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
@@ -4829,6 +4974,7 @@ mod tests {
             "DROP TABLE IF EXISTS bot_template_links",
             "ALTER TABLE bots DROP COLUMN IF EXISTS starter_prompts_json",
             "ALTER TABLE space_settings DROP COLUMN IF EXISTS web_search_json",
+            "ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json",
             "ALTER TABLE user_preferences DROP COLUMN IF EXISTS web_search_json",
             "ALTER TABLE runs DROP COLUMN IF EXISTS usage_web_search_requests",
             "ALTER TABLE usage_records DROP COLUMN IF EXISTS web_search_requests",

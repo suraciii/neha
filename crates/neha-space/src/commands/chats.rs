@@ -722,7 +722,7 @@ pub(crate) async fn group_archive(
                 context.core.locks.groups(),
                 context.core.runs,
                 group,
-                context.core.config.limits.max_concurrent_runs_per_bot,
+                context.core.effective_max_concurrent_runs_per_bot(),
             )
             .await?;
         }
@@ -797,7 +797,7 @@ pub(crate) async fn group_archive(
             context.core.locks.groups(),
             context.core.runs,
             group,
-            context.core.config.limits.max_concurrent_runs_per_bot,
+            context.core.effective_max_concurrent_runs_per_bot(),
         )
         .await?;
         return Ok(outcome);
@@ -809,7 +809,7 @@ pub(crate) async fn group_archive(
         context.core.locks.groups(),
         context.core.runs,
         group,
-        context.core.config.limits.max_concurrent_runs_per_bot,
+        context.core.effective_max_concurrent_runs_per_bot(),
     )
     .await?;
     Ok(Outcome {

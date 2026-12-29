@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -77,6 +77,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v77_probe_refuses_gaps(&admin).await;
     assert_v78_probe_refuses_gaps(&admin).await;
     assert_v79_probe_refuses_gaps(&admin).await;
+    assert_v80_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -200,6 +201,8 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V77_SCHEMA)
             .chain(V78_SCHEMA)
             .chain(V79_SCHEMA)
+        .chain(V80_SCHEMA)
+            .chain(V80_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -387,6 +390,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V77_SCHEMA)
         .chain(V78_SCHEMA)
         .chain(V79_SCHEMA)
+        .chain(V80_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -733,6 +737,7 @@ async fn assert_missing_expanded_objects_require_expand(
         .unwrap();
     for statement in [
         "ALTER TABLE space_settings DROP COLUMN web_search_json",
+        "ALTER TABLE space_settings DROP COLUMN limits_json",
         "ALTER TABLE user_preferences DROP COLUMN web_search_json",
         "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
         "ALTER TABLE usage_records DROP COLUMN web_search_requests",
@@ -863,6 +868,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v79_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 79 Workspace archive multipart upload column"
     );
+    assert!(
+        !super::v80_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 80 space limits column"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -888,6 +897,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v77_schema_present(&mut connection).await.unwrap());
     assert!(super::v78_schema_present(&mut connection).await.unwrap());
     assert!(super::v79_schema_present(&mut connection).await.unwrap());
+    assert!(super::v80_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1311,6 +1321,28 @@ async fn assert_v79_probe_refuses_gaps(admin: &sqlx::PgPool) {
     assert!(
         super::v79_schema_present(&mut connection).await.unwrap(),
         "restored schema 79 archive multipart upload column must pass the probe"
+    );
+}
+
+/// The schema 80 probe fails closed on a `space_settings` table without the
+/// limits column and passes once the column is restored.
+async fn assert_v80_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    sqlx::query("ALTER TABLE space_settings DROP COLUMN limits_json")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        !super::v80_schema_present(&mut connection).await.unwrap(),
+        "schema 80 probe accepted a missing space limits column"
+    );
+    sqlx::query("ALTER TABLE space_settings ADD COLUMN limits_json TEXT")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        super::v80_schema_present(&mut connection).await.unwrap(),
+        "restored schema 80 space limits column must pass the probe"
     );
 }
 
@@ -2801,7 +2833,7 @@ async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 77 or 78 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 78 or 79 Space
 /// upgrades through the rollout object chain, then opens and hydrates Hot
 /// `State` from its canonical tables at `last_seq` without replaying events.
 #[tokio::test]
@@ -2814,7 +2846,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [77_i64, 78_i64] {
+    for release in [78_i64, 79_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2898,14 +2930,16 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         .fetch_one(&admin)
         .await
         .unwrap();
-        if release < neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION {
-            assert_eq!(marker_count, 3, "the previous release keeps every marker");
-        } else {
-            assert_eq!(
-                marker_count, 0,
-                "a schema 78 release retires the legacy projection markers"
-            );
-        }
+        let expected_markers =
+            if release < neha_record::projection::MARKER_RETIREMENT_SCHEMA_VERSION {
+                3
+            } else {
+                0
+            };
+        assert_eq!(
+            marker_count, expected_markers,
+            "the previous release keeps the legacy markers only while they are read"
+        );
         let expected = projected.shared_state().read().unwrap().clone();
         drop(projected);
         Arc::try_unwrap(record)
@@ -2916,13 +2950,17 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             .unwrap();
 
         let mut connection = admin.acquire().await.unwrap();
-        let mut statements = vec![
-            "ALTER TABLE computer_workspace_archives \
-             DROP COLUMN IF EXISTS multipart_upload_id"
-                .to_owned(),
-        ];
-        if release < 78 {
-            statements.push("ALTER TABLE commands DROP COLUMN IF EXISTS actor_id".to_owned());
+        let mut statements = Vec::new();
+        if release < 79 {
+            statements.push(
+                "ALTER TABLE computer_workspace_archives \
+                 DROP COLUMN IF EXISTS multipart_upload_id"
+                    .to_owned(),
+            );
+        }
+        if release < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
+            statements
+                .push("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

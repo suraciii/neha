@@ -305,17 +305,19 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (opened) void host.botPage.reloadPageBot(opened);
     return;
   }
-  // A User joined, a role moved, or an Admin changed the Space's settings or
-  // Desktop quotas: the People section reads the Users and the First Bot
-  // setting again, the Computers section reads the quotas, and the signed-in
-  // account takes its own role from the same answer.
+  // A User joined, a role moved, or an Admin changed the Space's settings,
+  // Desktop quotas, or concurrency limits: the People section reads the Users
+  // and the First Bot setting again, the Computers section reads the quotas,
+  // Settings reads the limits, and the signed-in account takes its own role
+  // from the same answer.
   if (
     event.kind === "neha.user.joined" ||
     event.kind === "neha.user.removed" ||
     event.kind === "neha.user.updated" ||
     event.kind === "neha.user.transferred" ||
     event.kind === "neha.space.updated" ||
-    event.kind === "neha.space.quotas_updated"
+    event.kind === "neha.space.quotas_updated" ||
+    event.kind === "neha.space.limits_updated"
   ) {
     if (event.kind === "neha.space.updated") {
       const allow = event.data.allow_personal_providers;

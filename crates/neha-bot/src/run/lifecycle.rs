@@ -177,7 +177,7 @@ pub async fn start_run<'a>(
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
-    let (queued, thread_busy) = {
+    let (queued, thread_busy, max_main) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let queued = state
             .runs
@@ -187,15 +187,17 @@ pub async fn start_run<'a>(
             && runs
                 .active_run_for_thread(&state, pending.bot.id, pending.chat.id(), pending.thread_id)
                 .is_some_and(|active| active != pending.run);
-        (queued, thread_busy)
+        let max_main = automation
+            .effective_limits(&state)
+            .max_concurrent_runs_per_bot as usize;
+        (queued, thread_busy, max_main)
     };
     if !queued {
         return Ok(StartRunOutcome::NotQueued);
     }
     if thread_busy
         || (pending.subagent.is_none()
-            && runs.executing_main_count(pending.bot.id, Some(pending.run))
-                >= automation.limits.max_concurrent_runs_per_bot as usize)
+            && runs.executing_main_count(pending.bot.id, Some(pending.run)) >= max_main)
     {
         return Ok(StartRunOutcome::AtLimit);
     }

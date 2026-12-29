@@ -201,6 +201,9 @@ pub(super) struct SubscriptionRequest {
     pub(super) cursor: Option<neha::seq::Seq>,
     pub(super) tail: bool,
     pub(super) limit: Option<usize>,
+    /// Whether the client declared the Space-limits capability, so it can
+    /// decode `neha.space.limits_updated` frames.
+    pub(super) supports_space_limits: bool,
 }
 
 /// Why one subscription forwarder stopped.
@@ -234,6 +237,7 @@ struct CatchUp<'a> {
     limit: Option<usize>,
     account: Id,
     visibility: VisibilitySource<'a>,
+    supports_space_limits: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +292,7 @@ pub(super) fn spawn_forwarder(
             cursor,
             tail,
             limit,
+            supports_space_limits,
         } = request;
         // The socket ends a removed session too; the forwarder checks on its
         // own so a lost end cannot leave events streaming to it.
@@ -306,6 +311,7 @@ pub(super) fn spawn_forwarder(
             limit,
             account,
             visibility: VisibilitySource::Hot(&server.state),
+            supports_space_limits,
         };
         let mut cursor = match start_subscription(
             server.store.backend(),
@@ -414,6 +420,12 @@ pub(super) fn spawn_forwarder(
                                 | broadcast::error::TryRecvError::Closed,
                             ) => break,
                         }
+                    }
+                    if !context.supports_space_limits
+                        && event.event.kind == neha::record::EventKind::SpaceLimitsUpdated
+                    {
+                        cursor = event.seq;
+                        continue;
                     }
                     let live = if revocation_lagged {
                         server.session_is_live_with_source(account, &session).await
@@ -759,6 +771,7 @@ async fn recover_at(
             context.account,
             context.visibility,
             Some((context.server, context.account, context.session)),
+            context.supports_space_limits,
             revocations,
         )
         .await
@@ -937,6 +950,7 @@ pub(crate) async fn catch_up(
         account,
         VisibilitySource::Hook(visibility),
         None,
+        true,
         None,
     )
     .await
@@ -961,6 +975,7 @@ pub(crate) async fn catch_up_with_state(
         account,
         VisibilitySource::Hot(state),
         None,
+        true,
         None,
     )
     .await
@@ -976,6 +991,7 @@ async fn catch_up_checked(
     account: Id,
     visibility: VisibilitySource<'_>,
     live: Option<LiveSession<'_>>,
+    supports_space_limits: bool,
     mut revocations: Option<&mut broadcast::Receiver<Id>>,
 ) -> Result<neha::seq::Seq, StreamError> {
     let page_size = limit.unwrap_or(256).clamp(1, 256);
@@ -1045,6 +1061,9 @@ async fn catch_up_checked(
         let mut view = view;
         let mut events: Vec<neha::record::Event> = Vec::new();
         for event in &page.events {
+            if !supports_space_limits && event.kind == neha::record::EventKind::SpaceLimitsUpdated {
+                continue;
+            }
             if audience::changes_audience(event.kind) {
                 view = visibility.view(account, &page.events, routing.as_ref())?;
             }
@@ -1316,6 +1335,7 @@ mod tests {
             EventKind::InvitationChanged,
             EventKind::SpaceUpdated,
             EventKind::SpaceQuotasUpdated,
+            EventKind::SpaceLimitsUpdated,
             EventKind::SpaceReviewModel,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
@@ -2929,6 +2949,7 @@ mod tests {
             limit: Some(256),
             account: account.id,
             visibility: VisibilitySource::Hook(&allows),
+            supports_space_limits: true,
         };
         crate::server::test_support::revoke_session(&running, session.id, false).await;
 
@@ -2988,6 +3009,7 @@ mod tests {
                 cursor: None,
                 tail: true,
                 limit: Some(256),
+                supports_space_limits: true,
             },
             (account.id, session.clone()),
         );
@@ -3287,6 +3309,7 @@ mod tests {
                 cursor: None,
                 tail: true,
                 limit: Some(256),
+                supports_space_limits: true,
             },
             (account_b.id, session_b),
         );
@@ -3411,6 +3434,7 @@ mod tests {
                 limit: Some(256),
                 account: account.id,
                 visibility: VisibilitySource::Hot(&server.state),
+                supports_space_limits: true,
             };
             let mut revocations = server.revocations.subscribe();
             start_subscription(
@@ -3516,6 +3540,7 @@ mod tests {
             limit: Some(256),
             account: account.id,
             visibility: VisibilitySource::Hot(&running.server.state),
+            supports_space_limits: true,
         };
         let mut revocations = running.server.revocations.subscribe();
         let outcome = start_subscription(
@@ -3550,6 +3575,7 @@ mod tests {
             limit: Some(256),
             account: account.id,
             visibility: VisibilitySource::Hot(&running.server.state),
+            supports_space_limits: true,
         };
         let mut revocations = running.server.revocations.subscribe();
         let outcome = start_subscription(

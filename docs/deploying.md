@@ -264,6 +264,13 @@ Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the comman
 [limits]
 run_wall_clock = "24h"
 run_max_actions = 2000
+max_concurrent_runs_per_bot = 3
+max_concurrent_subagents = 4
+max_subagent_depth = 1
+max_subagent_deliveries = 8
+subagent_wall_clock = "30m"
+subagent_max_actions = 100
+max_space_file_bytes = 0
 automations_per_bot = 50
 automations_concurrent = 3
 automations_per_hour = 60
@@ -278,6 +285,13 @@ unattended_expiry = "30m"
 | --- | --- | --- | --- |
 | `run_wall_clock` | `"24h"` | Duration from 1 minute through 30 days | Wall-clock limit for every Run |
 | `run_max_actions` | `2000` | Integer from 1 through 100,000 | Action limit for every Run |
+| `max_concurrent_runs_per_bot` | `3` | Integer from 1 through 64 | Concurrent Main-lane Runs one Bot may execute across Chats, Groups, and Boards |
+| `max_concurrent_subagents` | `4` | Integer from 1 through 64 | Subagents one Bot may run at once |
+| `max_subagent_depth` | `1` | Only `1` | How deep Subagents may nest; Subagents do not nest |
+| `max_subagent_deliveries` | `8` | Integer from 1 through 64 | Finished Subagent wakes delivered to the parent without a new User Message |
+| `subagent_wall_clock` | `"30m"` | Duration from 1 minute through 30 days | Wall-clock limit for a Subagent Run |
+| `subagent_max_actions` | `100` | Integer from 1 through 100,000 | Action limit for a Subagent Run |
+| `max_space_file_bytes` | unlimited | `0` or an integer of at least 33,554,432 bytes (32 MiB) | Maximum File bytes one Space may retain; `NEHA_MAX_SPACE_FILE_BYTES` overrides it |
 | `automations_per_bot` | `50` | Integer from 1 through 1,000 | Active Automations per Bot |
 | `automations_concurrent` | `3` | Integer from 1 through 100 | Concurrent Automation Runs per Space |
 | `automations_per_hour` | `60` | Integer from 1 through 100,000 | Automation Firings per Space per hour |
@@ -291,7 +305,14 @@ Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must to
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 
-This file is an Operator control, not a product Settings surface. The Admin-wide Automation pause is on the Automations page or with `neha space settings set --pause-automations true`.
+Three concurrency limits use two-layer governance:
+
+- `max_concurrent_runs_per_bot`, `max_concurrent_subagents`, and `automations_concurrent` are hot-adjustable by a Space Owner or Admin in **Settings → Preferences** or with `neha space limits set`. The Space keeps those overrides in its record, so changes apply without a restart and are never written back to `config.toml`.
+- An Operator may cap all three with the optional environment variables `NEHA_CEILING_CONCURRENT_RUNS_PER_BOT` (1–64), `NEHA_CEILING_CONCURRENT_SUBAGENTS` (1–64), and `NEHA_CEILING_AUTOMATIONS_CONCURRENT` (1–100). When unset or blank, each limit uses its hard maximum of 64, 64, and 100; the deployment templates recommend 12 / 12 / 10 for multi-tenant deployments. A ceiling clamps both the value a Space may set and the value in force at runtime.
+- For each of the three limits, the effective value is the Space override when set, otherwise the `config.toml` baseline (or built-in default), capped by the Operator ceiling when set. A `config.toml` baseline above a ceiling does not refuse startup; the Space logs a warning and clamps it at runtime.
+- The other 14 `[limits]` keys remain Operator settings in this file and require a Space restart to change. `max_space_file_bytes` can also be set with `NEHA_MAX_SPACE_FILE_BYTES`.
+
+The remaining keys in this file are Operator controls, not a product Settings surface. The Admin-wide Automation pause is on the Automations page or with `neha space settings set --pause-automations true`.
 
 ### Auto review
 

@@ -44,6 +44,7 @@ import type {
   ScreenGeometry,
   Session,
   SpaceInvitation,
+  SpaceLimitsView,
   SpaceMember,
   SpaceQuotaGetResult,
   SshProbeResult,
@@ -75,7 +76,10 @@ import type {
 } from "@/widgets/provider-connect";
 import {
   canonicalSettingsSection,
+  consumePreferencesAnchor,
   effectiveSettingsSection,
+  type PreferencesFocusAnchor,
+  preferencesAnchorRequest,
   SETTINGS_NAV_GOVERNANCE,
   SETTINGS_NAV_MAIN,
   type SettingsSection,
@@ -85,6 +89,8 @@ import type {
   DesktopCapability,
   SessionsStatus,
   SettingsReadStatus,
+  SpaceLimitsPatch,
+  SpaceLimitsSaveResult,
 } from "../model/store";
 import {
   newSettingsSubpageSession,
@@ -156,6 +162,8 @@ export interface SettingsDialogState {
   allowPersonalProviders?: boolean;
   /** From SettingsState.defaultThinking. */
   defaultThinking?: ThinkingLevel | null;
+  /** From SettingsState.spaceLimits. */
+  spaceLimits: SpaceLimitsView | null;
   /** From SettingsState.lastProviderDefault. */
   lastProviderDefault?: string | null;
   lastProviderId?: string | null;
@@ -301,6 +309,8 @@ export interface SettingsDialogActions {
   onRename: (computer: string, name: string) => Promise<boolean>;
   /** From createSettings().setDesktopQuotas. */
   onSetDesktopQuotas: (perUser: number, perSpace: number) => Promise<boolean>;
+  /** From createSettings().setSpaceLimits. */
+  onSetSpaceLimits: (patch: SpaceLimitsPatch) => Promise<SpaceLimitsSaveResult>;
   /** From createSettings().stopAdminComputer. */
   onStopAdminComputer: (computer: string) => Promise<boolean>;
   /** From SettingsPage's shell-owned Desktop opener. */
@@ -1180,11 +1190,37 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (addressedSection() !== "space-usage") return undefined;
     return !soloLocal() && administers() && multiMember() ? "space" : undefined;
   };
+  // A one-shot anchor request from another surface (the Automations page's
+  // throttled row) waits until Preferences shows, is consumed once, and lives
+  // only while the dialog stays on Preferences.
+  const [requestedPreferencesAnchor, setRequestedPreferencesAnchor] =
+    createSignal<PreferencesFocusAnchor | null>(null);
+  createEffect(
+    () => {
+      const request = preferencesAnchorRequest();
+      if (request === null || shown() !== "preferences") return null;
+      return request;
+    },
+    (request) => {
+      if (request === null) return;
+      if (!consumePreferencesAnchor(request.request)) return;
+      setRequestedPreferencesAnchor(request.anchor);
+    },
+  );
+  createEffect(
+    () => shown(),
+    (section) => {
+      if (section !== "preferences") setRequestedPreferencesAnchor(null);
+    },
+  );
   // The Preferences group a legacy address names: Notifications, or the
   // Experimental features group (the merged Labs group in a personal Local
-  // Space). The URL stays as addressed; only the scroll target changes.
-  const preferencesAnchor = (): "notifications" | "space-labs" | "labs" | null => {
+  // Space), or the group a navigation target requested. The URL stays as
+  // addressed; only the scroll target changes.
+  const preferencesAnchor = (): PreferencesFocusAnchor | null => {
     if (shown() !== "preferences") return null;
+    const requested = requestedPreferencesAnchor();
+    if (requested !== null) return requested;
     if (props.section === "notifications") return "notifications";
     if (props.section === "space-labs") return soloLocal() ? "labs" : "space-labs";
     return null;
@@ -1526,6 +1562,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onNote={noteFor("preferences")}
               soloLocal={soloLocal()}
               memberCount={memberCount()}
+              spaceLimits={props.state.spaceLimits}
+              canEditSpaceLimits={administers()}
+              onSetSpaceLimits={props.actions.onSetSpaceLimits}
               labs={props.state.labs ?? []}
               flagsStatus={props.state.flagsStatus ?? "ready"}
               labCopy={props.state.labCopy}

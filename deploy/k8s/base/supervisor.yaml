@@ -120,6 +120,14 @@ spec:
               value: "64"
             - name: NEHA_SUPERVISOR_INTENT_WINDOW_SECONDS
               value: "60"
+            # Optional admission caps for active Worker Pods and queued wakes.
+            # Unset or blank leaves active Worker count to the cluster and the
+            # queue at twice the active cap, with a floor of 16, when a cap is
+            # set. Example:
+            # - name: NEHA_MAX_ACTIVE_WORKERS
+            #   value: "10"
+            # - name: NEHA_MAX_QUEUE_SIZE
+            #   value: "20"
           ports:
             - name: http
               containerPort: 8787

@@ -96,6 +96,7 @@ import {
   clearComputerAddRequest,
   clearComputerDetailRequest,
   clearModelConfigRequest,
+  clearPreferencesAnchorRequest,
   emptySettingsState,
   mergeEntries,
   requestComputerMcpDraft,
@@ -537,6 +538,7 @@ export default function App() {
         clearComputerAddRequest();
         clearComputerDetailRequest();
         clearModelConfigRequest();
+        clearPreferencesAnchorRequest();
       }
     },
   );
@@ -1018,6 +1020,7 @@ export default function App() {
       clearComputerAddRequest();
       clearComputerDetailRequest();
       clearModelConfigRequest();
+      clearPreferencesAnchorRequest();
       taskCard.reset();
       route.reset();
     },
@@ -1791,6 +1794,7 @@ export default function App() {
     clearComputerAddRequest();
     clearComputerDetailRequest();
     clearModelConfigRequest();
+    clearPreferencesAnchorRequest();
   });
 
   onCleanup(() => {

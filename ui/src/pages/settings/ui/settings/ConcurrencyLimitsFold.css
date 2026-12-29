@@ -1,0 +1,103 @@
+@layer pages {
+  /* The concurrency fold keeps the collapsed summary on one quiet line and
+     lets the numbers wrap on a phone instead of overflowing the summary. */
+
+  .settings-concurrency-fold .settings-fold__value {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .settings-concurrency__intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--gap-cluster) var(--gap-item);
+  }
+
+  .settings-concurrency__intro .panel__note {
+    flex: 1;
+    min-width: 0;
+    line-height: var(--lh-snug);
+  }
+
+  .settings-concurrency__intro .btn {
+    margin-inline-start: auto;
+  }
+
+  .settings-concurrency__rows .detail-row:first-child {
+    padding-top: var(--sp-1);
+  }
+
+  .settings-concurrency__value {
+    display: grid;
+    gap: var(--gap-detail);
+    justify-items: end;
+    min-width: 0;
+  }
+
+  .settings-concurrency__number {
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: var(--lh-tight);
+  }
+
+  .settings-concurrency__usage {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--lh-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .settings-concurrency__form {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .settings-concurrency__fields {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .settings-concurrency__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster) var(--gap-item);
+    padding-top: var(--sp-1);
+  }
+
+  .settings-concurrency__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    margin-inline-start: auto;
+  }
+
+  @media (max-width: 900px) {
+    .settings-concurrency__value {
+      justify-items: start;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .settings-concurrency__intro {
+      align-items: center;
+    }
+
+    .settings-concurrency__foot {
+      align-items: stretch;
+    }
+
+    .settings-concurrency__actions {
+      width: 100%;
+    }
+  }
+}

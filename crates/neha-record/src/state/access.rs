@@ -1479,6 +1479,7 @@ define_state_access! {
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };
     scalar space_web_search : Option<neha::surface::StoredWebSearchConfig> { set set_space_web_search; };
     scalar desktop_quotas : Option<(u32, u32)> { set set_desktop_quotas; };
+    scalar space_limits : Option<neha::config::SpaceLimitsOverride> { set set_space_limits; };
     scalar roster_seq : Option<Seq> { set set_roster_seq; };
 
 }

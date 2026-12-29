@@ -4,6 +4,7 @@ import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
+import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -1087,5 +1088,74 @@ describe("the Settings dialog", () => {
     expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
     expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(8);
     expect(inventoryReads()).toBe(before);
+  });
+
+  it("saves changed concurrency limits in Preferences and shows the calm in-flight note", async () => {
+    space.limitsUsage = {
+      running_main: 3,
+      queued_main: 0,
+      running_subagents: 0,
+      queued_subagents: 0,
+      active_automations: 0,
+    };
+    const view = renderApp();
+    await openSettingsSection(view, "Preferences", "preferences");
+    const dialog = within(view.baseElement);
+    const label = await waitFor(() => dialog.getByText("Concurrency limits"));
+    const trigger = label.closest("summary");
+    if (!trigger) throw new Error("no concurrency summary");
+    expect(trigger.textContent).toContain("3 runs · 4 subagents · 3 automations");
+
+    flush(() => fireEvent.click(trigger));
+    const change = await dialog.findByRole("button", { name: "Change" });
+    await waitFor(() => expect(change).toHaveProperty("disabled", false));
+    flush(() => fireEvent.click(change));
+    const runs = await dialog.findByRole<HTMLInputElement>("spinbutton", {
+      name: "Max concurrent runs per Bot",
+    });
+    flush(() => fireEvent.input(runs, { target: { value: "2" } }));
+    flush(() => fireEvent.click(dialog.getByRole("button", { name: "Save" })));
+
+    await waitFor(() =>
+      expect(space.spaceLimitsUpdates).toEqual([{ max_concurrent_runs_per_bot: 2 }]),
+    );
+    await waitFor(() =>
+      expect(
+        dialog.getByText(
+          "Saved. Work already in progress will finish; the new limits apply to future requests.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(dialog.queryByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBeNull();
+    await waitFor(() =>
+      expect(trigger.textContent).toContain("2 runs · 4 subagents · 3 automations"),
+    );
+  });
+
+  it("keeps the concurrency editor and draft when the Space refuses the save", async () => {
+    const refusal = "max_concurrent_runs_per_bot cannot exceed the platform limit of 5";
+    space.refuse.space_limits_update = new ProtocolError("invalid_argument", refusal);
+    const view = renderApp();
+    await openSettingsSection(view, "Preferences", "preferences");
+    const dialog = within(view.baseElement);
+    const label = await waitFor(() => dialog.getByText("Concurrency limits"));
+    const trigger = label.closest("summary");
+    if (!trigger) throw new Error("no concurrency summary");
+    flush(() => fireEvent.click(trigger));
+    const change = await dialog.findByRole("button", { name: "Change" });
+    await waitFor(() => expect(change).toHaveProperty("disabled", false));
+    flush(() => fireEvent.click(change));
+    const runs = await dialog.findByRole<HTMLInputElement>("spinbutton", {
+      name: "Max concurrent runs per Bot",
+    });
+    flush(() => fireEvent.input(runs, { target: { value: "6" } }));
+    flush(() => fireEvent.click(dialog.getByRole("button", { name: "Save" })));
+
+    await waitFor(() => expect(dialog.getByText(refusal)).toBeTruthy());
+    expect(
+      dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Max concurrent runs per Bot" })
+        .value,
+    ).toBe("6");
+    expect(space.spaceLimitsUpdates).toEqual([]);
   });
 });

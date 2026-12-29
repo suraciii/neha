@@ -822,6 +822,7 @@ fn parse_worker_injection(
 /// Reads one optional positive whole-number environment variable.
 fn env_optional_positive_usize(name: &str) -> Result<Option<usize>, String> {
     match std::env::var(name) {
+        Ok(raw) if raw.trim().is_empty() => Ok(None),
         Ok(raw) => parse_positive_usize(name, &raw).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),

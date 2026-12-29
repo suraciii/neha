@@ -4676,6 +4676,31 @@ scripts: Array<string>,
 user: string, };
 
 /**
+ * Space-wide live concurrency occupancy, returned only to administrators.
+ */
+export type SpaceConcurrencyUsage = {
+/**
+ * Main-lane Runs currently running.
+ */
+running_main: number,
+/**
+ * Main-lane Runs currently queued.
+ */
+queued_main: number,
+/**
+ * Subagent Runs currently running.
+ */
+running_subagents: number,
+/**
+ * Subagent Runs currently queued.
+ */
+queued_subagents: number,
+/**
+ * Automation Runs currently active (queued, running, or waiting).
+ */
+active_automations: number, };
+
+/**
  * The Computer kinds one Space supports.
  */
 export type SpaceInfoComputers = {
@@ -4736,6 +4761,70 @@ public_hosts_only: boolean,
  * Why an SSH dial is refused, when a deployment policy refuses it.
  */
 refusal_reason: string | null, };
+
+/**
+ * One resolved concurrency limit and its bounds.
+ */
+export type SpaceLimitEntry = {
+/**
+ * The effective value after applying the Space override and ceiling.
+ */
+value: number,
+/**
+ * The built-in default for this limit.
+ */
+default: number,
+/**
+ * The effective upper bound (Operator ceiling, or the hard maximum).
+ */
+ceiling: number,
+/**
+ * Where the effective value came from.
+ */
+source: SpaceLimitSource,
+/**
+ * Whether the stored value was clamped by the Operator ceiling.
+ */
+clamped: boolean, };
+
+/**
+ * Where a resolved concurrency limit came from.
+ */
+export type SpaceLimitSource = "default" | "config" | "space";
+
+/**
+ * The result of updating the Space's concurrency limits.
+ */
+export type SpaceLimitsUpdateResult = {
+/**
+ * The resolved limits after the update.
+ */
+limits: SpaceLimitsView,
+/**
+ * Whether any active work currently exceeds the new lower limit.
+ */
+active_above_limit: boolean, };
+
+/**
+ * The Space's three hot-reloadable concurrency limits.
+ */
+export type SpaceLimitsView = {
+/**
+ * The per-Bot Main-lane run limit.
+ */
+max_concurrent_runs_per_bot: SpaceLimitEntry,
+/**
+ * The per-Bot Subagent limit.
+ */
+max_concurrent_subagents: SpaceLimitEntry,
+/**
+ * The Space-wide Automation limit.
+ */
+automations_concurrent: SpaceLimitEntry,
+/**
+ * Live Space-wide occupancy; absent for Members.
+ */
+usage?: SpaceConcurrencyUsage, };
 
 /**
  * The Hosted Computer quotas an update recorded.
@@ -4815,7 +4904,12 @@ space_id?: string | null,
 /**
  * Whether this is a Local Space with at most one Member.
  */
-solo_local?: boolean, };
+solo_local?: boolean,
+/**
+ * The Space's resolved concurrency limits and, for administrators, live
+ * occupancy. Absent on answers from an older Space.
+ */
+limits?: SpaceLimitsView, };
 
 /**
  * The Space settings an update changed.
@@ -5618,6 +5712,7 @@ export type CommandResultMap = {
   feature_flags: FeatureFlagsResult;
   labs_set: LabsSetResult;
   space_update: SpaceUpdateResult;
+  space_limits_update: SpaceLimitsUpdateResult;
   space_quotas_update: SpaceQuotasUpdateResult;
   user_set_role: UserRoleResult;
   user_transfer: UserRoleResult;

@@ -4026,6 +4026,40 @@ const app = {
   "settings.sections": "Settings sections",
   "settings.solo.computers": "Computers",
   "settings.solo.usage": "Usage",
+  "settings.concurrency.automations.hint":
+    "Range 1–{max} (default {default}). Shared across the Space; a firing over the limit is skipped rather than queued.",
+  "settings.concurrency.automations.label": "Max concurrent automations",
+  "settings.concurrency.automations.relation":
+    "Automations on the same Bot still follow the Max concurrent runs per Bot limit; Automations spread across Bots can run at the same time.",
+  "settings.concurrency.ceiling": "Up to {ceiling}",
+  "settings.concurrency.change": "Change",
+  "settings.concurrency.clamped":
+    "Restricted by the deployment limit; currently using {effective}.",
+  "settings.concurrency.invalid": "Enter a whole number from 1 to {max}.",
+  "settings.concurrency.note":
+    "Controls how many tasks can run at once. Messages in the same Chat or Thread stay in order; concurrency applies across Chats, Threads, and Board Tasks.",
+  "settings.concurrency.reset": "Reset to defaults",
+  "settings.concurrency.runs.hint":
+    "Range 1–{max} (default {default}; 2–6 recommended). Runs waiting for approval or an answer do not use a slot.",
+  "settings.concurrency.runs.label": "Max concurrent runs per Bot",
+  "settings.concurrency.savedActiveAboveLimit":
+    "Saved. Work already in progress will finish; the new limits apply to future requests.",
+  "settings.concurrency.source.config": "Deployment default",
+  "settings.concurrency.source.default": "Default",
+  "settings.concurrency.source.space": "Custom",
+  "settings.concurrency.spaceGroup": "Space",
+  "settings.concurrency.subagents.hint":
+    "Range 1–{max} (default {default}). Separate from the main run slots; together they count toward model calls.",
+  "settings.concurrency.subagents.label": "Max concurrent subagents per Bot",
+  "settings.concurrency.summary": "{runs} runs · {subagents} subagents · {automations} automations",
+  "settings.concurrency.title": "Concurrency limits",
+  "settings.concurrency.usage.automations": "{count} running",
+  "settings.concurrency.usage.runs": "{running} running",
+  "settings.concurrency.usage.runsQueued": "{running} running · {queued} queued",
+  "settings.concurrency.usage.subagents": "{running} running",
+  "settings.concurrency.usage.subagentsQueued": "{running} running · {queued} queued",
+  "settings.concurrency.warning":
+    "Higher concurrency uses more model quota and machine resources at once, and is more likely to hit Provider rate limits (HTTP 429).",
   "settings.sending.choices": "While a Bot is working",
   "settings.sending.error": "The setting was not saved.",
   "settings.sending.queue": "Queue for later",

@@ -304,7 +304,7 @@ describe("record subscription", () => {
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes", "read_state_v1"],
+      capabilities: ["background_processes", "computer_changes", "read_state_v1", "space_limits"],
     });
     await commands.close();
   });
@@ -468,7 +468,7 @@ describe("record subscription", () => {
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: ["background_processes", "computer_changes", "read_state_v1"],
+      capabilities: ["background_processes", "computer_changes", "read_state_v1", "space_limits"],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",

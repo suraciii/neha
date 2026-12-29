@@ -109,11 +109,11 @@ Pausing Hosted Compute stops every Hosted Computer the same way. Pausing Deploym
 
 Every Run stops before its next Action when it reaches its wall-clock or Action limit. The source Chat or Group states which limit applied, the observed value, and the configured limit.
 
-| Limit | Every Run default | Automation default |
-| --- | --- | --- |
-| Wall-clock time | 24 hours | 1 hour |
-| Actions | 2,000 | 200 |
+| Limit | Every Run default | Automation default | Subagent default |
+| --- | --- | --- | --- |
+| Wall-clock time | 24 hours | 1 hour | 30 minutes |
+| Actions | 2,000 | 200 | 100 |
 
-Automations use tighter defaults. The Operator sets all values in the [limits configuration](deploying.md#work-limits).
+Automations and Subagents use tighter defaults. A Bot runs at most 4 Subagents at once and Subagents do not nest; extra spawns wait in the queue. Up to 8 Subagent delivery wakes may reach the parent between User Messages. The Operator sets these values and the remaining limits in the [limits configuration](deploying.md#work-limits).
 
 An Admin can pause all Automations from the Automations page or with `neha space settings set --pause-automations true`. No Firing starts while paused, and resuming schedules from the resume time without replaying missed Firings.

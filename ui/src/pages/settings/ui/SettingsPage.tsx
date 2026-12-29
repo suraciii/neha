@@ -194,6 +194,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onRefreshInvitations: settings.refreshInvitations,
     onRename: settings.renameComputer,
     onSetDesktopQuotas: settings.setDesktopQuotas,
+    onSetSpaceLimits: settings.setSpaceLimits,
     onStopAdminComputer: settings.stopAdminComputer,
     get onOpenDesktop() {
       return props.onOpenDesktop;
@@ -346,6 +347,9 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get defaultThinking() {
             return props.state.defaultThinking;
+          },
+          get spaceLimits() {
+            return props.state.spaceLimits;
           },
           get usagePeriod() {
             return props.state.usagePeriod;

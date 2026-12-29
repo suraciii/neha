@@ -915,6 +915,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("space_update").expect("the map answers space_update");
                 "space_update"
             }
+            CommandCall::SpaceLimitsUpdate { .. } => {
+                result_type("space_limits_update").expect("the map answers space_limits_update");
+                "space_limits_update"
+            }
             CommandCall::SpaceQuotasUpdate { .. } => {
                 result_type("space_quotas_update").expect("the map answers space_quotas_update");
                 "space_quotas_update"
@@ -1055,6 +1059,7 @@ fn a_space_settings_answer_omits_optional_fields_it_does_not_know() {
         space_name: Some("Home".to_owned()),
         space_id: None,
         solo_local: None,
+        limits: None,
     };
     let value = serde_json::to_value(answer).unwrap();
     assert_eq!(
@@ -1545,7 +1550,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        223,
+        224,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

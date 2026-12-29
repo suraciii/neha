@@ -224,7 +224,7 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
-    load_hot_projection_rows_inner(exec, false, false, true).await
+    load_hot_projection_rows_inner(exec, false, false, true, true).await
 }
 
 async fn load_hot_projection_rows_inner(
@@ -232,6 +232,7 @@ async fn load_hot_projection_rows_inner(
     skip_approval_exceptions: bool,
     skip_labs_overrides: bool,
     include_web_search: bool,
+    include_space_limits: bool,
 ) -> Result<HotProjectionRows, StoreError> {
     let mut rows = HotProjectionRows::default();
     Box::pin(load_hot_run_children(exec, &mut rows)).await?;
@@ -240,6 +241,7 @@ async fn load_hot_projection_rows_inner(
         exec,
         &mut rows,
         include_web_search,
+        include_space_limits,
     ))
     .await?;
     Box::pin(load_hot_pref_and_consent_entities(
@@ -630,6 +632,7 @@ async fn load_hot_config_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
     include_web_search: bool,
+    include_space_limits: bool,
 ) -> Result<(), StoreError> {
     let mut space_settings_q = exec.sql();
     space_settings_q
@@ -640,6 +643,11 @@ async fn load_hot_config_entities(
         )
         .push(if include_web_search {
             ", web_search_json"
+        } else {
+            ""
+        })
+        .push(if include_space_limits {
+            ", limits_json"
         } else {
             ""
         })
@@ -666,6 +674,11 @@ async fn load_hot_config_entities(
                 updated_seq: row.get_i64("updated_seq")?,
                 web_search_json: if include_web_search {
                     row.get_opt_str("web_search_json")?
+                } else {
+                    None
+                },
+                limits_json: if include_space_limits {
+                    row.get_opt_str("limits_json")?
                 } else {
                     None
                 },
@@ -1430,6 +1443,8 @@ pub async fn read_projection_metadata(
                 skip_labs_overrides,
                 sqlite_version
                     .is_none_or(|version| version >= neha::schema::WEB_SEARCH_SCHEMA_VERSION),
+                sqlite_version
+                    .is_none_or(|version| version >= neha::schema::SPACE_LIMITS_SCHEMA_VERSION),
             ))
             .await?,
         );

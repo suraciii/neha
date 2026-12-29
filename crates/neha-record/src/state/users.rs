@@ -7,8 +7,8 @@
 //! record event only tells Admin clients to refresh.
 
 use neha::record::{
-    Author, Event, GroupMemberRef, GroupRole, SpaceQuotasUpdated, SpaceReviewModel, SpaceUpdated,
-    UserJoined, UserRemoved, UserTransferred, UserUpdated,
+    Author, Event, GroupMemberRef, GroupRole, SpaceLimitsUpdated, SpaceQuotasUpdated,
+    SpaceReviewModel, SpaceUpdated, UserJoined, UserRemoved, UserTransferred, UserUpdated,
 };
 
 use super::RunScope;
@@ -427,6 +427,34 @@ where
         data.hosted_computers_per_user,
         data.hosted_computers_per_space,
     )));
+    Ok(())
+}
+
+/// Changes the Space's concurrency limits as the Space Owner or an Admin.
+pub(super) fn apply_space_limits_updated<S>(
+    state: &mut S,
+    event: &Event,
+    data: SpaceLimitsUpdated,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let Author::User(actor) = event.author else {
+        return Err("concurrency limits must be authored by a User".to_owned());
+    };
+    if !state
+        .user(&actor)
+        .is_some_and(|user| user.role.administers())
+    {
+        return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
+    }
+    data.validate()
+        .map_err(|error| format!("invalid concurrency limits: {error}"))?;
+    state.set_space_limits(if data.is_empty() {
+        None
+    } else {
+        Some(data.to_override())
+    });
     Ok(())
 }
 

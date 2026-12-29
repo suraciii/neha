@@ -568,6 +568,15 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
             }),
             19,
         ),
+        event(
+            EventKind::SpaceLimitsUpdated,
+            Author::User(owner),
+            json!({
+                "max_concurrent_runs_per_bot": 5,
+                "max_concurrent_subagents": 6,
+            }),
+            20,
+        ),
     ];
 
     let mut state = State::default();
@@ -598,6 +607,14 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
     );
     assert_eq!(state.desktop_quotas, Some((3, 9)));
     assert_eq!(
+        state.space_limits,
+        Some(neha::config::SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: Some(5),
+            max_concurrent_subagents: Some(6),
+            automations_concurrent: None,
+        })
+    );
+    assert_eq!(
         state.bots[&bot_cyan].picture,
         Some(BotPicture::Gummy {
             material: GummyMaterial::SeaSalt,
@@ -620,7 +637,7 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
     // hydrate cleanly on cold boot.
     let mut legacy_row = BotRow::from_view(&state.bots[&bot_cyan]).expect("bot row encodes");
     legacy_row.picture_json = Some(r#"{"engine":"dice","colour":"cyan","value":17}"#.to_owned());
-    let seq = Seq::from_i64(19).expect("sequence fits");
+    let seq = Seq::from_i64(20).expect("sequence fits");
     let hydrated = hydrate_hot_state(&HotProjectionRows {
         bots: vec![legacy_row],
         space_settings: vec![SpaceSettingsRow::from_state(&state, seq).expect("settings encode")],
@@ -710,6 +727,15 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             EventKind::SpaceQuotasUpdated,
             "neha.space.quotas_updated",
             json!({"desktops_per_user": 3, "desktops_per_space": 9}),
+        ),
+        (
+            EventKind::SpaceLimitsUpdated,
+            "neha.space.limits_updated",
+            json!({
+                "max_concurrent_runs_per_bot": 5,
+                "max_concurrent_subagents": 6,
+                "automations_concurrent": 4,
+            }),
         ),
         (
             EventKind::SpaceReviewModel,
@@ -1748,7 +1774,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        134,
+        135,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

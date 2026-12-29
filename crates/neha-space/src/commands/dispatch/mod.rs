@@ -94,6 +94,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::LabsSet(_)
             | CommandCall::SpaceUpdate { .. }
             | CommandCall::SpaceQuotasUpdate { .. }
+            | CommandCall::SpaceLimitsUpdate { .. }
             | CommandCall::UserList
             | CommandCall::UserSetRole { .. }
             | CommandCall::UserTransfer { .. }

@@ -610,6 +610,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceLimitsUpdated
         | EventKind::SpaceReviewModel
         | EventKind::BotAccessChanged
         | EventKind::BotDeleted
@@ -739,7 +740,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 134);
+    assert_eq!(EventKind::ALL.len(), 135);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

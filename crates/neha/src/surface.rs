@@ -30,7 +30,7 @@ pub use bots::{
     BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId, GrokbotGaze, GrokbotShape, GummyMaterial,
     PixelGuildCompanion, PixelGuildVariant,
 };
-pub use commands::{CommandCall, QuestionAnswer};
+pub use commands::{CommandCall, QuestionAnswer, SpaceLimitPatch};
 pub use computers::{
     BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
     BackgroundProcessItem, BackgroundProcessList, BackgroundProcessListResult,
@@ -164,6 +164,14 @@ pub const FEATURE_FLAGS_CAPABILITY: &str = "feature_flags";
 
 /// The capability a Space advertises when `CommandCall::LabsSet` is available.
 pub const LABS_CAPABILITY: &str = "labs";
+
+/// The capability a client names in `hello` to receive
+/// `EventKind::SpaceLimitsUpdated` frames and the Space advertises when
+/// `CommandCall::SpaceLimitsUpdate` and `space_settings.limits` are available.
+///
+/// Older readers fail decoding an unknown closed event kind, so live broadcast
+/// of the new Authority event is gated on this capability.
+pub const SPACE_LIMITS_CAPABILITY: &str = "space_limits";
 
 /// The capability a Space advertises when persisted read watermarks
 /// (`read_state_list`, `read_mark`, `read_mark_unread`, `read_mark_all_threads`)

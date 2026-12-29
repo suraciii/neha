@@ -1,11 +1,15 @@
 //! The Space/User/Quota slice of the fake Space: state, reset, and commands.
 
 import type {
+  CommandArgs,
   CommandResultMap,
   DeploymentMode,
   RunStatus,
   Session,
+  SpaceConcurrencyUsage,
   SpaceInvitation,
+  SpaceLimitEntry,
+  SpaceLimitsView,
   UsagePeriod,
   User,
   WebSearchConfigView,
@@ -14,6 +18,20 @@ import type {
 import type { FakeContext } from "./context";
 import { defaultSessions, defaultUsers } from "./fixtures";
 import type { FakeSpace } from "./state";
+
+type SpaceLimitsPatch = CommandArgs<"space_limits_update">;
+
+function defaultLimit(value: number, ceiling: number): SpaceLimitEntry {
+  return { value, default: value, ceiling, source: "default", clamped: false };
+}
+
+function defaultSpaceLimits(): SpaceLimitsView {
+  return {
+    max_concurrent_runs_per_bot: defaultLimit(3, 64),
+    max_concurrent_subagents: defaultLimit(4, 64),
+    automations_concurrent: defaultLimit(3, 100),
+  };
+}
 
 export function workspaceState() {
   return {
@@ -82,6 +100,10 @@ export function workspaceState() {
     // The name the hosting directory gives this Space, like `space_settings`
     // answers; null on a Local Space and while the directory has no record.
     spaceName: null as string | null,
+    // The Space's concurrency limits and admin-only live occupancy.
+    spaceLimits: defaultSpaceLimits() as SpaceLimitsView,
+    limitsUsage: null as SpaceConcurrencyUsage | null,
+    spaceLimitsUpdates: [] as SpaceLimitsPatch[],
     // Resolved feature-flag snapshot returned by `feature_flags`.
     featureFlags: {
       revision: 0,
@@ -112,6 +134,9 @@ export function resetWorkspace(space: FakeSpace): void {
   space.hosted = false;
   space.yourSpacesUrl = null;
   space.spaceName = null;
+  space.spaceLimits = defaultSpaceLimits();
+  space.limitsUsage = null;
+  space.spaceLimitsUpdates = [];
   space.users = defaultUsers();
   space.invitations = [];
   space.invitationSeq = 0;
@@ -151,6 +176,26 @@ export function resetWorkspace(space: FakeSpace): void {
       },
     ],
   };
+}
+
+function limitsFor(space: FakeSpace): SpaceLimitsView {
+  const usage = space.account.is_admin ? space.limitsUsage : null;
+  return {
+    max_concurrent_runs_per_bot: { ...space.spaceLimits.max_concurrent_runs_per_bot },
+    max_concurrent_subagents: { ...space.spaceLimits.max_concurrent_subagents },
+    automations_concurrent: { ...space.spaceLimits.automations_concurrent },
+    ...(usage === null ? {} : { usage: { ...usage } }),
+  };
+}
+
+function activeAboveLimit(space: FakeSpace): boolean {
+  const usage = space.limitsUsage;
+  if (usage === null) return false;
+  return (
+    usage.running_main > space.spaceLimits.max_concurrent_runs_per_bot.value ||
+    usage.running_subagents > space.spaceLimits.max_concurrent_subagents.value ||
+    usage.active_automations > space.spaceLimits.automations_concurrent.value
+  );
 }
 
 // The answer `web_search_get` and the two set commands share: the stored
@@ -279,6 +324,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         default_thinking_preference: space.defaultThinking,
         hosted: space.deploymentMode !== "local",
         solo_local: space.deploymentMode === "local" && space.users.length <= 1,
+        limits: limitsFor(space),
       } satisfies CommandResultMap["space_settings"];
     case "web_search_get":
       return webSearchSettings(space) satisfies CommandResultMap["web_search_get"];
@@ -580,6 +626,68 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
       space.computersCapability.limit = asked.hosted_computers_per_user;
       space.computersCapability.space_limit = asked.hosted_computers_per_space;
       return { ...asked, user: account.id } satisfies CommandResultMap["space_quotas_update"];
+    }
+    case "space_limits_update": {
+      if (!space.account.is_admin) {
+        throw refuseCommand(
+          "forbidden",
+          "only the Space Owner or an Admin changes the Space's settings",
+        );
+      }
+      const asked = (args ?? {}) as SpaceLimitsPatch;
+      const fields = [
+        "max_concurrent_runs_per_bot",
+        "max_concurrent_subagents",
+        "automations_concurrent",
+      ] as const;
+      if (fields.every((field) => asked[field] === undefined)) {
+        throw refuseCommand("invalid_argument", "at least one concurrency limit must be provided");
+      }
+      const next: SpaceLimitsView = {
+        max_concurrent_runs_per_bot: { ...space.spaceLimits.max_concurrent_runs_per_bot },
+        max_concurrent_subagents: { ...space.spaceLimits.max_concurrent_subagents },
+        automations_concurrent: { ...space.spaceLimits.automations_concurrent },
+      };
+      for (const field of fields) {
+        const patch = asked[field];
+        if (patch === undefined) continue;
+        const entry = next[field];
+        if (patch === null) {
+          next[field] = { ...entry, value: entry.default, source: "default", clamped: false };
+          continue;
+        }
+        if (!Number.isInteger(patch) || patch < 1) {
+          throw refuseCommand(
+            "invalid_argument",
+            `${field} must be from 1 through ${entry.ceiling}`,
+          );
+        }
+        if (patch > entry.ceiling) {
+          throw refuseCommand(
+            "invalid_argument",
+            `${field} cannot exceed the platform limit of ${entry.ceiling}`,
+          );
+        }
+        next[field] = { ...entry, value: patch, source: "space", clamped: false };
+      }
+      space.spaceLimits = next;
+      space.spaceLimitsUpdates.push({ ...asked });
+      emit("neha.space.limits_updated", {
+        max_concurrent_runs_per_bot:
+          next.max_concurrent_runs_per_bot.source === "space"
+            ? next.max_concurrent_runs_per_bot.value
+            : null,
+        max_concurrent_subagents:
+          next.max_concurrent_subagents.source === "space"
+            ? next.max_concurrent_subagents.value
+            : null,
+        automations_concurrent:
+          next.automations_concurrent.source === "space" ? next.automations_concurrent.value : null,
+      });
+      return {
+        limits: limitsFor(space),
+        active_above_limit: activeAboveLimit(space),
+      } satisfies CommandResultMap["space_limits_update"];
     }
     case "user_set_role": {
       if (space.account.role !== "owner") {

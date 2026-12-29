@@ -300,6 +300,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "labs_set",
   "space_update",
   "space_quotas_update",
+  "space_limits_update",
   "control_release",
   "vault_set",
   "notification_mute",
@@ -953,7 +954,12 @@ export class Commands {
         const hello: ClientFrame = {
           type: "hello",
           version: PROTOCOL_VERSION,
-          capabilities: ["background_processes", "computer_changes", "read_state_v1"],
+          capabilities: [
+            "background_processes",
+            "computer_changes",
+            "read_state_v1",
+            "space_limits",
+          ],
         };
         const release = pageRelease();
         if (release !== null) hello.release = release;

@@ -259,7 +259,8 @@ use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_a
 #[cfg(test)]
 use crate::plugins::PluginView;
 use accounts::{
-    space_quotas_update, space_settings, space_update, user_list, user_set_role, user_transfer,
+    space_limits_update, space_quotas_update, space_settings, space_update, user_list,
+    user_set_role, user_transfer,
 };
 use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_delete,
@@ -727,6 +728,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::LabsSet(_)
         | CommandCall::SpaceUpdate { .. }
         | CommandCall::SpaceQuotasUpdate { .. }
+        | CommandCall::SpaceLimitsUpdate { .. }
         | CommandCall::UserSetRole { .. }
         | CommandCall::SpaceWebSearchSet { .. }
         | CommandCall::PersonalWebSearchSet { .. }

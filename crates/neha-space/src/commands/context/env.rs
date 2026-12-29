@@ -91,6 +91,7 @@ pub(crate) struct AccountsEnv<'a> {
     pub(crate) secrets: Secrets<'a>,
     pub(crate) browser_origin: &'a str,
     pub(crate) external_origin: Option<&'a str>,
+    pub(crate) run_wake: Option<&'a Arc<RunDeps>>,
 }
 
 /// Services used by board commands.
@@ -220,6 +221,7 @@ impl CommandContext<'_> {
             secrets: self.secrets,
             browser_origin: self.browser_origin(),
             external_origin: self.external_origin(),
+            run_wake: self.run_wake(),
         }
     }
 

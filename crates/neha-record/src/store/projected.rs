@@ -937,12 +937,15 @@ impl ProjectedStore {
     pub async fn schema_75_events_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.schema_75_events_writable().await
     }
-
     pub async fn workspace_archive_multipart_writable(&self) -> Result<bool, StoreError> {
         self.inner
             .record
             .workspace_archive_multipart_writable()
             .await
+    }
+
+    pub async fn space_limits_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.space_limits_writable().await
     }
 }
 

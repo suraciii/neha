@@ -2072,7 +2072,19 @@ hosted_computers_per_user: number,
 /**
  * How many Hosted Computers the whole Space may hold.
  */
-hosted_computers_per_space: number, } } | { "name": "user_set_role", "args": {
+hosted_computers_per_space: number, } } | { "name": "space_limits_update", "args": {
+/**
+ * The per-Bot Main-lane run limit.
+ */
+max_concurrent_runs_per_bot?: number | null,
+/**
+ * The per-Bot Subagent limit.
+ */
+max_concurrent_subagents?: number | null,
+/**
+ * The Space-wide Automation limit.
+ */
+automations_concurrent?: number | null, } } | { "name": "user_set_role", "args": {
 /**
  * The User.
  */

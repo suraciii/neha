@@ -29,6 +29,10 @@ export type SettingsSection =
   | "channels"
   | "account";
 
+// The folded group a deep link inside Preferences lands on.
+export type PreferencesFocusAnchor =
+  "notifications" | "space-labs" | "labs" | "companion" | "concurrency";
+
 export function normalizeSettingsSection(value: unknown): SettingsSection | null {
   return value === "preferences" ||
     value === "approvals" ||
@@ -260,4 +264,42 @@ export function consumeModelConfig(seq: number): boolean {
 export function clearModelConfigRequest(): void {
   setModelConfigRequest(null);
   modelConfigConsumed = modelConfigSeq;
+}
+
+// A one-shot request from another surface (the Automations page's throttled
+// row) to open one folded Preferences group. The request stays pending until
+// the dialog shows Preferences and consumes it, so it survives a cold open
+// without replaying on a later visit.
+export interface PreferencesAnchorRequest {
+  request: number;
+  anchor: PreferencesFocusAnchor;
+}
+
+const [preferencesAnchorSignal, setPreferencesAnchorSignal] =
+  createSignal<PreferencesAnchorRequest | null>(null);
+let preferencesAnchorCount = 0;
+let preferencesAnchorConsumed = 0;
+
+export function requestPreferencesAnchor(anchor: PreferencesFocusAnchor): void {
+  preferencesAnchorCount += 1;
+  setPreferencesAnchorSignal({ request: preferencesAnchorCount, anchor });
+}
+
+export function preferencesAnchorRequest(): PreferencesAnchorRequest | null {
+  const current = preferencesAnchorSignal();
+  return current !== null && current.request > preferencesAnchorConsumed ? current : null;
+}
+
+export function consumePreferencesAnchor(requested: number): boolean {
+  if (requested <= preferencesAnchorConsumed) return false;
+  preferencesAnchorConsumed = requested;
+  setPreferencesAnchorSignal(null);
+  return true;
+}
+
+/** Drops a pending Preferences-anchor request when the signed-in surface leaves. */
+export function clearPreferencesAnchorRequest(): void {
+  setPreferencesAnchorSignal(null);
+  preferencesAnchorCount = 0;
+  preferencesAnchorConsumed = 0;
 }

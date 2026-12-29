@@ -1498,6 +1498,19 @@ fn hydrate_hot_projections(
                 })
             })
             .transpose()?;
+        state.space_limits = row
+            .limits_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str::<neha::config::SpaceLimitsOverride>(text).map_err(|error| {
+                    invalid(
+                        "space_settings",
+                        &row.singleton,
+                        format!("limits_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
         state.user_order = serde_json::from_str(&row.user_order_json).map_err(|error| {
             invalid(
                 "space_settings",
@@ -2674,6 +2687,7 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         hydrated.desktop_quotas,
         replayed.desktop_quotas
     );
+    check_eq!("space_limits", hydrated.space_limits, replayed.space_limits);
     check_eq!("bots", hydrated.bots, replayed.bots);
     check_eq!(
         "computer_order",

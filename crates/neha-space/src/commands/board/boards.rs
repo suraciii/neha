@@ -873,7 +873,7 @@ pub(crate) async fn board_archive(
         context.core.state,
         context.core.runs,
         board,
-        context.core.config.limits.max_concurrent_runs_per_bot,
+        context.core.effective_max_concurrent_runs_per_bot(),
     )
     .await?;
     Ok(outcome)

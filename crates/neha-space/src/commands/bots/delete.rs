@@ -641,7 +641,7 @@ async fn schedule_deleted_bot_boards(
                 context.core.locks.groups(),
                 context.core.runs,
                 *board,
-                context.core.config.limits.max_concurrent_runs_per_bot,
+                context.core.effective_max_concurrent_runs_per_bot(),
             )
             .await?,
         );

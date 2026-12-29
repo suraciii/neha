@@ -2118,30 +2118,52 @@ impl RunQueue {
     /// resumable work, after a Main Run releases a per-Bot concurrency slot.
     pub fn wake_queued_mains(&self, deps: &RunDeps, bot: Id, except: Option<(Id, Option<Id>)>) {
         let mut parked_running = Vec::new();
-        let mut lanes: Vec<(Id, Option<Id>)> = deps
+        // Strict global FIFO fairness: each lane is ordered by the `seq` of
+        // its earliest executable Run (queued or parked resumable), so a lane
+        // with a smaller UUID cannot jump ahead of an older queued lane. Only
+        // as many lanes as there are free per-Bot concurrency slots wake; the
+        // remaining lanes wake when the next slot frees.
+        let (lanes, available_slots) = deps
             .plane
             .state
             .read()
             .ok()
             .map(|state| {
-                state
-                    .runs
-                    .values()
-                    .filter(|run| {
-                        run.bot == bot
-                            && run.subagent.is_none()
-                            && Some((run.chat, run.thread_id)) != except
-                            && (run.status == RunStatus::Queued
-                                || (run.status == RunStatus::Running
-                                    && !self.has_active_run(run.id)))
-                    })
-                    .map(|run| {
-                        if run.status == RunStatus::Running {
-                            parked_running.push(run.id);
-                        }
-                        (run.chat, run.thread_id)
-                    })
-                    .collect()
+                let mut candidates = Vec::new();
+                let mut occupied = std::collections::BTreeSet::new();
+                for run in state.runs.values() {
+                    if run.bot != bot || run.subagent.is_some() {
+                        continue;
+                    }
+                    let lane = (run.chat, run.thread_id);
+                    if run.status == RunStatus::Running && self.has_active_run(run.id) {
+                        // This lane already has an executing Main Run; its
+                        // queued follow-ups must not consume another lane's
+                        // free concurrency slot.
+                        occupied.insert(lane);
+                        continue;
+                    }
+                    if Some(lane) == except
+                        || !(run.status == RunStatus::Queued || run.status == RunStatus::Running)
+                    {
+                        continue;
+                    }
+                    if run.status == RunStatus::Running {
+                        parked_running.push(run.id);
+                    }
+                    candidates.push((lane, run.seq));
+                }
+                let candidates = candidates
+                    .into_iter()
+                    .filter(|(lane, _)| !occupied.contains(lane));
+                let lanes = lanes_by_earliest_seq(candidates);
+                let limit = deps
+                    .plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_runs_per_bot as usize;
+                let active = self.executing_main_count(bot, None);
+                (lanes, limit.saturating_sub(active))
             })
             .unwrap_or_default();
         if !parked_running.is_empty()
@@ -2158,9 +2180,7 @@ impl RunQueue {
                 }
             }
         }
-        lanes.sort_unstable();
-        lanes.dedup();
-        for (chat, thread) in lanes {
+        for (_, (chat, thread)) in lanes.into_iter().take(available_slots) {
             self.wake_main(deps, bot, chat, thread);
         }
         self.wake_mains_from_projection(deps, bot, except, true);
@@ -2210,28 +2230,62 @@ impl RunQueue {
                 let Ok(state) = deps.plane.state.read() else {
                     return;
                 };
-                candidates
+                let mut occupied = std::collections::BTreeSet::new();
+                for run in state.runs.values() {
+                    if run.bot == bot
+                        && run.subagent.is_none()
+                        && run.status == RunStatus::Running
+                        && deps.plane.runs.has_active_run(run.id)
+                    {
+                        occupied.insert((run.chat, run.thread_id));
+                    }
+                }
+                let mut earliest =
+                    std::collections::BTreeMap::<(Id, Option<Id>), neha::seq::Seq>::new();
+                for entry in candidates {
+                    let lane = (entry.chat, entry.thread);
+                    if Some(lane) == except || occupied.contains(&lane) {
+                        continue;
+                    }
+                    let Some(run) = state.runs.get(&entry.run) else {
+                        continue;
+                    };
+                    if run.bot != bot
+                        || run.subagent.is_some()
+                        || !if queued_only {
+                            run.status == RunStatus::Queued
+                                || (run.status == RunStatus::Running
+                                    && !deps.plane.runs.has_active_run(entry.run))
+                        } else {
+                            run.status.is_active()
+                        }
+                    {
+                        continue;
+                    }
+                    earliest
+                        .entry(lane)
+                        .and_modify(|seq| *seq = (*seq).min(run.seq))
+                        .or_insert(run.seq);
+                }
+                let mut lanes: Vec<(neha::seq::Seq, (Id, Option<Id>))> = earliest
                     .into_iter()
-                    .filter(|entry| Some((entry.chat, entry.thread)) != except)
-                    .filter(|entry| {
-                        state.runs.get(&entry.run).is_some_and(|run| {
-                            run.bot == bot
-                                && run.subagent.is_none()
-                                && if queued_only {
-                                    run.status == RunStatus::Queued
-                                        || (run.status == RunStatus::Running
-                                            && !deps.plane.runs.has_active_run(entry.run))
-                                } else {
-                                    run.status.is_active()
-                                }
-                        })
-                    })
-                    .map(|entry| (entry.chat, entry.thread))
-                    .collect::<Vec<_>>()
+                    .map(|(lane, seq)| (seq, lane))
+                    .collect();
+                lanes.sort_unstable();
+                lanes
             };
-            lanes.sort_unstable();
-            lanes.dedup();
-            for (chat, thread) in lanes {
+            let available = {
+                let Ok(state) = deps.plane.state.read() else {
+                    return;
+                };
+                let limit = deps
+                    .plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_runs_per_bot as usize;
+                limit.saturating_sub(deps.plane.runs.executing_main_count(bot, None))
+            };
+            for (_, (chat, thread)) in lanes.drain(..).take(available) {
                 deps.plane.runs.wake_main(&deps, bot, chat, thread);
             }
         }));
@@ -3712,7 +3766,7 @@ impl PumpTurn<'_> {
             let Ok(resume_waits) = read_lane_wait_rows(deps, &[run.id]).await else {
                 return PumpFlow::Continue;
             };
-            let (still_startable, thread_busy) = deps
+            let (still_startable, thread_busy, max_main) = deps
                 .plane
                 .state
                 .read()
@@ -3740,16 +3794,27 @@ impl PumpTurn<'_> {
                             .runs
                             .active_run_for_thread(&state, bot, run.chat, run.thread_id)
                             .is_some_and(|active| active != run.id);
-                    (startable, busy)
+                    let max_main = deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_runs_per_bot as usize;
+                    (startable, busy, max_main)
                 })
-                .unwrap_or((false, false));
+                .unwrap_or((
+                    false,
+                    false,
+                    deps.plane
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_runs_per_bot as usize,
+                ));
             if !still_startable {
                 return PumpFlow::Continue;
             }
             if thread_busy
                 || (lane.is_main()
-                    && deps.plane.runs.executing_main_count(bot, Some(run.id))
-                        >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize)
+                    && deps.plane.runs.executing_main_count(bot, Some(run.id)) >= max_main)
             {
                 // Either a lane-migrated Run still executes in this Thread or
                 // the Bot reached its per-Bot Main concurrency limit; park
@@ -3919,16 +3984,32 @@ impl PumpTurn<'_> {
             }
         }
         if lane.is_main() {
-            let thread_busy = deps.plane.state.read().ok().is_some_and(|state| {
-                deps.plane
-                    .runs
-                    .active_run_for_thread(&state, bot, run.chat, run.thread_id)
-                    .is_some_and(|active| active != run.id)
-            });
-            if thread_busy
-                || deps.plane.runs.executing_main_count(bot, Some(run.id))
-                    >= deps.plane.automation.limits.max_concurrent_runs_per_bot as usize
-            {
+            let (thread_busy, max_main) = deps
+                .plane
+                .state
+                .read()
+                .ok()
+                .map(|state| {
+                    let busy = deps
+                        .plane
+                        .runs
+                        .active_run_for_thread(&state, bot, run.chat, run.thread_id)
+                        .is_some_and(|active| active != run.id);
+                    let max_main = deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_runs_per_bot as usize;
+                    (busy, max_main)
+                })
+                .unwrap_or((
+                    false,
+                    deps.plane
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_runs_per_bot as usize,
+                ));
+            if thread_busy || deps.plane.runs.executing_main_count(bot, Some(run.id)) >= max_main {
                 // Another Run holds this Thread or the last Main concurrency
                 // slot; keep this Run queued until it finishes or waits.
                 drop(admit);
@@ -3969,7 +4050,12 @@ impl PumpTurn<'_> {
                         })
                     })
                     .count();
-                active >= deps.plane.automation.limits.max_concurrent_subagents as usize
+                active
+                    >= deps
+                        .plane
+                        .automation
+                        .effective_limits(&state)
+                        .max_concurrent_subagents as usize
             } else {
                 false
             };
@@ -5621,6 +5707,28 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
     for bot in deps.plane.host.resume_if_free(run).await {
         deps.plane.runs.enqueue_deps(deps, bot);
     }
+}
+
+/// Orders Main wake lanes by each lane's earliest executable Run `seq`.
+///
+/// Ties break deterministically by `(chat, thread)` UUID, but the primary key
+/// is always submission order so a smaller UUID cannot starve an older lane.
+fn lanes_by_earliest_seq(
+    runs: impl IntoIterator<Item = ((Id, Option<Id>), neha::seq::Seq)>,
+) -> Vec<(neha::seq::Seq, (Id, Option<Id>))> {
+    let mut earliest = std::collections::BTreeMap::<(Id, Option<Id>), neha::seq::Seq>::new();
+    for (lane, seq) in runs {
+        earliest
+            .entry(lane)
+            .and_modify(|current| *current = (*current).min(seq))
+            .or_insert(seq);
+    }
+    let mut ordered: Vec<(neha::seq::Seq, (Id, Option<Id>))> = earliest
+        .into_iter()
+        .map(|(lane, seq)| (seq, lane))
+        .collect();
+    ordered.sort_unstable();
+    ordered
 }
 
 #[cfg(test)]
@@ -7650,5 +7758,37 @@ mod background_compaction_tests {
             "settled idle lane entry was removed"
         );
         queue.shutdown().await;
+    }
+    #[test]
+    fn main_wake_lanes_order_by_earliest_seq_not_uuid() {
+        let large_uuid: Id = "01900000-0000-7000-8000-0000000000ff".parse().unwrap();
+        let small_uuid: Id = "01900000-0000-7000-8000-000000000001".parse().unwrap();
+        assert!(large_uuid > small_uuid);
+        let mut later_gap = Id::new();
+        while later_gap <= large_uuid {
+            later_gap = Id::new();
+        }
+        let ordered = lanes_by_earliest_seq([
+            // The larger UUID lane submitted first, and also has a later run.
+            ((large_uuid, None), neha::seq::Seq::from_i64(10).unwrap()),
+            ((large_uuid, None), neha::seq::Seq::from_i64(30).unwrap()),
+            // The smaller UUID lane submitted later.
+            ((small_uuid, None), neha::seq::Seq::from_i64(20).unwrap()),
+            (
+                (later_gap, Some(large_uuid)),
+                neha::seq::Seq::from_i64(25).unwrap(),
+            ),
+        ]);
+        let ordered_lanes: Vec<(Id, Option<Id>)> =
+            ordered.into_iter().map(|(_, lane)| lane).collect();
+        assert_eq!(
+            ordered_lanes,
+            vec![
+                (large_uuid, None),
+                (small_uuid, None),
+                (later_gap, Some(large_uuid))
+            ],
+            "seq order wins over UUID order, ties and duplicates fold to the earliest run"
+        );
     }
 }

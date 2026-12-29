@@ -1693,6 +1693,38 @@ fn space_web_search_configuration_rides_the_space_settings_delta() {
 }
 
 #[test]
+fn space_limits_ride_the_space_settings_delta() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::SpaceLimitsUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "max_concurrent_runs_per_bot": 5,
+                "max_concurrent_subagents": 6,
+            }),
+            4,
+        ),
+    );
+    let expected = overlay.materialize();
+    let delta = overlay.into_delta();
+    assert!(delta.space_limits.value.is_some());
+    assert_state_eq_ignoring_ephemeral(&delta.materialize(&base), &expected);
+    assert_eq!(
+        direct.space_limits,
+        Some(neha::config::SpaceLimitsOverride {
+            max_concurrent_runs_per_bot: Some(5),
+            max_concurrent_subagents: Some(6),
+            automations_concurrent: None,
+        })
+    );
+}
+
+#[test]
 fn approval_exceptions_apply_coalesce_and_leave_with_their_user() {
     use neha::record::BUILTIN_PAYMENTS_EXCEPTION_ID;
 

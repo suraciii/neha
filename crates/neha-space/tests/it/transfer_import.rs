@@ -679,6 +679,7 @@ async fn fixture() -> Fixture {
         "user_order_json": serde_json::to_string(&[ids.owner.to_string(), ids.member.to_string()]).unwrap(),
         "computer_order_json": serde_json::to_string(&[ids.old_local.to_string(), ids.old_ssh.to_string()]).unwrap(),
         "group_order_json": serde_json::to_string(&[ids.group.to_string()]).unwrap(),
+        "limits_json": "{\"max_concurrent_runs_per_bot\":5,\"automations_concurrent\":4}",
         "updated_seq": 20,
     }));
     fixture.push_row(
@@ -1575,6 +1576,15 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         .unwrap();
     let order_ids: Vec<Id> = serde_json::from_str(&order).unwrap();
     assert_eq!(order_ids, vec![new_computer_id]);
+    let limits: Option<String> = sqlx::query_scalar("SELECT limits_json FROM space_settings")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        limits.as_deref(),
+        Some("{\"max_concurrent_runs_per_bot\":5,\"automations_concurrent\":4}"),
+        "Space concurrency overrides travel with space_settings"
+    );
 
     let new_id_text = new_computer_id.to_string();
     let run: RunReferenceRow =
@@ -2051,6 +2061,54 @@ async fn import_sqlite_archive_reads_compatible_manifest_versions_and_rejects_in
     );
     cleanup_sqlite_space_dir(&target);
 
+    // The schema 79 N-1 reader retires the legacy projection markers, so a
+    // compatible manifest at that reader floor imports without signing them.
+    let mut retired = base_manifest.clone();
+    retired.meta.min_reader_version = neha_record_sql::schema::SCHEMA_VERSION - 1;
+    let archive = Box::pin(write_archive(
+        &tables,
+        EXPORT_TABLES,
+        &fixture.blobs,
+        &retired,
+    ))
+    .await;
+    let target = target_path(&dir, "retired-markers");
+    Box::pin(import_sqlite_archive(
+        &target,
+        archive.as_slice(),
+        Id::new(),
+        "host:retired-owner-subject",
+        "Owner",
+    ))
+    .await
+    .unwrap();
+    let db_path = target.join("db").join("neha.sqlite3");
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path))
+        .await
+        .unwrap();
+    let marker_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM meta \
+         WHERE key IN ('hot_state_manifest_version', 'projection_seq')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        marker_count, 0,
+        "schema 79 import retires legacy projection markers"
+    );
+    let min_reader: String =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        min_reader,
+        (neha_record_sql::schema::SCHEMA_VERSION - 1).to_string()
+    );
+    conn.close().await.unwrap();
+    cleanup_sqlite_space_dir(&target);
+
     // Older, non-canonical, malformed, and empty markers are rejected with
     // stable archive errors.
     for (case, marker, expected_error) in [
@@ -2149,6 +2207,19 @@ async fn import_sqlite_archive_rejects_bad_rows_and_blobs() {
         .as_object_mut()
         .unwrap()
         .remove("extra");
+
+    fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] =
+        json!("{\"max_concurrent_runs_per_bot\":0}");
+    let archive = Box::pin(build_archive(&fixture)).await;
+    Box::pin(assert_rejected(&dir, "limits-out-of-range", &archive)).await;
+    fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] =
+        json!("{\"max_concurrent_runs_per_bot\":4,\"unknown\":1}");
+    let archive = Box::pin(build_archive(&fixture)).await;
+    Box::pin(assert_rejected(&dir, "limits-unknown-field", &archive)).await;
+    fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] = json!("not json");
+    let archive = Box::pin(build_archive(&fixture)).await;
+    Box::pin(assert_rejected(&dir, "limits-malformed", &archive)).await;
+    fixture.rows.get_mut("space_settings").unwrap()[0]["limits_json"] = json!(null);
 
     fixture.rows.get_mut("space_users").unwrap()[0]["role"] = json!("member");
     let archive = Box::pin(build_archive(&fixture)).await;
