@@ -523,10 +523,7 @@ pub async fn read_projection_snapshot_with_batch(
             .push("run_id = ")
             .bind(run);
             let row = exec.fetch_optional(q).await?;
-            let usage = row
-                .as_ref()
-                .map(|row| RunUsageRead::from_db_row(row))
-                .transpose()?;
+            let usage = row.as_ref().map(RunUsageRead::from_db_row).transpose()?;
             Ok(ReadResponse::RunUsage(Box::new(usage)))
         }
         ReadRequest::RunOriginAutomation { run, queued_seq } => {
