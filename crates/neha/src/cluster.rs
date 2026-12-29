@@ -488,7 +488,7 @@ pub fn validate_worker_image(image: Option<&str>) -> Result<(), WorkerImageError
         .map_or(name, |(repository, _)| repository);
     if repository
         .split('/')
-        .any(|segment| matches!(segment, "." | ".."))
+        .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
     {
         return Err(WorkerImageError::NotAReference);
     }
@@ -895,6 +895,8 @@ mod tests {
             "ghcr.io/team//img:1",
             "ghcr.io/team/./img:1",
             "ghcr.io/team/../other/img:1",
+            "ghcr.io/team/:v1",
+            "ghcr.io/team/@sha256:0123",
             "ghcr.io/team/img?x=1",
             "ghcr.io/team/img#frag",
             "ghcr.io/team/img*",
