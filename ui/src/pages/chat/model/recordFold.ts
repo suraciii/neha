@@ -803,13 +803,15 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       }
     }
     // A Group Thread reply reaches its view through `groupMessageVersion`;
-    // the root stream did not change. Every other Message refresh reads only
-    // what a Message can change, plus the Files it carries.
-    if (chat === host.activeId() && !(isGroup && isThreadReply)) {
-      host.scheduler.queueRefresh({
-        messages: true,
-        ...(carriedFiles.length > 0 ? { files: true } : {}),
-      });
+    // the root stream did not change. Files belong to the whole Conversation.
+    if (chat === host.activeId()) {
+      if (isGroup && isThreadReply) {
+        if (carriedFiles.length > 0) host.scheduler.queueRefresh({ files: true });
+      } else {
+        host.scheduler.queueRefresh(
+          carriedFiles.length ? { messages: true, files: true } : { messages: true },
+        );
+      }
     }
     return;
   }

@@ -1449,6 +1449,26 @@ describe("Space policy events", () => {
     expect(world.host.registry.isRootRun("r-reply")).toBe(false);
     expect(world.host.scheduler.queueRefresh).toHaveBeenCalledTimes(1);
     expect(world.host.scheduler.queueRefresh).toHaveBeenCalledWith({ messages: true });
+
+    handleRecordEvent(world.host, {
+      seq: "5",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:04.000Z",
+      author: { kind: "user", id: "u1" },
+      data: {
+        chat: "g1",
+        message: "m-file",
+        reply_to: "m-root",
+        text: "",
+        file: "f1",
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+      },
+    });
+    expect(world.host.scheduler.queueRefresh).toHaveBeenLastCalledWith({ files: true });
   });
 });
 

@@ -1033,13 +1033,7 @@ describe("App with Files", () => {
     // A refresh of the old Chat asks the record about its Run and the answer hangs.
     space.holdRunShow("r9");
     const showsBefore = space.runShows.filter((run) => run === "r9").length;
-    record("neha.message.added", {
-      chat: "h1",
-      message: "m2",
-      text: "hello",
-      file: null,
-      run: null,
-    });
+    record("neha.chat.compacted", { chat: "h1" });
     await waitFor(() =>
       expect(space.runShows.filter((run) => run === "r9").length).toBeGreaterThan(showsBefore),
     );

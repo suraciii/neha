@@ -463,13 +463,7 @@ describe("App with approvals", () => {
     await waitFor(() => expect(card(view)).toContain("Allowed once"));
     // Any later read of the Chat finds no approval for it any more.
     const lists = asked("approval_list");
-    record("neha.message.added", {
-      chat: "h1",
-      message: "m9",
-      text: "done",
-      file: null,
-      run: "r1",
-    });
+    record("neha.chat.compacted", { chat: "h1" });
     await waitFor(() => expect(asked("approval_list")).toBeGreaterThan(lists));
     await flush();
 
@@ -700,13 +694,7 @@ describe("App with approvals", () => {
     // An answer read before the approval still says the Run is running.
     space.runs.r1 = { status: "running" };
     const shows = space.runShows.length;
-    record("neha.message.added", {
-      chat: "h1",
-      message: "m8",
-      text: "tick",
-      file: null,
-      run: "r1",
-    });
+    record("neha.chat.compacted", { chat: "h1" });
     await waitFor(() => expect(space.runShows.length).toBeGreaterThan(shows));
     await flush();
     expect(header(view)).toContain("Waiting for your approval");
