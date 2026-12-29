@@ -2782,7 +2782,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [75_i64, 76_i64] {
+    for release in [76_i64, 77_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2857,17 +2857,23 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             .unwrap();
 
         let mut connection = admin.acquire().await.unwrap();
-        let mut statements = vec![
-            "DROP TABLE IF EXISTS run_steers".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
-            "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
-            "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
-            "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
-        ];
-        if release == 75 {
+        let mut statements = Vec::new();
+        if release < 77 {
+            statements.extend([
+                "DROP TABLE IF EXISTS run_steers".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS external_taint".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS origin_message_id".to_owned(),
+                "DROP INDEX IF EXISTS runs_queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS origin_automation_id".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS queued_at".to_owned(),
+                "ALTER TABLE runs DROP COLUMN IF EXISTS locale".to_owned(),
+            ]);
+        }
+        if release < 76 {
             statements.push("DROP TABLE IF EXISTS memory_tombstones".to_owned());
+        }
+        if release < 78 {
+            statements.push("ALTER TABLE commands DROP COLUMN IF EXISTS actor_id".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))
