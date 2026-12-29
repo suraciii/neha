@@ -1198,8 +1198,12 @@ function createIpc({ ctx, electron, lib }) {
         await ctx.stopSpace();
         ctx.localUrl = null;
         ctx.localOrigin = null;
-        await ctx.showLauncher();
-        ctx.showLocalStartFailure(error);
+        if (ctx.localSpaceRecovery?.spaceRefused === true) {
+          ctx.showLocalRecovery();
+        } else {
+          await ctx.showLauncher();
+          ctx.showLocalStartFailure(error);
+        }
         return { ok: false, code: "local.start_failed", message: messageOf(error) };
       }
     });
@@ -1334,7 +1338,16 @@ function createIpc({ ctx, electron, lib }) {
           await ctx.showSpace(target);
         } catch (error) {
           ctx.logLoadError("cannot open that Space", target, error);
-          await ctx.showLauncher();
+          if (target === selection.LOCAL_KEY) {
+            if (ctx.localSpaceRecovery?.spaceRefused === true) {
+              ctx.showLocalRecovery();
+            } else {
+              ctx.showLocalStartFailure(error);
+              await ctx.showLauncher();
+            }
+          } else {
+            await ctx.showLauncher();
+          }
         }
       },
     );
@@ -1398,6 +1411,40 @@ function createIpc({ ctx, electron, lib }) {
     ipcMain.handle(CHANNELS.spacesClose, (/** @type {IpcInvokeEvent} */ event) => {
       if (!ctx.isTrustedPage(event.sender)) return;
       ctx.closePicker();
+    });
+
+    // The trusted recovery page's three methods. They are only reachable from
+    // the trusted launcher's main frame; a Space page, a deployment root, or a
+    // subframe never receives them from the preload either.
+    ipcMain.handle(CHANNELS.localRecoveryState, (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) return null;
+      return ctx.localRecoveryState();
+    });
+
+    ipcMain.handle(
+      CHANNELS.localRecoveryRestore,
+      async (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ confirmation) => {
+        if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) {
+          return { ok: false, code: "local_recovery.forbidden" };
+        }
+        try {
+          return await ctx.restoreLocalSpaceBackup(confirmation);
+        } catch (error) {
+          ctx.log("the Local Space backup could not be restored:", messageOf(error));
+          return { ok: false, code: "local_recovery.restore_failed" };
+        }
+      },
+    );
+
+    ipcMain.handle(CHANNELS.localRecoveryOpenLogs, async (/** @type {IpcInvokeEvent} */ event) => {
+      if (!isTrustedUiSender(/** @type {IpcInvokeEvent} */ event)) {
+        return { ok: false, code: "local_recovery.forbidden" };
+      }
+      try {
+        return await ctx.openLogsFolder();
+      } catch {
+        return { ok: false, code: "local_recovery.logs_failed" };
+      }
     });
 
     // The language and time zone are this computer's settings, so only the

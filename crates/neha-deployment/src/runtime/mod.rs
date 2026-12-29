@@ -316,7 +316,7 @@ pub(crate) fn with_control_plane_mut<R>(
     result
 }
 
-pub(crate) use lifecycle::OpeningCell;
+pub(crate) use lifecycle::{OpenFailure, OpeningCell};
 type Opening = HashMap<Id, OpeningCell>;
 
 /// The deployment's hosting state.

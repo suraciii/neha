@@ -851,9 +851,13 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       } else {
         warningCode = "remote_access.start_warning_failed";
       }
+      const refused = ctx.localSpaceRecovery?.spaceRefused === true;
       // A taken port already showed its own, actionable dialog.
-      if (failure?.portConflict !== true) ctx.showLocalStartFailure(error);
-      if (ctx.activeKey === selection.LOCAL_KEY) {
+      if (failure?.portConflict !== true) {
+        if (refused) ctx.showLocalRecovery();
+        else ctx.showLocalStartFailure(error);
+      }
+      if (!refused && ctx.activeKey === selection.LOCAL_KEY) {
         ctx.activeKey = null;
         await ctx.showLauncher();
       }
@@ -994,10 +998,14 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       return { ok: true };
     } catch (error) {
       ctx.logLoadError("the Connect phone dialog could not open", selection.LOCAL_KEY, error);
-      ctx.showLocalStartFailure(error);
-      try {
-        await ctx.showLauncher();
-      } catch {}
+      if (ctx.localSpaceRecovery?.spaceRefused === true) {
+        ctx.showLocalRecovery();
+      } else {
+        ctx.showLocalStartFailure(error);
+        try {
+          await ctx.showLauncher();
+        } catch {}
+      }
       return {
         ok: false,
         code: "pairing.open_failed",

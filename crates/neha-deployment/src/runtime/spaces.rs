@@ -1431,9 +1431,18 @@ impl DeploymentRuntime {
         })?;
         let space = self.ensure_default_space(&owner).await?;
         if self.cp.proxy.deployment() == neha_space::config::DeploymentMode::Local {
-            self.open_runtime_for(&space).await.map_err(|status| {
-                HostingError::Unavailable(format!("the default Space returned {status}"))
-            })?;
+            match self.open_runtime_for_result(&space).await {
+                Ok(_) => {}
+                Err(OpenFailure::Refused { space_id, reason }) => {
+                    return Err(HostingError::SpaceRefused { space_id, reason });
+                }
+                Err(failure) => {
+                    return Err(HostingError::Unavailable(format!(
+                        "the default Space returned {}",
+                        failure.status()
+                    )));
+                }
+            }
         }
         Ok(())
     }

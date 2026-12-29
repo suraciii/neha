@@ -54,6 +54,9 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "errorOpenLauncher",
     "errorRetry",
     "getPreferences",
+    "localRecoveryOpenLogs",
+    "localRecoveryRestore",
+    "localRecoveryState",
     "onPreferencesChanged",
     "onRemoteAccessChanged",
     "platform",
@@ -215,6 +218,47 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(await exposed.nehaDesktop.spaceOpenRemoteAccess(), { ok: true });
   assert.deepEqual(calls[11], ["desktop:space-open-remote-access"]);
   assert.equal(exposed.nehaDesktop.platform, undefined);
+});
+
+test("only a trusted neha: page receives the Local Space recovery bridge", async () => {
+  const trusted = load("trusted", "neha:");
+  assert.equal(typeof trusted.exposed.nehaDesktop.localRecoveryState, "function");
+  assert.equal(typeof trusted.exposed.nehaDesktop.localRecoveryRestore, "function");
+  assert.equal(typeof trusted.exposed.nehaDesktop.localRecoveryOpenLogs, "function");
+  await trusted.exposed.nehaDesktop.localRecoveryState();
+  await trusted.exposed.nehaDesktop.localRecoveryRestore({
+    hostRestore: true,
+    backupTimeIso: "2026-12-01T10:30:00.000Z",
+    backupFromVersion: "2026.11.1",
+    ignored: "no path crosses",
+  });
+  await trusted.exposed.nehaDesktop.localRecoveryRestore({ hostRestore: "yes" });
+  await trusted.exposed.nehaDesktop.localRecoveryOpenLogs();
+  assert.deepEqual(JSON.parse(JSON.stringify(trusted.calls)), [
+    ["desktop:local-recovery-state"],
+    [
+      "desktop:local-recovery-restore",
+      {
+        hostRestore: true,
+        backupTimeIso: "2026-12-01T10:30:00.000Z",
+        backupFromVersion: "2026.11.1",
+      },
+    ],
+    ["desktop:local-recovery-restore", { hostRestore: false }],
+    ["desktop:local-recovery-open-logs"],
+  ]);
+
+  for (const page of [
+    load("space", "https:"),
+    load("root", "neha:"),
+    load("companion", "neha:"),
+    load("trusted", "https:"),
+  ]) {
+    const bridge = page.exposed.nehaDesktop;
+    assert.equal(bridge?.localRecoveryState, undefined);
+    assert.equal(bridge?.localRecoveryRestore, undefined);
+    assert.equal(bridge?.localRecoveryOpenLogs, undefined);
+  }
 });
 
 test("a trusted page keeps the list bridge", () => {

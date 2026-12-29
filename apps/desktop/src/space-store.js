@@ -977,7 +977,11 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         else await ctx.showLauncher();
       } catch (error) {
         ctx.logLoadError("the next Space did not open", next, error);
-        await ctx.showLauncher();
+        if (next === selection.LOCAL_KEY && ctx.localSpaceRecovery?.spaceRefused === true) {
+          ctx.showLocalRecovery();
+        } else {
+          await ctx.showLauncher();
+        }
       }
     }
     ctx.applyWindowTitle();
@@ -1023,6 +1027,10 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       await ctx.showSpace(key);
     } catch (error) {
       ctx.logLoadError("the saved Space could not open", key, error);
+      if (key === selection.LOCAL_KEY && ctx.localSpaceRecovery?.spaceRefused === true) {
+        ctx.showLocalRecovery();
+        return;
+      }
       if (key === selection.LOCAL_KEY) ctx.showLocalStartFailure(error);
       await ctx.showLauncher();
     }

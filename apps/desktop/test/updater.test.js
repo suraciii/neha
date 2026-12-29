@@ -559,6 +559,34 @@ test("update backup follows the unified host and Space database layout", async (
   assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
 });
 
+test("update backup writes a manifest naming its files, data root, and versions", async (t) => {
+  const h = harness(t);
+  const host = path.join(h.spaceHome, "host", "host.db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
+  fs.mkdirSync(path.dirname(host), { recursive: true });
+  fs.mkdirSync(db, { recursive: true });
+  fs.writeFileSync(host, "host database");
+  fs.writeFileSync(path.join(db, "neha.sqlite3"), "space database");
+  fs.writeFileSync(path.join(db, "neha.sqlite3-wal"), "write-ahead log");
+
+  const { updater } = h.make("0.2.1");
+  await updater.check({ manual: true });
+  const answer = await updater.install();
+  assert.equal(answer.ok, true);
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(h.userData, "space-db-backup", "backup-meta.json"), "utf8"),
+  );
+  assert.equal(manifest.fromVersion, "0.2.0");
+  assert.equal(manifest.toVersion, "0.2.1");
+  assert.equal(manifest.spaceHome, h.spaceHome);
+  assert.equal(Number.isNaN(Date.parse(manifest.createdAt)), false);
+  assert.deepEqual(manifest.files, [
+    "host/host.db",
+    "spaces/space-1/neha.sqlite3",
+    "spaces/space-1/neha.sqlite3-wal",
+  ]);
+});
+
 test("running local services require confirmation and name a remote session", async (t) => {
   const h = harness(t, {
     localState: () => ({ spaceRunning: true, computerRunning: true, remoteSession: true }),

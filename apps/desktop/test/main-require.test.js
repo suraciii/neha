@@ -253,9 +253,9 @@ test("the shell exports createDesktopShell and starts cleanly through DI", async
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
   assert.equal(calls.windows.length, 1, "the shell created its main window");
   const declared = new Set(Object.values(CHANNELS));
-  // 53 channels are invoked by a page; the remaining channels are events the
+  // 56 channels are invoked by a page; the remaining channels are events the
   // main process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 53, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 56, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }
@@ -278,6 +278,9 @@ test("the shell exports createDesktopShell and starts cleanly through DI", async
   assert.ok(calls.handlers.has(CHANNELS.setTheme));
   assert.ok(calls.handlers.has(CHANNELS.errorRetry));
   assert.ok(calls.handlers.has(CHANNELS.errorOpenLauncher));
+  assert.ok(calls.handlers.has(CHANNELS.localRecoveryState));
+  assert.ok(calls.handlers.has(CHANNELS.localRecoveryRestore));
+  assert.ok(calls.handlers.has(CHANNELS.localRecoveryOpenLogs));
   assert.ok(
     calls.loaded.some((url) => url === "neha://ui/desktop.html"),
     "the launcher page was loaded",

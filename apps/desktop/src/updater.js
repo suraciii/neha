@@ -5,12 +5,14 @@
 // state machine can run under node --test with a fake updater, filesystem, clock,
 // and shutdown orchestration.
 const { createHash } = require("node:crypto");
+const { renameWithRetry } = require("./rename-file");
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const CLEANUP_TIMEOUT_MS = 15_000;
 const INSTALL_WATCHDOG_MS = 15_000;
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
 const UPDATE_FILE = "desktop-update.json";
+const BACKUP_META_FILE = "backup-meta.json";
 
 /** @typedef {number[]} VersionParts */
 /** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null }} UpdaterState */
@@ -1007,17 +1009,7 @@ function createUpdater(options) {
    * @param {string} to
    */
   async function renameSoon(from, to) {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        fs.renameSync(from, to);
-        return;
-      } catch (error) {
-        const failure = /** @type {{ code?: string }} */ (error);
-        const retryable = failure?.code === "EPERM" || failure?.code === "EBUSY";
-        if (!retryable || attempt >= renameAttempts - 1) throw error;
-        await sleep(40 * 2 ** attempt);
-      }
-    }
+    await renameWithRetry({ fs, from, to, attempts: renameAttempts, sleep });
   }
 
   /**
@@ -1052,6 +1044,8 @@ function createUpdater(options) {
     const temporary = path.join(directory, "space-db-backup.tmp");
     const backup = path.join(directory, "space-db-backup");
     const previous = path.join(directory, "space-db-backup.old");
+    /** @type {string[]} */
+    const files = [];
     fs.rmSync(temporary, { recursive: true, force: true });
     fs.mkdirSync(temporary, { recursive: true });
     try {
@@ -1062,8 +1056,26 @@ function createUpdater(options) {
           const target = path.join(temporary, `${relative}${suffix}`);
           fs.mkdirSync(path.dirname(target), { recursive: true });
           fs.copyFileSync(from, target);
+          files.push(`${relative.split(path.sep).join("/")}${suffix}`);
         }
       }
+      // The manifest names what this backup holds and which data root and
+      // version wrote it, so recovery can refuse a backup that belongs to
+      // another profile and can tell the User which update it came from.
+      fs.writeFileSync(
+        path.join(temporary, BACKUP_META_FILE),
+        `${JSON.stringify(
+          {
+            createdAt: new Date().toISOString(),
+            fromVersion: currentVersion,
+            toVersion: state.availableVersion ?? currentVersion,
+            spaceHome: spaceHome(),
+            files,
+          },
+          null,
+          2,
+        )}\n`,
+      );
 
       // Publish a complete directory with one rename. A .old entry left by an
       // earlier failed install is the last recoverable copy: keep it until the
@@ -1694,6 +1706,7 @@ function createDesktopUpdater(options = {}) {
 }
 
 module.exports = {
+  BACKUP_META_FILE,
   CHECK_INTERVAL_MS,
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,

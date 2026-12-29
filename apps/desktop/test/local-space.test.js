@@ -474,6 +474,45 @@ test("a permission bind failure is a normal start failure, not a port dialog", a
   assert.equal(main.dialogs.length, 0, "a permission failure never claims the port is taken");
 });
 
+test("a structured store refusal records the recovery state", async (t) => {
+  const { child, main } = spawningShell(t);
+  const spaceId = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+  const starting = main.ctx.startSpace();
+  const outcome = starting.then(
+    () => null,
+    (error) => error,
+  );
+  child.stderr.write(
+    `{"level":"error","message":"starting"}\nNEHA_STARTUP_ERROR {"code":"space_store_refused","space_id":"${spaceId}","reason":"previous projection rebuild did not finish"}\n`,
+  );
+  child.exitCode = 3;
+  child.emit("exit", 3, null);
+  child.emit("close", 3, null);
+  const error = await outcome;
+  assert.equal(error.spaceRefused, true);
+  assert.deepEqual(main.ctx.localSpaceRecovery, {
+    spaceRefused: true,
+    spaceId,
+    reason: "previous projection rebuild did not finish",
+  });
+  assert.equal(main.ctx.server, undefined);
+});
+
+test("exit status 3 without the diagnostic line is an ordinary start failure", async (t) => {
+  const { child, main } = spawningShell(t);
+  const starting = main.ctx.startSpace();
+  const outcome = starting.then(
+    () => null,
+    (error) => error,
+  );
+  child.exitCode = 3;
+  child.emit("exit", 3, null);
+  child.emit("close", 3, null);
+  const error = await outcome;
+  assert.equal(error.spaceRefused, undefined);
+  assert.equal(main.ctx.localSpaceRecovery, null);
+});
+
 test("a Remote Access off start asks for a random port and clears every inherited proxy variable", async (t) => {
   const { child, main, spawns } = spawningShell(t);
   const inherited = {
@@ -772,6 +811,46 @@ test("two callers share the one Local Space start in flight", async (t) => {
   assert.equal(starts, 1, "the second caller joins the first start");
   assert.equal(first, "http://neha-abc.localhost:7337/");
   assert.equal(second, first);
+});
+
+test("a successful start clears an earlier refusal state", async (t) => {
+  const main = createLocalSpaceShell(t);
+  main.ctx.localSpaceRecovery = {
+    spaceRefused: true,
+    spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    reason: "previous projection rebuild did not finish",
+  };
+  main.ctx.startSpace = async () => ({
+    child: { pid: 7337 },
+    listening: "http://127.0.0.1:7337",
+    setup: null,
+    browser: null,
+  });
+  main.ctx.discoverOrigin = async () => "http://neha-abc.localhost:7337";
+  await main.ctx.ensureLocalSpace();
+  assert.equal(main.ctx.localSpaceRecovery, null);
+});
+
+test("opening the Local Space waits for a recovery in progress", async (t) => {
+  const main = createLocalSpaceShell(t);
+  let starts = 0;
+  main.ctx.startSpace = async () => {
+    starts += 1;
+    return { child: { pid: 7338 }, listening: "http://127.0.0.1:7338", setup: null, browser: null };
+  };
+  main.ctx.discoverOrigin = async () => "http://neha-abc.localhost:7338";
+  let release;
+  const barrier = new Promise((resolve) => {
+    release = resolve;
+  });
+  main.ctx.localSpaceRestoreTask = barrier;
+  const opening = main.ctx.ensureLocalSpace();
+  await flush();
+  assert.equal(starts, 0, "no child starts while recovery owns the database");
+  main.ctx.localSpaceRestoreTask = null;
+  release();
+  await opening;
+  assert.equal(starts, 1);
 });
 
 test("a Space start without a listening address closes its child and fails clearly", async (t) => {

@@ -1339,7 +1339,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         loop {
             match cell.get() {
                 Some(Ok(runtime)) => break runtime,
-                Some(Err(error)) => panic!("the Space failed to open: {error}"),
+                Some(Err(error)) => panic!("the Space failed to open: {error:?}"),
                 None => tokio::task::yield_now().await,
             }
         }

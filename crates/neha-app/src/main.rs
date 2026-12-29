@@ -1,5 +1,7 @@
 //! `neha` runs a Space and talks to its Bots from a terminal.
 
+use neha_host::HostingError;
+
 /// The stack the whole command line runs on.
 ///
 /// Windows gives the main thread one MiB. Parsing the command line, the
@@ -15,6 +17,12 @@ const COMMAND_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// Every other error keeps the usual status 1, so a script can tell the
 /// Space's own answer from a broken connection or a malformed command.
 const SPACE_REFUSED: i32 = 2;
+
+/// The exit status when a Space's saved data refused to open during startup.
+///
+/// `neha serve` stops before it listens so the Desktop app can offer to restore
+/// the automatic backup of the local Space database.
+const SPACE_DATA_REFUSED: i32 = 3;
 
 fn main() -> anyhow::Result<()> {
     let command = std::thread::Builder::new()
@@ -32,6 +40,19 @@ fn main() -> anyhow::Result<()> {
             if let Some(refusal) = error.downcast_ref::<neha_app::client::SpaceRefusal>() {
                 eprintln!("Error: {refusal}");
                 std::process::exit(SPACE_REFUSED);
+            }
+            if let Some(HostingError::SpaceRefused { space_id, reason }) =
+                error.downcast_ref::<HostingError>()
+            {
+                eprintln!(
+                    "NEHA_STARTUP_ERROR {}",
+                    serde_json::json!({
+                        "code": "space_store_refused",
+                        "space_id": space_id,
+                        "reason": reason,
+                    })
+                );
+                std::process::exit(SPACE_DATA_REFUSED);
             }
             Err(error)
         }

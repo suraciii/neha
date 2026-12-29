@@ -17,6 +17,11 @@ const CHANNELS = Object.freeze({
   // saved Space list.
   errorRetry: "desktop:error-retry",
   errorOpenLauncher: "desktop:error-open-launcher",
+  // A trusted recovery page's status, restore request, and log-folder exit.
+  // The page names no path and no backup; the shell owns both.
+  localRecoveryState: "desktop:local-recovery-state",
+  localRecoveryRestore: "desktop:local-recovery-restore",
+  localRecoveryOpenLogs: "desktop:local-recovery-open-logs",
   // Remote Access is configured only from a trusted `neha:` page. The probe
   // runs in the main process; a Space page never sees any of the three.
   remoteAccess: "desktop:remote-access",

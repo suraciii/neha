@@ -191,6 +191,34 @@ export interface SpacesPanelLayout {
   height: number;
 }
 
+/** Whether the Local Space can open, and the pre-update backup recovery offers. */
+export interface LocalRecoveryView {
+  refused: boolean;
+  backupAvailable: boolean;
+  backupTimeIso?: string;
+  backupFromVersion?: string;
+  // The Space list from the same backup is restored too so both stay in step.
+  hostRestore?: boolean;
+  // The Host database is missing and this backup cannot restore it.
+  hostBackupMissing?: boolean;
+  restoring: boolean;
+  // Stable code for the last recovery attempt; never a raw path or reason.
+  error?: string;
+}
+
+/** The shell's answer to a restore or retry request from the recovery page. */
+export interface LocalRecoveryResult {
+  ok: boolean;
+  code?: string;
+}
+
+/** The backup and scope the recovery page showed before asking to restore. */
+export interface LocalRecoveryConfirmation {
+  hostRestore: boolean;
+  backupTimeIso?: string;
+  backupFromVersion?: string;
+}
+
 // The list a trusted page reads and changes. It is the picker's whole surface,
 // and the launcher's way to add a Space on first run.
 export interface SpacesBridge {
@@ -228,6 +256,11 @@ export interface LauncherBridge {
   // The trusted load-error page's two exits. An older shell omits both.
   errorRetry?(): Promise<BridgeResult>;
   errorOpenLauncher?(): Promise<BridgeResult>;
+  // The trusted Local Space recovery page. A shell from before recovery
+  // omits all three; the page then offers only the exits it has.
+  localRecoveryState?(): Promise<LocalRecoveryView | null>;
+  localRecoveryRestore?(confirmation: LocalRecoveryConfirmation): Promise<LocalRecoveryResult>;
+  localRecoveryOpenLogs?(): Promise<BridgeResult>;
   // Remote Access is the shell's own Local Space setting. A shell from before
   // it existed omits these methods, and the launcher hides the section.
   remoteAccess?(): Promise<RemoteAccessView>;

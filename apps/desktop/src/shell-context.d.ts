@@ -48,6 +48,30 @@ export interface SpaceListEntry {
   computerOnline: boolean;
 }
 
+/** A Local Space start the CLI refused because its saved store cannot open. */
+export interface LocalSpaceRefusalState {
+  spaceRefused: true;
+  spaceId: string;
+  reason: string;
+  /** Stable code for the last recovery attempt; never shown to the renderer raw. */
+  error?: string;
+}
+
+/** The sanitized recovery status a trusted page reads. */
+export interface LocalRecoveryStatus {
+  refused: boolean;
+  backupAvailable: boolean;
+  backupTimeIso?: string;
+  backupFromVersion?: string;
+  // The backup's Host database will also be restored so the Space list matches.
+  hostRestore?: boolean;
+  // The Host database is missing and this backup cannot restore it.
+  hostBackupMissing?: boolean;
+  restoring: boolean;
+  // Stable refusal code for the last recovery attempt.
+  error?: string;
+}
+
 /** The deployment facts `/api/host/config` reports when reachable. */
 export interface HostConfig {
   address_mode?: string;
@@ -194,6 +218,8 @@ export interface ShellContext {
   localListening: string | null | undefined;
   spaceStopTask: Promise<void> | null;
   localRecoveryTask: Promise<void> | null;
+  localSpaceRecovery: LocalSpaceRefusalState | null;
+  localSpaceRestoreTask: Promise<void> | null;
   localSpaceNeedsStart: boolean;
   activeKey: string | null;
   pickerOpen: boolean;
@@ -279,6 +305,7 @@ export interface ShellContext {
   setOnline: (entry: SpaceEntry, online: boolean) => void;
   settleEntry: (entry: SpaceEntry, url: string) => void;
   showLauncher: () => void;
+  showLocalRecovery: () => void;
   showMainWindow: () => void;
   showRemoteAccessSettings: () => void;
   showSpace: (
@@ -306,8 +333,10 @@ export interface ShellContext {
   exchangeDesktopSessionTicket: (origin: unknown) => Promise<boolean>;
   killTree: (child: SpaceChild | null | undefined, signal?: NodeJS.Signals) => void;
   localSpaceTransitionsPending: () => boolean;
+  localRecoveryState: () => LocalRecoveryStatus;
   openLocalSpace: () => Promise<void>;
   recoverLocalSpaceAfterAbortedInstall: () => void;
+  restoreLocalSpaceBackup: (confirmation?: unknown) => Promise<{ ok: boolean; code?: string }>;
   restartLocalSpace: () => Promise<boolean>;
   spaceEnv: () => NodeJS.ProcessEnv;
   startSpace: () => Promise<{
@@ -572,6 +601,7 @@ export interface ShellContext {
   installTray: () => void;
   installUpdateFromMenu: () => Promise<void>;
   markKeepRunningNoticeSeen: () => boolean;
+  openLogsFolder: () => Promise<{ ok: boolean }>;
   openReleaseNotesFromMenu: () => Promise<void>;
   retryDriverInstallation: () => void;
   showMessageDialog: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>;
@@ -693,6 +723,7 @@ export interface ShellLib {
   send: typeof import("./probe").send;
   parseSpaceTitle: typeof import("./title").parseSpaceTitle;
   parseStartupLine: typeof import("./startup").parseStartupLine;
+  parseStartupRefusal: typeof import("./startup").parseStartupRefusal;
   startupUrl: typeof import("./startup").startupUrl;
   applyPairing: typeof import("./local-computer").applyPairing;
   findPairing: typeof import("./local-computer").findPairing;
@@ -756,6 +787,10 @@ export interface ShellLib {
   Response: typeof globalThis.Response;
   TextDecoder: typeof globalThis.TextDecoder;
   console: Console;
+  /** Test hooks for bounded retries and the read-only Host database probe. */
+  sleep?: (milliseconds: number) => Promise<unknown>;
+  recoveryRenameAttempts?: number;
+  sqlite?: any;
 }
 
 /** What every domain module receives from the composition root. */

@@ -115,3 +115,126 @@ test("the trusted exits retry the failed target or return to the Space list", as
   assert.deepEqual(await handlers.get(CHANNELS.errorRetry)(pages.errorPage), { ok: false });
   assert.deepEqual(calls, []);
 });
+
+test("the recovery channels refuse Space, root, and forged senders", async (t) => {
+  const main = createTestShell(t);
+  const handlers = register(main);
+  const pages = wire(main);
+  const calls = [];
+  const confirmations = [];
+  const status = { refused: true, backupAvailable: true, restoring: false };
+  main.ctx.localRecoveryState = () => {
+    calls.push("state");
+    return status;
+  };
+  main.ctx.restoreLocalSpaceBackup = async (confirmation) => {
+    calls.push("restore");
+    confirmations.push(confirmation);
+    return { ok: true };
+  };
+  main.ctx.openLogsFolder = async () => {
+    calls.push("logs");
+    return { ok: true };
+  };
+
+  for (const sender of [pages.space, pages.root]) {
+    assert.equal(await handlers.get(CHANNELS.localRecoveryState)(sender), null);
+    assert.deepEqual(await handlers.get(CHANNELS.localRecoveryRestore)(sender), {
+      ok: false,
+      code: "local_recovery.forbidden",
+    });
+    assert.deepEqual(await handlers.get(CHANNELS.localRecoveryOpenLogs)(sender), {
+      ok: false,
+      code: "local_recovery.forbidden",
+    });
+  }
+  const forgedFrame = {
+    sender: pages.launcher.sender,
+    senderFrame: {
+      url: "https://evil.example/",
+      processId: 41,
+      routingId: 1,
+      isDestroyed: () => false,
+    },
+  };
+  assert.equal(await handlers.get(CHANNELS.localRecoveryState)(forgedFrame), null);
+  assert.deepEqual(await handlers.get(CHANNELS.localRecoveryRestore)(forgedFrame), {
+    ok: false,
+    code: "local_recovery.forbidden",
+  });
+  assert.deepEqual(await handlers.get(CHANNELS.localRecoveryOpenLogs)(forgedFrame), {
+    ok: false,
+    code: "local_recovery.forbidden",
+  });
+  // A trusted sender must name its main frame; a missing frame never passes.
+  assert.equal(
+    await handlers.get(CHANNELS.localRecoveryState)({ sender: pages.launcher.sender }),
+    null,
+  );
+  const confirmation = { hostRestore: true, backupTimeIso: "2026-12-01T10:30:00.000Z" };
+  assert.deepEqual(
+    await handlers.get(CHANNELS.localRecoveryRestore)(pages.launcher, confirmation),
+    { ok: true },
+  );
+  assert.deepEqual(confirmations, [confirmation]);
+  assert.deepEqual(calls, ["restore"], "refused senders never reach the recovery engine");
+
+  calls.length = 0;
+  assert.deepEqual(await handlers.get(CHANNELS.localRecoveryState)(pages.launcher), status);
+  assert.deepEqual(await handlers.get(CHANNELS.localRecoveryOpenLogs)(pages.launcher), {
+    ok: true,
+  });
+  assert.deepEqual(calls, ["state", "logs"]);
+});
+
+test("a refused Local Space opens recovery instead of a blank launcher", async (t) => {
+  const main = createTestShell(t);
+  const handlers = register(main);
+  const pages = wire(main);
+  const calls = [];
+  main.ctx.closePicker = () => {};
+  main.ctx.showLocalRecovery = () => calls.push("recovery");
+  main.ctx.showLauncher = () => calls.push("launcher");
+  main.ctx.showLocalStartFailure = () => calls.push("failure");
+  main.ctx.showSpace = async () => {
+    main.ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    throw new Error("the local Space refused to open its saved data");
+  };
+
+  await handlers.get(CHANNELS.spacesOpen)(pages.launcher, "local");
+  assert.deepEqual(calls, ["recovery"]);
+
+  // A Local Space failure that is not a store refusal still shows its error
+  // and returns to the chooser.
+  calls.length = 0;
+  main.ctx.localSpaceRecovery = null;
+  main.ctx.showSpace = async () => {
+    throw new Error("the local Space did not start");
+  };
+  await handlers.get(CHANNELS.spacesOpen)(pages.launcher, "local");
+  assert.deepEqual(calls, ["failure", "launcher"]);
+
+  calls.length = 0;
+  main.ctx.openLocalSpace = async () => {
+    main.ctx.localSpaceRecovery = {
+      spaceRefused: true,
+      spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+      reason: "previous projection rebuild did not finish",
+    };
+    throw new Error("the local Space refused to open its saved data");
+  };
+  main.ctx.stopController = async () => {
+    calls.push("stop-controller");
+  };
+  main.ctx.stopSpace = async () => {
+    calls.push("stop-space");
+  };
+  const answer = await handlers.get(CHANNELS.chooseLocal)(pages.launcher);
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "local.start_failed");
+  assert.deepEqual(calls, ["stop-controller", "stop-space", "recovery"]);
+});

@@ -1,7 +1,13 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
-const { parseStartupLine, startupUrl } = require("../src/startup");
+const {
+  SPACE_DATA_REFUSED,
+  parseStartupErrorLine,
+  parseStartupLine,
+  parseStartupRefusal,
+  startupUrl,
+} = require("../src/startup");
 
 test("parses the Space's startup lines", () => {
   assert.deepEqual(parseStartupLine("Neha is listening on http://127.0.0.1:4100"), {
@@ -83,4 +89,34 @@ test("first launch keeps the Setup fragment ahead of the plain browser origin", 
   );
   assert.equal(startupUrl({ browser: origin }, origin), origin);
   assert.equal(startupUrl({}, origin), `${origin}/`);
+});
+
+test("recognizes the structured store refusal only with exit status 3", () => {
+  const line =
+    'NEHA_STARTUP_ERROR {"code":"space_store_refused","space_id":"0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","reason":"previous projection rebuild did not finish"}';
+  assert.equal(SPACE_DATA_REFUSED, 3);
+  assert.deepEqual(parseStartupErrorLine(line), {
+    code: "space_store_refused",
+    spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    reason: "previous projection rebuild did not finish",
+  });
+  // Tracing lines may surround the diagnostic, and a Windows newline is fine.
+  const stderr = `{"level":"error","message":"starting"}\r\n${line}\r\n`;
+  assert.deepEqual(parseStartupRefusal(stderr, 3), {
+    spaceRefused: true,
+    spaceId: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    reason: "previous projection rebuild did not finish",
+  });
+  // Only exit 3 with the line is a refusal: stray lines and other exits are
+  // ordinary start failures.
+  assert.equal(parseStartupRefusal(stderr, 1), null);
+  assert.equal(parseStartupRefusal(stderr, null), null);
+  assert.equal(parseStartupRefusal("Error: database error", 3), null);
+  assert.equal(parseStartupErrorLine(`warning: ${line}`), null);
+  assert.equal(parseStartupErrorLine('NEHA_STARTUP_ERROR {"code":"something_else"}'), null);
+  assert.equal(
+    parseStartupErrorLine('NEHA_STARTUP_ERROR {"code":"space_store_refused","space_id":""}'),
+    null,
+  );
+  assert.equal(parseStartupErrorLine("NEHA_STARTUP_ERROR not json"), null);
 });

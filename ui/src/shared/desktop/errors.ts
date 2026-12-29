@@ -63,6 +63,17 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   "spaces.root.missing": "spaces.root.missing",
   "spaces.root.open_failed": "spaces.add.yourSpacesFailed",
   "local.start_failed": "desktop.error.local",
+  "local_recovery.no_refusal": "desktop.recovery.failed",
+  "local_recovery.no_backup": "desktop.recovery.failed",
+  "local_recovery.stop_failed": "desktop.recovery.failed",
+  "local_recovery.host_backup_missing": "desktop.recovery.hostBackupMissing",
+  "local_recovery.restore_failed": "desktop.recovery.failed",
+  "local_recovery.still_refused": "desktop.recovery.stillRefused",
+  "local_recovery.start_failed": "desktop.recovery.startFailed",
+  "local_recovery.backup_changed": "desktop.recovery.backupChanged",
+  "local_recovery.scope_changed": "desktop.recovery.scopeChanged",
+  "local_recovery.forbidden": "desktop.recovery.failed",
+  "local_recovery.logs_failed": "desktop.recovery.logsFailed",
   "spaces.sync.failed": "spaces.sync.failed",
 };
 

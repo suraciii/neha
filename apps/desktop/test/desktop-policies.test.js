@@ -200,6 +200,10 @@ test("windows: escapeHtml, loadErrorPage, pickerBounds, and page URL builders st
     launcherPageUrl(false, "https://acme.example", { locale: "bad", fallbackLocale: "en-US" }),
     "neha://ui/desktop.html?locale=en-US",
   );
+  assert.equal(
+    launcherPageUrl(false, null, { recovery: true, locale: "zh-CN" }),
+    "neha://ui/desktop.html?recovery=1&locale=zh-CN",
+  );
 
   assert.equal(
     initialLoadUrl("http://neha-abc.localhost:7337/", "connect-phone"),

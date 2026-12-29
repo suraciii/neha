@@ -510,6 +510,41 @@ const core = {
   "desktop.loadError.title": "This page could not open",
   "desktop.local.start": "Start on this computer",
   "desktop.local.title": "This computer",
+  "desktop.recovery.actionFailed": "That did not work. Try again.",
+  "desktop.recovery.backupAvailable":
+    "An automatic backup from before the last update is available.",
+  "desktop.recovery.backupChanged":
+    "The backup changed after this page opened. Reload this page and try again.",
+  "desktop.recovery.backupTime": "Backed up {time}",
+  "desktop.recovery.backupVersion": "Made by Neha {version} before the update",
+  "desktop.recovery.checking": "Checking your Local Space…",
+  "desktop.recovery.failed":
+    "The backup could not be restored. Nothing was deleted; try again or open the logs folder.",
+  "desktop.recovery.hostBackupMissing":
+    "The Space list also needs to be restored, but this backup does not include it. Open the logs folder for help.",
+  "desktop.recovery.hostRestoreNote":
+    "The Space list from the same backup is restored too, so both stay in step.",
+  "desktop.recovery.logsFailed": "The logs folder could not be opened.",
+  "desktop.recovery.noBackup":
+    "No automatic backup was found. Your files and logs have not been deleted.",
+  "desktop.recovery.openLogs": "Open logs folder",
+  "desktop.recovery.paused": "To protect your data, Neha paused opening your Local Space.",
+  "desktop.recovery.quarantineNote":
+    "The copy that cannot open stays complete in a separate recovery folder. Changes made after the backup are not included when you restore.",
+  "desktop.recovery.ready": "Your Local Space can open normally again.",
+  "desktop.recovery.restore": "Restore backup and open",
+  "desktop.recovery.restoring": "Restoring the backup…",
+  "desktop.recovery.retry": "Try again",
+  "desktop.recovery.retryFailed":
+    "The Local Space still did not open. Try again or open the logs folder.",
+  "desktop.recovery.startFailed":
+    "The backup was restored, but the Local Space still did not open. Try again or open the logs folder.",
+  "desktop.recovery.scopeChanged":
+    "The recovery options changed after this page opened. Reload this page and try again.",
+  "desktop.recovery.stillRefused":
+    "The restored backup could not open either. Your files are still kept; open the logs folder for help.",
+  "desktop.recovery.switchSpace": "Switch to another Space",
+  "desktop.recovery.title": "Neha paused your Local Space",
   "desktop.remote.clear": "Clear address",
   "desktop.remote.title": "Connect to Neha remotely",
   "desktop.remote.url": "Invitation link, connect code, or Space address",

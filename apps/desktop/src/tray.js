@@ -304,6 +304,16 @@ function createTrayShell({ ctx, electron, lib }) {
     }
   }
 
+  /** Opens the folder holding this machine's desktop log, shared by the menu and recovery. */
+  async function openLogsFolder() {
+    try {
+      const failure = await shell.openPath(path.dirname(logs.logFile(app)));
+      return { ok: failure === "" || failure === undefined };
+    } catch {
+      return { ok: false };
+    }
+  }
+
   // --------------------------------------------------------------------- picker ---
 
   function desktopUpdateMenuItems() {
@@ -553,6 +563,10 @@ function createTrayShell({ ctx, electron, lib }) {
         click: () => {
           ctx.showMainWindow();
           void ctx.openLocalSpace().catch((error) => {
+            if (ctx.localSpaceRecovery?.spaceRefused === true) {
+              ctx.showLocalRecovery();
+              return;
+            }
             ctx.showLocalStartFailure(error);
             void ctx.showLauncher();
           });
@@ -631,7 +645,7 @@ function createTrayShell({ ctx, electron, lib }) {
             ctx.logLoadError("could not reload active view", ctx.activeKey ?? "root", error),
           );
       },
-      onOpenLogsFolder: () => void shell.openPath(path.dirname(logs.logFile(app))),
+      onOpenLogsFolder: () => void openLogsFolder(),
       onRemoteAccessSettings: () => {
         ctx.showMainWindow();
         ctx.showRemoteAccessSettings();
@@ -782,6 +796,7 @@ function createTrayShell({ ctx, electron, lib }) {
     installTray,
     installUpdateFromMenu,
     markKeepRunningNoticeSeen,
+    openLogsFolder,
     openReleaseNotesFromMenu,
     retryDriverInstallation,
     setQuitOnClose,

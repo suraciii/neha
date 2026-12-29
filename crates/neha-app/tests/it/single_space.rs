@@ -530,6 +530,99 @@ async fn a_partially_restored_old_home_without_a_database_is_refused() {
     assert!(!directory.path().join("spaces").exists());
 }
 
+/// The database path of the only Local default Space under one home.
+fn default_space_database(home: &std::path::Path) -> std::path::PathBuf {
+    let spaces = home.join("spaces");
+    let mut entries: Vec<_> = std::fs::read_dir(&spaces)
+        .expect("the Spaces directory")
+        .map(|entry| entry.expect("a Space directory").path())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries.len(),
+        1,
+        "one default Space under {}",
+        spaces.display()
+    );
+    entries[0].join("db").join("neha.sqlite3")
+}
+
+#[tokio::test]
+async fn a_refused_local_space_store_exits_three_with_the_structured_startup_error() {
+    let mut space = start_no_hosted_local_space().await;
+    let home = space._directory.path().to_path_buf();
+    let user = home.join("user");
+    let database = default_space_database(&home);
+    let space_id = database
+        .parent()
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("the Space id directory")
+        .to_owned();
+
+    // Stop the running server so the next start owns the Space home, then make
+    // the saved projection refuse the next open the way an interrupted rebuild
+    // does. The Desktop app relies on the one structured line and status 3.
+    space.child.kill().await.expect("the server stops");
+    space.child.wait().await.expect("the server exits");
+    neha_record_sql::store::sqlite::refuse_open_for_test(&database)
+        .await
+        .expect("the Space database refuses the next open");
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(20),
+        Command::new(BIN)
+            .args(["serve", "--port", "0"])
+            .env_clear()
+            .env("NEHA_HOME", &home)
+            .env("HOME", &user)
+            .env("XDG_CONFIG_HOME", &user)
+            .env("LOCALAPPDATA", &user)
+            .env("APPDATA", &user)
+            .env("NEHA_DEPLOYMENT_MODE", "local")
+            .env("NEHA_BIND", "127.0.0.1")
+            .env("NEHA_WORKERS_DISABLED", "true")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("neha serve exits after refusing the Space")
+    .expect("neha serve runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("Neha is listening on "),
+        "a refused Space stops before it listens:\n{stdout}"
+    );
+    let line = stderr
+        .lines()
+        .find(|line| line.starts_with("NEHA_STARTUP_ERROR "))
+        .unwrap_or_else(|| panic!("no startup diagnostic in stderr:\n{stderr}"));
+    let diagnostic: Value =
+        serde_json::from_str(&line["NEHA_STARTUP_ERROR ".len()..]).expect("one JSON diagnostic");
+    assert_eq!(diagnostic["code"], json!("space_store_refused"), "{stderr}");
+    assert_eq!(diagnostic["space_id"], json!(space_id), "{stderr}");
+    let reason = diagnostic["reason"]
+        .as_str()
+        .expect("the structured refusal reason");
+    assert!(
+        reason.contains("projection rebuild"),
+        "the store's refusal reason is forwarded: {reason}"
+    );
+    assert_eq!(
+        diagnostic.as_object().expect("the diagnostic object").len(),
+        3,
+        "only the structured fields are emitted: {diagnostic}"
+    );
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosted_setup_join_uses_separate_email_and_display_name_flags() {

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use tokio::time::Duration;
 
 use neha::config::Storage;
+use neha::id::Id;
 use neha::identity::MAX_DISPLAY_NAME_CHARS;
 use neha::space_backend::SpaceBackendError;
 
@@ -619,6 +620,17 @@ pub enum HostingError {
     /// The Space record could not be read.
     #[error("{0}")]
     Store(String),
+    /// The Space's saved state cannot be trusted; restore a backup before
+    /// opening it.
+    #[error(
+        "the Space {space_id} cannot be opened safely ({reason}); restore it from a backup taken before the upgrade (the Desktop app keeps an automatic backup of local Spaces before installing an update)"
+    )]
+    SpaceRefused {
+        /// The Space whose saved state refused to open.
+        space_id: Id,
+        /// Why the saved state cannot be trusted.
+        reason: String,
+    },
     /// A background task could not start.
     #[error("{0}")]
     Task(String),
