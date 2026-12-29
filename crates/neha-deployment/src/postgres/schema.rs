@@ -11,7 +11,7 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use neha_host::HOST_SCHEMA_VERSION;
-use neha_host::store::schema::PUSH_RELAY_INDEXES;
+use neha_host::store::schema::{PUSH_RELAY_INDEXES, SESSION_INDEXES};
 
 use super::migrate_schema::{self, SchemaMigration};
 
@@ -198,6 +198,9 @@ static FRESH_HOST_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for (name, target) in PUSH_RELAY_INDEXES {
+        push(&format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
+    }
+    for (name, target) in SESSION_INDEXES {
         push(&format!("CREATE INDEX IF NOT EXISTS {name} ON {target}"));
     }
     push("ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT");
@@ -509,7 +512,8 @@ pub(crate) async fn host_rollout_objects_present(
         && host_v20_schema_present(connection).await?
         && host_v21_schema_present(connection).await?
         && host_v22_schema_present(connection).await?
-        && host_v23_schema_present(connection).await?)
+        && host_v23_schema_present(connection).await?
+        && host_v24_schema_present(connection).await?)
 }
 
 /// Returns whether a Host baseline already has the schema 15 compute pool
@@ -696,9 +700,11 @@ pub(crate) async fn host_v22_schema_present(
     .await
 }
 
-async fn relay_index_status(
+async fn host_index_status(
     connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
 ) -> Result<Vec<(String, bool)>, SchemaError> {
+    let names: Vec<&str> = indexes.iter().map(|(name, _)| *name).collect();
     sqlx::query_as(
         "SELECT c.relname::text, i.indisvalid \
          FROM pg_catalog.pg_index i \
@@ -706,27 +712,41 @@ async fn relay_index_status(
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_schema() AND c.relname = ANY($1)",
     )
-    .bind(PUSH_RELAY_INDEXES.map(|(name, _)| name).as_slice())
+    .bind(names.as_slice())
     .fetch_all(&mut *connection)
     .await
     .map_err(schema_database)
 }
 
+async fn host_indexes_present(
+    connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
+) -> Result<bool, SchemaError> {
+    let status = host_index_status(connection, indexes).await?;
+    Ok(status.len() == indexes.len() && status.iter().all(|(_, valid)| *valid))
+}
+
 pub(crate) async fn host_v23_schema_present(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
-    let indexes = relay_index_status(connection).await?;
-    Ok(indexes.len() == PUSH_RELAY_INDEXES.len() && indexes.iter().all(|(_, valid)| *valid))
+    host_indexes_present(connection, &PUSH_RELAY_INDEXES).await
 }
 
-/// Called in autocommit mode under the same session lock as the Space indexes.
-pub(super) async fn ensure_concurrent_indexes(
+/// Returns whether a Host baseline already has every schema 24 Session lookup
+/// index.
+pub(crate) async fn host_v24_schema_present(
     connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    host_indexes_present(connection, &SESSION_INDEXES).await
+}
+
+async fn ensure_concurrent_host_indexes(
+    connection: &mut PgConnection,
+    indexes: &[(&str, &str)],
 ) -> Result<(), SchemaError> {
-    space_schema::ensure_concurrent_space_indexes(connection).await?;
-    let indexes = relay_index_status(connection).await?;
-    for (name, target) in PUSH_RELAY_INDEXES {
-        if let Some((_, valid)) = indexes.iter().find(|(index, _)| index == name) {
+    let status = host_index_status(connection, indexes).await?;
+    for &(name, target) in indexes {
+        if let Some((_, valid)) = status.iter().find(|(index, _)| index == name) {
             if *valid {
                 continue;
             }
@@ -748,8 +768,17 @@ pub(super) async fn ensure_concurrent_indexes(
     Ok(())
 }
 
+/// Called in autocommit mode under the same session lock as the Space indexes.
+pub(super) async fn ensure_concurrent_indexes(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    space_schema::ensure_concurrent_space_indexes(connection).await?;
+    ensure_concurrent_host_indexes(connection, &PUSH_RELAY_INDEXES).await?;
+    ensure_concurrent_host_indexes(connection, &SESSION_INDEXES).await
+}
+
 async fn repair_concurrent_indexes(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    if host_v23_schema_present(connection).await? {
+    if host_v23_schema_present(connection).await? && host_v24_schema_present(connection).await? {
         return space_schema::ensure_concurrent_space_indexes_locked(connection).await;
     }
     let lock = space_schema::acquire_schema_session_lock(
