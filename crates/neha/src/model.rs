@@ -297,12 +297,31 @@ pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> 
     let flux = lower
         .split(|character: char| !character.is_ascii_alphanumeric())
         .any(|token| token == "flux");
+    // Other vendors also ship models named `nova-2...`/`nova-3...` (Amazon
+    // Nova, for example), so only Deepgram's basename shapes count. A
+    // catalog family suffix such as `-lite` or `-pro` is not a Deepgram Model.
+    let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
     let nova_model = ["nova-2", "nova-3"].iter().any(|prefix| {
-        lower.match_indices(prefix).any(|(index, _)| {
-            !lower[index + prefix.len()..].starts_with(|character: char| character.is_ascii_digit())
-        })
+        let Some(rest) = basename.strip_prefix(prefix) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        if rest.starts_with(|character: char| character.is_ascii_digit()) {
+            return false;
+        }
+        rest.starts_with('-')
     });
-    if !flux && (nova_model || (lower.contains("deepgram") && lower.contains("nova"))) {
+    let catalog_nova = ["lite", "pro", "micro", "sonic"].iter().any(|family| {
+        lower
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|token| token == *family)
+    });
+    if !flux
+        && !catalog_nova
+        && (nova_model || (lower.contains("deepgram") && lower.contains("nova")))
+    {
         return Some(StreamingTranscribeKind::DeepgramNova);
     }
     let live = lower
@@ -1054,6 +1073,11 @@ mod tests {
             "flux-1",
             "flux-general",
             "deepgram/flux-nova",
+            "amazon/nova-2-lite-v1",
+            "amazon.nova-2-lite-v1:0",
+            "nova-2-pro-v1",
+            "nova-3-lite",
+            "deepgram/nova-2-lite-v1",
             "gpt-realtime",
             "gpt-4o-realtime-preview",
             "gemini-2.0-flash-live-001",
