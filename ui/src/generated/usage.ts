@@ -453,8 +453,8 @@ hosted_compute_paused: boolean, };
 /**
  * Per-million-token pricing for a native realtime dialog Model.
  *
- * The rates are separate because the same response can contain text and
- * audio input and output tokens, each with its own Provider price.
+ * The rates are separate because the same response can contain text, audio
+ * and image tokens, each with its own Provider price.
  */
 export type RealtimePricing = {
 /**
@@ -478,7 +478,22 @@ audio_output_per_million: number,
  *
  * Absent means cached text input bills at the ordinary text input rate.
  */
-cached_text_input_per_million?: number, };
+cached_text_input_per_million?: number,
+/**
+ * Input image rate in micro-USD per 1,000,000 tokens.
+ *
+ * `None` means no explicit image rate: image tokens bill at the text
+ * input rate and native screen inspection is not advertised.
+ */
+image_input_per_million?: number,
+/**
+ * Cached image input rate in micro-USD per 1,000,000 tokens.
+ *
+ * Absent means cached image input bills at the image input rate; when
+ * that rate is also absent it falls back to the cached text input rate
+ * and then the text input rate.
+ */
+cached_image_input_per_million?: number, };
 
 /**
  * Token counts reported by a native realtime dialog Provider for one
@@ -490,7 +505,7 @@ cached_text_input_per_million?: number, };
  */
 export type RealtimeUsage = {
 /**
- * Total input tokens, including cached input and both text and audio.
+ * Total input tokens, including cached input, text, audio and image.
  */
 input_tokens: number,
 /**
@@ -505,6 +520,14 @@ input_text_tokens: number,
  * Input audio tokens.
  */
 input_audio_tokens: number,
+/**
+ * Input image tokens (screenshots sent with the conversation).
+ *
+ * Like text and audio input, these are included in total
+ * [`Self::input_tokens`]; cached image tokens are included in
+ * [`Self::cached_input_tokens`].
+ */
+image_input_tokens: number,
 /**
  * Output text tokens.
  */

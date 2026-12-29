@@ -176,7 +176,8 @@ pub(crate) use crate::model::deployment::{
 };
 pub(crate) mod automation;
 pub(crate) mod automation_loop;
-mod control;
+pub(crate) mod control;
+pub(crate) mod screen_inspect;
 mod search;
 mod skill;
 pub(crate) mod skill_save;
@@ -275,6 +276,10 @@ use computers::{
     computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
     computer_wake, desktop_usage, list_computers,
 };
+pub(crate) use control::{
+    ScreenPauseOutcome, ScreenResumeOutcome, close_voice_control, pause_screen, resume_screen,
+    screen_control_snapshot,
+};
 pub(crate) use control::{control_decide, control_release};
 pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
@@ -348,6 +353,9 @@ use providers::{
     provider_list, provider_remove,
 };
 pub(crate) use public_links::public_link_token_hash;
+pub(crate) use screen_inspect::{
+    ScreenInspectOutcome, ScreenInspectRefusal, ScreenInspectRequest, inspect_screen,
+};
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
 use skill_save::{skill_draft_confirm, skill_draft_dismiss, skill_draft_show, skill_save_undo};
 #[cfg(test)]

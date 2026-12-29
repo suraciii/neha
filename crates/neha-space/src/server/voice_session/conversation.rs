@@ -1142,6 +1142,18 @@ impl Conversation {
 
     /// Handles one record event of the Space, following this Chat's Runs.
     pub(super) async fn on_record_event(&mut self, event: Arc<Event>) {
+        if event.kind == EventKind::ScreenControl {
+            if id_at(&event.data, "bot") == Some(self.bot)
+                && let Some(action) = str_at(&event.data, "action")
+            {
+                self.send(text_frame(VoiceServerFrame::ScreenControl {
+                    controlled: action == "claimed",
+                    open_screen: false,
+                }))
+                .await;
+            }
+            return;
+        }
         // Every kind read here names its Run; anything else is not this
         // conversation's business.
         let Some(run) = id_at(&event.data, "run") else {
@@ -1252,10 +1264,37 @@ impl Conversation {
                 self.begin_wait(Waiting::Credential { run }, summary).await;
             }
             EventKind::RunWaiting if tracked => {
-                let summary = str_at(&event.data, "text")
-                    .unwrap_or_else(|| "The Bot waits for the screen.".to_owned());
-                self.begin_wait(Waiting::ControlRequest { run }, summary)
-                    .await;
+                let reason = event.data.get("reason").and_then(|value| {
+                    serde_json::from_value::<neha::record::RunWaitReason>(value.clone()).ok()
+                });
+                if reason == Some(neha::record::RunWaitReason::Control) {
+                    // The listener holds the screen: the Run pauses without a
+                    // wait card and the microphone stays live. A takeover card
+                    // for this Run is settled by the claim.
+                    if self.waiting.resolve(run).is_some() && self.state == Some("waiting") {
+                        if let Some(entry) = self.waiting.latest() {
+                            self.send(text_frame(entry.frame())).await;
+                        } else if self.speak_run.is_none() && !self.runs_hold() {
+                            self.set_state("listening", None).await;
+                        } else {
+                            self.set_state("thinking", None).await;
+                        }
+                    }
+                    if self.speak_run.is_none()
+                        && self
+                            .runs
+                            .get(&run)
+                            .is_some_and(|track| track.eligible && !track.quiet)
+                    {
+                        self.speak_run = Some(run);
+                        self.note_speaker(Some(run));
+                    }
+                } else {
+                    let summary = str_at(&event.data, "text")
+                        .unwrap_or_else(|| "The Bot waits for the screen.".to_owned());
+                    self.begin_wait(Waiting::ControlRequest { run }, summary)
+                        .await;
+                }
             }
             EventKind::RunResumed
             | EventKind::ApprovalDecided

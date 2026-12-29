@@ -779,6 +779,21 @@ fn switch_replay_plan(
     replays
 }
 
+/// Releases the Bot's screen control for the listener's "I'm done" request
+/// when this account holds live control; never withdraws an unclaimed
+/// takeover request.
+pub(super) async fn release_screen_control(
+    server: &Arc<SpaceServer>,
+    account: &Account,
+    bot: Id,
+) -> bool {
+    let context = server.command_context();
+    matches!(
+        crate::commands::resume_screen(&context, account.id, bot).await,
+        crate::commands::ScreenResumeOutcome::Resumed
+    )
+}
+
 /// Serves one conversation until either end closes the socket.
 async fn serve(setup: SessionSetup) {
     let SessionSetup {
@@ -877,6 +892,7 @@ async fn serve(setup: SessionSetup) {
                         account: account.clone(),
                         credential: credential.clone(),
                         chat,
+                        bot,
                         locale,
                         slot: open_slot,
                         out: out.clone(),

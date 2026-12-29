@@ -29,7 +29,7 @@ pub use lease::{ScreenLeaseBusy, ScreenLeaseError, ScreenLeaseHolder, ScreenLeas
 
 use control::Control;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -450,6 +450,50 @@ pub struct Screens {
     grace_expiry_backoff_ms: AtomicU64,
     /// Cap on grace-expiry append retry waits (ms).
     grace_expiry_max_backoff_ms: AtomicU64,
+    /// The in-flight screenshot captures one Bot's voice conversation started.
+    ///
+    /// The Talker runs one capture per conversation at a time; this gate also
+    /// bounds the whole Space so a burst of conversations cannot pile captures
+    /// on one Computer, and enforces a minimum interval between captures.
+    inspect: Mutex<InspectGate>,
+    /// The internal control-only session a voice pause opened, by screen.
+    ///
+    /// The Talker owns closing it (and its two-minute reconnect grace); this
+    /// map lets a snapshot name it and keeps a repeated pause idempotent.
+    voice_controls: Mutex<HashMap<(Id, Id), String>>,
+}
+
+/// The bounded screenshot captures a Space admits at once.
+#[derive(Default)]
+struct InspectGate {
+    /// The `(chat, bot)` conversations with a capture in flight.
+    in_flight: HashSet<(Id, Id)>,
+    /// When each `(chat, bot)` conversation last began a capture.
+    last: HashMap<(Id, Id), Instant>,
+    /// How many captures are in flight across the Space.
+    global: usize,
+}
+
+/// How many screenshot captures one Space admits at once.
+const MAX_INSPECT_IN_FLIGHT: usize = 2;
+
+/// The shortest interval between two screenshot captures of one conversation.
+const INSPECT_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// One admitted screenshot capture, released when its call ends.
+pub(crate) struct ScreenInspectGuard<'a> {
+    screens: &'a Screens,
+    key: (Id, Id),
+}
+
+impl Drop for ScreenInspectGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut gate) = self.screens.inspect.lock()
+            && gate.in_flight.remove(&self.key)
+        {
+            gate.global = gate.global.saturating_sub(1);
+        }
+    }
 }
 
 impl Default for Screens {
@@ -473,6 +517,8 @@ impl Default for Screens {
             grace_expiry_max_backoff_ms: AtomicU64::new(
                 control::DEFAULT_GRACE_EXPIRY_MAX_BACKOFF.as_millis() as u64,
             ),
+            inspect: Mutex::new(InspectGate::default()),
+            voice_controls: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -660,6 +706,70 @@ impl Screens {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Admits one screenshot capture for a `(chat, bot)` conversation, or
+    /// refuses it when the conversation or the Space is already at its bound.
+    ///
+    /// The caller holds the returned guard for the whole capture. A refused
+    /// admission maps to the stable `too_many_requests` refusal.
+    pub(crate) fn begin_screen_inspect(&self, chat: Id, bot: Id) -> Option<ScreenInspectGuard<'_>> {
+        let mut gate = self.inspect.lock().ok()?;
+        let key = (chat, bot);
+        if gate.in_flight.contains(&key) || gate.global >= MAX_INSPECT_IN_FLIGHT {
+            return None;
+        }
+        if gate
+            .last
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < INSPECT_MIN_INTERVAL)
+        {
+            return None;
+        }
+        gate.in_flight.insert(key);
+        gate.global += 1;
+        gate.last.insert(key, Instant::now());
+        Some(ScreenInspectGuard { screens: self, key })
+    }
+
+    /// Records the internal control-only session a voice pause opened.
+    pub(crate) fn mark_voice_control(&self, computer: Id, bot: Id, session: &str) {
+        if let Ok(mut map) = self.voice_controls.lock() {
+            map.insert((computer, bot), session.to_owned());
+        }
+    }
+
+    /// Returns the voice pause's internal session for one screen, while it
+    /// still names a live or reconnect-grace control.
+    pub(crate) fn voice_control_session(&self, computer: Id, bot: Id) -> Option<String> {
+        let Ok(mut map) = self.voice_controls.lock() else {
+            return None;
+        };
+        let session = map.get(&(computer, bot)).cloned()?;
+        let still_held = self
+            .inner
+            .lock()
+            .map(|inner| inner.controls.contains_key(&(computer, bot)))
+            .unwrap_or(false);
+        if !still_held {
+            map.remove(&(computer, bot));
+            return None;
+        }
+        Some(session)
+    }
+
+    /// Forgets the voice pause's internal session once its voice call ends.
+    pub(crate) fn clear_voice_control(&self, computer: Id, bot: Id) {
+        if let Ok(mut map) = self.voice_controls.lock() {
+            map.remove(&(computer, bot));
+        }
+    }
+
+    /// Forgets any voice pause session registration naming `session`.
+    pub(crate) fn forget_voice_control_session(&self, session: &str) {
+        if let Ok(mut map) = self.voice_controls.lock() {
+            map.retain(|_, named| named != session);
+        }
     }
 
     /// Cancels every screen reader belonging to one Account, then settles any

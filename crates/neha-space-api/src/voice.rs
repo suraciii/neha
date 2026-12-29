@@ -252,6 +252,12 @@ pub enum VoiceClientFrame {
     BargeIn,
     /// Ends the Chat's active work instead of steering it.
     StopWork,
+    /// Gives the Screen back after the voice conversation paused it for the
+    /// listener to take control.
+    ///
+    /// A client sends this only after it received a `screen_control` frame
+    /// saying the Screen is controlled.
+    ReleaseScreenControl,
     /// Changes the client's speaking mode.
     Mode {
         /// `hands_free` or `push_to_talk`; unknown values keep the current mode.
@@ -335,6 +341,17 @@ pub enum VoiceServerFrame {
     TurnDetection {
         /// Whether the Space still drives utterances from upstream VAD.
         server_vad: bool,
+    },
+    /// Whether a listener holds the Bot's Screen control.
+    ///
+    /// The Screen is paused for the listener to operate; the microphone and
+    /// voice conversation stay live. `open_screen` asks the client to show the
+    /// Screen. Additive: older clients ignore the frame.
+    ScreenControl {
+        /// Whether a listener is holding Screen control right now.
+        controlled: bool,
+        /// Whether the client should open the Screen to show it.
+        open_screen: bool,
     },
     /// The audio format of the binary frames that follow, when it changes.
     AudioFormat {

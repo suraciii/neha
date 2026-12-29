@@ -2649,6 +2649,8 @@ mod proptests {
                 audio_input_per_million: 32_000_000,
                 audio_output_per_million: 64_000_000,
                 cached_text_input_per_million: Some(400_000),
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };
@@ -2660,6 +2662,7 @@ mod proptests {
             output_text_tokens: 200_000,
             output_audio_tokens: 100_000,
             cached_input_tokens: 250_000,
+            image_input_tokens: 0,
         };
         let meter = RunUsageMeter::realtime(
             store.backend(),
@@ -2730,6 +2733,8 @@ mod proptests {
                 audio_input_per_million: 1_000_000,
                 audio_output_per_million: 2_000_000,
                 cached_text_input_per_million: None,
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };
@@ -2856,6 +2861,8 @@ mod proptests {
                 audio_input_per_million: 1_000_000,
                 audio_output_per_million: 2_000_000,
                 cached_text_input_per_million: None,
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };

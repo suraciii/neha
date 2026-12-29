@@ -400,6 +400,47 @@ impl Screens {
             .unwrap_or(false)
     }
 
+    /// Returns the account holding one screen, live or inside its grace.
+    #[must_use]
+    pub(crate) fn controller(&self, computer: Id, bot: Id) -> Option<Id> {
+        self.inner
+            .lock()
+            .ok()?
+            .controls
+            .get(&(computer, bot))
+            .map(|control| control.account)
+    }
+
+    /// Returns whether one account holds any screen of one Computer.
+    ///
+    /// A shared Local Computer has one desktop: an account controlling another
+    /// Bot's screen already holds the machine's keyboard and mouse.
+    #[must_use]
+    pub(crate) fn controls_computer(&self, computer: Id, account: Id) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner.controls.iter().any(|(&(machine, _), control)| {
+                    machine == computer && control.account == account
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// Returns whether any account holds any screen of one Computer.
+    #[must_use]
+    pub(crate) fn computer_held(&self, computer: Id) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .controls
+                    .keys()
+                    .any(|(machine, _)| *machine == computer)
+            })
+            .unwrap_or(false)
+    }
+
     /// Returns what one session's claim would do, without changing the screen.
     ///
     /// The caller holds the screen's guard and persists what a claim records

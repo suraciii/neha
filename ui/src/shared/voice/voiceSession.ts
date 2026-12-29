@@ -34,6 +34,13 @@ export interface VoiceSessionEngineChange {
   reason?: string;
 }
 
+// The Screen ownership the Space reports while a voice conversation runs.
+// Controlled keeps the microphone live: the Bot is paused, not the User.
+export interface VoiceSessionScreenControl {
+  controlled: boolean;
+  openScreen: boolean;
+}
+
 export interface VoiceSessionWait {
   kind: VoiceSessionWaitKind;
   summary: string;
@@ -78,6 +85,7 @@ export type VoiceSessionFailureKind =
   | "realtime-failed"
   | "realtime-unavailable"
   | "voice-delegation-blocked"
+  | "screen-controlled"
   | "permission"
   | "unsupported"
   | "recording"
@@ -110,6 +118,7 @@ export interface VoiceSessionCallbacks {
   onMode?: (mode: VoiceSessionMode) => void;
   onMute?: (muted: boolean) => void;
   onEngineChanged?: (change: VoiceSessionEngineChange) => void;
+  onScreenControl?: (control: VoiceSessionScreenControl) => void;
   onReady?: (ready: VoiceSessionReady) => void;
   onAec?: (active: boolean) => void;
   onClose?: (close: VoiceSessionClose) => void;
@@ -200,6 +209,9 @@ export interface VoiceSession {
   mode(): VoiceSessionMode;
   engine(): VoiceSessionEngine;
   muted(): boolean;
+  // Whether the User currently holds the Bot's Screen through this call.
+  screenControlled(): boolean;
+  releaseScreenControl(): void;
   waiting(): VoiceSessionWait | null;
   failure(): VoiceSessionFailure | null;
   level(): VoiceSessionLevel;
@@ -450,6 +462,8 @@ function failureFromServerCode(code: string, message?: string): VoiceSessionFail
       return { kind: "realtime-unavailable", message, recoverable: true };
     case "voice_delegation_blocked":
       return { kind: "voice-delegation-blocked", message, recoverable: true };
+    case "screen_controlled":
+      return { kind: "screen-controlled", message, recoverable: true };
     case "stt_failed":
       return { kind: "stt-failed", message, recoverable: true };
     case "tts_failed":
@@ -488,6 +502,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let failure: VoiceSessionFailure | null = null;
   let ready: VoiceSessionReady | null = null;
   let engine: VoiceSessionEngine = "cascade";
+  // Independent of waiting: controlling the Screen pauses the Bot while the
+  // microphone and smalltalk stay available.
+  let screenControlled = false;
   let level: VoiceSessionLevel = { rms: 0, peak: 0 };
   let aecActive = false;
   // Server-driven turn detection: hands-free PCM streams continuously while
@@ -633,6 +650,21 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }, bargeAckTimeoutMs);
   }
 
+  function clearScreenControlled(): void {
+    if (!screenControlled) return;
+    screenControlled = false;
+    callbacks.onScreenControl?.({ controlled: false, openScreen: false });
+  }
+
+  function handleScreenControl(frame: Record<string, unknown>): void {
+    if (closed || typeof frame.controlled !== "boolean") return;
+    screenControlled = frame.controlled;
+    callbacks.onScreenControl?.({
+      controlled: screenControlled,
+      openScreen: frame.open_screen === true,
+    });
+  }
+
   function sendBargeIn(): void {
     if (closed || transport === null || !wsOpen) return;
     if (engine === "native") {
@@ -648,6 +680,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       sendFrame({ type: "barge_in" });
     }
     armBargePending();
+    clearScreenControlled();
   }
 
   function clearPlaybackDrainTimer(): void {
@@ -1133,6 +1166,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     if (closed) return;
     closed = true;
     setupGeneration += 1;
+    clearScreenControlled();
     clearAwaitingFinal();
     clearBargePending();
     clearTimers();
@@ -1608,6 +1642,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   // numbering. Drop local VAD state, queued native audio, and the playback
   // clock so a cascade turn starts clean and never reuses a native seq mark.
   function resetForEngineSwitch(): void {
+    clearScreenControlled();
     serverVad = false;
     if (ready !== null) ready = { ...ready, serverVad: false };
     resetNoiseGate();
@@ -1651,6 +1686,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
         break;
       case "engine_changed":
         handleEngineChanged(frame);
+        break;
+      case "screen_control":
+        handleScreenControl(frame);
         break;
       case "turn_detection":
         applyServerVad(frame.server_vad === true);
@@ -2160,6 +2198,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     endUtterance();
   }
 
+  function releaseScreenControl(): void {
+    // Only a Space that told this client it holds the Screen gets the release
+    // frame; an older Space never sends screen_control, so it never sees it.
+    if (closed || !screenControlled || transport === null || !wsOpen) return;
+    sendFrame({ type: "release_screen_control" });
+  }
+
   function bargeIn(): void {
     if (closed) return;
     utteranceActive = false;
@@ -2295,6 +2340,8 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     mode: () => mode,
     engine: () => engine,
     muted: () => muted,
+    screenControlled: () => screenControlled,
+    releaseScreenControl,
     waiting: () => waiting,
     failure: () => failure,
     level: () => level,

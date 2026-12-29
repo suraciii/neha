@@ -1834,6 +1834,8 @@ mod tests {
                 audio_input_per_million: 32_000_000,
                 audio_output_per_million: 64_000_000,
                 cached_text_input_per_million: Some(400_000),
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };

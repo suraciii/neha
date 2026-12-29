@@ -83,6 +83,9 @@ const chatActions = {
   // controls, the waits the screen answers, and each calm failure it can
   // recover from. High-risk approvals and credentials stay on screen.
   "chatActions.voiceDock.liveVoice": "Live voice",
+  "chatActions.voiceDock.screenControlled":
+    "You are controlling the Screen. Say I'm done or select I'm done.",
+  "chatActions.voiceDock.openScreen": "Open screen",
   "chatActions.voiceDock.open": "Talk · Start a voice conversation, sends when you finish speaking",
   "chatActions.voiceDock.openTitle": "Start a voice conversation. Speech sends automatically.",
   "chatActions.voiceDock.close": "Close voice conversation",
@@ -137,6 +140,8 @@ const chatActions = {
     "Live voice is unavailable right now. The conversation can continue.",
   "chatActions.voiceDock.voiceDelegationBlocked":
     "Finish the pending request first, then try again.",
+  "chatActions.voiceDock.screenControlledError":
+    "You are controlling the Screen. Select I'm done to return it to the Bot.",
   "chatActions.voiceDock.rateLimited": "The voice service is busy. Try again shortly.",
   "chatActions.voiceDock.quota": "Voice usage has reached its limit for now.",
   "chatActions.voiceDock.permissionDenied":

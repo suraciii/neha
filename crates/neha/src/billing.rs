@@ -100,6 +100,7 @@ pub fn estimate_call_reservation_micro_usd(
             output_text_tokens: 0,
             output_audio_tokens: output,
             cached_input_tokens: 0,
+            image_input_tokens: 0,
         });
         return reserved.cost_micro_usd.max(1);
     }
@@ -726,6 +727,8 @@ mod tests {
                 audio_input_per_million: 32_000_000,
                 audio_output_per_million: 64_000_000,
                 cached_text_input_per_million: Some(400_000),
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..crate::usage::ModelPricing::free()
         };

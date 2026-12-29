@@ -307,6 +307,10 @@
     flex: none;
   }
 
+  .voice-dock__screen-done {
+    flex: none;
+  }
+
   .voice-dock__link,
   .voice-dock__retry {
     flex: none;
