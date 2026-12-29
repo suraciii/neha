@@ -6,6 +6,10 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
+### Changed
+
+- Wayland Local screen viewing uses a portal screen-sharing stream when one is available and falls back to portal screenshots, closing the stream when it is idle; viewing and control remain separate portal grants.
+
 ## 2026.12.3 - 2026-12-29
 
 ### Added
