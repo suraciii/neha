@@ -2118,10 +2118,17 @@ const app = {
   "notify.bot.switch": "Notifications for {name}",
   "notify.bot.unmute": "Unmute notifications",
   "notify.denied": "Notifications are blocked in your browser settings.",
+  "notify.denied.ios": "Notifications are blocked in system settings.",
+  "notify.denied.guide.ios":
+    "Open Settings → Notifications on your iPhone or iPad, find this Space, and allow notifications. This page rechecks when you return.",
+  "notify.denied.guide.web":
+    "Allow notifications in your browser's site settings from the address bar. This page rechecks when you return.",
+  "notify.denied.recheck": "Recheck",
+  "notify.denied.checking": "Checking…",
+  "notify.denied.stillBlocked":
+    "Notifications are still blocked. Allow them in settings, then return here.",
   "notify.desktopShell":
     "This desktop app shows native notifications. The operating system's notification settings control them.",
-  "notify.device.off": "Get a notification on this device when a Bot finishes or waits for you.",
-  "notify.device.on": "Notifications are on for this device.",
   "notify.error": "The notification setting could not be changed.",
   "notify.group.mute": "Mute notifications",
   "notify.group.unmute": "Unmute notifications",
@@ -2150,6 +2157,15 @@ const app = {
   "notify.native.mentionedFallback": "Someone mentioned you.",
   "notify.native.automationStoppedTitle": "Automation stopped",
   "notify.native.automationStoppedBody": "An Automation you created stopped.",
+  "notify.prompt.pwa.title": "Turn on notifications on this device",
+  "notify.prompt.pwa.hint":
+    "Get a notice when a Bot finishes work or waits for your approval. Notices never include conversation content.",
+  "notify.prompt.automations.title": "Get notified when Automations finish",
+  "notify.prompt.automations.hint":
+    "Get a notice when a Schedule or Watcher finishes, fails, or waits for your approval. Notices never include conversation content.",
+  "notify.prompt.enable": "Enable notifications",
+  "notify.prompt.enabling": "Enabling…",
+  "notify.prompt.dismiss": "Dismiss",
   "notify.retry": "Try again",
   "notify.space.label": "Space notifications",
   "notify.space.note": "All Bots, Groups, and Boards in this Space, on every device.",
@@ -3222,8 +3238,7 @@ const app = {
   "desktopApp.banner.dismiss": "Dismiss",
   "desktopApp.banner.hintDownloaded": "Download started. Open this Space in Neha once installed.",
   "desktopApp.banner.hintNative": "Run in its own window and connect this computer to your Space.",
-  "desktopApp.banner.hintPwa":
-    "Open in its own window from your desktop and receive notifications.",
+  "desktopApp.banner.hintPwa": "Open in a standalone window and enable notifications.",
   "desktopApp.banner.titleMac": "Use Neha for macOS",
   "desktopApp.banner.titlePwa": "Install this Space as an app",
   "desktopApp.banner.titleWindows": "Use Neha for Windows",
@@ -3775,7 +3790,9 @@ const app = {
   "settings.models.usage.back": "Back to models",
   "settings.notifications.device.muted":
     "This Space is muted; nothing arrives until you unmute it.",
-  "settings.notifications.device.scope": "Only this browser.",
+  "settings.notifications.device.off":
+    "Get a notification on this device when a Bot finishes or waits for you. Only this browser.",
+  "settings.notifications.device.on": "Notifications are on for this device. Only this browser.",
   "settings.notifications.device.switch": "Push notifications on this device",
   "settings.notifications.device.title": "Push on this device",
   "settings.notifications.device.unsupported": "This browser cannot receive notifications.",

@@ -1,46 +1,20 @@
-import { type Accessor, createSignal, Loading, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, Loading, onSettled, Show } from "solid-js";
 import type { DeploymentConfig } from "@/shared/api";
 import { appDownloadStateFrom, GetAppsDialog } from "@/shared/client-apps";
-import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
-  createPushSyncCoordinator,
+  createDevicePushSetting,
   currentClientEnvironment,
   currentPushEnvironment,
-  type PushSyncCoordinator,
-  pushCapability,
-  serviceWorkerReady,
-  subscriptionBody,
-  urlBase64ToUint8Array,
+  type DevicePushSettingController,
+  type DevicePushState,
+  isIos,
 } from "@/shared/lib/browser";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Switch from "@/shared/ui/Switch";
 
-// What the inline control has to say right now. The unavailable kinds name
-// why this client cannot receive a Web Push notification, so the panel never
-// offers an enable control that would be refused.
-export type DevicePushState =
-  | "loading"
-  | "desktop-shell"
-  | "insecure-origin"
-  | "ios-install"
-  | "android-inapp"
-  | "android-webview"
-  | "browser-unsupported"
-  | "unavailable"
-  | "off"
-  | "on"
-  | "denied";
-
-export interface DevicePushSettingController {
-  state: Accessor<DevicePushState>;
-  busy: Accessor<boolean>;
-  error: Accessor<string | null>;
-  initialise: () => Promise<void>;
-  enable: () => Promise<void>;
-  turnOff: () => Promise<void>;
-  retry: () => void;
-}
+export { createDevicePushSetting, type DevicePushSettingController, type DevicePushState };
 
 const STATE_MESSAGE: Record<DevicePushState, MessageKey> = {
   loading: "notify.loading",
@@ -51,146 +25,10 @@ const STATE_MESSAGE: Record<DevicePushState, MessageKey> = {
   "android-webview": "notify.androidWebview",
   "browser-unsupported": "settings.notifications.device.unsupported",
   unavailable: "notify.unavailable",
-  off: "notify.device.off",
-  on: "notify.device.on",
+  off: "settings.notifications.device.off",
+  on: "settings.notifications.device.on",
   denied: "notify.denied",
 };
-
-// The signed-in page owns the startup sync coordinator so an existing
-// subscription is re-posted on every client open without colliding with a
-// Settings toggle or duplicating the first Settings POST. The Space holds the
-// subscriptions and the one VAPID key; this only asks the browser and stores
-// what it answered.
-export function createDevicePushSetting(
-  options: { sync?: PushSyncCoordinator } = {},
-): DevicePushSettingController {
-  const sync = options.sync ?? createPushSyncCoordinator();
-  const [state, setState] = createSignal<DevicePushState>("loading");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-  const support = () => pushCapability(currentPushEnvironment());
-
-  async function initialise(initOptions: { force?: boolean } = {}) {
-    const generation = sync.generation();
-    const capability = support();
-    if (capability === "desktop-shell") {
-      setState("desktop-shell");
-      return;
-    }
-    if (capability === "browser-unsupported") {
-      setState("browser-unsupported");
-      return;
-    }
-    if (capability === "ios-install") {
-      setState("ios-install");
-      return;
-    }
-    if (capability === "android-inapp") {
-      setState("android-inapp");
-      return;
-    }
-    if (capability === "android-webview") {
-      setState("android-webview");
-      return;
-    }
-    if (capability === "insecure-origin") {
-      setState("insecure-origin");
-      return;
-    }
-    try {
-      await api.pushStatus();
-      if (generation !== sync.generation()) return;
-      if (Notification.permission === "denied") {
-        setState("denied");
-        return;
-      }
-      if (Notification.permission === "granted") {
-        // A server restart keeps its state file, but re-posting makes the
-        // device and the Space agree after either one lost the other.
-        const active = await sync.repostExisting(initOptions);
-        if (generation !== sync.generation()) return;
-        if (active) {
-          setState("on");
-          return;
-        }
-      }
-      if (generation !== sync.generation()) return;
-      setState("off");
-    } catch {
-      if (generation === sync.generation()) setState("unavailable");
-    }
-  }
-
-  async function enable() {
-    const change = sync.beginChange();
-    setBusy(true);
-    setError(null);
-    try {
-      const permission = await Notification.requestPermission();
-      if (change !== sync.generation()) return;
-      if (permission !== "granted") {
-        setState(permission === "denied" ? "denied" : "off");
-        return;
-      }
-      const status = await api.pushStatus();
-      if (change !== sync.generation()) return;
-      const registration = await serviceWorkerReady();
-      if (change !== sync.generation()) return;
-      let subscription = await registration.pushManager.getSubscription();
-      if (change !== sync.generation()) return;
-      if (!subscription) {
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(status.key),
-        });
-        if (change !== sync.generation()) return;
-      }
-      const body = subscriptionBody(subscription);
-      if (!body) throw new Error("the browser returned no subscription keys");
-      await api.subscribePush(body);
-      if (change !== sync.generation()) return;
-      sync.markSynced(change, body.endpoint);
-      setState("on");
-    } catch {
-      if (change === sync.generation()) setError(t("notify.error"));
-    } finally {
-      if (change === sync.generation()) setBusy(false);
-    }
-  }
-
-  async function turnOff() {
-    const change = sync.beginChange();
-    setBusy(true);
-    setError(null);
-    try {
-      const registration = await serviceWorkerReady();
-      if (change !== sync.generation()) return;
-      const subscription = await registration.pushManager.getSubscription();
-      if (change !== sync.generation()) return;
-      if (subscription) {
-        // Delete the server record first. If that fails the device stays
-        // subscribed, so the user can retry instead of leaving a stale entry.
-        await api.unsubscribePush(subscription.endpoint);
-        if (change !== sync.generation()) return;
-        await subscription.unsubscribe();
-        if (change !== sync.generation()) return;
-      }
-      setState("off");
-    } catch {
-      if (change === sync.generation()) setError(t("notify.error"));
-    } finally {
-      if (change === sync.generation()) setBusy(false);
-    }
-  }
-
-  function retry() {
-    setError(null);
-    setState("loading");
-    void initialise({ force: true });
-  }
-
-  return { state, busy, error, initialise, enable, turnOff, retry };
-}
 
 // The Settings section's inline control that turns a browser into a
 // notification device. A standalone mount initialises itself; the signed-in
@@ -207,13 +45,24 @@ export default function DevicePushSetting(props: {
   const controller = props.controller ?? createDevicePushSetting();
   const { state, busy, error } = controller;
   const [pending, setPending] = createSignal<boolean | null>(null);
+  const [recheckBlocked, setRecheckBlocked] = createSignal(false);
   const switchable = () => state() === "on" || state() === "off";
+  const pushEnv = () => currentPushEnvironment();
+  const iosStandalone = () => {
+    const env = pushEnv();
+    return isIos(env) && env.standalone;
+  };
   // A switch already shows whether it is on. Its note names the scope instead,
   // or the one reason delivery is currently stopped.
   const note = () => {
+    if (state() === "denied") {
+      return t(iosStandalone() ? "notify.denied.ios" : "notify.denied");
+    }
     if (!switchable()) return t(STATE_MESSAGE[state()]);
     if (props.spaceMuted) return t("settings.notifications.device.muted");
-    return t("settings.notifications.device.scope");
+    return t(
+      state() === "on" ? "settings.notifications.device.on" : "settings.notifications.device.off",
+    );
   };
   // The Home Screen steps an iPhone needs before it can notify at all.
   const [appsOpen, setAppsOpen] = createSignal(false);
@@ -223,6 +72,63 @@ export default function DevicePushSetting(props: {
     protocol: window.location.protocol,
     hostname: window.location.hostname,
   };
+
+  async function runRecheck(manual: boolean): Promise<void> {
+    if (manual) setRecheckBlocked(false);
+    const result = await controller.recheck();
+    if (manual && result === "denied") setRecheckBlocked(true);
+  }
+
+  createEffect(
+    () => state(),
+    (current) => {
+      if (current !== "denied") setRecheckBlocked(false);
+    },
+  );
+
+  // A blocked permission is re-read when the reader returns to the page or the
+  // browser reports a change. Both paths are read-only: only a click may prompt.
+  createEffect(
+    () => state(),
+    (current) => {
+      if (current !== "denied") return;
+      const onVisibility = () => {
+        if (document.visibilityState === "visible") void controller.recheck();
+      };
+      document.addEventListener("visibilitychange", onVisibility);
+      let disposed = false;
+      let permissionStatus: PermissionStatus | null = null;
+      let onPermissionChange: (() => void) | null = null;
+      const permissions = typeof navigator === "undefined" ? undefined : navigator.permissions;
+      if (permissions && typeof permissions.query === "function") {
+        let pending: Promise<PermissionStatus> | undefined;
+        try {
+          pending = permissions.query({ name: "notifications" });
+        } catch {
+          pending = undefined;
+        }
+        if (pending && typeof pending.then === "function") {
+          void pending
+            .then((status) => {
+              if (disposed) return;
+              permissionStatus = status;
+              onPermissionChange = () => {
+                void controller.recheck();
+              };
+              status.addEventListener?.("change", onPermissionChange);
+            })
+            .catch(() => {});
+        }
+      }
+      return () => {
+        disposed = true;
+        document.removeEventListener("visibilitychange", onVisibility);
+        if (permissionStatus && onPermissionChange) {
+          permissionStatus.removeEventListener?.("change", onPermissionChange);
+        }
+      };
+    },
+  );
 
   onSettled(() => {
     if (!props.controller) void controller.initialise();
@@ -256,8 +162,23 @@ export default function DevicePushSetting(props: {
               {t("notify.retry")}
             </Button>
           </Show>
+          <Show when={state() === "denied"}>
+            <Button variant="quiet" disabled={busy()} onClick={() => void runRecheck(true)}>
+              {busy() ? t("notify.denied.checking") : t("notify.denied.recheck")}
+            </Button>
+          </Show>
         </div>
       </div>
+      <Show when={state() === "denied"}>
+        <Banner tone="warning" role="status">
+          {t(iosStandalone() ? "notify.denied.guide.ios" : "notify.denied.guide.web")}
+        </Banner>
+        <Show when={recheckBlocked()}>
+          <p class="field__hint" role="status">
+            {t("notify.denied.stillBlocked")}
+          </p>
+        </Show>
+      </Show>
       <Show when={state() === "ios-install" && props.deployment}>
         <Button variant="link" size="sm" onClick={() => setAppsOpen(true)}>
           {t("clientApps.ios.addSteps")}

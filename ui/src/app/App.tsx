@@ -108,10 +108,17 @@ import { locale, t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
   clearPwaShellCache,
+  createDevicePushSetting,
   createPushSyncCoordinator,
   currentPushEnvironment,
   dismissBrowserConnectHint,
+  dismiss as dismissPushHint,
+  isStandalone,
   lastKnownDeploymentMode,
+  PWA_PUSH_HINT_DISMISS_KEY,
+  pushCapability,
+  dismissed as pushHintDismissed,
+  subscribeDismissSync,
   takeBrowserConnectHint,
   wasAppInstalled,
   watchAppInstalled,
@@ -137,6 +144,7 @@ import {
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
+import PushPromptBanner from "@/shared/ui/PushPromptBanner";
 import PageViewer from "@/widgets/page-viewer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
@@ -226,6 +234,15 @@ export default function App() {
     sharedSettingsReads,
   } = reads;
   const pushSync = createPushSyncCoordinator();
+  // The workspace's one device-push controller feeds the PWA banner, the
+  // Automations prompt, and Settings, so one enable updates every surface.
+  const devicePush = createDevicePushSetting({ sync: pushSync });
+  const [pwaHintDismissed, setPwaHintDismissed] = createSignal(
+    pushHintDismissed(PWA_PUSH_HINT_DISMISS_KEY),
+  );
+  onCleanup(
+    subscribeDismissSync(PWA_PUSH_HINT_DISMISS_KEY, (dismissed) => setPwaHintDismissed(dismissed)),
+  );
   // One shared read of every owned Bot's public template link: the Chat card,
   // the review drawer, and the Bot settings panel all read this map and refresh
   // it after a publish or revoke. A Local or non-serving Space reads nothing.
@@ -784,6 +801,7 @@ export default function App() {
     groupWaitingOn,
     vendors,
     loadMutes,
+    mutesLoaded,
     moveBotTo,
     setBotTools,
     notificationBusy,
@@ -1194,6 +1212,26 @@ export default function App() {
   // The roster's own notices, above its list. They stay there on every
   // viewport: a wide window that auto-opens the Primary Bot has no empty home
   // surface left to hold them.
+  const pwaNotifyBannerVisible = createMemo(
+    () =>
+      shellState.workspace === "ready" &&
+      shellState.account !== null &&
+      !hostFallback() &&
+      isStandalone() &&
+      pushCapability(currentPushEnvironment()) === "ready" &&
+      devicePush.state() === "off" &&
+      (devicePush.permission() === "default" || devicePush.error() !== null || devicePush.busy()) &&
+      mutesLoaded() &&
+      !notificationMuted({ kind: "space" }) &&
+      !pwaHintDismissed() &&
+      !homeConnectHint(),
+  );
+
+  function dismissPwaPushHint() {
+    dismissPushHint(PWA_PUSH_HINT_DISMISS_KEY);
+    setPwaHintDismissed(true);
+  }
+
   function homeBanner() {
     return (
       <>
@@ -1213,6 +1251,17 @@ export default function App() {
               dismissBrowserConnectHint();
               setHomeConnectHint(false);
             }}
+          />
+        </Show>
+        <Show when={pwaNotifyBannerVisible()}>
+          <PushPromptBanner
+            controller={devicePush}
+            title={t("notify.prompt.pwa.title")}
+            hint={t("notify.prompt.pwa.hint")}
+            enableLabel={t("notify.prompt.enable")}
+            enablingLabel={t("notify.prompt.enabling")}
+            dismissLabel={t("notify.prompt.dismiss")}
+            onDismiss={dismissPwaPushHint}
           />
         </Show>
         <ThisComputerBanner
@@ -1312,9 +1361,33 @@ export default function App() {
     () => (hostFallback() ? null : (shellState.account?.id ?? null)),
     (account, previous) => {
       if (account === previous) return;
-      pushSync.reset();
+      devicePush.reset();
       if (account === null) return;
       void pushSync.syncExisting(currentPushEnvironment());
+    },
+  );
+
+  // Probe GET /api/push only for a standalone app whose browser permission is
+  // still undecided and whose prompt was not dismissed. A normal browser sends
+  // zero extra push requests on cold start.
+  createEffect(
+    () => {
+      const accountId = shellState.account?.id ?? null;
+      if (
+        accountId === null ||
+        shellState.workspace !== "ready" ||
+        hostFallback() ||
+        !isStandalone() ||
+        pushCapability(currentPushEnvironment()) !== "ready" ||
+        devicePush.permission() !== "default" ||
+        pwaHintDismissed()
+      ) {
+        return null;
+      }
+      return accountId;
+    },
+    (accountId) => {
+      if (accountId !== null) void devicePush.initialise();
     },
   );
 
@@ -2219,6 +2292,10 @@ export default function App() {
                                   account={account()}
                                   soloLocal={soloLocal()}
                                   spacePaused={chatState.spacePolicy.automationsPaused}
+                                  devicePush={devicePush}
+                                  spaceMuted={notificationMuted({ kind: "space" })}
+                                  mutesLoaded={mutesLoaded()}
+                                  suppressNotifyHint={pwaNotifyBannerVisible()}
                                   events={automationEvents}
                                   onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
                                   onOpenBot={(bot) => void openBotDetails(bot, "automations")}
@@ -2528,6 +2605,7 @@ export default function App() {
                                 readComputers={readComputers}
                                 sharedReads={sharedSettingsReads}
                                 pushSync={pushSync}
+                                devicePush={devicePush}
                                 refreshVault={refreshVault}
                                 computerEvents={computerEvents}
                                 ruleEvents={ruleEvents}

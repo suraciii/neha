@@ -403,7 +403,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activeId: visibleConversation,
     activeThread: activeThreadId,
   });
-  let mutesLoaded = false;
+  const [mutesLoaded, setMutesLoaded] = createSignal(false);
   let readStateVersion = 0;
   let readStateLoaded = false;
   let inFlightReadState: { version: number; promise: Promise<void> } | null = null;
@@ -688,7 +688,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   };
   commands.onConnectionChange = (connected) => {
     presence.connectionChanged(connected);
-    if (connected && mutesLoaded) {
+    if (connected && mutesLoaded()) {
       void Promise.all([notifications.loadMutes(), loadReadState()]);
     }
     digestRuntime?.connectionChanged(connected);
@@ -2144,7 +2144,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       latestMainSeqs: {},
       mainUnreadSeq: {},
     });
-    mutesLoaded = false;
+    setMutesLoaded(false);
     invalidateBotReads();
     epochs.bumpSession();
     epochs.bumpRun();
@@ -2298,7 +2298,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       });
     },
     markMutesLoaded: () => {
-      mutesLoaded = true;
+      setMutesLoaded(true);
     },
     orderBots,
     seedChats,
@@ -2397,6 +2397,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setBotTools: botPage.setBotTools,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
+    mutesLoaded,
     setNotificationMuted: notifications.setMuted,
     noteThreads,
     runThreadOf: registry.threadOf,

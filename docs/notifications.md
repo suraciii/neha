@@ -38,6 +38,8 @@ The Android app from [Use Neha on Android](android.md) runs the client in the sy
 
 In **Settings → Preferences → Notifications**, check both the Space and the device. Muting the Space silences it on all your devices. Enabling push in this browser does not override that mute.
 
+On an installed app, Neha offers **Enable notifications** on the first open, and on the Automations page while an active Schedule or Watcher is running. Nothing asks for browser permission until you choose that control.
+
 Browser push needs the public HTTPS origin from [Serve a Space on a domain](deploying.md). A local Space uses a `*.localhost` browser host, so the device section explains when you need the Space's public HTTPS address.
 
 ### Android and desktop browsers
@@ -227,7 +229,7 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | The desktop app shows no native notice | The window is focused, Mute applies to the Bot, Group, or whole Space, the app is not running, or the operating system blocks its notifications. |
 | A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |
 | Add to Home Screen hint on iPhone | Add the current Space from Safari's Share menu and open it from the Home Screen. |
-| Notifications are blocked | Allow notifications for this site in the browser's settings. |
+| Notifications are blocked | Allow notifications for this site in the browser's settings, or for the installed app in system settings on iPhone and iPad. Neha shows the recovery path in Settings and rechecks when you return to the page without asking for permission again. |
 | Nothing arrives | Check Mute settings for the Bot, Group, and whole Space, this device's notification setting, and whether the Space is running. |
 | `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |
 | `push.fail` reports `timeout`, `connect`, or `tls` | Check outbound firewall, proxy, DNS, and TLS reachability to the browser vendor's push service. |
