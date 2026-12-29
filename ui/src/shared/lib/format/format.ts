@@ -93,9 +93,28 @@ function zonedFields(
 // The viewer's calendar day in the zone, as a whole number of days since the
 // epoch. Comparing these numbers keeps a DST day (23 or 25 hours) from moving
 // a day or week boundary.
+//
+// A page asks for the same Message timestamps on every refresh, so the answer
+// is cached by zone and instant. The cache is bounded because a long-open page
+// keeps seeing new "now" instants. A damaged Date is not a day: callers get
+// NaN instead of an exception.
+const dayNumbers = new Map<string, number>();
+const DAY_NUMBER_CACHE_LIMIT = 4_096;
+
 export function zonedDayNumber(date: Date, tz: string): number {
+  const time = date.getTime();
+  if (!Number.isFinite(time)) return Number.NaN;
+  const key = `${tz}|${time}`;
+  const cached = dayNumbers.get(key);
+  if (cached !== undefined) return cached;
   const { year, month, day } = zonedFields(date, tz);
-  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+  const value = Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+  if (dayNumbers.size >= DAY_NUMBER_CACHE_LIMIT) {
+    const oldest = dayNumbers.keys().next().value;
+    if (oldest !== undefined) dayNumbers.delete(oldest);
+  }
+  dayNumbers.set(key, value);
+  return value;
 }
 
 export function dateTimeLabel(

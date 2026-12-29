@@ -3,9 +3,6 @@
 //! The pure request/response types and the `StoreReader` front half live in
 //! `neha-record::store::read`; the row decoders stay beside `DbRow`.
 
-use neha::record::RunStatus;
-use neha::usage::Usage;
-
 use super::sql_error::SqlError as StoreError;
 use crate::db::DbRow;
 use crate::projection::{
@@ -14,6 +11,7 @@ use crate::projection::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use neha::id::Id;
+use neha::record::RunStatus;
 #[cfg(any(test, feature = "test-support"))]
 use neha::record::{Author, AutomationOutcome, EventDraft, EventKind};
 #[cfg(any(test, feature = "test-support"))]
@@ -68,6 +66,23 @@ impl FromDbRow for RunIdentityRow {
             origin: row.get_str("origin")?,
             status: row.get_str("status")?,
             seq: row.get_i64("seq")?,
+        })
+    }
+}
+
+impl FromDbRow for RunUsageRead {
+    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            acting: id(row.get_str("acting_id")?)?,
+            usage: Some(projected_usage(
+                row.get_i64("usage_uncached_input")?,
+                row.get_i64("usage_cache_read")?,
+                row.get_i64("usage_cache_write")?,
+                row.get_i64("usage_output")?,
+                row.get_i64("usage_reasoning")?,
+                row.get_i64("usage_web_search_requests")?,
+            )?),
+            usage_seq: seq(row.get_i64("usage_seq")?)?,
         })
     }
 }
@@ -461,14 +476,14 @@ impl FromDbRow for PushMessage {
 impl FromDbRow for ProjectionRecentRun {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
         let status = row.get_str("status")?;
-        let usage = Usage {
-            uncached_input: bytes(row.get_i64("usage_uncached_input")?)?,
-            cache_read: bytes(row.get_i64("usage_cache_read")?)?,
-            cache_write: bytes(row.get_i64("usage_cache_write")?)?,
-            output: bytes(row.get_i64("usage_output")?)?,
-            reasoning: bytes(row.get_i64("usage_reasoning")?)?,
-            web_search_requests: bytes(row.get_i64("usage_web_search_requests")?)?,
-        };
+        let usage = projected_usage(
+            row.get_i64("usage_uncached_input")?,
+            row.get_i64("usage_cache_read")?,
+            row.get_i64("usage_cache_write")?,
+            row.get_i64("usage_output")?,
+            row.get_i64("usage_reasoning")?,
+            row.get_i64("usage_web_search_requests")?,
+        )?;
         Ok(Self {
             id: id(row.get_str("run_id")?)?,
             bot: id(row.get_str("bot_id")?)?,

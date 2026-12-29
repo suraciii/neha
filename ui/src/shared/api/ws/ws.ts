@@ -225,6 +225,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "search",
   "message_send",
   "run_show",
+  "run_usage",
   "run_list",
   "run_trace",
   "run_item_detail",

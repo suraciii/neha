@@ -153,15 +153,23 @@ async function publishShell(response) {
   }
 }
 
+// Runtime caching is optional. A full cache must not hide a successful
+// download. Installation still requires a complete shell in publishShell.
+async function remember(request, response) {
+  try {
+    const cache = await caches.open(SHELL);
+    await cache.put(request, response.clone());
+  } catch {
+    // Return the network response even when storage is unavailable.
+  }
+}
+
 async function cacheFirst(request) {
   const cached = await caches.match(request);
   if (cached) return cached;
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      const cache = await caches.open(SHELL);
-      await cache.put(request, response.clone());
-    }
+    if (response.ok) await remember(request, response);
     return response;
   } catch {
     return new Response("", { status: 504 });
@@ -169,16 +177,20 @@ async function cacheFirst(request) {
 }
 
 async function networkFirst(request) {
-  const cache = await caches.open(SHELL);
+  let response;
   try {
     // Revalidate dynamic shell files such as `/manifest.webmanifest` directly
     // against the Space so a Space rename takes effect immediately.
-    const response = await fetch(request, { cache: "no-cache" });
-    if (response.ok) await cache.put(request, response.clone());
-    return response.ok ? response : ((await cache.match(request)) ?? response);
+    response = await fetch(request, { cache: "no-cache" });
   } catch {
-    return (await cache.match(request)) ?? new Response("", { status: 504 });
+    response = new Response("", { status: 504 });
   }
+  if (response.ok) {
+    await remember(request, response);
+    return response;
+  }
+  const cache = await caches.open(SHELL);
+  return (await cache.match(request)) ?? response;
 }
 
 async function precache(cache, paths) {

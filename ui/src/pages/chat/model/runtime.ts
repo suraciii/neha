@@ -303,7 +303,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const scheduler = createRefreshScheduler({
     epochs,
     activeConversation,
-    refreshActive: (chat, generation) => refreshActive(chat, generation),
+    refreshActive: (chat, generation, scope) => refreshActive(chat, generation, scope),
     queueCalibrate: () => record().queueCalibrate(),
   });
   // The single Primary Bot digest card. It lives in ChatState and is created

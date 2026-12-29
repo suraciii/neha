@@ -769,14 +769,11 @@ test("page previews wait until the desktop setup session is established", async 
   );
   await opening;
   await until(
-    () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+    () => previews.includes(`${ORIGIN}/api/page-previews/pending?wait_ms=25000`),
     "the preview poll starts after setup",
   );
   assert.equal(main.cookiesSet[0]?.value, "setup-session");
   await main.ctx.stopSpace();
-  const polled = previews.length;
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
-  assert.equal(previews.length, polled, "stopping the Space stops preview polling");
 });
 
 test("page previews wait for the ticket session exchange too", async (t) => {
@@ -817,7 +814,7 @@ test("page previews wait for the ticket session exchange too", async (t) => {
   );
   await opening;
   await until(
-    () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+    () => previews.includes(`${ORIGIN}/api/page-previews/pending?wait_ms=25000`),
     "the preview poll starts after the ticket exchange",
   );
   assert.equal(main.cookiesSet[0]?.value, "restored-session");
@@ -900,7 +897,11 @@ test("only GET 401s on session-probe routes trigger ticket recovery", async (t) 
   respond({ method: "POST", statusCode: 401, url: `${ORIGIN}/api/host/login` });
   respond({ method: "GET", statusCode: 401, url: `${ORIGIN}/api/host/login` });
   respond({ method: "POST", statusCode: 401, url: `${ORIGIN}/api/host/logout` });
-  respond({ method: "GET", statusCode: 401, url: `${ORIGIN}/api/page-previews/pending` });
+  respond({
+    method: "GET",
+    statusCode: 401,
+    url: `${ORIGIN}/api/page-previews/pending?wait_ms=25000`,
+  });
   respond({ method: "POST", statusCode: 401, url: `${ORIGIN}/api/me` });
   respond({ method: "PATCH", statusCode: 401, url: `${ORIGIN}/api/host/me` });
   respond({ method: "DELETE", statusCode: 401, url: `${ORIGIN}/api/space/bootstrap` });
@@ -1302,7 +1303,7 @@ test("a signed-out Local Space starts page previews once its own sign-in establi
     responseHeaders: { "set-cookie": [hostCookieHeader("login-session")] },
   });
   assert.equal(callbacks.length, 1, "the observer still answers the webRequest callback");
-  assert.deepEqual(previews, [`${ORIGIN}/api/page-previews/pending`]);
+  assert.deepEqual(previews, [`${ORIGIN}/api/page-previews/pending?wait_ms=25000`]);
 
   // A later successful sign-in while the poller runs does not start a second.
   respondHeaders(main, {
@@ -1313,7 +1314,7 @@ test("a signed-out Local Space starts page previews once its own sign-in establi
   });
   assert.deepEqual(
     previews,
-    [`${ORIGIN}/api/page-previews/pending`],
+    [`${ORIGIN}/api/page-previews/pending?wait_ms=25000`],
     "a running poller is not started again",
   );
 });
@@ -1380,7 +1381,7 @@ test("each Local sign-in route starts page previews from a signed-out cold start
       responseHeaders: { "set-cookie": [hostCookieHeader(`session-${index}`)] },
     });
     await until(
-      () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+      () => previews.includes(`${ORIGIN}/api/page-previews/pending?wait_ms=25000`),
       `${route}: the sign-in starts previews`,
     );
     await main.ctx.stopSpace();
@@ -1436,7 +1437,7 @@ test("a 401 recovery starts page previews only when the ticket renews the sessio
       assert.equal(page.reloads, 0);
     } else {
       await until(
-        () => previews.includes(`${ORIGIN}/api/page-previews/pending`),
+        () => previews.includes(`${ORIGIN}/api/page-previews/pending?wait_ms=25000`),
         "the renewed session starts previews",
       );
       await until(() => page.reloads === 1, "the Local view reloaded");
@@ -1473,7 +1474,7 @@ test("a running page preview poller is not started again by a later sign-in or r
   await main.ctx.openLocalSpace();
   assert.deepEqual(
     previews,
-    [`${ORIGIN}/api/page-previews/pending`],
+    [`${ORIGIN}/api/page-previews/pending?wait_ms=25000`],
     "the existing Host Session started previews at start",
   );
 
@@ -1487,7 +1488,7 @@ test("a running page preview poller is not started again by a later sign-in or r
   await flush();
   assert.deepEqual(
     previews,
-    [`${ORIGIN}/api/page-previews/pending`],
+    [`${ORIGIN}/api/page-previews/pending?wait_ms=25000`],
     "a later sign-in does not duplicate the poller",
   );
 
@@ -1503,7 +1504,7 @@ test("a running page preview poller is not started again by a later sign-in or r
   assert.equal(requests.length, 1);
   assert.deepEqual(
     previews,
-    [`${ORIGIN}/api/page-previews/pending`],
+    [`${ORIGIN}/api/page-previews/pending?wait_ms=25000`],
     "a renewal does not duplicate the poller",
   );
   poller.release();

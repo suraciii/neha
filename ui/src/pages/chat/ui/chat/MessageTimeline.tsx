@@ -1232,12 +1232,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const rows = props.timeline.rows();
     const messages = rows.map((row) => row.message);
     const detached = new Set(props.detachedMessageIds ?? []);
-    const currentLocale = locale();
     const items = messages.map((message, index) => {
       const before = index > 0 ? messages[index - 1] : undefined;
       const breakBefore =
         !before ||
-        startsTimeGroup(before, message, currentLocale) ||
+        startsTimeGroup(before, message) ||
         cardsBefore(index).length > 0 ||
         (heldAnchorId() === message.id && anchoredHeld() !== null) ||
         before.compacted === true ||
@@ -1879,14 +1878,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const position = () => rowPositions().get(message.id) ?? -1;
             // The row directly above this visible one: a hidden terminal
             // Skill save row is not drawn, so the day/time grouping and
-            // author run read the stream as the reader sees it.
-            const previous = () => {
+            // author run read the stream as the reader sees it. A memo keeps
+            // an appended Message from waking every earlier row's grouping
+            // when the visible array is new but its neighbor is unchanged.
+            const previous = createMemo(() => {
               const at = index();
               return at > 0 ? visibleRows()[at - 1]?.message : undefined;
-            };
+            });
             const newDay = () => {
               const before = previous();
-              return !before || startsDay(before, message, locale());
+              return !before || startsDay(before, message);
             };
             // A time group opens a span of Messages under one centred time.
             // The day's first Message opens the day and its first group; a
@@ -1894,7 +1895,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // conversation reads as a few spans, not one endless run.
             const newGroup = () => {
               const before = previous();
-              return !before || startsTimeGroup(before, message, locale());
+              return !before || startsTimeGroup(before, message);
             };
             const isBot = () => message.author.kind === "bot";
             const anchorsHeld = () => heldAnchorId() === message.id;
@@ -2280,7 +2281,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // that starts it; the day's first turn starts a run too.
             const startsRun = () => {
               const before = previous();
-              return !before || startsAuthorRun(before, message, locale());
+              return !before || startsAuthorRun(before, message);
             };
             // The row is kept attached, in its place, while its app answers
             // the teardown request; it is only hidden, never moved, because a

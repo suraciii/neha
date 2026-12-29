@@ -32,7 +32,7 @@ const PREVIEW_CSP =
  * Space reuses the already-registered handler instead of registering it twice.
  */
 /** @typedef {{ page: string, version: number, content_url: string }} PendingPage */
-/** @typedef {{ setTimeout: (callback: () => void, milliseconds: number) => any, clearTimeout: (id: any) => void, setInterval: (callback: () => void, milliseconds: number) => any, clearInterval: (id: any) => void }} PreviewTimers */
+/** @typedef {{ setTimeout: (callback: () => void, milliseconds: number) => any, clearTimeout: (id: any) => void }} PreviewTimers */
 /** @typedef {{ controller: AbortController, timer: any }} PreviewRender */
 
 /** @type {Map<string, string>} */
@@ -161,12 +161,13 @@ async function preparePreviewSession(session) {
     throw error;
   }
 }
-/** How often the poller asks the Local Space for pending previews. */
+/** Keep fast errors and older Spaces that ignore wait_ms from spinning. */
 const POLL_INTERVAL_MS = 1_000;
+const POLL_WAIT_MS = 25_000;
 /** How long one Page may take to fetch, render, and upload. */
 const RENDER_TIMEOUT_MS = 5_000;
 /** How long one pending-list read may take. */
-const POLL_TIMEOUT_MS = 4_000;
+const POLL_TIMEOUT_MS = POLL_WAIT_MS + 4_000;
 /** A short paint settle before the page is captured. */
 const SETTLE_MS = 100;
 /** One failed Page version waits this long before it is rendered again. */
@@ -310,8 +311,6 @@ function createPagePreviewPoller(options = {}) {
   const timers = {
     setTimeout: options.setTimeout ?? globalThis.setTimeout,
     clearTimeout: options.clearTimeout ?? globalThis.clearTimeout,
-    setInterval: options.setInterval ?? globalThis.setInterval,
-    clearInterval: options.clearInterval ?? globalThis.clearInterval,
   };
   const now = options.now ?? (() => Date.now());
   const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
@@ -328,8 +327,9 @@ function createPagePreviewPoller(options = {}) {
   let running = false;
   let stopped = false;
   /** @type {any} */
-  let interval = null;
-  let inFlight = false;
+  let nextPoll = null;
+  /** @type {AbortController | null} */
+  let activePoll = null;
   /** @type {PreviewRender | null} */
   let activeRender = null;
   /** Failure times by `page:version`, pruned as each backoff window passes. */
@@ -527,38 +527,38 @@ function createPagePreviewPoller(options = {}) {
 
   /** Asks the Space for pending previews and renders each one in turn. */
   async function pollOnce() {
-    if (inFlight || stopped) return false;
-    inFlight = true;
+    if (activePoll || stopped) return false;
+    if (nextPoll !== null) timers.clearTimeout(nextPoll);
+    const started = now();
+    const deadline = new AbortControllerImpl();
+    activePoll = deadline;
     try {
       pruneFailures();
-      const deadline = new AbortControllerImpl();
-      /** @type {any} */
-      let timer = null;
-      timer = timers.setTimeout(() => {
-        try {
-          deadline.abort();
-        } catch {}
-      }, pollTimeoutMs);
+      const timer = timers.setTimeout(() => deadline.abort(), pollTimeoutMs);
       let body;
       try {
-        const response = await fetch(`${originUrl}/api/page-previews/pending`, {
-          method: "GET",
-          headers: { accept: "application/json" },
-          redirect: "error",
-          signal: deadline.signal,
-        });
+        const response = await fetch(
+          `${originUrl}/api/page-previews/pending?wait_ms=${POLL_WAIT_MS}`,
+          {
+            method: "GET",
+            headers: { accept: "application/json" },
+            redirect: "error",
+            signal: deadline.signal,
+          },
+        );
         if (!response || !response.ok) return false;
         body = await response.json();
       } catch (error) {
+        if (deadline.signal.aborted) return false;
         log(
           `Page previews are unavailable: ${/** @type {{ message?: string }} */ (error)?.message ?? error}`,
         );
         return false;
       } finally {
-        if (timer !== null) timers.clearTimeout(timer);
+        timers.clearTimeout(timer);
       }
       for (const item of pendingPages(body)) {
-        if (stopped) break;
+        if (deadline.signal.aborted) break;
         const key = `${item.page}:${item.version}`;
         if (failures.has(key)) continue;
         try {
@@ -573,7 +573,11 @@ function createPagePreviewPoller(options = {}) {
       }
       return true;
     } finally {
-      inFlight = false;
+      activePoll = null;
+      if (running) {
+        const delay = Math.max(0, pollIntervalMs - (now() - started));
+        nextPoll = timers.setTimeout(pollQuietly, delay);
+      }
     }
   }
 
@@ -582,9 +586,6 @@ function createPagePreviewPoller(options = {}) {
     stopped = false;
     running = true;
     pollQuietly();
-    interval = timers.setInterval(() => {
-      pollQuietly();
-    }, pollIntervalMs);
     return api;
   }
 
@@ -599,9 +600,10 @@ function createPagePreviewPoller(options = {}) {
   function stop() {
     stopped = true;
     running = false;
-    if (interval !== null) {
-      timers.clearInterval(interval);
-      interval = null;
+    activePoll?.abort();
+    if (nextPoll !== null) {
+      timers.clearTimeout(nextPoll);
+      nextPoll = null;
     }
     if (activeRender) {
       const render = activeRender;

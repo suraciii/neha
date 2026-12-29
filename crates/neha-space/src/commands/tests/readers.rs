@@ -4603,6 +4603,7 @@ async fn run_contract(fixture: &Fixture) {
         )
         .await;
     group_image_contract(fixture, &base).await;
+    run_usage_contract(fixture, &base).await;
     subagent_contract(fixture, &base).await;
     assert_eq!(
         http_get(
@@ -4615,6 +4616,139 @@ async fn run_contract(fixture: &Fixture) {
         StatusCode::NOT_FOUND,
         "a deleted Bot removes the terminal picture read path"
     );
+}
+
+async fn run_usage_contract(fixture: &Fixture, base: &Base) {
+    let total = neha::usage::Usage {
+        uncached_input: 10,
+        cache_read: 2,
+        cache_write: 1,
+        output: 3,
+        reasoning: 4,
+        web_search_requests: 1,
+    };
+    let run = Id::new();
+    let command = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": base.chat, "bot": base.bot,
+                           "command": command, "message": base.message,
+                           "settles_command": false}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "chat": base.chat, "bot": base.bot,
+                           "command": command, "message": base.message}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
+    let empty_shown = fixture
+        .command_ok(&base.owner, CommandCall::RunShow { run })
+        .await;
+    let empty_read = fixture
+        .command_ok(&base.owner, CommandCall::RunUsage { run })
+        .await;
+    assert_eq!(empty_read["run"], json!(run));
+    assert_eq!(empty_read["usage"], empty_shown["usage"]);
+    assert_eq!(empty_read["usage_seq"], empty_shown["usage_seq"]);
+    assert_eq!(empty_read["usage"], json!(neha::usage::Usage::default()));
+    assert_eq!(empty_read["usage_seq"], json!("0"));
+
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunStep,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "step": 1, "usage": total, "tool_calls": 0}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
+    let hot_shown = fixture
+        .command_ok(&base.owner, CommandCall::RunShow { run })
+        .await;
+    assert_eq!(hot_shown["usage"], json!(total));
+    let hot = fixture
+        .command_ok(&base.owner, CommandCall::RunUsage { run })
+        .await;
+    assert_eq!(hot["run"], json!(run));
+    assert_eq!(hot["usage"], hot_shown["usage"]);
+    assert_eq!(hot["usage_seq"], hot_shown["usage_seq"]);
+    assert_ne!(hot["usage_seq"], json!("0"));
+    let refused = fixture
+        .command(&base.member, CommandCall::RunUsage { run })
+        .await
+        .err()
+        .expect("an account the Run does not act for cannot read its usage");
+    assert_eq!(refused.code(), ErrorCode::NotFound);
+
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run, "status": "succeeded", "reply": null,
+                           "usage": total, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
+    let cold_shown = fixture
+        .command_ok(&base.owner, CommandCall::RunShow { run })
+        .await;
+    let cold = fixture
+        .command_ok(&base.owner, CommandCall::RunUsage { run })
+        .await;
+    assert_eq!(cold["run"], json!(run));
+    assert_eq!(cold["usage"], cold_shown["usage"]);
+    assert_eq!(cold["usage_seq"], cold_shown["usage_seq"]);
+    let refused = fixture
+        .command(&base.member, CommandCall::RunUsage { run })
+        .await
+        .err()
+        .expect("an account the Run does not act for cannot read its terminal usage");
+    assert_eq!(refused.code(), ErrorCode::NotFound);
+    let missing = fixture
+        .command(&base.owner, CommandCall::RunUsage { run: Id::new() })
+        .await
+        .err()
+        .expect("a missing Run is not found");
+    assert_eq!(missing.code(), ErrorCode::NotFound);
+
+    let zero = terminal_run(
+        fixture,
+        base,
+        RunStatus::Succeeded,
+        neha::usage::Usage::default(),
+        Timestamp::from_microseconds(NOW_MICROS).unwrap(),
+        None,
+    )
+    .await;
+    let zero_shown = fixture
+        .command_ok(&base.owner, CommandCall::RunShow { run: zero })
+        .await;
+    let zero_read = fixture
+        .command_ok(&base.owner, CommandCall::RunUsage { run: zero })
+        .await;
+    assert_eq!(zero_read["run"], json!(zero));
+    assert_eq!(zero_read["usage"], zero_shown["usage"]);
+    assert_eq!(zero_read["usage"], json!(neha::usage::Usage::default()));
+    assert_eq!(zero_read["usage_seq"], zero_shown["usage_seq"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

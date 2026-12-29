@@ -331,6 +331,14 @@ impl StoreReader {
             .run_identity()
     }
 
+    /// Reads only the acting User and usage total of one Run.
+    pub async fn run_usage(&self, run: Id) -> Result<Option<read::RunUsageRead>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunUsage { run })
+            .await?
+            .run_usage()
+    }
+
     /// Reads one Run of any status with its projected actions and auxiliary
     /// history fields from one SQL snapshot.
     pub async fn run_snapshot(&self, run: Id) -> Result<Option<read::RunSnapshot>, StoreError> {

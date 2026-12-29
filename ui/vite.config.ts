@@ -120,6 +120,36 @@ function hashStaticAssets(): Plugin {
   };
 }
 
+// A new asset set must install a new worker before activate can retire the
+// old shell. Keep the public worker untouched for dev and include its manual
+// version bump for stable URLs (fonts and icons) in the build fingerprint.
+function versionShell(): Plugin {
+  return {
+    name: "neha-version-shell",
+    apply: "build",
+    generateBundle: {
+      order: "post",
+      handler(_, bundle) {
+        const worker = readFileSync(new URL("./public/sw.js", import.meta.url), "utf8");
+        const assets = Object.keys(bundle)
+          .filter((name) => name.startsWith("assets/"))
+          .sort();
+        const version = createHash("sha256")
+          .update(worker)
+          .update(assets.join("\n"))
+          .digest("hex")
+          .slice(0, 8);
+        const source = worker.replace(
+          /const SHELL = "neha-shell-v\d+";/,
+          `const SHELL = "neha-shell-${version}";`,
+        );
+        if (source === worker) this.error("Missing service worker shell version");
+        this.emitFile({ type: "asset", fileName: "sw.js", source });
+      },
+    },
+  };
+}
+
 // Copies the curated offline widget runtime libraries (Chart.js, KaTeX, D3)
 // into `dist/widget-libs/` during production builds so `neha-space` serves
 // them from `'self'` and inlines them when promoting a widget to a Page with
@@ -164,6 +194,7 @@ export default defineConfig({
     solid(),
     deferEntryStyles(),
     hashStaticAssets(),
+    versionShell(),
     bundleWidgetLibs(),
     bundleBoundaryPlugin(),
   ],

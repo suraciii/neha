@@ -914,6 +914,14 @@ pub enum CommandCall {
         /// The run.
         run: Id,
     },
+    /// Reads one Run's usage total and the event that last changed it.
+    ///
+    /// The answer names only the total, sequence, and Run identifier; a long
+    /// Run's steps and actions are neither loaded nor copied.
+    RunUsage {
+        /// The run.
+        run: Id,
+    },
     /// Stops a run the caller is acting for.
     ///
     /// A stopped run records `neha.run.finished` with status `cancelled`: no

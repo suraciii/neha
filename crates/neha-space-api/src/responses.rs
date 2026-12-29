@@ -235,6 +235,7 @@ macro_rules! with_command_results {
             "search" => ::neha::surface::SearchResults,
             "message_send" => ::neha::surface::MessageSendResult,
             "run_show" => $crate::responses::RunShowResult,
+            "run_usage" => ::neha::surface::RunUsageResult,
             "run_stop" => $crate::responses::RunStopResult,
             "run_list" => ::neha::surface::RunListResult,
             "run_trace" => ::neha::surface::RunTraceResult,

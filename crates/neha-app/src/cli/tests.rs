@@ -4819,6 +4819,7 @@ fn cli_exposes_every_user_facing_command_call() {
             ReadMarkAllThreads { .. } => "UI batch mark-all-threads-read action inside a Group Threads directory",
             ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
+            RunUsage { .. } => "UI-only usage refresh for a live Run; the CLI already reports usage through RunShow",
             McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",
             McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
             ComputerMcpConfigGet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
