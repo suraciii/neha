@@ -1,6 +1,6 @@
 # Changelog
 
-All notable user-facing changes, upgrade notes, and breaking changes are documented in this file and on the [GitHub Releases](https://github.com/suraciii/neha/releases) page.
+All notable user-facing changes, upgrade notes, and breaking changes are documented in this file and on the [GitHub Releases](https://github.com/suraciii/neha/releases) page. Chinese version: [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
 Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta.K` for Beta previews). Always back up your Space before upgrading; see [Upgrade a Space](docs/upgrading.md).
 
@@ -8,55 +8,48 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## 2026.12.3 - 2026-12-29
 
-### Added
+This release overhauls the Desktop Companion Bar and Point-and-Chat experience, adds 24-hour temporary Bot sharing links and one-click official plugin installation, and raises the file upload limit to 100 MB.
 
-- Decoupled Desktop Quick Ask and Point-and-Chat workflows with Pin mode, drag probing, SVG cutout scrim, Markdown replies, in-bar dictation, Stop/Retry controls, auto-growing input, and bar position persistence.
-- Inline interactive views (`present_widget`) gated behind the user Labs flag, with hardened widget host bridges.
-- 24-hour temporary Bot sharing links, Bot invitation landing pages, inline model switching, and instant template preview.
-- 100 MB file upload limit with inline error reporting and upload progress across Web and Desktop clients.
-- Streamlined plugin discovery, one-click official plugin installation, token connection, remote MCP URL preview and approval from conversation, and on-demand tool disclosure with a KV-cache frozen tool window and deferred MCP routing.
-- Configurable Account Credit display scale in the Deployment Catalog (including a preset for ¥1 ≈ 100 credits).
-- Run trace step counts, live process summaries, graceful budget wrap-up with clearer timeout messaging, and live coding-conversation progress.
+### Highlights
 
-### Changed
+- **Redesigned Desktop Companion Bar**: Split Quick Ask and Point-and-Chat into dedicated flows with Pin mode, in-bar dictation, Stop/Retry controls, Markdown replies, and remembered window position.
+- **24-hour temporary Bot sharing links**: Generate shareable no-login Bot conversation links with invitation landing pages, instant template previews, and inline model switching.
+- **Simpler plugins and remote MCP**: Install official plugins in one click, connect tokens smoothly, and preview and approve remote MCP URLs directly in conversation.
+- **100 MB file uploads**: Upload files up to 100 MB with live progress and clear inline error feedback.
+- **Inline interactive views (Labs)**: Enable in Settings → Labs so Bots can render interactive cards right inside conversations.
+- **Configurable Account Credit scale**: Customize Account Credit display scale in the Deployment Catalog (including a ¥1 ≈ 100 credits preset).
 
-- Eliminated redundant local approval loops and narrowed process-wake taint propagation across Runs and Automations.
-- Batched PostgreSQL migrations and DDL queries with an expanded convergence fast path, and replaced S3 conditional-write fallbacks with stat-then-put blob writes.
+### Fixes & Improvements
 
-### Fixed
-
-- Enforced MCP discovery, web search, ToolWindow, Task taint, Automation Computer reset, and UI policy boundaries, and isolated DeepSeek native search from conversation tools.
-- Hardened Companion Bar window isolation, `stopRun` routing by request ID, IME/dictation/bar-bounds recovery, overlapping send/download handling, and Android KeyStore unavailability fallbacks for Push Relay.
-- Fixed Read Watermark cap fallbacks, Memory tombstone deletion and backfill cascades, temporary Bot link permit lifetimes, Host billing lock ordering, Push Relay maintenance lock contention, and `NO_REPLY` leakage.
-- Resolved notification Bot identity and Mute bypass edge cases, large-file read bounds, streaming downloads, rolling-upgrade schema compatibility, and historical consent readability.
+- **Faster, smoother Runs**: On-demand tool loading lowers context overhead, redundant local approval interruptions are removed, timeout and budget wrap-up messages are clearer, and Run traces show step counts and live coding progress.
+- **Client and push reliability**: Fixed Companion Bar cross-window interference, IME input glitches, stop-request routing, and Android Push Relay fallbacks when the system KeyStore is unavailable.
+- **Notifications, Memory, and security boundaries**: Fixed Mute bypasses, lingering deleted Memories, literal `NO_REPLY` leaks, DeepSeek web search conflicts with conversation tools, and remote MCP policy boundaries.
+- **Self-hosting**: Batched PostgreSQL migrations for faster upgrades and improved compatibility across S3 object stores.
 
 ## 2026.12.2 - 2026-12-27
 
-### Added
+This release introduces built-in Android Push Relay notifications, a mobile Group and Thread experience, and smoother zero-config onboarding.
 
-- Built-in Push Relay notifications for Android, including `neha-relay` push mode and Custom Push Relay configuration.
-- Mobile Group view, Thread experience, refined Space home roster layout with long-press actions, and Android Back navigation for Run details.
-- Flat Run details list with a shared detail sheet and View Card summaries for multi-field lookups.
-- Full Deployment Provider customization, zero-config invited Space onboarding, zero-credit onboarding with automatic fallback to Free Deployment Models, and matching-email verification when linking external identities.
-- Pre-Text Steer preemption, memory tombstones, deliverable hygiene, and compaction/batching improvements for Bot Runs.
+### Highlights
 
-### Fixed
+- **Built-in Android Push Relay**: Receive Android notifications via `neha-relay` push mode or a Custom Push Relay.
+- **Mobile Group and Thread views**: Added mobile Group views, Thread replies, refined Space home roster actions, and layered Android Back navigation in Run details.
+- **Flat Run details and View Cards**: Streamlined Run details with a shared detail sheet and View Card summaries for multi-field lookups.
+- **Zero-config onboarding and provider customization**: Customize Deployment Providers, onboard invited or zero-credit Spaces automatically onto Free Deployment Models, and verify matching emails when linking external identities.
 
-- Persisted read watermarks, batched read-state SQL queries, and unread lifecycle edge cases.
-- Unattended approval and wait loop guards, shell coding-agent command unwrapping, Run detail sheet history unwinding, Account Credit UX, and Space and Account invitation flows.
-- Push Relay authentication, revocation, garbage collection, and Android client reliability.
+### Fixes & Improvements
+
+- **More responsive Bot Runs**: Added pre-text steer preemption, Memory deletion tombstones, and smoother context compaction.
+- **Read state and reliability**: Fixed unread count edge cases, unattended approval and wait loops, Push Relay authentication and cleanup, and invitation and Account Credit flows.
 
 ## 2026.12.1 - 2026-12-26
 
-### Added
+First stable release of Neha, bringing offline Bot template sharing, encrypted Direct Access, Telegram support, Apple Silicon desktop packages, and signed release manifests.
 
-- Offline Bot template sharing and import (`.neha-bot`) with credential scanning and preview before import.
-- Encrypted Direct Access for Android and Desktop clients, including optional self-hosted P2P relay support.
-- Telegram chat channel support alongside WeChat (ClawBot), with inline approval buttons and one-to-one Chat isolation.
-- UnifiedPush native push notifications for the Android app.
-- Optional experimental features in Settings (`voice_realtime` for 1:1 real-time voice conversations and `local_app_control` for native desktop app inspection and control).
-- Apple Silicon (`arm64`) macOS desktop release package (`Neha-<version>-mac-arm64.dmg`) and signed release manifests (`manifest.json` + `manifest.json.sig`) supporting `neha downloads sync` and verified Local Computer updates.
+### Highlights
 
-### Changed
-
-- Streamlined user-facing product documentation to focus on published releases, remove transient development notes, and add automated documentation hygiene checks.
+- **Offline Bot template sharing (`.neha-bot`)**: Export and import Bot templates with credential scanning and preview before import.
+- **Encrypted Direct Access**: End-to-end encrypted Direct Access for Android and Desktop clients, with optional self-hosted P2P relay support.
+- **Telegram channel and Android push**: Added Telegram alongside WeChat with inline approval buttons and isolated 1:1 Chats, plus UnifiedPush notifications on Android.
+- **Experimental Labs settings**: Added optional Labs toggles for real-time voice conversations and local desktop app control.
+- **Apple Silicon installer and signed manifests**: Shipped `Neha-<version>-mac-arm64.dmg` and signed release manifests (`manifest.json` + `manifest.json.sig`) for `neha downloads sync` and verified Local Computer updates.

@@ -94,7 +94,9 @@ def write_fixture(
     manifest_rs = root / "crates/neha-crypto/src/release_manifest.rs"
     manifest_rs.parent.mkdir(parents=True, exist_ok=True)
     manifest_rs.write_text(pubkey_rs, encoding="utf-8")
-    (root / "CHANGELOG.md").write_text(SAMPLE_CHANGELOG, encoding="utf-8")
+    (root / "CHANGELOG.md").write_text(
+        SAMPLE_CHANGELOG.replace("2026.12.0", version), encoding="utf-8"
+    )
 
 
 def make_online_runner(
@@ -583,6 +585,133 @@ class ReleasePrepTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(release_prep.PrepError, "release note entries"):
                 release_prep.check_changelog_notes(root / "CHANGELOG.md", "2026.12.1")
+
+    def test_render_release_notes_bilingual_anchors_beta_warning_and_compare_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.3")
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n## 2026.12.3 - 2026-12-29\n\n"
+                "Short English summary.\n\n### Highlights\n\n- **Feature**: plain English.\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.zh-CN.md").write_text(
+                "# 更新日志\n\n## Unreleased\n\n## 2026.12.3 - 2026-12-29\n\n"
+                "一句话中文摘要。\n\n### 重点更新\n\n- **功能**：中文说明。\n",
+                encoding="utf-8",
+            )
+            rendered = release_prep.render_release_notes(
+                root, "2026.12.3", previous_tag="v2026.12.2"
+            )
+            self.assertIn("[中文](#cn-v2026.12.3) | [English](#en-v2026.12.3)", rendered)
+            self.assertIn('<a id="cn-v2026.12.3"></a>\n\n一句话中文摘要。', rendered)
+            self.assertIn('<a id="en-v2026.12.3"></a>\n\nShort English summary.', rendered)
+            self.assertIn(
+                "**Full Changelog**: https://github.com/suraciii/neha/compare/v2026.12.2...v2026.12.3",
+                rendered,
+            )
+            self.assertNotIn("neha deployment backup", rendered)
+
+            # Heading-first sections put the anchor directly on `<h3 id="...">`,
+            # and Beta versions automatically prepend the backup warning.
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n## 2026.12.4-beta.1 - 2026-12-30\n\n"
+                "### Highlights\n\n- **Preview**: beta change.\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.zh-CN.md").write_text(
+                "# 更新日志\n\n## Unreleased\n\n## 2026.12.4-beta.1 - 2026-12-30\n\n"
+                "### 重点更新\n\n- **预览**：Beta 更新。\n",
+                encoding="utf-8",
+            )
+            beta_rendered = release_prep.render_release_notes(
+                root, "2026.12.4-beta.1", previous_tag="v2026.12.3"
+            )
+            self.assertTrue(beta_rendered.startswith("> [!WARNING]"))
+            self.assertIn("neha deployment backup --data <NEHA_HOME>", beta_rendered)
+            self.assertIn('<h3 id="cn-v2026.12.4-beta.1">重点更新</h3>', beta_rendered)
+            self.assertIn('<h3 id="en-v2026.12.4-beta.1">Highlights</h3>', beta_rendered)
+
+            # Missing Chinese version section fails closed when CHANGELOG.zh-CN.md exists.
+            (root / "CHANGELOG.zh-CN.md").write_text(
+                "# 更新日志\n\n## Unreleased\n\n- 尚未切版。\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                release_prep.PrepError,
+                r"CHANGELOG\.zh-CN\.md: missing release note entries under `## 2026\.12\.4-beta\.1`",
+            ):
+                release_prep.render_release_notes(root, "2026.12.4-beta.1")
+
+    def test_select_previous_tag_picks_newest_strictly_older_tag(self) -> None:
+        tags = [
+            "nightly-20261228",
+            "v2026.12.1",
+            "v2026.12.2-beta.1",
+            "v2026.12.2",
+            "v2026.12.3-beta.1",
+            "v2026.12.3",
+            "v2026.12.4",
+        ]
+        self.assertEqual(
+            release_prep.select_previous_tag(tags, "2026.12.3", include_prerelease=False),
+            "v2026.12.2",
+        )
+        self.assertEqual(
+            release_prep.select_previous_tag(tags, "2026.12.3-beta.1", include_prerelease=True),
+            "v2026.12.2",
+        )
+        self.assertEqual(
+            release_prep.select_previous_tag(tags, "2026.12.3", include_prerelease=True),
+            "v2026.12.3-beta.1",
+        )
+        self.assertEqual(
+            release_prep.select_previous_tag(tags, "2026.12.1", include_prerelease=False),
+            "",
+        )
+
+    def test_cut_updates_bilingual_changelogs_atomically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.2")
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n- English note.\n",
+                encoding="utf-8",
+            )
+            (root / "CHANGELOG.zh-CN.md").write_text(
+                "# 更新日志\n\n## Unreleased\n",
+                encoding="utf-8",
+            )
+            # Empty Chinese Unreleased fails before touching Cargo.toml or CHANGELOG.md.
+            before_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            before_en = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+            with self.assertRaisesRegex(release_prep.PrepError, "no entries"):
+                release_prep.run_cut(root, "2026.12.3", "2026-12-29")
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), before_cargo)
+            self.assertEqual((root / "CHANGELOG.md").read_text(encoding="utf-8"), before_en)
+
+            (root / "CHANGELOG.zh-CN.md").write_text(
+                "# 更新日志\n\n## Unreleased\n\n- 中文说明。\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(release_prep.run_cut(root, "2026.12.3", "2026-12-29"))
+            self.assertIn("## 2026.12.3 - 2026-12-29\n\n- English note.", (root / "CHANGELOG.md").read_text(encoding="utf-8"))
+            self.assertIn("## 2026.12.3 - 2026-12-29\n\n- 中文说明。", (root / "CHANGELOG.zh-CN.md").read_text(encoding="utf-8"))
+
+    def test_online_check_rejects_uncut_changelog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_fixture(root, version="2026.12.4")
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## Unreleased\n\n- Draft note not cut yet.\n",
+                encoding="utf-8",
+            )
+            fake_run = make_online_runner(root)
+            with self.assertRaisesRegex(
+                release_prep.PrepError,
+                r"missing release note entries under `## 2026\.12\.4`",
+            ):
+                release_prep.run_check(root=root, skip_git=True, online=True, runner=fake_run)
 
 
 if __name__ == "__main__":

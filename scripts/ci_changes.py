@@ -32,6 +32,7 @@ ZERO_SHA = "0" * 40
 ROOT_DOCS = {
     "AGENTS.md",
     "CHANGELOG.md",
+    "CHANGELOG.zh-CN.md",
     "CODE_OF_CONDUCT.md",
     "CODING_STANDARDS.md",
     "CONTEXT.md",
