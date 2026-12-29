@@ -1993,7 +1993,7 @@ async fn sub_millisecond_chunks_accumulate_duration_and_unmatched_vad_final_emit
 }
 
 #[tokio::test]
-async fn deepgram_manual_session_sends_raw_pcm_finalize_and_close_stream() {
+async fn deepgram_manual_session_accumulates_segments_until_from_finalize() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
         let first = next_binary(&mut socket, &seen).await;
         assert_eq!(first, ramp());
@@ -2019,7 +2019,19 @@ async fn deepgram_manual_session_sends_raw_pcm_finalize_and_close_stream() {
                 "type": "Results",
                 "channel": {"alternatives": [{"transcript": "hello"}]},
                 "is_final": true,
-                "speech_final": true,
+                "speech_final": false,
+                "from_finalize": false,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": "world"}]},
+                "is_final": true,
+                "speech_final": false,
+                "from_finalize": true,
             }),
         )
         .await;
@@ -2039,8 +2051,14 @@ async fn deepgram_manual_session_sends_raw_pcm_finalize_and_close_stream() {
     session.commit();
     session.finish();
     assert_eq!(
+        partial(next_stt(session.events()).await),
+        "hello",
+        "an is_final window only appends to the turn"
+    );
+    assert_eq!(
         final_(next_stt(session.events()).await),
-        ("hello".to_owned(), Some(200))
+        ("hello world".to_owned(), Some(200)),
+        "only from_finalize ends the manual turn, joining its segments"
     );
     assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
     assert!(session.is_closed());
@@ -2050,7 +2068,7 @@ async fn deepgram_manual_session_sends_raw_pcm_finalize_and_close_stream() {
     let seen = seen.lock().unwrap();
     assert_eq!(
         seen.uri,
-        "/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true&language=en-US"
+        "/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true&language=en-US&endpointing=false"
     );
     assert_eq!(seen.headers["authorization"], "Token sk-test");
     assert!(!seen.headers.contains_key("openai-beta"));
@@ -2068,7 +2086,7 @@ async fn deepgram_manual_session_sends_raw_pcm_finalize_and_close_stream() {
 }
 
 #[tokio::test]
-async fn deepgram_vad_session_uses_endpointing_and_reports_duration() {
+async fn deepgram_vad_session_accumulates_segments_until_speech_final() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
         let first = next_binary(&mut socket, &seen).await;
         assert_eq!(first, ramp());
@@ -2081,7 +2099,12 @@ async fn deepgram_vad_session_uses_endpointing_and_reports_duration() {
         assert_eq!(rest, [ramp(), ramp()].concat());
         send_json(
             &mut socket,
-            &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.0}),
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": "hel"}]},
+                "is_final": false,
+                "speech_final": false,
+            }),
         )
         .await;
         send_json(
@@ -2090,8 +2113,23 @@ async fn deepgram_vad_session_uses_endpointing_and_reports_duration() {
                 "type": "Results",
                 "channel": {"alternatives": [{"transcript": "hello"}]},
                 "is_final": true,
+                "speech_final": false,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": "world"}]},
+                "is_final": true,
                 "speech_final": true,
             }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.0}),
         )
         .await;
         let close = next_json(&mut socket, &seen).await;
@@ -2112,15 +2150,21 @@ async fn deepgram_vad_session_uses_endpointing_and_reports_duration() {
     ));
     session.send_pcm16(&ramp());
     session.send_pcm16(&ramp());
+    assert_eq!(partial(next_stt(session.events()).await), "hel");
+    assert_eq!(
+        partial(next_stt(session.events()).await),
+        "hello",
+        "an is_final window appends to the turn without ending it"
+    );
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        ("hello world".to_owned(), Some(200)),
+        "speech_final ends the turn with all segments joined"
+    );
     assert!(matches!(
         next_stt(session.events()).await,
         SttEvent::SpeechStopped
     ));
-    assert_eq!(
-        final_(next_stt(session.events()).await),
-        ("hello".to_owned(), Some(200)),
-        "the duration is the audio between SpeechStarted and the final transcript"
-    );
     session.finish();
     assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
     drop(session);
@@ -2133,6 +2177,115 @@ async fn deepgram_vad_session_uses_endpointing_and_reports_duration() {
     );
     assert_eq!(seen.binary, [ramp(), ramp(), ramp()].concat());
     assert_eq!(seen.frames, vec![json!({"type": "CloseStream"})]);
+    assert!(seen.closed);
+}
+
+#[tokio::test]
+async fn deepgram_vad_empty_speech_final_emits_an_empty_final_immediately() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let first = next_binary(&mut socket, &seen).await;
+        assert_eq!(first, ramp());
+        send_json(
+            &mut socket,
+            &json!({"type": "SpeechStarted", "channel": [0, 1], "timestamp": 1.0}),
+        )
+        .await;
+        let second = read_binary_at_least(&mut socket, &seen, ramp().len()).await;
+        assert_eq!(second, ramp());
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": ""}]},
+                "is_final": true,
+                "speech_final": true,
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "UtteranceEnd", "channel": [0, 1], "last_word_end": 1.0}),
+        )
+        .await;
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(&mut socket, &json!({"type": "CloseStream"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut request = deepgram_request(&base);
+    request.turn_detection = Some(SttTurnDetection::ServerVad);
+    let mut session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&ramp());
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStarted
+    ));
+    session.send_pcm16(&ramp());
+    assert_eq!(
+        final_(next_stt(session.events()).await),
+        (String::new(), Some(100)),
+        "an empty speech_final still releases the utterance"
+    );
+    assert!(matches!(
+        next_stt(session.events()).await,
+        SttEvent::SpeechStopped
+    ));
+    session.finish();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn deepgram_manual_empty_audio_is_skipped_and_empty_finalize_finishes_immediately() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        // No binary frame may precede Finalize for an empty audio chunk.
+        let finalize = next_json(&mut socket, &seen).await;
+        assert_eq!(finalize, json!({"type": "Finalize"}));
+        let close = next_json(&mut socket, &seen).await;
+        assert_eq!(close, json!({"type": "CloseStream"}));
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "Results",
+                "channel": {"alternatives": [{"transcript": ""}]},
+                "is_final": true,
+                "speech_final": false,
+                "from_finalize": true,
+            }),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(deepgram_request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
+    session.send_pcm16(&[]);
+    session.commit();
+    session.finish();
+    let final_event = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("an empty from_finalize result finishes the turn immediately");
+    assert_eq!(final_(final_event), (String::new(), Some(0)));
+    let closed = tokio::time::timeout(Duration::from_secs(1), next_stt(session.events()))
+        .await
+        .expect("the manual session closes after the empty from_finalize final");
+    assert!(matches!(closed, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.binary.is_empty(), "empty audio is never sent");
+    assert_eq!(
+        seen.frames,
+        vec![json!({"type": "Finalize"}), json!({"type": "CloseStream"})]
+    );
     assert!(seen.closed);
 }
 
@@ -2170,7 +2323,7 @@ async fn deepgram_provider_errors_are_scrubbed_and_close_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn deepgram_keepalive_follows_eight_idle_seconds() {
+async fn deepgram_keepalive_follows_three_idle_seconds() {
     let keepalive = Arc::new(tokio::sync::Notify::new());
     let notifier = Arc::clone(&keepalive);
     let (base, task) = fake_socket(move |mut socket, seen| async move {
@@ -2198,9 +2351,9 @@ async fn deepgram_keepalive_follows_eight_idle_seconds() {
         .await
         .unwrap();
     assert!(matches!(next_stt(session.events()).await, SttEvent::Ready));
-    tokio::time::timeout(Duration::from_secs(30), keepalive.notified())
+    tokio::time::timeout(Duration::from_secs(20), keepalive.notified())
         .await
-        .expect("a KeepAlive after 8 idle seconds");
+        .expect("a KeepAlive after 3 idle seconds");
     session.finish();
     assert!(matches!(next_stt(session.events()).await, SttEvent::Closed));
     drop(session);
@@ -2230,7 +2383,7 @@ fn deepgram_endpoint_derives_listen_url_and_token_auth() {
     let manual = stt_endpoint(&request("https://api.deepgram.com")).unwrap();
     assert_eq!(
         manual.url,
-        "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true"
+        "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true&endpointing=false"
     );
     assert_eq!(
         manual.headers,
@@ -2245,12 +2398,12 @@ fn deepgram_endpoint_derives_listen_url_and_token_auth() {
     let kept = stt_endpoint(&request("https://api.deepgram.com/v1")).unwrap();
     assert_eq!(
         kept.url,
-        "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true"
+        "wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true&endpointing=false"
     );
     let prefixed = stt_endpoint(&request("https://gw.example.com/deepgram/v1/")).unwrap();
     assert_eq!(
         prefixed.url,
-        "wss://gw.example.com/deepgram/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true"
+        "wss://gw.example.com/deepgram/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&punctuate=true&smart_format=true&endpointing=false"
     );
     let mut lang = request("https://api.deepgram.com");
     lang.language = Some("en-US");
@@ -2258,7 +2411,7 @@ fn deepgram_endpoint_derives_listen_url_and_token_auth() {
         stt_endpoint(&lang)
             .unwrap()
             .url
-            .ends_with("&smart_format=true&language=en-US")
+            .ends_with("&smart_format=true&language=en-US&endpointing=false")
     );
     let mut vad = request("https://api.deepgram.com");
     vad.turn_detection = Some(SttTurnDetection::ServerVad);
@@ -2303,61 +2456,68 @@ fn deepgram_endpoint_derives_listen_url_and_token_auth() {
 
 #[test]
 fn deepgram_frames_map_results_speech_and_errors() {
-    use super::SttFrame;
+    use super::{DeepgramResult, DeepgramTurn, SttFrame};
 
     let secrets = neha::redact::SecretSet::single("sk-test");
-    let partial = |value: Value| match stt_frame(&value, &secrets) {
-        Some(SttFrame::Partial(text)) => text,
-        other => panic!("expected a partial, got {other:?}"),
-    };
-    let final_text = |value: Value| match stt_frame(&value, &secrets) {
-        Some(SttFrame::Final(text)) => text,
-        other => panic!("expected a final, got {other:?}"),
+    let result = |value: Value| match stt_frame(&value, &secrets) {
+        Some(SttFrame::Deepgram(result)) => result,
+        other => panic!("expected a Deepgram result, got {other:?}"),
     };
     assert_eq!(
-        partial(json!({
+        result(json!({
             "type": "Results",
             "channel": {"alternatives": [{"transcript": "hel"}]},
             "is_final": false,
             "speech_final": false,
         })),
-        "hel"
+        DeepgramResult {
+            text: "hel".to_owned(),
+            is_final: false,
+            speech_final: false,
+            from_finalize: false,
+        }
     );
     assert_eq!(
-        final_text(json!({
+        result(json!({
             "type": "Results",
             "channel": {"alternatives": [{"transcript": "hello"}]},
             "is_final": true,
+            "speech_final": false,
+            "from_finalize": true,
+        })),
+        DeepgramResult {
+            text: "hello".to_owned(),
+            is_final: true,
+            speech_final: false,
+            from_finalize: true,
+        }
+    );
+    // An empty transcript is still a result: its final flags release the
+    // utterance instead of disappearing.
+    assert_eq!(
+        result(json!({
+            "type": "Results",
+            "channel": {"alternatives": [{"transcript": ""}]},
+            "is_final": true,
             "speech_final": true,
         })),
-        "hello"
+        DeepgramResult {
+            text: String::new(),
+            is_final: true,
+            speech_final: true,
+            from_finalize: false,
+        }
     );
     assert_eq!(
-        final_text(json!({
+        result(json!({
             "type": "Results",
-            "channel": {"alternatives": [{"transcript": "hello"}]},
+            "channel": {"alternatives": [{"transcript": "   "}]},
+            "is_final": true,
             "speech_final": true,
-        })),
-        "hello",
-        "speech_final closes the utterance even without is_final"
-    );
-    assert!(
-        stt_frame(
-            &json!({"type": "Results", "channel": {"alternatives": [{"transcript": ""}]}}),
-            &secrets
-        )
-        .is_none()
-    );
-    assert!(
-        stt_frame(
-            &json!({
-                "type": "Results",
-                "channel": {"alternatives": [{"transcript": "   "}]},
-                "is_final": true,
-            }),
-            &secrets
-        )
-        .is_none()
+        }))
+        .text,
+        "   ",
+        "the task trims segments when it joins them"
     );
     assert!(
         stt_frame(
@@ -2366,6 +2526,7 @@ fn deepgram_frames_map_results_speech_and_errors() {
         )
         .is_none()
     );
+    assert!(stt_frame(&json!({"type": "Results", "channel": {}}), &secrets).is_none());
     assert!(matches!(
         stt_frame(&json!({"type": "SpeechStarted"}), &secrets),
         Some(SttFrame::SpeechStarted)
@@ -2399,4 +2560,15 @@ fn deepgram_frames_map_results_speech_and_errors() {
             other => panic!("expected a scrubbed provider error, got {other:?}"),
         }
     }
+
+    // Finalized windows join with one space; interim windows extend the
+    // accumulated turn without being committed to it.
+    let mut turn = DeepgramTurn::default();
+    assert_eq!(turn.partial("hel"), "hel");
+    turn.append("hello");
+    assert_eq!(turn.partial("wor"), "hello wor");
+    assert_eq!(turn.partial(""), "hello");
+    assert_eq!(turn.finish("world"), "hello world");
+    assert_eq!(turn.finish(""), "");
+    assert_eq!(turn.finish("again"), "again");
 }

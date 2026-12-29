@@ -103,9 +103,14 @@ keeps working through a protocol or metadata refresh. Flux is not supported
 yet: it uses a different v2 event model and is not classified as a Nova
 streaming transcriber. No catalog overlay or fixed pricing ships for Deepgram;
 configure the Model's pricing if the Space enforces monthly spending limits.
-Hold-to-talk and dictation send a manual commit (`Finalize`), while Hands-free
-uses Deepgram server-side VAD and endpointing. The protocol paths are covered
-by fake-WebSocket tests; a real Deepgram API key is required to verify live
+Hold-to-talk and dictation send a manual commit (`Finalize`) with endpointing
+disabled, while Hands-free uses Deepgram server-side VAD and endpointing.
+Deepgram finalizes long speech in `is_final` segments; Neha accumulates those
+segments and emits one utterance final when `speech_final` or a `Finalize`
+response (`from_finalize`) arrives. A speech end with no recognized words still
+finalizes as an empty transcript, so the utterance is released instead of
+waiting for the fallback timeout. The protocol paths are covered by
+fake-WebSocket tests; a real Deepgram API key is required to verify live
 TLS/authentication, VAD, `Finalize`, and transcripts, and is not verified here.
 
 ### Automatic selection

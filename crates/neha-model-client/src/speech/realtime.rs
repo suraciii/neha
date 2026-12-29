@@ -45,7 +45,7 @@ const TTS_FINISH_WAIT: Duration = Duration::from_secs(30);
 /// `run-task` request.
 const TASK_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a Deepgram stream may stay idle before a `KeepAlive` is sent.
-const DEEPGRAM_KEEPALIVE: Duration = Duration::from_secs(8);
+const DEEPGRAM_KEEPALIVE: Duration = Duration::from_secs(3);
 
 /// The realtime transcription protocol a Model speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -572,6 +572,9 @@ fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError
                 query.append_pair("vad_events", "true");
                 query.append_pair("utterance_end_ms", "1000");
                 query.append_pair("endpointing", "300");
+            } else {
+                // Manual dictation ends a turn only on Finalize/CloseStream.
+                query.append_pair("endpointing", "false");
             }
         }
     }
@@ -723,6 +726,8 @@ async fn stt_task(
         .then(|| tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
     // The command that ended a run of queued audio while it was coalesced.
     let mut held: Option<SttCommand> = None;
+    // Deepgram's finalized window segments of the utterance in progress.
+    let mut deepgram_turn = DeepgramTurn::default();
     let _ = events.send(SttEvent::Ready);
     let outcome = loop {
         tokio::select! {
@@ -754,7 +759,14 @@ async fn stt_task(
                     if vad {
                         vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
                     }
-                    let sent = match dialect {
+                    let deepgram_empty =
+                        dialect == SttDialect::DeepgramNova && audio.is_empty();
+                    let sent = if deepgram_empty {
+                        // Deepgram receives raw binary audio; never a frame
+                        // with no bytes.
+                        Ok(())
+                    } else {
+                        match dialect {
                         SttDialect::OpenAi => {
                             let payload = STANDARD.encode(resampler.push(&audio));
                             let frame = with_event_id(
@@ -775,11 +787,12 @@ async fn stt_task(
                         SttDialect::DeepgramNova => {
                             send_message(&mut writer, Message::binary(audio)).await
                         }
+                        }
                     };
                     if let Err(error) = sent {
                         break Err(error);
                     }
-                    if dialect == SttDialect::DeepgramNova {
+                    if dialect == SttDialect::DeepgramNova && !deepgram_empty {
                         keepalive_deadline =
                             Some(tokio::time::Instant::now() + DEEPGRAM_KEEPALIVE);
                     }
@@ -855,19 +868,44 @@ async fn stt_task(
                             let _ = events.send(SttEvent::Partial(text));
                         }
                         Some(SttFrame::Final(text)) => {
-                            let duration_ms = if vad {
-                                speech_starts
-                                    .pop_front()
-                                    .map(|start| vad_audio_bytes.saturating_sub(start) / 32)
-                            } else {
-                                let duration =
-                                    committed.pop_front().or(Some(since_final_bytes / 32));
-                                since_final_bytes = 0;
-                                duration
-                            };
+                            let duration_ms = final_duration(
+                                vad,
+                                &mut committed,
+                                &mut since_final_bytes,
+                                &mut speech_starts,
+                                vad_audio_bytes,
+                            );
                             let _ = events.send(SttEvent::Final { text, duration_ms });
                             if close_after_final {
                                 break Ok(());
+                            }
+                        }
+                        Some(SttFrame::Deepgram(result)) => {
+                            if result.speech_final || result.from_finalize {
+                                let text = deepgram_turn.finish(&result.text);
+                                let duration_ms = final_duration(
+                                    vad,
+                                    &mut committed,
+                                    &mut since_final_bytes,
+                                    &mut speech_starts,
+                                    vad_audio_bytes,
+                                );
+                                let _ = events.send(SttEvent::Final { text, duration_ms });
+                                if close_after_final {
+                                    break Ok(());
+                                }
+                            } else if result.is_final {
+                                let before = deepgram_turn.text.len();
+                                deepgram_turn.append(&result.text);
+                                if deepgram_turn.text.len() > before {
+                                    let _ = events
+                                        .send(SttEvent::Partial(deepgram_turn.text.clone()));
+                                }
+                            } else {
+                                let partial = deepgram_turn.partial(&result.text);
+                                if !partial.is_empty() {
+                                    let _ = events.send(SttEvent::Partial(partial));
+                                }
                             }
                         }
                         Some(SttFrame::ItemFailed(error)) => {
@@ -919,6 +957,26 @@ where
             )
             .await
         }
+    }
+}
+
+/// Consumes the duration one finished utterance reports: the audio between
+/// VAD speech markers, or the committed / since-final audio in manual mode.
+fn final_duration(
+    vad: bool,
+    committed: &mut VecDeque<u64>,
+    since_final_bytes: &mut u64,
+    speech_starts: &mut VecDeque<u64>,
+    vad_audio_bytes: u64,
+) -> Option<u64> {
+    if vad {
+        speech_starts
+            .pop_front()
+            .map(|start| vad_audio_bytes.saturating_sub(start) / 32)
+    } else {
+        let duration = committed.pop_front().or(Some(*since_final_bytes / 32));
+        *since_final_bytes = 0;
+        duration
     }
 }
 
@@ -1082,9 +1140,61 @@ enum SttFrame {
     SpeechStopped,
     Partial(String),
     Final(String),
+    /// One Deepgram `Results` frame, accumulated into the turn by the task.
+    Deepgram(DeepgramResult),
     ItemFailed(ModelError),
     Finished,
     Failed(ModelError),
+}
+
+/// One Deepgram `Results` frame: its transcript and the three flags that say
+/// whether it is a final window, ends the speech turn, or answers Finalize.
+#[derive(Debug, PartialEq, Eq)]
+struct DeepgramResult {
+    text: String,
+    is_final: bool,
+    speech_final: bool,
+    from_finalize: bool,
+}
+
+/// Accumulates Deepgram's finalized window segments into one turn transcript.
+#[derive(Default)]
+struct DeepgramTurn {
+    text: String,
+}
+
+impl DeepgramTurn {
+    /// Joins one finalized segment onto the turn with a single space.
+    fn append(&mut self, segment: &str) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            return;
+        }
+        if !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.text.push_str(segment);
+    }
+
+    /// The partial text of the turn in progress: finalized segments plus the
+    /// current interim window.
+    fn partial(&self, interim: &str) -> String {
+        let interim = interim.trim();
+        if interim.is_empty() {
+            return self.text.clone();
+        }
+        if self.text.is_empty() {
+            return interim.to_owned();
+        }
+        format!("{} {interim}", self.text)
+    }
+
+    /// Ends the turn with `segment`, returning the full transcript and
+    /// clearing the accumulator.
+    fn finish(&mut self, segment: &str) -> String {
+        self.append(segment);
+        std::mem::take(&mut self.text)
+    }
 }
 
 /// Maps one transcription frame; `None` is a frame the caller has no event for.
@@ -1142,29 +1252,29 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     None
 }
 
-/// Maps one Deepgram `Results` frame: non-final transcripts are partials,
-/// final ones (or the final result of a speech segment) are finals; an empty
-/// transcript carries no event.
+/// Maps one Deepgram `Results` frame. `is_final` only closes a window segment;
+/// the task accumulates segments until `speech_final` or `from_finalize` ends
+/// the turn. An empty transcript is kept because a final empty result still
+/// releases the utterance.
 fn deepgram_results(value: &Value) -> Option<SttFrame> {
     let transcript = value
         .pointer("/channel/alternatives/0/transcript")
         .and_then(Value::as_str)?;
-    if transcript.trim().is_empty() {
-        return None;
-    }
-    let is_final = value
-        .get("is_final")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || value
+    Some(SttFrame::Deepgram(DeepgramResult {
+        text: transcript.to_owned(),
+        is_final: value
+            .get("is_final")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        speech_final: value
             .get("speech_final")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
-    Some(if is_final {
-        SttFrame::Final(transcript.to_owned())
-    } else {
-        SttFrame::Partial(transcript.to_owned())
-    })
+            .unwrap_or(false),
+        from_finalize: value
+            .get("from_finalize")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }))
 }
 
 /// The failure a Deepgram `Error` frame reported, scrubbed of the credential.
