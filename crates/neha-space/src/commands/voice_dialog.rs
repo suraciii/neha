@@ -44,7 +44,8 @@ struct SmallTalkFingerprint<'a> {
 /// The Chat must be a 1:1 Chat the Account owns and may use its Bot in; a Group
 /// or Board is refused. A pending Approval, Credential request, screen wait, or
 /// Question refuses the write, so a sole Question is answered through
-/// `QuestionDecide` instead. A repeated command id with the same texts returns
+/// `QuestionDecide` instead. A Run standing aside because the listener holds
+/// the screen's control does not refuse the write. A repeated command id with the same texts returns
 /// the recorded outcome without writing again; the same command id with other
 /// texts conflicts.
 pub(crate) async fn record_small_talk(
@@ -75,8 +76,19 @@ pub(crate) async fn record_small_talk(
             .state()
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if let Some((run, wait)) = active_waits_for_chat(&*state, chat).first() {
-            return Err(smalltalk_blocked(*run, wait));
+        // A Run standing aside because the listener holds the screen is not a
+        // wait card: the microphone stays live and small talk still records.
+        let blocked = active_waits_for_chat(&*state, chat)
+            .into_iter()
+            .find(|(_, wait)| {
+                !matches!(
+                    wait,
+                    ActiveWait::Screen(screen)
+                        if screen.reason == neha::record::RunWaitReason::Control
+                )
+            });
+        if let Some((run, wait)) = blocked {
+            return Err(smalltalk_blocked(run, &wait));
         }
     }
 

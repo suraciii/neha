@@ -322,7 +322,7 @@ pub struct TierPricing {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
 pub struct RealtimeUsage {
-    /// Total input tokens, including cached input and both text and audio.
+    /// Total input tokens, including cached input, text, audio and image.
     #[serde(default)]
     pub input_tokens: u64,
     /// Total output tokens, including both text and audio.
@@ -334,6 +334,13 @@ pub struct RealtimeUsage {
     /// Input audio tokens.
     #[serde(default)]
     pub input_audio_tokens: u64,
+    /// Input image tokens (screenshots sent with the conversation).
+    ///
+    /// Like text and audio input, these are included in total
+    /// [`Self::input_tokens`]; cached image tokens are included in
+    /// [`Self::cached_input_tokens`].
+    #[serde(default)]
+    pub image_input_tokens: u64,
     /// Output text tokens.
     #[serde(default)]
     pub output_text_tokens: u64,
@@ -348,13 +355,16 @@ pub struct RealtimeUsage {
 impl RealtimeUsage {
     /// Folds the detailed realtime counters into the shared [`Usage`] shape.
     ///
-    /// Cached input is reported separately; output and reasoning stay zero
-    /// here because realtime tokens are priced by [`RealtimePricing`].
+    /// Cached input (including cached image input) is reported in `cache_read`
+    /// and the remainder (including uncached image input) in `uncached_input`,
+    /// so total input stays [`Self::input_tokens`]. Output and reasoning stay
+    /// zero here because realtime tokens are priced by [`RealtimePricing`].
     #[must_use]
     pub fn to_usage(self) -> Usage {
+        let cache_read = self.cached_input_tokens.min(self.input_tokens);
         Usage {
-            uncached_input: self.input_tokens.saturating_sub(self.cached_input_tokens),
-            cache_read: self.cached_input_tokens,
+            uncached_input: self.input_tokens.saturating_sub(cache_read),
+            cache_read,
             cache_write: 0,
             output: self.output_tokens,
             reasoning: 0,
@@ -371,8 +381,8 @@ impl From<RealtimeUsage> for Usage {
 
 /// Per-million-token pricing for a native realtime dialog Model.
 ///
-/// The rates are separate because the same response can contain text and
-/// audio input and output tokens, each with its own Provider price.
+/// The rates are separate because the same response can contain text, audio
+/// and image tokens, each with its own Provider price.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "usage.ts")]
 pub struct RealtimePricing {
@@ -390,6 +400,21 @@ pub struct RealtimePricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cached_text_input_per_million: Option<u64>,
+    /// Input image rate in micro-USD per 1,000,000 tokens.
+    ///
+    /// `None` means no explicit image rate: image tokens bill at the text
+    /// input rate and native screen inspection is not advertised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_input_per_million: Option<u64>,
+    /// Cached image input rate in micro-USD per 1,000,000 tokens.
+    ///
+    /// Absent means cached image input bills at the image input rate; when
+    /// that rate is also absent it falls back to the cached text input rate
+    /// and then the text input rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cached_image_input_per_million: Option<u64>,
 }
 
 impl RealtimePricing {
@@ -401,6 +426,17 @@ impl RealtimePricing {
             && self.audio_input_per_million == 0
             && self.audio_output_per_million == 0
             && self.cached_text_input_per_million.unwrap_or(0) == 0
+            && self.image_input_per_million.unwrap_or(0) == 0
+            && self.cached_image_input_per_million.unwrap_or(0) == 0
+    }
+
+    /// Whether this rate table explicitly prices image input.
+    ///
+    /// Only an explicit image rate lets the Talker advertise `inspect_screen`;
+    /// legacy text/audio tables remain usable for realtime conversations.
+    #[must_use]
+    pub fn has_image_pricing(&self) -> bool {
+        self.image_input_per_million.is_some()
     }
 
     /// Calculates one realtime response's cost from its detailed tokens.
@@ -408,13 +444,33 @@ impl RealtimePricing {
     pub fn calculate(&self, usage: RealtimeUsage) -> CostCalculation {
         let cached_text = usage.cached_input_tokens.min(usage.input_text_tokens);
         let uncached_text = usage.input_text_tokens.saturating_sub(cached_text);
+        // Realtime usage reports one total cached-input count. Preserve the
+        // existing text-first allocation, then attribute the remaining cached
+        // tokens to image input. Cached audio has no separate rate and keeps
+        // billing at the ordinary audio input rate.
+        let cached_image = usage
+            .cached_input_tokens
+            .saturating_sub(cached_text)
+            .min(usage.image_input_tokens);
+        let uncached_image = usage.image_input_tokens.saturating_sub(cached_image);
         let cached_rate = self
             .cached_text_input_per_million
             .unwrap_or(self.text_input_per_million);
+        let image_rate = self
+            .image_input_per_million
+            .unwrap_or(self.text_input_per_million);
+        let cached_image_rate = match self.image_input_per_million {
+            Some(_) => self.cached_image_input_per_million.unwrap_or(image_rate),
+            None => self
+                .cached_image_input_per_million
+                .or(self.cached_text_input_per_million)
+                .unwrap_or(self.text_input_per_million),
+        };
         let unattributed_input = usage.input_tokens.saturating_sub(
             usage
                 .input_text_tokens
-                .saturating_add(usage.input_audio_tokens),
+                .saturating_add(usage.input_audio_tokens)
+                .saturating_add(usage.image_input_tokens),
         );
         let unattributed_output = usage.output_tokens.saturating_sub(
             usage
@@ -448,16 +504,25 @@ impl RealtimePricing {
             .saturating_add(
                 u128::from(unattributed_output)
                     .saturating_mul(u128::from(unattributed_output_rate)),
-            );
-        let cache_savings_micro_usd =
-            if cached_text > 0 && cached_rate < self.text_input_per_million {
-                round_div_million(
-                    u128::from(cached_text)
-                        .saturating_mul(u128::from(self.text_input_per_million - cached_rate)),
-                )
-            } else {
-                0
-            };
+            )
+            .saturating_add(u128::from(uncached_image).saturating_mul(u128::from(image_rate)))
+            .saturating_add(u128::from(cached_image).saturating_mul(u128::from(cached_image_rate)));
+        let text_cache_savings = if cached_text > 0 && cached_rate < self.text_input_per_million {
+            round_div_million(
+                u128::from(cached_text)
+                    .saturating_mul(u128::from(self.text_input_per_million - cached_rate)),
+            )
+        } else {
+            0
+        };
+        let image_cache_savings = if cached_image > 0 && cached_image_rate < image_rate {
+            round_div_million(
+                u128::from(cached_image).saturating_mul(u128::from(image_rate - cached_image_rate)),
+            )
+        } else {
+            0
+        };
+        let cache_savings_micro_usd = text_cache_savings.saturating_add(image_cache_savings);
         CostCalculation {
             cost_micro_usd: round_div_million(numerator),
             cache_savings_micro_usd,
@@ -707,13 +772,25 @@ impl ModelPricing {
 
     /// Whether this Model declares a complete native realtime rate table.
     ///
-    /// Every required realtime rate is a plain `u64` in [`RealtimePricing`],
-    /// so the presence of the table is completeness; an explicit all-zero
-    /// table is a valid free rate table, while `None` means native realtime is
-    /// unavailable for the Model.
+    /// Text, audio and output rates are required plain `u64`s in
+    /// [`RealtimePricing`], so the presence of the table is completeness; an
+    /// explicit all-zero table is a valid free rate table, while `None` means
+    /// native realtime is unavailable for the Model. Optional image pricing
+    /// does not affect completeness; it only gates `inspect_screen`.
     #[must_use]
     pub fn has_complete_realtime_pricing(&self) -> bool {
         self.realtime.is_some()
+    }
+
+    /// Whether this Model declares an explicit realtime image input rate.
+    ///
+    /// The Talker advertises `inspect_screen` only when this is true; a
+    /// realtime Model without image pricing stays usable for speech.
+    #[must_use]
+    pub fn has_image_pricing(&self) -> bool {
+        self.realtime
+            .as_deref()
+            .is_some_and(RealtimePricing::has_image_pricing)
     }
 }
 
@@ -975,6 +1052,8 @@ pub fn scale_catalog_pricing_to_credits(
                 audio_input_per_million: scale(realtime.audio_input_per_million),
                 audio_output_per_million: scale(realtime.audio_output_per_million),
                 cached_text_input_per_million: realtime.cached_text_input_per_million.map(scale),
+                image_input_per_million: realtime.image_input_per_million.map(scale),
+                cached_image_input_per_million: realtime.cached_image_input_per_million.map(scale),
             })
         }),
     }
@@ -1835,6 +1914,8 @@ mod proptests {
                 audio_input_per_million: 32_000_000,
                 audio_output_per_million: 64_000_000,
                 cached_text_input_per_million: Some(400_000),
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };
@@ -1846,6 +1927,7 @@ mod proptests {
             output_text_tokens: 200_000,
             output_audio_tokens: 100_000,
             cached_input_tokens: 250_000,
+            image_input_tokens: 0,
         };
         let calculated = pricing.calculate_realtime(usage);
         assert_eq!(calculated.cost_micro_usd, 28_700_000);
@@ -1869,6 +1951,8 @@ mod proptests {
                 audio_input_per_million: 0,
                 audio_output_per_million: 0,
                 cached_text_input_per_million: None,
+                image_input_per_million: None,
+                cached_image_input_per_million: None,
             })),
             ..ModelPricing::free()
         };
@@ -1919,6 +2003,8 @@ mod proptests {
             audio_input_per_million: 32_000_000,
             audio_output_per_million: 64_000_000,
             cached_text_input_per_million: Some(400_000),
+            image_input_per_million: None,
+            cached_image_input_per_million: None,
         };
         // Provider reports only aggregate totals without text/audio breakdown.
         let totals_only = RealtimeUsage {
@@ -1938,6 +2024,7 @@ mod proptests {
             output_tokens: 500_000,
             input_text_tokens: 250_000,
             input_audio_tokens: 250_000,
+            image_input_tokens: 0,
             output_text_tokens: 250_000,
             output_audio_tokens: 0,
             cached_input_tokens: 0,
@@ -1947,5 +2034,144 @@ mod proptests {
             partial_calc.cost_micro_usd,
             1_000_000 + 8_000_000 + 16_000_000 + 4_000_000 + 16_000_000
         );
+    }
+
+    #[test]
+    fn realtime_image_tokens_bill_at_image_and_cached_image_rates() {
+        let pricing = RealtimePricing {
+            text_input_per_million: 4_000_000,
+            text_output_per_million: 16_000_000,
+            audio_input_per_million: 32_000_000,
+            audio_output_per_million: 64_000_000,
+            cached_text_input_per_million: Some(400_000),
+            image_input_per_million: Some(5_000_000),
+            cached_image_input_per_million: Some(500_000),
+        };
+        let model = ModelPricing {
+            realtime: Some(Box::new(pricing.clone())),
+            ..ModelPricing::free()
+        };
+        assert!(pricing.has_image_pricing());
+        assert!(model.has_image_pricing());
+        assert!(model.has_complete_realtime_pricing());
+        let usage = RealtimeUsage {
+            input_tokens: 200_000,
+            image_input_tokens: 200_000,
+            cached_input_tokens: 50_000,
+            ..RealtimeUsage::default()
+        };
+        let calculated = model.calculate_realtime(usage);
+        // 150k uncached * $5/M + 50k cached * $0.50/M.
+        assert_eq!(calculated.cost_micro_usd, 750_000 + 25_000);
+        // 50k cached * ($5/M - $0.50/M).
+        assert_eq!(calculated.cache_savings_micro_usd, 225_000);
+        assert_eq!(
+            usage.to_usage(),
+            Usage {
+                uncached_input: 150_000,
+                cache_read: 50_000,
+                ..Usage::default()
+            },
+            "cached image input is cache_read and uncached image input stays in total input"
+        );
+
+        // With an image rate but no cached image rate, cached images bill at
+        // the ordinary image rate and create no discount.
+        let no_cached_image = RealtimePricing {
+            cached_image_input_per_million: None,
+            ..pricing
+        };
+        let calculated = no_cached_image.calculate(RealtimeUsage {
+            input_tokens: 1_000_000,
+            image_input_tokens: 1_000_000,
+            cached_input_tokens: 250_000,
+            ..RealtimeUsage::default()
+        });
+        assert_eq!(calculated.cost_micro_usd, 5_000_000);
+        assert_eq!(calculated.cache_savings_micro_usd, 0);
+    }
+
+    #[test]
+    fn legacy_realtime_rates_keep_working_and_fall_back_to_text_for_images() {
+        let legacy: RealtimePricing = serde_json::from_value(serde_json::json!({
+            "text_input_per_million": 4_000_000,
+            "text_output_per_million": 16_000_000,
+            "audio_input_per_million": 32_000_000,
+            "audio_output_per_million": 64_000_000
+        }))
+        .expect("old realtime JSON without image fields");
+        assert_eq!(legacy.image_input_per_million, None);
+        assert_eq!(legacy.cached_image_input_per_million, None);
+        assert!(!legacy.has_image_pricing());
+        let legacy_model = ModelPricing {
+            realtime: Some(Box::new(legacy.clone())),
+            ..ModelPricing::free()
+        };
+        assert!(legacy_model.has_complete_realtime_pricing());
+        assert!(!legacy_model.has_image_pricing());
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("image_input_per_million").is_none());
+        assert!(serialized.get("cached_image_input_per_million").is_none());
+
+        // Without an explicit image rate, image tokens bill at text input
+        // rate (and cached images at cached text rate when present).
+        let image_usage = RealtimeUsage {
+            input_tokens: 1_000_000,
+            image_input_tokens: 1_000_000,
+            ..RealtimeUsage::default()
+        };
+        assert_eq!(legacy.calculate(image_usage).cost_micro_usd, 4_000_000);
+        let cached_text = RealtimePricing {
+            cached_text_input_per_million: Some(400_000),
+            ..legacy
+        };
+        let cached = cached_text.calculate(RealtimeUsage {
+            input_tokens: 1_000_000,
+            image_input_tokens: 1_000_000,
+            cached_input_tokens: 250_000,
+            ..RealtimeUsage::default()
+        });
+        assert_eq!(cached.cost_micro_usd, 100_000 + 3_000_000);
+        assert_eq!(cached.cache_savings_micro_usd, 900_000);
+    }
+
+    #[test]
+    fn image_rates_are_additive_and_count_toward_free_and_credit_scaling() {
+        let with_image: RealtimePricing = serde_json::from_value(serde_json::json!({
+            "text_input_per_million": 0,
+            "text_output_per_million": 0,
+            "audio_input_per_million": 0,
+            "audio_output_per_million": 0,
+            "image_input_per_million": 5_000_000,
+            "cached_image_input_per_million": 500_000
+        }))
+        .expect("image fields are additive");
+        assert_eq!(with_image.image_input_per_million, Some(5_000_000));
+        assert_eq!(with_image.cached_image_input_per_million, Some(500_000));
+        assert!(with_image.has_image_pricing());
+        assert!(!with_image.is_free());
+        let model = ModelPricing {
+            realtime: Some(Box::new(with_image)),
+            ..ModelPricing::free()
+        };
+        assert!(!model.is_free());
+        let scaled = scale_catalog_pricing_to_credits(&model, 720);
+        let scaled_realtime = scaled.realtime.expect("scaled realtime rates");
+        assert_eq!(scaled_realtime.image_input_per_million, Some(3_600_000));
+        assert_eq!(
+            scaled_realtime.cached_image_input_per_million,
+            Some(360_000)
+        );
+        let explicit_zero_image = RealtimePricing {
+            text_input_per_million: 0,
+            text_output_per_million: 0,
+            audio_input_per_million: 0,
+            audio_output_per_million: 0,
+            cached_text_input_per_million: None,
+            image_input_per_million: Some(0),
+            cached_image_input_per_million: Some(0),
+        };
+        assert!(explicit_zero_image.has_image_pricing());
+        assert!(explicit_zero_image.is_free());
     }
 }

@@ -133,6 +133,10 @@ type ComposerProps = Pick<
   onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
   canJumpToWait?: (kind?: VoiceSessionWaitKind) => boolean;
   waitInView?: (kind: VoiceSessionWaitKind) => boolean;
+  // Whether the Bot's Screen is open beside the Chat and the existing toggle
+  // that opens or hides it. The Dock uses them for its controlled prompt.
+  screenOpen?: boolean;
+  onScreenToggle?: () => void;
   // Tells the Chat when the live conversation has replaced the composer, so
   // the jobline and status rows never repeat what the Dock already says.
   onVoiceActiveChange?: (active: boolean) => void;
@@ -280,6 +284,9 @@ export default function Composer(props: ComposerProps) {
   const [voiceSession, setVoiceSession] = createSignal<VoiceSession | null>(null);
   const [voicePhase, setVoicePhase] = createSignal<VoiceSessionPhase>("idle");
   const [voiceEngine, setVoiceEngine] = createSignal<VoiceSessionEngine | null>(null);
+  // The Space reports when the User holds the Bot's Screen; the Dock keeps the
+  // microphone live and offers the I'm done release.
+  const [voiceScreenControlled, setVoiceScreenControlled] = createSignal(false);
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
   const [voiceMuted, setVoiceMuted] = createSignal(false);
   const [voiceWaiting, setVoiceWaiting] = createSignal<VoiceSessionWait | null>(null);
@@ -296,6 +303,9 @@ export default function Composer(props: ComposerProps) {
   // diagnostic, so late callbacks stop at the door.
   const owner = getOwner();
   const gone = () => owner !== null && isDisposed(owner);
+  // A server open_screen request is one open, not a toggle: remember it until
+  // control ends so a retried frame cannot close the Screen again.
+  let screenOpenRequested = false;
   let press: DictationPress | null = null;
   // A Cmd/Ctrl+D press is held until the D key comes up; releasing it ends
   // the same recording, so one press never leaves the microphone running.
@@ -372,6 +382,8 @@ export default function Composer(props: ComposerProps) {
   function resetVoiceView() {
     setVoicePhase("idle");
     setVoiceEngine(null);
+    setVoiceScreenControlled(false);
+    screenOpenRequested = false;
     setVoiceMuted(false);
     setVoiceWaiting(null);
     setVoiceError(null);
@@ -419,6 +431,8 @@ export default function Composer(props: ComposerProps) {
     const initialMode = voiceSessionMode();
     setVoiceMode(initialMode);
     setVoiceEngine(null);
+    setVoiceScreenControlled(false);
+    screenOpenRequested = false;
     setVoiceMuted(false);
     setVoiceWaiting(null);
     setVoiceError(null);
@@ -447,6 +461,8 @@ export default function Composer(props: ComposerProps) {
             if (phase === "failed" || phase === "closed") {
               setVoiceTranscript(null);
               setVoiceAecActive(null);
+              setVoiceScreenControlled(false);
+              screenOpenRequested = false;
             }
             // A transient failure notice clears as soon as the conversation is
             // live again; terminal failures stay until the reader leaves.
@@ -489,11 +505,45 @@ export default function Composer(props: ComposerProps) {
         },
         onReady: (ready) => {
           if (gone()) return;
-          untrack(() => setVoiceEngine(ready.engine));
+          untrack(() => {
+            setVoiceEngine(ready.engine);
+            if (ready.engine !== "native") {
+              setVoiceScreenControlled(false);
+              screenOpenRequested = false;
+            }
+          });
         },
         onEngineChanged: (change) => {
           if (gone()) return;
-          untrack(() => setVoiceEngine(change.engine));
+          untrack(() => {
+            setVoiceEngine(change.engine);
+            if (change.engine !== "native") {
+              setVoiceScreenControlled(false);
+              screenOpenRequested = false;
+            }
+          });
+        },
+        onScreenControl: (control) => {
+          if (gone()) return;
+          untrack(() => {
+            setVoiceScreenControlled(control.controlled);
+            if (!control.controlled) {
+              screenOpenRequested = false;
+              return;
+            }
+            // The Space asked for the Screen when Take control paused the Run;
+            // never toggle an already-open Screen closed, and issue one open
+            // request even if the Space repeats the frame.
+            if (
+              control.openScreen &&
+              !screenOpenRequested &&
+              props.screenOpen !== true &&
+              props.onScreenToggle
+            ) {
+              screenOpenRequested = true;
+              props.onScreenToggle();
+            }
+          });
         },
         onMute: (muted) => {
           if (gone()) return;
@@ -509,6 +559,8 @@ export default function Composer(props: ComposerProps) {
           untrack(() => {
             setVoiceTranscript(null);
             setVoiceAecActive(null);
+            setVoiceScreenControlled(false);
+            screenOpenRequested = false;
             if (close.reason === "hangup") {
               closeVoiceDock();
               return;
@@ -875,6 +927,23 @@ export default function Composer(props: ComposerProps) {
     () => voiceSessionAvailable(),
     (available) => {
       if (!available) untrack(() => stopVoiceDock());
+    },
+  );
+  // Screen control belongs to the native engine and its Labs flag: a fallback
+  // or a retired flag clears the controlled prompt even before the next frame.
+  createEffect(
+    () => ({ engine: voiceDockEngine(), live: voiceLiveTalker() }),
+    (next, previous) => {
+      if (previous === undefined) return;
+      if (
+        (previous.live && !next.live) ||
+        (previous.engine === "native" && next.engine !== "native")
+      ) {
+        untrack(() => {
+          setVoiceScreenControlled(false);
+          screenOpenRequested = false;
+        });
+      }
     },
   );
   let wasRetiring: boolean | undefined;
@@ -1896,6 +1965,9 @@ export default function Composer(props: ComposerProps) {
                 phase={voicePhase()}
                 mode={voiceMode()}
                 engine={voiceDockEngine()}
+                screenControlled={voiceScreenControlled()}
+                screenOpen={props.screenOpen === true}
+                onOpenScreen={props.onScreenToggle}
                 muted={voiceMuted()}
                 level={voiceLevel()}
                 waiting={voiceWaiting()}

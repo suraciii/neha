@@ -8,7 +8,7 @@ export type VoiceClientFrame = { "type": "start",
 /**
  * `hands_free` or `push_to_talk`; unknown values keep the current mode.
  */
-mode?: string | null, } | { "type": "stop" } | { "type": "cancel" } | { "type": "barge_in" } | { "type": "stop_work" } | { "type": "mode",
+mode?: string | null, } | { "type": "stop" } | { "type": "cancel" } | { "type": "barge_in" } | { "type": "stop_work" } | { "type": "release_screen_control" } | { "type": "mode",
 /**
  * `hands_free` or `push_to_talk`; unknown values keep the current mode.
  */
@@ -285,7 +285,15 @@ reason: string, } | { "type": "turn_detection",
 /**
  * Whether the Space still drives utterances from upstream VAD.
  */
-server_vad: boolean, } | { "type": "audio_format",
+server_vad: boolean, } | { "type": "screen_control",
+/**
+ * Whether a listener is holding Screen control right now.
+ */
+controlled: boolean,
+/**
+ * Whether the client should open the Screen to show it.
+ */
+open_screen: boolean, } | { "type": "audio_format",
 /**
  * `pcm` (24 kHz Int16LE) or `mp3`.
  */

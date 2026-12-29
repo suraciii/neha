@@ -23,7 +23,8 @@ pub use realtime::{
 };
 pub mod realtime_dialog;
 pub use realtime_dialog::{
-    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeUsage,
+    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition,
+    RealtimeToolOutputPart, RealtimeUsage,
 };
 mod ws;
 

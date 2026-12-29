@@ -22,6 +22,7 @@ use super::{
 };
 use neha::model::SpeechRole;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::usage::ModelPricing;
 
 fn home() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -492,7 +493,7 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
 
     // Native realtime dialog Models ship with fixed realtime rates and never
     // become a chat default or a catalog search hit.
-    for (id, name, text_in, text_out, audio_in, audio_out, cached) in [
+    for (id, name, text_in, text_out, audio_in, audio_out, cached_text, image_in, cached_image) in [
         (
             "gpt-realtime",
             "GPT-Realtime",
@@ -501,6 +502,8 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
             32_000_000,
             64_000_000,
             400_000,
+            5_000_000,
+            500_000,
         ),
         (
             "gpt-realtime-mini",
@@ -510,6 +513,8 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
             10_000_000,
             20_000_000,
             60_000,
+            800_000,
+            80_000,
         ),
     ] {
         let realtime = &openai.models[id];
@@ -525,7 +530,17 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
         assert_eq!(rates.text_output_per_million, text_out);
         assert_eq!(rates.audio_input_per_million, audio_in);
         assert_eq!(rates.audio_output_per_million, audio_out);
-        assert_eq!(rates.cached_text_input_per_million, Some(cached));
+        assert_eq!(rates.cached_text_input_per_million, Some(cached_text));
+        assert_eq!(rates.image_input_per_million, Some(image_in));
+        assert_eq!(rates.cached_image_input_per_million, Some(cached_image));
+        assert!(rates.has_image_pricing());
+        assert!(
+            realtime
+                .pricing
+                .as_ref()
+                .is_some_and(ModelPricing::has_image_pricing),
+            "{id} advertises inspect_screen"
+        );
     }
     assert_ne!(openai.default_model_name().as_deref(), Some("gpt-realtime"));
     assert_ne!(

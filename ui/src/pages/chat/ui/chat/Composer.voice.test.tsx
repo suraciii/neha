@@ -91,6 +91,7 @@ interface FakeSession {
   setMode: ReturnType<typeof vi.fn>;
   setMuted: ReturnType<typeof vi.fn>;
   setInputDevice: ReturnType<typeof vi.fn>;
+  releaseScreenControl: ReturnType<typeof vi.fn>;
 }
 
 interface OpenedSession {
@@ -112,6 +113,7 @@ function installVoiceSessions(): void {
       setMode: vi.fn(),
       setMuted: vi.fn(),
       setInputDevice: vi.fn(),
+      releaseScreenControl: vi.fn(),
     };
     opened.push({ session, options });
     return session;
@@ -137,6 +139,8 @@ function mount(
     onOpenModelsSettings?: () => void;
     waitInView?: (kind: VoiceSessionWaitKind) => boolean;
     onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
+    screenOpen?: boolean;
+    onScreenToggle?: () => void;
   } = {},
 ) {
   const [draft, setDraft] = createSignal(options.draft ?? "");
@@ -150,6 +154,7 @@ function mount(
   const [featureFlags, setFeatureFlags] = createSignal<Record<string, boolean>>(
     options.featureFlags ?? { voice_realtime: true },
   );
+  const [screenOpen, setScreenOpen] = createSignal(options.screenOpen ?? false);
   const [statusValue, setStatusValue] = createSignal<ChatStatus>("idle");
   const [approvals, setApprovals] = createSignal<Approval[]>([]);
   const edits = { count: 0 };
@@ -245,6 +250,8 @@ function mount(
         waitInView={options.waitInView}
         canJumpToWait={() => true}
         onJumpToWait={options.onJumpToWait}
+        screenOpen={screenOpen()}
+        onScreenToggle={options.onScreenToggle}
         retiring={retiring()}
         modelBlockedPlaceholder={options.modelBlockedPlaceholder}
         identity={identity}
@@ -262,6 +269,7 @@ function mount(
     setBusy,
     setRetiring,
     setFeatureFlags,
+    setScreenOpen: (value: boolean) => flush(() => setScreenOpen(value)),
     setStatus: (value: ChatStatus) => flush(() => setStatusValue(value)),
     setApprovals: (value: Approval[]) => flush(() => setApprovals(value)),
     onOpenModelsSettings,
@@ -706,6 +714,88 @@ describe("the composer's voice conversation entry", () => {
     await waitFor(() => expect(screen.view.queryByRole("button", { name: "Hang up" })).toBeNull());
   });
 
+  it("opens the Screen on Take control, keeps the mic live, and releases it from the Dock", async () => {
+    const onScreenToggle = vi.fn();
+    const screen = mount({
+      featureFlags: { voice_realtime: true, voice_live_talker: true },
+      screenOpen: false,
+      onScreenToggle,
+    });
+    const { session, options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    flush(() =>
+      callbacks.onReady?.({
+        streamingStt: false,
+        ttsWire: "http",
+        mode: "hands_free",
+        serverVad: false,
+        engine: "native",
+      }),
+    );
+    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+
+    flush(() => callbacks.onScreenControl?.({ controlled: true, openScreen: true }));
+    expect(onScreenToggle).toHaveBeenCalledTimes(1);
+    expect(
+      screen.view.getByText("You are controlling the Screen. Say I'm done or select I'm done."),
+    ).toBeTruthy();
+    expect(
+      screen.view.getByRole<HTMLButtonElement>("button", { name: "Mute microphone" }).disabled,
+    ).toBe(false);
+
+    // The Space asked to open the Screen; the existing toggle opened it. While
+    // the prop still says closed, Open screen is offered and invokes the same
+    // toggle; once the parent reports it open, the redundant action disappears.
+    const open = screen.view.getByRole("button", { name: "Open screen" });
+    flush(() => fireEvent.click(open));
+    expect(onScreenToggle).toHaveBeenCalledTimes(2);
+    screen.setScreenOpen(true);
+    expect(screen.view.queryByRole("button", { name: "Open screen" })).toBeNull();
+
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "I'm done" })));
+    expect(session.releaseScreenControl).toHaveBeenCalledTimes(1);
+    expect(session.hangUp).not.toHaveBeenCalled();
+
+    flush(() => callbacks.onScreenControl?.({ controlled: false, openScreen: false }));
+    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(screen.view.queryByRole("button", { name: "I'm done" })).toBeNull();
+  });
+
+  it("clears Screen control on engine fallback or when the native flag retires, without hanging up", async () => {
+    const screen = mount({
+      featureFlags: { voice_realtime: true, voice_live_talker: true },
+      onScreenToggle: vi.fn(),
+    });
+    const { session, options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    const ready = {
+      streamingStt: false,
+      ttsWire: "http",
+      mode: "hands_free" as const,
+      serverVad: false,
+      engine: "native" as const,
+    };
+
+    flush(() => callbacks.onReady?.(ready));
+    flush(() => callbacks.onScreenControl?.({ controlled: true, openScreen: false }));
+    expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
+
+    // A native fallback keeps the call alive and clears the controlled UI.
+    flush(() => callbacks.onEngineChanged?.({ engine: "cascade", reason: "flag_off" }));
+    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(session.hangUp).not.toHaveBeenCalled();
+
+    flush(() => callbacks.onEngineChanged?.({ engine: "native" }));
+    flush(() => callbacks.onScreenControl?.({ controlled: true, openScreen: false }));
+    expect(screen.view.getByText(/You are controlling the Screen/)).toBeTruthy();
+
+    // Retiring the Labs flag also clears the controlled UI; the call stays.
+    flush(() => screen.setFeatureFlags({ voice_realtime: true, voice_live_talker: false }));
+    expect(screen.view.queryByText(/You are controlling the Screen/)).toBeNull();
+    expect(session.hangUp).not.toHaveBeenCalled();
+    expect(screen.view.queryByRole("button", { name: "Hang up" })).not.toBeNull();
+  });
+
   it("hangs up an active voice conversation when voice_realtime turns off", async () => {
     const screen = mount({ featureFlags: { voice_realtime: true } });
     const { session } = await openDock(screen.container);
@@ -737,6 +827,7 @@ describe("the Android shell's voice call channel", () => {
         setMode: vi.fn(),
         setMuted: vi.fn(),
         setInputDevice: vi.fn(),
+        releaseScreenControl: vi.fn(),
       };
       opened.push({ session, options });
       return session;

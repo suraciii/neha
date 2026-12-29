@@ -69,6 +69,8 @@ const chatActions: Record<ChatActionsKey, string> = {
   // 一对一对话里的实时语音：状态、按钮、只做口头简报的等待，以及各种温和的失败提示。
   // 高风险审批与凭证始终留在屏幕上由用户手点。
   "chatActions.voiceDock.liveVoice": "实时语音",
+  "chatActions.voiceDock.screenControlled": "你正在控制屏幕。说“我用完了”，或点按“我用完了”。",
+  "chatActions.voiceDock.openScreen": "打开屏幕",
   "chatActions.voiceDock.open": "语音对话 · 开始语音对话，说完就发送",
   "chatActions.voiceDock.openTitle": "开始语音对话，说完就会发送",
   "chatActions.voiceDock.close": "关闭语音对话",
@@ -114,6 +116,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.realtimeFailed": "实时语音暂时出现问题，对话仍可继续。",
   "chatActions.voiceDock.realtimeUnavailable": "实时语音暂时不可用，对话仍可继续。",
   "chatActions.voiceDock.voiceDelegationBlocked": "请先处理当前待处理事项，再试一次。",
+  "chatActions.voiceDock.screenControlledError": "你正在控制屏幕，请先点按“我用完了”。",
   "chatActions.voiceDock.rateLimited": "语音服务正忙，请稍后再试。",
   "chatActions.voiceDock.quota": "语音额度暂时用完了。",
   "chatActions.voiceDock.permissionDenied":

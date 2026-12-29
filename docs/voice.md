@@ -256,8 +256,20 @@ deployment allows a WebSocket to that Provider; otherwise, or if the Provider
 fails during setup, the conversation continues on the cascade engine without
 asking you to start again. Turning **Live voice** off during a call keeps the
 call and switches to cascade; turning **Real-time voice conversation** off
-still ends the call. The native engine is Hands-free only and does not support
-Screen tools or Companion-bar control yet. It records ordinary small talk as
+still ends the call. The native engine is Hands-free only. During a native call
+you can ask about the Bot's current Screen, take control of it, give control
+back, or stop the current work by voice; Companion-bar control is not part of
+this release yet. Screen questions require the Bot owner's account, an online
+Computer with a Screen, and either an open Watch for that Bot or an active Run;
+the Screens are not captured in cold start. A screen capture is sent to the
+Realtime Model for that one answer and is not written to the Chat or Blob
+store. Local consent and Ask rules are respected, and a pending approval,
+credential request, Control request, or Question blocks Screen inspection.
+Taking control pauses the Bot's Screen actions without hanging up or muting the
+voice call: the Dock says you are controlling the Screen and offers **I'm done**
+(or say "I'm done"/"resume the screen"). Approval and credential cards still
+have to be answered on their cards. Saying "stop this" stops the Bot's current
+main work in the Chat, not quiet background work or Subagents. It records ordinary small talk as
 your Message plus the Bot's completed reply, and delegates work to the Bot's
 normal Run through the `delegate_to_bot` tool; a reply that you interrupt is not
 written with words you did not hear, so a completely interrupted small-talk
@@ -265,8 +277,10 @@ turn records only your Message. Approvals, credential requests, and Control
 requests are still answered only on their card. The Dock shows a quiet **Live
 voice** label while the native engine is active. Native usage is recorded as
 speech usage with the Bot attribution and is priced from the Realtime Model's
-audio/text rates; this release does not yet distinguish native live usage from
-read-aloud in the usage report.
+audio/text and image rates when it has them; this release does not yet
+distinguish native live usage from read-aloud in the usage report. A Realtime
+Model without an image rate can still run a voice conversation, but it is not
+offered Screen inspection.
 
 1. Open a Chat, leave the composer empty, and select the dark **Talk** button at
    the right of the composer (accessible name **Talk · Start a voice

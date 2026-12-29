@@ -249,6 +249,7 @@ interface CallbackMocks {
   onMode: ReturnType<typeof vi.fn>;
   onMute: ReturnType<typeof vi.fn>;
   onEngineChanged: ReturnType<typeof vi.fn>;
+  onScreenControl: ReturnType<typeof vi.fn>;
   onReady: ReturnType<typeof vi.fn>;
   onAec: ReturnType<typeof vi.fn>;
   onClose: ReturnType<typeof vi.fn>;
@@ -280,6 +281,7 @@ function makeCallbacks(): CallbackMocks {
     onMode: vi.fn(),
     onMute: vi.fn(),
     onEngineChanged: vi.fn(),
+    onScreenControl: vi.fn(),
     onReady: vi.fn(),
     onAec: vi.fn(),
     onClose: vi.fn(),
@@ -2822,6 +2824,8 @@ describe("native engine negotiation and playback clock", () => {
       seq: 1,
       played_ms: 50,
     });
+    env.transport.message({ type: "screen_control", controlled: true, open_screen: false });
+    expect(env.session.screenControlled()).toBe(true);
 
     env.transport.message({ type: "engine_changed", engine: "cascade", reason: "flag_off" });
     expect(env.callbacks.onEngineChanged).toHaveBeenCalledWith({
@@ -2831,6 +2835,11 @@ describe("native engine negotiation and playback clock", () => {
     expect(env.session.engine()).toBe("cascade");
     expect(env.session.ready()?.engine).toBe("cascade");
     expect(env.session.ready()?.serverVad).toBe(false);
+    expect(env.session.screenControlled()).toBe(false);
+    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+      controlled: false,
+      openScreen: false,
+    });
     expect(playbackCalls(playback, "stop").length).toBeGreaterThanOrEqual(1);
 
     // Late native progress is ignored after the switch.
@@ -2869,6 +2878,114 @@ describe("native engine negotiation and playback clock", () => {
       });
       expect(env.session.phase()).not.toBe("failed");
     }
+    env.session.hangUp();
+  });
+});
+
+describe("Screen control during a live conversation", () => {
+  it("tracks Screen control independently and releases only after the Space told it", async () => {
+    const env = setup();
+    await open(env, { engine: "native" });
+    expect(env.session.screenControlled()).toBe(false);
+    // An older Space never sends screen_control, so it never receives release.
+    env.session.releaseScreenControl();
+    expect(
+      env.transport.jsonFrames().some((frame) => frame.type === "release_screen_control"),
+    ).toBe(false);
+
+    env.transport.message({ type: "screen_control", controlled: true, open_screen: true });
+    expect(env.session.screenControlled()).toBe(true);
+    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+      controlled: true,
+      openScreen: true,
+    });
+    // Control is not a wait and does not mute or pause the microphone.
+    expect(env.session.waiting()).toBeNull();
+    expect(env.session.muted()).toBe(false);
+    expect(env.session.phase()).not.toBe("waiting");
+    emitCapture(0.05, pcmFrame(1));
+    expect(env.transport.binaryFrames()).toHaveLength(1);
+
+    env.session.releaseScreenControl();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "release_screen_control" });
+    // The Space owns the release result; the client keeps its state until told.
+    expect(env.session.screenControlled()).toBe(true);
+    env.transport.message({ type: "screen_control", controlled: false, open_screen: false });
+    expect(env.session.screenControlled()).toBe(false);
+    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+      controlled: false,
+      openScreen: false,
+    });
+    const releases = env.transport
+      .jsonFrames()
+      .filter((frame) => frame.type === "release_screen_control").length;
+    env.session.releaseScreenControl();
+    expect(
+      env.transport.jsonFrames().filter((frame) => frame.type === "release_screen_control"),
+    ).toHaveLength(releases);
+    env.session.hangUp();
+  });
+
+  it("keeps old Spaces without screen_control unchanged", async () => {
+    const env = setup();
+    await open(env);
+    expect(env.session.screenControlled()).toBe(false);
+    env.session.releaseScreenControl();
+    expect(
+      env.transport.jsonFrames().some((frame) => frame.type === "release_screen_control"),
+    ).toBe(false);
+    expect(env.callbacks.onScreenControl).not.toHaveBeenCalled();
+    env.session.hangUp();
+  });
+
+  it("keeps Screen control through barge, releases it explicitly, and clears on close", async () => {
+    const env = setup();
+    await open(env, { engine: "native" });
+    env.transport.message({ type: "screen_control", controlled: true, open_screen: false });
+    expect(env.session.screenControlled()).toBe(true);
+    env.session.bargeIn();
+    expect(env.session.screenControlled()).toBe(true);
+    expect(env.callbacks.onScreenControl).not.toHaveBeenLastCalledWith({
+      controlled: false,
+      openScreen: false,
+    });
+    env.session.releaseScreenControl();
+    expect(env.session.screenControlled()).toBe(true);
+    expect(
+      env.transport.jsonFrames().some((frame) => frame.type === "release_screen_control"),
+    ).toBe(true);
+
+    env.transport.message({ type: "screen_control", controlled: false, open_screen: false });
+    expect(env.session.screenControlled()).toBe(false);
+    env.transport.message({ type: "screen_control", controlled: true, open_screen: false });
+    expect(env.session.screenControlled()).toBe(true);
+    env.session.hangUp();
+    expect(env.session.screenControlled()).toBe(false);
+    expect(env.callbacks.onScreenControl).toHaveBeenLastCalledWith({
+      controlled: false,
+      openScreen: false,
+    });
+
+    const fresh = setup();
+    await open(fresh);
+    expect(fresh.session.screenControlled()).toBe(false);
+    fresh.session.hangUp();
+  });
+
+  it("maps screen_controlled to a calm recoverable failure without ending the call", async () => {
+    const env = setup();
+    await open(env, { engine: "native" });
+    env.transport.message({
+      type: "error",
+      code: "screen_controlled",
+      message: "upstream detail",
+    });
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "screen-controlled",
+      message: "upstream detail",
+      recoverable: true,
+    });
+    expect(env.session.phase()).not.toBe("failed");
     env.session.hangUp();
   });
 });
