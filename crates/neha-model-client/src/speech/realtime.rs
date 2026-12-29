@@ -1,9 +1,9 @@
 //! Realtime speech over WebSockets: transcription in, synthesis out.
 //!
-//! Three transcription dialects turn a live 16 kHz PCM stream into partial and
+//! Four transcription dialects turn a live 16 kHz PCM stream into partial and
 //! final transcripts: OpenAI Realtime Transcription, DashScope Qwen3-ASR
-//! Realtime, and Deepgram Nova (`/v1/listen`). DashScope CosyVoice turns text
-//! into a stream of 24 kHz PCM; a
+//! Realtime, Deepgram Nova (`/v1/listen`), and Deepgram Flux (`/v2/listen`).
+//! DashScope CosyVoice turns text into a stream of 24 kHz PCM; a
 //! synthesis session keeps its socket across tasks, so text queued after one
 //! task finished starts the next on the same connection. Each session owns
 //! one socket and a background task that speaks the wire protocol, so a
@@ -56,6 +56,9 @@ pub enum SttDialect {
     DashScopeQwen,
     /// Deepgram Nova streaming (`/v1/listen`), which reads raw 16 kHz PCM.
     DeepgramNova,
+    /// Deepgram Flux conversational STT (`/v2/listen`), which reads raw 16 kHz
+    /// PCM and reports turns through `TurnInfo`.
+    DeepgramFlux,
 }
 
 impl From<neha::model::StreamingTranscribeKind> for SttDialect {
@@ -64,6 +67,7 @@ impl From<neha::model::StreamingTranscribeKind> for SttDialect {
             neha::model::StreamingTranscribeKind::OpenAiRealtime => Self::OpenAi,
             neha::model::StreamingTranscribeKind::DashScopeQwenRealtime => Self::DashScopeQwen,
             neha::model::StreamingTranscribeKind::DeepgramNova => Self::DeepgramNova,
+            neha::model::StreamingTranscribeKind::DeepgramFlux => Self::DeepgramFlux,
         }
     }
 }
@@ -436,7 +440,7 @@ impl ModelClient {
             })),
             // Deepgram configures the stream in the socket URL and starts
             // transcribing raw binary audio as soon as the socket opens.
-            SttDialect::DeepgramNova => None,
+            SttDialect::DeepgramNova | SttDialect::DeepgramFlux => None,
         };
         if let Some(session) = session {
             send_json(&mut socket, &with_event_id(request.dialect, session)).await?;
@@ -542,7 +546,7 @@ impl ModelClient {
 fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError> {
     let mut url = parse_base(request.base_url)?;
     let mut headers = match request.dialect {
-        SttDialect::DeepgramNova => token_auth(request.api_key)?,
+        SttDialect::DeepgramNova | SttDialect::DeepgramFlux => token_auth(request.api_key)?,
         SttDialect::OpenAi | SttDialect::DashScopeQwen => bearer(request.api_key)?,
     };
     match request.dialect {
@@ -556,7 +560,7 @@ fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError
             url.query_pairs_mut().append_pair("model", request.model);
         }
         SttDialect::DeepgramNova => {
-            deepgram_segment(&mut url, "listen");
+            deepgram_segment(&mut url, "v1", "listen");
             let mut query = url.query_pairs_mut();
             query.append_pair("model", request.model);
             query.append_pair("encoding", "linear16");
@@ -575,6 +579,22 @@ fn stt_endpoint(request: &RealtimeSttRequest<'_>) -> Result<Endpoint, ModelError
             } else {
                 // Manual dictation ends a turn only on Finalize/CloseStream.
                 query.append_pair("endpointing", "false");
+            }
+        }
+        SttDialect::DeepgramFlux => {
+            deepgram_segment(&mut url, "v2", "listen");
+            let mut query = url.query_pairs_mut();
+            query.append_pair("model", request.model);
+            query.append_pair("encoding", "linear16");
+            query.append_pair("sample_rate", "16000");
+            if request.turn_detection.is_some() {
+                query.append_pair("eot_threshold", "0.7");
+                query.append_pair("eot_timeout_ms", "5000");
+            } else {
+                // Manual dictation suppresses model end-of-turn; ForceEndTurn
+                // ends the turn instead.
+                query.append_pair("eot_threshold", "1.0");
+                query.append_pair("eot_timeout_ms", "30000");
             }
         }
     }
@@ -606,17 +626,24 @@ pub(super) fn dashscope_segment(url: &mut reqwest::Url, segment: &str) {
     url.set_path(&format!("{base}/{segment}"));
 }
 
-/// Points the URL at Deepgram's `/v1/listen` endpoint, keeping an existing
-/// `/v1` path segment and any prefix before it.
-fn deepgram_segment(url: &mut reqwest::Url, segment: &str) {
-    let base = url.path().trim_end_matches('/');
-    let has_v1 = url.path().split('/').any(|part| part == "v1");
-    let path = if has_v1 {
-        format!("{base}/{segment}")
+/// Points the URL at Deepgram's `/<version>/<segment>` endpoint, keeping any
+/// path prefix and replacing an earlier API version (such as a configured
+/// `/v1` base) with the protocol's own version.
+fn deepgram_segment(url: &mut reqwest::Url, version: &str, segment: &str) {
+    let mut parts: Vec<String> = url
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if let Some(part) = parts.iter_mut().find(|part| *part == "v1" || *part == "v2") {
+        *part = version.to_owned();
     } else {
-        format!("{base}/v1/{segment}")
-    };
-    url.set_path(&path);
+        parts.push(version.to_owned());
+    }
+    parts.push(segment.to_owned());
+    url.set_path(&format!("/{}", parts.join("/")));
 }
 
 /// The `Authorization: Token <key>` header Deepgram expects; an empty key
@@ -662,7 +689,7 @@ fn turn_detection_settings(dialect: SttDialect, detection: Option<SttTurnDetecti
         (_, None) => Value::Null,
         // Deepgram configures VAD and endpointing in the socket query string
         // and carries no session update.
-        (SttDialect::DeepgramNova, _) => Value::Null,
+        (SttDialect::DeepgramNova | SttDialect::DeepgramFlux, _) => Value::Null,
         (SttDialect::OpenAi, Some(SttTurnDetection::SemanticVad { eagerness })) => json!({
             "type": "semantic_vad",
             "eagerness": eagerness.as_str(),
@@ -759,8 +786,9 @@ async fn stt_task(
                     if vad {
                         vad_audio_bytes = vad_audio_bytes.saturating_add(byte_len);
                     }
-                    let deepgram_empty =
-                        dialect == SttDialect::DeepgramNova && audio.is_empty();
+                    let deepgram_binary =
+                        matches!(dialect, SttDialect::DeepgramNova | SttDialect::DeepgramFlux);
+                    let deepgram_empty = deepgram_binary && audio.is_empty();
                     let sent = if deepgram_empty {
                         // Deepgram receives raw binary audio; never a frame
                         // with no bytes.
@@ -784,7 +812,7 @@ async fn stt_task(
                             send_json(&mut writer, &frame).await
                         }
                         // Deepgram reads raw 16 kHz PCM16LE binary frames.
-                        SttDialect::DeepgramNova => {
+                        SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
                             send_message(&mut writer, Message::binary(audio)).await
                         }
                         }
@@ -823,7 +851,7 @@ async fn stt_task(
                         }
                         // Deepgram ends the stream after flushing its final
                         // transcripts; the socket closes or sends CloseStream.
-                        SttDialect::DeepgramNova => {
+                        SttDialect::DeepgramNova | SttDialect::DeepgramFlux => {
                             send_json(&mut writer, &json!({"type": "CloseStream"})).await
                         }
                         // With turn detection the Provider ends utterances
@@ -950,6 +978,7 @@ where
 {
     match dialect {
         SttDialect::DeepgramNova => send_json(writer, &json!({"type": "Finalize"})).await,
+        SttDialect::DeepgramFlux => send_json(writer, &json!({"type": "ForceEndTurn"})).await,
         SttDialect::OpenAi | SttDialect::DashScopeQwen => {
             send_json(
                 writer,
@@ -1203,6 +1232,9 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     let text = |key: &str| value.get(key).and_then(Value::as_str);
     match kind {
         "Results" => return deepgram_results(value),
+        "TurnInfo" => return flux_turn_info(value),
+        "Connected" => return None,
+        "FatalError" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
         "SpeechStarted" => return Some(SttFrame::SpeechStarted),
         "UtteranceEnd" => return Some(SttFrame::SpeechStopped),
         "Error" => return Some(SttFrame::Failed(deepgram_error(value, secrets))),
@@ -1252,6 +1284,24 @@ fn stt_frame(value: &Value, secrets: &SecretSet) -> Option<SttFrame> {
     None
 }
 
+/// Maps one Deepgram Flux `TurnInfo` frame. Only `EndOfTurn` finishes the
+/// turn; eager end-of-turn predictions can be resumed and stay partial.
+fn flux_turn_info(value: &Value) -> Option<SttFrame> {
+    let event = value.get("event").and_then(Value::as_str)?;
+    let transcript = value
+        .get("transcript")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match event {
+        "StartOfTurn" => Some(SttFrame::SpeechStarted),
+        "Update" | "EagerEndOfTurn" | "TurnResumed" => {
+            (!transcript.trim().is_empty()).then(|| SttFrame::Partial(transcript.to_owned()))
+        }
+        "EndOfTurn" => Some(SttFrame::Final(transcript.to_owned())),
+        _ => None,
+    }
+}
+
 /// Maps one Deepgram `Results` frame. `is_final` only closes a window segment;
 /// the task accumulates segments until `speech_final` or `from_finalize` ends
 /// the turn. An empty transcript is kept because a final empty result still
@@ -1282,8 +1332,10 @@ fn deepgram_error(value: &Value, secrets: &SecretSet) -> ModelError {
     let message = [
         "/description",
         "/message",
+        "/code",
         "/error/description",
         "/error/message",
+        "/error/code",
         "/error",
     ]
     .into_iter()

@@ -99,9 +99,9 @@ fallback for another live Model. Add them as a custom Provider:
 
 Name-based classification also recognizes `nova-2*`, `nova-3*`, `deepgram` +
 `nova`, and dated or vendor-prefixed forms, so a manually declared Nova Model
-keeps working through a protocol or metadata refresh. Flux is not supported
-yet: it uses a different v2 event model and is not classified as a Nova
-streaming transcriber. No catalog overlay or fixed pricing ships for Deepgram;
+keeps working through a protocol or metadata refresh. Deepgram Flux is a
+separate streaming protocol (below), not a Nova transcriber. No catalog
+overlay or fixed pricing ships for Deepgram;
 configure the Model's pricing if the Space enforces monthly spending limits.
 Hold-to-talk and dictation send a manual commit (`Finalize`) with endpointing
 disabled, while Hands-free uses Deepgram server-side VAD and endpointing.
@@ -112,6 +112,35 @@ finalizes as an empty transcript, so the utterance is released instead of
 waiting for the fallback timeout. The protocol paths are covered by
 fake-WebSocket tests; a real Deepgram API key is required to verify live
 TLS/authentication, VAD, `Finalize`, and transcripts, and is not verified here.
+
+### Deepgram Flux streaming
+
+Deepgram Flux Models (`flux-general-en`, `flux-general-multi`, and their
+versioned forms) stream over Deepgram's `/v2/listen` WebSocket. Configure them
+through the same custom speech-only Provider as Nova:
+
+- **Base URL**: `https://api.deepgram.com`.
+- **API key**: the Deepgram key (sent as `Authorization: Token <key>`).
+- **Model**: `flux-general-en` or `flux-general-multi` declared with the
+  explicit **Speech-to-text** role.
+
+Flux is conversational speech-to-text with built-in turn detection. Flux TTS
+voices (`flux-<voice>-<lang>` without `general`) are not speech-to-text Models
+and are not supported. Flux is streaming-only in Neha: the Space never sends it
+to `/audio/transcriptions`, so it has no HTTP upload fallback and is not a
+native Realtime dialog Model. No catalog overlay or fixed pricing ships;
+configure the Model's pricing if the Space enforces monthly spending limits.
+
+Hands-free uses Flux's built-in turn detection; Automatic, Semantic and Server
+preferences all resolve to server-side turn detection, while an explicit
+**Off** keeps the local gate. Hold-to-talk and dictation send `ForceEndTurn`
+after audio to commit manually and close with `CloseStream`; Flux has no
+`Finalize` or `KeepAlive` control. `EagerEndOfTurn` and `TurnResumed` are only
+predictions and never end an utterance; only `EndOfTurn` produces the final
+transcript, and an empty `EndOfTurn` releases the utterance as an empty final.
+The protocol paths are covered by fake-WebSocket tests; a real Deepgram API
+key is required to verify live TLS/authentication, Flux turn detection,
+`ForceEndTurn`, and transcripts, and is not verified here.
 
 ### Automatic selection
 
@@ -152,8 +181,8 @@ only after local speech is detected, so a silent take never uploads audio. If
 that socket is unavailable, the Space refuses it, or a recoverable failure
 happens before the final transcript, the original recording falls back to the
 existing upload path once; a finished transcript is never uploaded twice.
-Deepgram Nova Models are streaming-only, so they never receive that upload:
-a failed live session can only fall back to a separate HTTP-capable
+Deepgram Nova and Flux Models are streaming-only, so they never receive that
+upload: a failed live session can only fall back to a separate HTTP-capable
 transcription Model in scope, and otherwise reports `stt_failed`. The
 realtime speech channel does not carry the context prompt; the fallback upload
 and the tidy pass still do.
@@ -417,10 +446,12 @@ answers it.
 
 **Hands-free and upstream voice activity.** When the speech-to-text Model supports
 provider-side turn detection (OpenAI Realtime transcription, DashScope Qwen3-ASR
-Realtime, Deepgram Nova), Hands-free streams continuously and the Provider
-decides when an utterance starts and ends, so a short pause does not cut a
-sentence off. Deepgram Nova uses its server VAD and endpointing events; it has
-no semantic VAD mode, so Automatic and Semantic both resolve to server VAD. The
+Realtime, Deepgram Nova, Deepgram Flux), Hands-free streams continuously and
+the Provider decides when an utterance starts and ends, so a short pause does
+not cut a sentence off. Deepgram Nova uses its server VAD and endpointing
+events; Deepgram Flux uses its built-in turn detection and treats only
+`EndOfTurn` as final (eager predictions never end a turn). Neither has a
+semantic VAD mode, so Automatic and Semantic both resolve to server VAD. The
 Space keeps one realtime transcription session open and starts a new utterance
 when the Provider hears speech. Speech it hears while the Bot is answering stops
 the Bot's speech; the task keeps running and what you say next steers it. On a
@@ -516,9 +547,10 @@ speech synthesis Model the Dock also explains what to add and closes before
 listening, so the microphone never opens and no reply can be spoken. Real-time
 transcription and speech endpoints follow the Provider's current
 Realtime/CosyVoice protocol and may need updating when a Provider changes it.
-Deepgram Nova is a streaming speech-to-text Model only; it is not a native
-Realtime dialog Model, and a live-only transcription Model needs a separate
-HTTP-capable transcription Model if a recording upload fallback is required.
+Deepgram Nova and Flux are streaming speech-to-text Models only; they are not
+native Realtime dialog Models, and a live-only transcription Model needs a
+separate HTTP-capable transcription Model if a recording upload fallback is
+required. Flux TTS voices are not supported.
 A CosyVoice v3.5 Model has no system voice, so choose a **Voice** for the Bot
 in its settings (or pass an explicit `voice` when opening the conversation
 through the API) before a conversation can use it; v1, v2, and v3
