@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod};
-use kube::api::{ListParams, PostParams};
 use kube::Resource;
+use kube::api::{ListParams, PostParams};
 
 use crate::error::Error;
 
