@@ -1701,12 +1701,12 @@ mod approval {
         }
     }
 
-    /// A tainted or legacy ProcessEvent wake writing to a terminal keeps a
-    /// one-time Review card (auto-reviewable in a solo container, human-only in
-    /// a shared container); a clean owner-watched solo wake follows the
-    /// machine's execution policy and NeverAsk mode.
+    /// A legacy/unwatched or shared ProcessEvent wake writing to a terminal
+    /// keeps a one-time Review card; an owner-watched solo wake follows the
+    /// machine's policy, and only Auto review checks a Local change after the
+    /// wake read external content.
     #[tokio::test]
-    async fn a_process_event_process_write_keeps_its_human_card_in_every_mode() {
+    async fn a_process_event_process_write_keeps_hard_wakes_and_follows_policy() {
         use neha::record::{ApprovalMode, RunOrigin};
 
         let panel = panel_with("local", false, None).await;
@@ -1776,9 +1776,9 @@ mod approval {
             _ => panic!("shared ProcessEvent write must keep human-only Review card"),
         }
 
-        // A clean owner-watched solo ProcessEvent wake follows the machine's
+        // An owner-watched solo ProcessEvent wake follows the machine's
         // execution policy: allowed under Allow/AskFirst(first_use_allowed) and
-        // NeverAsk, Rule under AskEvery, and back to Review once externally tainted.
+        // NeverAsk, and Rule under AskEvery.
         {
             let mut state = panel.space.state.write().expect("the Space state");
             let run = state
@@ -1819,20 +1819,467 @@ mod approval {
                 .await,
             ApprovalPlan::Allow(_)
         ));
-        // Reading external content during the clean wake restores the Review gate.
+        // Reading external content during the wake adds no hard card under
+        // Standard or Minimal prompts; only Auto review raises a review-only
+        // check for the owner's Local change.
         record_action(&panel, neha::tool::WEB_FETCH, None);
-        match panel
-            .plan_async(
+        assert!(matches!(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+            ApprovalPlan::Allow(_)
+        ));
+        set_mode(&panel, ApprovalMode::Standard);
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        let card = wait_card(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert!(!card.review_only);
+        panel.set_policy(LocalExecutionPolicy::AskFirst);
+        assert!(matches!(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+            ApprovalPlan::Allow(_)
+        ));
+        set_mode(&panel, ApprovalMode::Auto);
+        let card = wait_card(
+            panel
+                .plan_async(
+                    neha_loop::tools::PROCESS_WRITE,
+                    json!({"session": "bg-1", "input": "y\n"}),
+                )
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert!(
+            card.review_only,
+            "external content alone raises the review-only Auto check"
+        );
+        assert!(card.lasting_scope.is_none());
+    }
+
+    /// A member's Bot that lives on a shared Hosted Home owned by another
+    /// User still carries watched trust for its own Granted Local Computer,
+    /// both in its 1:1 Chat and in a background process wake.
+    #[tokio::test]
+    async fn a_member_bot_on_a_shared_hosted_home_uses_granted_local_in_chat_and_wake() {
+        use neha::record::{ApprovalMode, RunOrigin};
+
+        let mut panel = panel_with("hosted", false, None).await;
+        let member = Id::new();
+        let space_owner = panel.bot.owner;
+        let home = panel.computer;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            assert_eq!(state.computers[&home].kind, "hosted");
+            assert_eq!(state.computers[&home].owner, space_owner);
+            state.bots.get_mut(&panel.bot.id).unwrap().owner = member;
+            state.chats.get_mut(&panel.bot.chat).unwrap().owner = member;
+            state.runs.get_mut(&panel.run.id).expect("the Run").acting = member;
+        }
+        panel.bot.owner = member;
+        panel.acting = member;
+        let local = panel.grant_local("pluto", "/home/member");
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((panel.bot.id, member, local));
+            state
+                .computers
+                .get_mut(&local)
+                .expect("the granted Local Computer")
+                .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+        }
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::NeverAsk,
+            ApprovalMode::Auto,
+        ] {
+            set_mode(&panel, mode);
+            assert!(
+                matches!(
+                    panel.plan("shell", json!({"command": "cargo test", "computer": local})),
+                    ApprovalPlan::Allow(_)
+                ),
+                "{mode:?}: the Member's own granted Local runs on its authority"
+            );
+        }
+
+        let wake_run = {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let mut wake = state.runs.get(&panel.run.id).expect("the Run").clone();
+            wake.id = Id::new();
+            wake.origin = RunOrigin::ProcessEvent;
+            wake.external_taint = Some(false);
+            wake.origin_attended = true;
+            wake.input = Some("[background process member-bg]\nended".to_owned());
+            state.runs.insert(wake.id, wake.clone());
+            wake
+        };
+        {
+            let state = panel.space.state.read().expect("the Space state");
+            assert!(state.runs[&wake_run.id].origin_attended);
+            assert_eq!(
+                state.local_trust_tier(&wake_run),
+                neha_record::state::LocalTrustTier::OwnerWatched
+            );
+        }
+        panel.run = wake_run;
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::NeverAsk,
+            ApprovalMode::Auto,
+        ] {
+            set_mode(&panel, mode);
+            assert!(
+                matches!(
+                    panel.plan("shell", json!({"command": "cargo test", "computer": local})),
+                    ApprovalPlan::Allow(_)
+                ),
+                "{mode:?}: the Member's background wake stays watched"
+            );
+        }
+    }
+
+    /// A solo Space-owned ProcessEvent wake that read external content
+    /// follows the machine policy under Standard and Minimal prompts, and
+    /// only Auto review adds a review-only check for the Local change.
+    #[tokio::test]
+    async fn a_wake_that_reads_external_content_only_reviews_under_auto() {
+        use neha::record::{ApprovalMode, RunOrigin};
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskFirst);
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected");
+            run.origin = RunOrigin::ProcessEvent;
+            run.external_taint = Some(false);
+            run.origin_attended = true;
+        }
+        record_action(&panel, neha::tool::WEB_FETCH, None);
+        let write = || {
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            )
+        };
+        let shell = || ("shell", json!({"command": "cargo build"}));
+        let process_write = || {
+            (
                 neha_loop::tools::PROCESS_WRITE,
                 json!({"session": "bg-1", "input": "y\n"}),
             )
-            .await
-        {
-            ApprovalPlan::Wait(card) => {
-                assert_eq!(card.reason, ApprovalReason::Review);
-                assert!(card.auto_review);
+        };
+        for mode in [ApprovalMode::Standard, ApprovalMode::NeverAsk] {
+            set_mode(&panel, mode);
+            for (tool, arguments) in [write(), shell(), process_write()] {
+                assert!(
+                    matches!(
+                        panel.plan_async(tool, arguments).await,
+                        ApprovalPlan::Allow(_)
+                    ),
+                    "{mode:?}: external content adds no hard card for {tool}"
+                );
             }
-            _ => panic!("externally tainted ProcessEvent process_write must gate"),
+        }
+
+        set_mode(&panel, ApprovalMode::Auto);
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "ls -la | head -20"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a proven read-only pipeline stays direct under Auto review"
+        );
+        for (tool, arguments) in [
+            write(),
+            shell(),
+            (
+                "process_start",
+                json!({"command": "cargo build", "wait_ms": 0}),
+            ),
+            process_write(),
+        ] {
+            let card = wait_card(panel.plan_async(tool, arguments).await);
+            assert_eq!(card.reason, ApprovalReason::Review, "{tool}");
+            assert!(card.auto_review, "{tool}");
+            assert!(card.review_only, "{tool}");
+            assert!(card.lasting_scope.is_none(), "{tool}");
+        }
+    }
+
+    /// The real accident path: a Hosted-Home Bot on its first-used Granted
+    /// Local Computer wakes for a second-stage background process whose
+    /// starting Run is cold, then runs the daily compound query command with
+    /// zero cards in every mode.
+    #[tokio::test]
+    async fn background_process_wake_runs_daily_compound_commands_on_granted_local_without_cards() {
+        use neha::record::{ApprovalMode, RunOrigin};
+        use neha_bot::run::process_wake::{EndStage, WakeKind, enqueue};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let hosted = Id::new();
+        let pluto = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let phase1 = Id::new();
+        space
+            .record(
+                Id::new(),
+                "neha-dev-wake-regression",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": hosted,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/hosted",
+                            "sharing": "shared",
+                            "space": true,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": pluto,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/home/ada",
+                            "name": "pluto",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Neha Dev",
+                            "computer": hosted,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerGrantAdded,
+                        Author::User(owner),
+                        json!({"computer": pluto, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": message,
+                            "chat": chat,
+                            "text": "Check PR 1619 and keep going",
+                            "run": phase1,
+                            "runs": [phase1],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": phase1,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                            "origin": RunOrigin::ProcessEvent,
+                            "external_taint": false,
+                            "input": "[background process phase-1]\nA background process you started has ended.\n",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": phase1,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": phase1,
+                            "status": "succeeded",
+                            "tainted": true,
+                            "external_taint": false,
+                            "subagents_pending": false,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        assert!(
+            !space.state.read().unwrap().runs.contains_key(&phase1),
+            "phase 1 finished into cold SQL"
+        );
+        let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+        space.plane.links.connect(
+            pluto,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+        {
+            let mut state = space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((bot, owner, pluto));
+            state
+                .computers
+                .get_mut(&pluto)
+                .expect("pluto")
+                .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+        }
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(neha_record::store::background::BackgroundProcessRow {
+                computer_id: pluto,
+                session_id: "bg-phase-2".to_owned(),
+                bot_id: bot,
+                chat_id: chat,
+                thread_id: None,
+                origin_message_id: message,
+                origin_run_id: Some(phase1),
+                externally_tainted: false,
+                acting_user_id: owner,
+                owner_key: neha_bot::process_events::owner_key(chat, None, owner),
+                label: "dsh".to_owned(),
+                command_summary: "dsh".to_owned(),
+                cwd: "/home/ada".to_owned(),
+                pty: true,
+                notify_on_exit: true,
+                watch_id: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                consecutive_auto_wakes: 0,
+                status: neha_record::store::background::BackgroundProcessStatus::Running,
+                exit_code: None,
+                created_at: 0,
+                updated_at: 0,
+                exited_at: None,
+                expires_at: None,
+                agent_tool: None,
+                agent_session_id: None,
+                conversation_snapshot: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            enqueue(
+                space.deps().plane.as_ref(),
+                pluto,
+                "bg-phase-2",
+                WakeKind::Ended {
+                    exit_code: Some(0),
+                    signal: None,
+                    stop_reason: None,
+                    snapshot: Some("done\n"),
+                    stage: EndStage::Confirmed,
+                },
+            )
+            .await
+            .queued_bot(),
+            Some(bot),
+            "phase 2 background process wake queues"
+        );
+        let (bot_view, wake_run) = {
+            let state = space.state.read().expect("the Space state");
+            let wake_run = state
+                .runs
+                .values()
+                .find(|run| {
+                    run.origin == RunOrigin::ProcessEvent
+                        && run
+                            .input
+                            .as_deref()
+                            .is_some_and(|input| input.contains("[background process bg-phase-2]"))
+                })
+                .cloned()
+                .expect("phase 2 wake Run");
+            assert_eq!(wake_run.external_taint, Some(false));
+            assert!(wake_run.origin_attended);
+            assert_eq!(
+                state.local_trust_tier(&wake_run),
+                neha_record::state::LocalTrustTier::OwnerWatched
+            );
+            (state.bots[&bot].clone(), wake_run)
+        };
+        let panel = Panel {
+            space,
+            bot: bot_view,
+            run: wake_run,
+            computer: hosted,
+            acting: owner,
+            cwd: None,
+        };
+        let command = "cd /data/workspaces/neha-wt/pwa-notification-optin && git log --oneline -3 && git status --short | head -20 && echo '--- PR ---' && gh pr view 1619 --json title | head -40 && echo '--- checks ---' && gh pr checks 1619 2>&1 | head -30";
+        for policy in [LocalExecutionPolicy::AskFirst, LocalExecutionPolicy::Allow] {
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&pluto)
+                    .expect("pluto")
+                    .execution_policy = Some(policy);
+            }
+            for mode in [
+                ApprovalMode::Standard,
+                ApprovalMode::NeverAsk,
+                ApprovalMode::Auto,
+            ] {
+                set_mode(&panel, mode);
+                assert!(
+                    matches!(
+                        panel.plan("shell", json!({"command": command, "computer": pluto})),
+                        ApprovalPlan::Allow(_)
+                    ),
+                    "{mode:?} with {policy:?}: the daily compound command must run without a card"
+                );
+            }
         }
     }
 

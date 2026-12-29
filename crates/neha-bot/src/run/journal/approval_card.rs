@@ -905,6 +905,10 @@ mod tests {
             review_only.without_target(),
             AutoReviewOutcome::Allow { reviewed: false }
         ));
+        assert!(matches!(
+            review_only.after_error(),
+            AutoReviewOutcome::Allow { reviewed: false }
+        ));
     }
 
     #[tokio::test]

@@ -95,57 +95,37 @@ where
     };
     // Watched origins are captured here so a parent that later leaves Hot
     // state cannot demote its child to unattended work.
-    let origin_attended =
-        match data.origin {
-            neha::record::RunOrigin::User => attended,
-            neha::record::RunOrigin::BoardTask => true,
-            neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
-                match &parent_run {
-                    Some(parent) => match parent.origin {
-                        neha::record::RunOrigin::User => state.attended_run_contains(&parent.id),
-                        neha::record::RunOrigin::BoardTask => true,
-                        neha::record::RunOrigin::Subagent
-                        | neha::record::RunOrigin::SubagentDelivery => parent.origin_attended,
-                        neha::record::RunOrigin::Automation
-                        | neha::record::RunOrigin::ProcessEvent => false,
-                    },
-                    // An ordinary delivery names no parent Run; its anchor Message
-                    // is the one its parent Run started from, so a User-authored
-                    // Message still proves the watched conversation unless this
-                    // delivery carries a Schedule Automation lineage.
-                    None => {
-                        data.origin == neha::record::RunOrigin::SubagentDelivery
-                            && data.origin_automation.is_none()
-                            && source_message
-                                .is_some_and(|message| matches!(message.author, Author::User(_)))
+    let origin_attended = match data.origin {
+        neha::record::RunOrigin::User => attended,
+        neha::record::RunOrigin::BoardTask => true,
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+            match &parent_run {
+                Some(parent) => match parent.origin {
+                    neha::record::RunOrigin::User => state.attended_run_contains(&parent.id),
+                    neha::record::RunOrigin::BoardTask => true,
+                    neha::record::RunOrigin::Subagent
+                    | neha::record::RunOrigin::SubagentDelivery => parent.origin_attended,
+                    neha::record::RunOrigin::Automation | neha::record::RunOrigin::ProcessEvent => {
+                        false
                     }
+                },
+                // An ordinary delivery names no parent Run; its anchor Message
+                // is the one its parent Run started from, so a User-authored
+                // Message still proves the watched conversation unless this
+                // delivery carries a Schedule Automation lineage.
+                None => {
+                    data.origin == neha::record::RunOrigin::SubagentDelivery
+                        && data.origin_automation.is_none()
+                        && source_message
+                            .is_some_and(|message| matches!(message.author, Author::User(_)))
                 }
             }
-            neha::record::RunOrigin::ProcessEvent => {
-                data.external_taint == Some(false)
-                    && data.origin_automation.is_none()
-                    && match &parent_run {
-                        Some(parent) => match parent.origin {
-                            neha::record::RunOrigin::User => state
-                                .attended_run_contains(&parent.id)
-                                || source_message.is_some_and(|message| {
-                                    matches!(message.author, Author::User(user) if user == acting)
-                                        && message.acting.is_none()
-                                }),
-                            neha::record::RunOrigin::BoardTask => true,
-                            neha::record::RunOrigin::Subagent
-                            | neha::record::RunOrigin::SubagentDelivery
-                            | neha::record::RunOrigin::ProcessEvent => parent.origin_attended,
-                            neha::record::RunOrigin::Automation => false,
-                        },
-                        None => source_message.is_some_and(|message| {
-                            matches!(message.author, Author::User(user) if user == acting)
-                                && message.acting.is_none()
-                        }),
-                    }
-            }
-            neha::record::RunOrigin::Automation => false,
-        };
+        }
+        neha::record::RunOrigin::ProcessEvent => {
+            data.external_taint == Some(false) && data.origin_automation.is_none()
+        }
+        neha::record::RunOrigin::Automation => false,
+    };
     // Only a Schedule Automation grants scheduled trust: a Watcher, a quiet
     // check, or a derived child of one never carries it. The value is fixed at
     // enqueue and inherited by the Subagent chain and clean ProcessEvent wakes.
