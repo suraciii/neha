@@ -844,7 +844,7 @@ describe("microphone selection", () => {
       deviceId: "mic-second",
     });
     resolveFirst(firstStream);
-    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: "mic-second" });
 
     expect(firstTrack.stop).toHaveBeenCalledTimes(1);
     expect(secondTrack.stop).not.toHaveBeenCalled();
@@ -941,7 +941,7 @@ describe("microphone selection", () => {
       deviceId: "mic-second",
     });
     rejectFirst(Object.assign(new Error("gone"), { name: "OverconstrainedError" }));
-    expect(await firstSwitch).toEqual({ ok: false, deviceId: null });
+    expect(await firstSwitch).toEqual({ ok: false, deviceId: "mic-second" });
 
     expect(env.getUserMedia).toHaveBeenCalledTimes(3);
     expect(env.getUserMedia.mock.calls.map((call) => call[0])).toEqual([
@@ -980,6 +980,129 @@ describe("microphone selection", () => {
     expect(localStorage.getItem("neha.voice.mic")).toBe("mic-newer");
     expect(secondTrack.stop).not.toHaveBeenCalled();
     expect(env.callbacks.onError).not.toHaveBeenCalled();
+    env.session.hangUp();
+  });
+
+  it("hot-switches to the default microphone when the active track ends mid-call, without firing on intentional switch or hangUp", async () => {
+    const makeTrack = () => {
+      const listeners = new Set<() => void>();
+      const track = {
+        stop: vi.fn(() => {
+          // Real browsers may fire ended or not; an intentional stop must never trigger fallback.
+          for (const listener of [...listeners]) listener();
+        }),
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.add(cb);
+        }),
+        removeEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.delete(cb);
+        }),
+        emitEnded: () => {
+          for (const listener of [...listeners]) {
+            listeners.delete(listener);
+            listener();
+          }
+        },
+      };
+      return track;
+    };
+
+    localStorage.setItem("neha.voice.mic", "mic-usb");
+    const usbTrack = makeTrack();
+    const usbStream = {
+      getTracks: () => [usbTrack],
+      getAudioTracks: () => [usbTrack],
+    } as unknown as MediaStream;
+    const defaultTrack = makeTrack();
+    const defaultStream = {
+      getTracks: () => [defaultTrack],
+      getAudioTracks: () => [defaultTrack],
+    } as unknown as MediaStream;
+    const manualTrack = makeTrack();
+    const manualStream = {
+      getTracks: () => [manualTrack],
+      getAudioTracks: () => [manualTrack],
+    } as unknown as MediaStream;
+
+    const env = setup();
+    env.getUserMedia
+      .mockResolvedValueOnce(usbStream)
+      .mockResolvedValueOnce(defaultStream)
+      .mockResolvedValueOnce(manualStream);
+    await open(env);
+    expect(env.getUserMedia).toHaveBeenCalledTimes(1);
+
+    // Mid-call unplug emits "ended" on the live track and switches to the OS default.
+    usbTrack.emitEnded();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.getUserMedia.mock.calls[1]?.[0]).toEqual({ audio: defaultAudio });
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+    expect(env.session.phase()).toBe("listening");
+
+    // Intentional switch unwatches the old track before stopping it, so no extra fallback runs.
+    expect(await env.session.setInputDevice("mic-manual")).toEqual({
+      ok: true,
+      deviceId: "mic-manual",
+    });
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(defaultTrack.stop).toHaveBeenCalledTimes(1);
+
+    // Intentional hangUp unwatches the track before stopping it, so no extra fallback runs.
+    env.session.hangUp();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(3);
+    expect(manualTrack.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after one automatic fallback when the fallback default track also ends", async () => {
+    const makeTrack = () => {
+      const listeners = new Set<() => void>();
+      return {
+        stop: vi.fn(),
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.add(cb);
+        }),
+        removeEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === "ended") listeners.delete(cb);
+        }),
+        emitEnded: () => {
+          for (const listener of [...listeners]) {
+            listeners.delete(listener);
+            listener();
+          }
+        },
+      };
+    };
+
+    const initialTrack = makeTrack();
+    const initialStream = {
+      getTracks: () => [initialTrack],
+      getAudioTracks: () => [initialTrack],
+    } as unknown as MediaStream;
+    const fallbackTrack = makeTrack();
+    const fallbackStream = {
+      getTracks: () => [fallbackTrack],
+      getAudioTracks: () => [fallbackTrack],
+    } as unknown as MediaStream;
+
+    const env = setup();
+    env.getUserMedia.mockResolvedValueOnce(initialStream).mockResolvedValueOnce(fallbackStream);
+    await open(env);
+
+    initialTrack.emitEnded();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.callbacks.onError).not.toHaveBeenCalled();
+
+    // If the fallback default track also ends, emit a recoverable error instead of looping.
+    fallbackTrack.emitEnded();
+    await flush();
+    expect(env.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "recording",
+      recoverable: true,
+    });
     env.session.hangUp();
   });
 });

@@ -170,6 +170,7 @@ describe("streaming dictation channel", () => {
     session.start();
     socket.open();
     socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    session.sendPcm(pcmFrame(1, 0.2));
     socket.frame({ type: "partial", text: "hello" });
     socket.frame({ type: "partial", text: "hello world" });
     expect(partials).toEqual(["hello", "hello world"]);
@@ -192,11 +193,33 @@ describe("streaming dictation channel", () => {
     expect(socket.closeCalls).toBe(1);
   });
 
+  it("reports unavailable without sending Finish when no loud PCM cleared the speech gate", async () => {
+    const zero = setup();
+    zero.session.start();
+    zero.socket.open();
+    zero.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    await expect(zero.session.finish()).resolves.toEqual({ kind: "unavailable" });
+    expect(zero.socket.textFrames().some((frame) => frame.type === "finish")).toBe(false);
+    expect(zero.socket.closeCalls).toBe(1);
+
+    const quiet = setup();
+    quiet.session.start();
+    quiet.socket.open();
+    quiet.socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    quiet.session.sendPcm(pcmFrame(1, 0));
+    quiet.session.sendPcm(pcmFrame(2, 0.001));
+    await expect(quiet.session.finish()).resolves.toEqual({ kind: "unavailable" });
+    expect(quiet.socket.binaryFrames()).toEqual([]);
+    expect(quiet.socket.textFrames().some((frame) => frame.type === "finish")).toBe(false);
+    expect(quiet.socket.closeCalls).toBe(1);
+  });
+
   it("resolves Empty and Error terminal frames and clears the partial", async () => {
     const empty = setup();
     empty.session.start();
     empty.socket.open();
     empty.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    empty.session.sendPcm(pcmFrame(1, 0.2));
     empty.socket.frame({ type: "partial", text: "draft" });
     const emptyFinish = empty.session.finish();
     empty.socket.frame({ type: "empty" });
@@ -207,6 +230,7 @@ describe("streaming dictation channel", () => {
     failed.session.start();
     failed.socket.open();
     failed.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    failed.session.sendPcm(pcmFrame(1, 0.2));
     const errorFinish = failed.session.finish();
     failed.socket.frame({
       type: "error",
@@ -233,6 +257,7 @@ describe("streaming dictation channel", () => {
     dropped.session.start();
     dropped.socket.open();
     dropped.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    dropped.session.sendPcm(pcmFrame(1, 0.2));
     const finishing = dropped.session.finish();
     dropped.socket.closeFromServer();
     await expect(finishing).resolves.toEqual({ kind: "unavailable" });
@@ -257,6 +282,7 @@ describe("streaming dictation channel", () => {
     finish.session.start();
     finish.socket.open();
     finish.socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    finish.session.sendPcm(pcmFrame(1, 0.2));
     const finishing = finish.session.finish();
     await vi.advanceTimersByTimeAsync(2000);
     await expect(finishing).resolves.toEqual({ kind: "unavailable" });
@@ -267,6 +293,7 @@ describe("streaming dictation channel", () => {
     session.start();
     socket.open();
     socket.frame({ type: "ready", stt: "gpt-4o-transcribe", streaming: true });
+    session.sendPcm(pcmFrame(1, 0.2));
     socket.frame({ type: "partial", text: "half a sentence" });
     const finishing = session.finish();
     session.cancel();
@@ -284,10 +311,12 @@ describe("streaming dictation channel", () => {
     session.start();
     socket.open();
     socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    const initial = pcmFrame(29, 0.2);
+    session.sendPcm(initial);
     const loud = Array.from({ length: 6 }, (_, index) => pcmFrame(30 + index, 0.2));
     session.finish();
     for (const frame of loud) session.sendPcm(frame);
-    expect(socket.binaryFrames()).toEqual([]);
+    expect(socket.binaryFrames()).toEqual([initial]);
     session.cancel();
   });
 
@@ -296,6 +325,7 @@ describe("streaming dictation channel", () => {
     session.start();
     socket.open();
     socket.frame({ type: "ready", stt: "whisper-1", streaming: false });
+    session.sendPcm(pcmFrame(1, 0.2));
     socket.frame({ type: "partial", text: "one" });
     const finishing = session.finish();
     session.dispose();

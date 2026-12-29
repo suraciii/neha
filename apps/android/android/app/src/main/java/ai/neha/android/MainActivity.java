@@ -684,6 +684,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             committedSpaceUrl = null;
             lastSpaceUrl = null;
             spaceCommitted = false;
+            endVoiceCall();
         }
         updateExportListenerForPage(url);
         updateVoiceCallListenerForPage(url);
@@ -1058,7 +1059,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         // 0. The voice call notification's Hang up action, recognised by its
         //    process-private token. A cold start still opens the saved Space
         //    below, as any other launch would.
-        if (voiceCallHangUp) hangUpVoiceCall();
+        if (voiceCallHangUp) {
+            intent.removeExtra(VoiceCallService.EXTRA_HANG_UP);
+            hangUpVoiceCall();
+        }
 
         // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).
         if (pushOrigin != null) {
@@ -1571,6 +1575,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             if (isFinishing() || isDestroyed()) return;
             closeAuth();
             closeRoot();
+            if (voiceCall.isCallActive()) hangUpVoiceCall();
             if (space != null && space.getVisibility() != View.GONE) space.onPause();
             if (updater != null) updater.setSpaceVisible(false);
 

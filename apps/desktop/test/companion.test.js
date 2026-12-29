@@ -1948,6 +1948,75 @@ test("companion shell reports live voice to the bar/tray and routes stopVoice to
   );
 });
 
+test("companion snapshot drops voice when signed out and ignores destroyed Space views for tray voice state", () => {
+  const signedOut = sanitizeCompanionSnapshot({
+    signedIn: false,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+    voice: { active: true, botId: "b1", phase: "speaking", muted: false },
+  });
+  assert.equal(signedOut.voice, null);
+
+  let destroyed = false;
+  const sent = [];
+  const trayUpdates = [];
+  const localView = {
+    webContents: {
+      isDestroyed: () => destroyed,
+      send: (channel, payload) => sent.push({ channel, payload }),
+    },
+  };
+  const ctx = {
+    UI_SCHEME: "neha",
+    LAUNCHER_KEY: "launcher",
+    activeKey: selection.LOCAL_KEY,
+    model: selection.emptyModel(),
+    spaces: new Map([[selection.LOCAL_KEY, { key: selection.LOCAL_KEY, view: localView }]]),
+    tray: { update: (patch) => trayUpdates.push(patch) },
+    quitting: false,
+    effectiveLocale: () => "en-US",
+    labelFor: () => "This computer",
+    writeModel(next) {
+      this.model = next;
+    },
+    installMenu() {},
+    showMainWindow() {},
+    log() {},
+  };
+  const shell = createCompanionShell({
+    ctx,
+    electron: {
+      BrowserWindow: class {},
+      Menu: { buildFromTemplate: () => ({ popup() {} }) },
+      globalShortcut: { register: () => true, unregister() {} },
+      screen: {
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      },
+    },
+    lib: {
+      path: require("node:path"),
+      process: { platform: "darwin", env: {} },
+      selection,
+      URL,
+    },
+  });
+
+  shell.updateCompanionSnapshot(selection.LOCAL_KEY, {
+    signedIn: true,
+    bots: [{ id: "b1", name: "Neha", primary: true }],
+    voice: { active: true, botId: "b1", phase: "listening", muted: false },
+  });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: { active: true, botName: "Neha" } });
+
+  // Once the Space view is destroyed, stopVoice syncs the tray indicator clear
+  // instead of leaving Hang up stuck against a dead webContents.
+  destroyed = true;
+  assert.deepEqual(shell.handleCompanionAction({ type: "stopVoice" }), { ok: true });
+  assert.deepEqual(trayUpdates.at(-1), { voiceCall: null });
+  assert.deepEqual(sent, []);
+});
+
 function createPlatformOrbHarness(platform, options = {}) {
   const primaryWorkArea = options.primaryWorkArea ?? { x: 0, y: 0, width: 1440, height: 900 };
   const displays = options.displays ?? [

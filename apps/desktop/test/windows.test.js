@@ -1120,3 +1120,55 @@ test("createView passes --neha-local-space only for the bundled Local Space", ()
   const trustedView = windows.createView("neha://ui/desktop.html");
   assert.deepEqual(trustedView.options.webPreferences.additionalArguments, []);
 });
+
+test("createView forgets companion snapshots on Space navigation, load failure, crash, and destroy with ownership guard", () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow();
+  const events = [];
+  ctx.forgetCompanionSnapshot = (key) => events.push(`forget:${key}`);
+  const originalNotePage = ctx.notePage;
+  ctx.notePage = (entry, url) => {
+    events.push(`notePage:${entry.key}`);
+    return originalNotePage(entry, url);
+  };
+
+  const entry = spaceEntry("https://voice.example");
+  entry.view = windows.createView(entry.url, entry, "space", null);
+  ctx.spaces.set(entry.key, entry);
+
+  // In-page navigation preserves the running page and its snapshot.
+  entry.view.webContents.emit("did-navigate-in-page", {}, "https://voice.example/chat/1", true);
+  assert.deepEqual(events, [`notePage:${entry.key}`]);
+
+  // Full document navigation forgets the snapshot before noting the new page.
+  events.length = 0;
+  entry.view.webContents.emit("did-navigate", {}, "https://voice.example/");
+  assert.deepEqual(events, [`forget:${entry.key}`, `notePage:${entry.key}`]);
+
+  // Subframe failures and ERR_ABORTED (-3) leave the snapshot intact; main-frame failures forget it.
+  events.length = 0;
+  entry.view.webContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", entry.url, false);
+  entry.view.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", entry.url, true);
+  assert.deepEqual(events, []);
+  entry.view.webContents.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", entry.url, true);
+  assert.deepEqual(events, [`forget:${entry.key}`]);
+
+  // Renderer crash and destroy forget the snapshot while this entry owns the key.
+  events.length = 0;
+  entry.view.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  entry.view.webContents.emit("destroyed");
+  assert.deepEqual(events, [`forget:${entry.key}`, `forget:${entry.key}`]);
+
+  // Once a newer entry owns the same key, stale teardown events from the old view do not clear it.
+  const replacement = spaceEntry("https://voice.example");
+  ctx.spaces.set(entry.key, replacement);
+  events.length = 0;
+  entry.view.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  entry.view.webContents.emit("destroyed");
+  assert.deepEqual(events, []);
+
+  // When the Space has already been removed from ctx.spaces, teardown still forgets any leftover snapshot.
+  ctx.spaces.delete(entry.key);
+  entry.view.webContents.emit("destroyed");
+  assert.deepEqual(events, [`forget:${entry.key}`]);
+});

@@ -640,4 +640,31 @@ describe("CompanionBar in-bar dictation", () => {
     vi.useRealTimers();
     await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
   });
+
+  it("ends Cmd+D hold-to-talk when Meta is released without keyup(d) on macOS", async () => {
+    const actions: CompanionAction[] = [];
+    const bridge: CompanionBridge = {
+      getState: vi.fn(async () => baseState()),
+      onState: () => () => {},
+      act: vi.fn(async (action) => {
+        actions.push(action);
+        return { ok: true };
+      }),
+      getPreferences: async () => null,
+      onPreferencesChanged: () => () => {},
+      platform: "darwin",
+    };
+    window.nehaCompanion = bridge;
+
+    const view = render(() => <CompanionBar />);
+    const input = (await view.findByRole("textbox")) as HTMLTextAreaElement;
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+
+    fireEvent.keyDown(input, { key: "d", metaKey: true });
+    await view.findByRole("button", { name: "Finish voice input" });
+
+    // On macOS, releasing Command swallows keyup("d") and only fires keyup("Meta").
+    fireEvent.keyUp(window, { key: "Meta" });
+    await waitFor(() => expect(actions.some((a) => a.type === "transcribeDictation")).toBe(true));
+  });
 });

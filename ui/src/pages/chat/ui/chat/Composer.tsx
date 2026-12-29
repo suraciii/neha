@@ -737,7 +737,7 @@ export default function Composer(props: ComposerProps) {
 
   function onShortcutKeyUp(event: KeyboardEvent) {
     if (!dictationHold) return;
-    if (event.key.toLowerCase() !== "d") return;
+    if (event.key.toLowerCase() !== "d" && event.key !== "Meta" && event.key !== "Control") return;
     endDictationHold();
   }
 

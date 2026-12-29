@@ -484,6 +484,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   let loopback: LoopbackAec | null = null;
   let captureReady = false;
   let captureSwitchId = 0;
+  let captureTrackCleanup: Array<() => void> = [];
 
   // Utterance state. In hands-free mode the energy gate opens and closes the
   // utterance; in hold-to-talk the pointer does.
@@ -1660,7 +1661,50 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
+  function unwatchCaptureTracks(): void {
+    const cleanups = captureTrackCleanup;
+    captureTrackCleanup = [];
+    for (const cleanup of cleanups) cleanup();
+  }
+
+  function watchCaptureTracks(
+    mediaStream: MediaStream,
+    gen: number,
+    allowEndedFallback = true,
+  ): void {
+    unwatchCaptureTracks();
+    let tracks: MediaStreamTrack[];
+    try {
+      tracks = typeof mediaStream.getAudioTracks === "function" ? mediaStream.getAudioTracks() : [];
+    } catch {
+      return;
+    }
+    for (const track of tracks) {
+      if (!track || typeof track.addEventListener !== "function") continue;
+      const onEnded = () => {
+        if (stream !== mediaStream || gen !== setupGeneration || closed || !captureReady) return;
+        unwatchCaptureTracks();
+        if (!allowEndedFallback) {
+          callbacks.onError?.({ kind: "recording", recoverable: true });
+          return;
+        }
+        void switchInputDevice(null, false);
+      };
+      track.addEventListener("ended", onEnded, { once: true });
+      captureTrackCleanup.push(() => {
+        try {
+          if (typeof track.removeEventListener === "function") {
+            track.removeEventListener("ended", onEnded);
+          }
+        } catch {
+          // A released track needs no listener cleanup.
+        }
+      });
+    }
+  }
+
   function teardownCapture(): void {
+    unwatchCaptureTracks();
     const node = captureNode;
     captureNode = null;
     const source = captureSource;
@@ -1709,10 +1753,12 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
   }
 
-  async function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+  async function switchInputDevice(
+    deviceId: string | null,
+    allowEndedFallback: boolean,
+  ): Promise<VoiceInputDeviceResult> {
     const preferred = deviceId === null || deviceId.trim() === "" ? null : deviceId.trim();
-    const previous = voiceMicDeviceId();
-    if (closed) return { ok: false, deviceId: previous };
+    if (closed) return { ok: false, deviceId: voiceMicDeviceId() };
     if (!captureReady || captureContext === null || workletNodeCtor === undefined) {
       // No live capture to swap: remember the choice for the next recording
       // or conversation.
@@ -1721,7 +1767,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     }
     const devices = microphoneDevices();
     if (!devices || typeof devices.getUserMedia !== "function") {
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const gen = setupGeneration;
     const switchId = ++captureSwitchId;
@@ -1731,31 +1777,31 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     try {
       mediaStream = await requestMicrophoneStream(devices, preferred);
     } catch (error) {
-      if (!current()) return { ok: false, deviceId: previous };
+      if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
       if (preferred === null || !isMissingInputDeviceError(error)) {
         callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: previous };
+        return { ok: false, deviceId: voiceMicDeviceId() };
       }
       // The chosen microphone disappeared: fall back to the default input,
       // but only while this attempt is still the current one.
       try {
         mediaStream = await requestMicrophoneStream(devices, null);
       } catch {
-        if (!current()) return { ok: false, deviceId: previous };
+        if (!current()) return { ok: false, deviceId: voiceMicDeviceId() };
         callbacks.onError?.({ kind: "recording", recoverable: true });
-        return { ok: false, deviceId: previous };
+        return { ok: false, deviceId: voiceMicDeviceId() };
       }
       used = null;
     }
     if (!current()) {
       stopStream(mediaStream);
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const capture = attachCapture(mediaStream);
     if (capture === null) {
       stopStream(mediaStream);
       callbacks.onError?.({ kind: "recording", recoverable: true });
-      return { ok: false, deviceId: previous };
+      return { ok: false, deviceId: voiceMicDeviceId() };
     }
     const oldNode = captureNode;
     const oldSource = captureSource;
@@ -1763,6 +1809,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     captureNode = capture.node;
     captureSource = capture.source;
     stream = mediaStream;
+    watchCaptureTracks(mediaStream, gen, allowEndedFallback);
     if (oldNode !== null) {
       detachCapture(oldNode, oldSource);
     } else if (oldSource !== null) {
@@ -1787,6 +1834,10 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       setVoiceMicDeviceId(used);
     }
     return { ok: true, deviceId: used };
+  }
+
+  function setInputDevice(deviceId: string | null): Promise<VoiceInputDeviceResult> {
+    return switchInputDevice(deviceId, true);
   }
 
   async function startMicrophone(gen: number): Promise<void> {
@@ -1836,6 +1887,7 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     captureNode = capture.node;
     captureSource = capture.source;
     captureReady = true;
+    watchCaptureTracks(mediaStream, gen);
     if (gen !== setupGeneration || closed) return;
     setPhase(displayPhaseForState(serverState ?? "listening"));
     if (settleStart !== null) {

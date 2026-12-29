@@ -313,7 +313,7 @@ function sanitizeCompanionSnapshot(raw) {
   }
 
   let voice = null;
-  if (src.voice && typeof src.voice === "object") {
+  if (signedIn && src.voice && typeof src.voice === "object") {
     const v = /** @type {Record<string, unknown>} */ (src.voice);
     voice = {
       active: v.active === true,
@@ -660,6 +660,8 @@ function createCompanionShell({ ctx, electron, lib }) {
       if (key !== preferred) keys.push(key);
     }
     for (const key of keys) {
+      const entry = ctx.spaces.get(key);
+      if (!entry?.view || entry.view.webContents?.isDestroyed?.()) continue;
       const snapshot = snapshots.get(key);
       if (!snapshot) continue;
       const voice = snapshot.voice;
@@ -1614,6 +1616,7 @@ function createCompanionShell({ ctx, electron, lib }) {
           ? dispatchToSpace(call.spaceKey, { type: "stopVoice" })
           : false;
       if (!sent) dispatchToActiveSpace({ type: "stopVoice" });
+      syncTrayVoiceCall();
       return { ok: true };
     }
     if (!isEnabled()) {
