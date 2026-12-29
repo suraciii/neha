@@ -493,7 +493,7 @@ mod unix_subprocess {
         assert_eq!(create_body["User"], "0:0");
         assert_eq!(
             create_body["HostConfig"]["CapAdd"],
-            json!(["NET_ADMIN", "SETUID", "SETGID", "SETPCAP"])
+            json!(["NET_ADMIN", "SETUID", "SETGID", "SETPCAP", "KILL"])
         );
         assert!(
             create_body["Env"]

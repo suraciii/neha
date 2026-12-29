@@ -311,6 +311,7 @@ RUN set -eu; \
 # npm-side setting; pnpm 12 reads its own `pnpm_config_store_dir`, and both
 # point the caches at the persistent Workspace.
 ENV LANG=C.UTF-8 \
+    HOME=/home/neha \
     UV_CACHE_DIR=/workspace/.cache/uv \
     UV_TOOL_DIR=/workspace/.local/share/uv/tools \
     UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python \

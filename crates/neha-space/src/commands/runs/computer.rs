@@ -191,6 +191,16 @@ impl RunRuntime {
         }
     }
 
+    /// Formats a preflight bind failure with the runtime's own refusal shape
+    /// (preserving the queue-exhausted non-Computer fallback hint on Remote
+    /// Hosted runtimes).
+    pub(crate) fn bind_failure_result(&self, reason: String) -> ActionResult {
+        match self {
+            Self::Remote(runtime) => runtime.bind_failure_result(reason),
+            Self::Managed(_) | Self::Ssh(_) => ActionResult::failed(reason),
+        }
+    }
+
     /// Binds this runtime's Computer before a caller re-checks the Run.
     ///
     /// A Managed Computer already runs in this process. A Remote one may bind
@@ -274,11 +284,35 @@ impl RunRuntime {
         action: Action,
         screen_generation: Option<u64>,
     ) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_screen_with_wake(action, screen_generation, true)
+    }
+
+    /// Runs one screen action on an already-bound channel without awaiting a
+    /// cold Worker wake while the caller holds `screen_geometry`.
+    #[allow(clippy::manual_async_fn)]
+    pub(crate) fn execute_screen_bound(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
+        self.execute_screen_with_wake(action, screen_generation, false)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute_screen_with_wake(
+        &self,
+        action: Action,
+        screen_generation: Option<u64>,
+        allow_wake: bool,
+    ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
             let started = std::time::Instant::now();
             let result = match self {
                 Self::Managed(runtime) => runtime.execute(action).await,
-                Self::Remote(runtime) => runtime.execute_at(action, screen_generation).await,
+                Self::Remote(runtime) if allow_wake => {
+                    runtime.execute_at(action, screen_generation).await
+                }
+                Self::Remote(runtime) => runtime.execute_at_bound(action, screen_generation).await,
                 // An SSH Computer has no screen, so no generation can judge
                 // its actions: the runtime refuses every screen action.
                 Self::Ssh(runtime) => runtime.execute(action).await,

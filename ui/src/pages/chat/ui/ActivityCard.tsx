@@ -33,11 +33,14 @@ import {
 } from "@/shared/lib/computers";
 import {
   budgetFailureCopy,
+  failedActionComputer,
   failureCodeOf,
   failureKey,
+  failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -397,6 +400,19 @@ export default function ActivityCard(props: ActivityCardProps) {
     }
     if (failureLooksLikeQueueExhausted(why)) {
       return t("chat.activity.queueExhausted");
+    }
+    if (failureLooksLikeWakeTimeout(why)) {
+      const failedComputer = failedActionComputer(props.activity);
+      const name =
+        typeof failedComputer === "string" && failedComputer.trim() !== ""
+          ? (computerNameOf(failedComputer, props.computers, props.computerNames) ?? "")
+          : (props.homeComputerView?.name?.trim() ?? "");
+      return name !== ""
+        ? t("chat.activity.wakeTimeoutNamed", { computer: name })
+        : t("chat.activity.wakeTimeout");
+    }
+    if (failureLooksLikeLostComputer(why)) {
+      return t("chat.activity.lostComputer");
     }
     const quota = quotaFailureOf(props.activity.errorCode, why);
     if (quota !== null) {

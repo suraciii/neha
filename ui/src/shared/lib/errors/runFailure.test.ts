@@ -4,9 +4,11 @@ import {
   budgetFailureCopy,
   budgetFailureOf,
   failureCodeOf,
+  failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
   isTransientRunFailure,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
@@ -70,6 +72,28 @@ describe("failureLooksLikeQueueExhausted", () => {
     expect(failureLooksLikeQueueExhausted("the shell exited with code 1")).toBe(false);
     expect(failureLooksLikeQueueExhausted(null)).toBe(false);
     expect(failureLooksLikeQueueExhausted(undefined)).toBe(false);
+  });
+});
+
+describe("failureLooksLikeWakeTimeout and failureLooksLikeLostComputer", () => {
+  it("matches only the fixed wake-timeout and lost-computer sentences", () => {
+    expect(failureLooksLikeWakeTimeout("the Computer did not come online in time")).toBe(true);
+    expect(
+      failureLooksLikeWakeTimeout("I could not answer: the Computer did not come online in time"),
+    ).toBe(true);
+    expect(failureLooksLikeWakeTimeout("timed out")).toBe(false);
+    expect(failureLooksLikeWakeTimeout(null)).toBe(false);
+
+    expect(failureLooksLikeLostComputer("I lost my Computer before the action returned.")).toBe(
+      true,
+    );
+    expect(
+      failureLooksLikeLostComputer(
+        "I could not answer: I lost my Computer before the action returned.",
+      ),
+    ).toBe(true);
+    expect(failureLooksLikeLostComputer("the Computer went offline")).toBe(false);
+    expect(failureLooksLikeLostComputer(undefined)).toBe(false);
   });
 });
 

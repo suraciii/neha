@@ -403,14 +403,6 @@ impl SshRuntime {
         }
 
         if picture_format(&sniff).is_some() {
-            if offset.is_some() || limit.is_some() {
-                if let Err(close_error) = file.close().await {
-                    evict_on_sftp_io_failure(lease, &close_error);
-                }
-                return ActionResult::failed(format!(
-                    "cannot use offset or limit when reading image {path}"
-                ));
-            }
             if length > MAX_READ_BYTES as u64 {
                 if let Err(close_error) = file.close().await {
                     evict_on_sftp_io_failure(lease, &close_error);

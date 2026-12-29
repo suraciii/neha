@@ -64,7 +64,7 @@ import "./RunDetailSheet.css";
 export type DetailTarget =
   | { kind: "reasoning"; step: number; reasoning?: TraceReasoning }
   | { kind: "web"; step: number; index: number; activity: WebActivityRecord }
-  | { kind: "action"; step: number; action: TraceAction }
+  | { kind: "action"; step: number; action: TraceAction; computerName?: string | null }
   | { kind: "usage" }
   | { kind: "approval"; approval: string };
 
@@ -332,7 +332,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       status === "timed_out" ||
       (error !== undefined && error.trim() !== "") ||
       (exit !== undefined && exit !== 0);
-    return failed ? actionErrorDetail(current, loaded) : "";
+    return failed ? actionErrorDetail(current, loaded, actionTarget.computerName) : "";
   };
   const outputSlice = createMemo(() => sliceHeadTail(outputText()));
   const argumentSlice = createMemo(() => sliceHeadTail(argument()));

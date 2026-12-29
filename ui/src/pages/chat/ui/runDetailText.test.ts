@@ -162,6 +162,46 @@ describe("actionErrorLine and actionErrorDetail", () => {
     expect(line).toBe("退出码 2 · 托管电脑正忙，暂时无法启动。");
   });
 
+  it("localizes wake-timeout and lost-computer errors and strips duplicate exit prefixes", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "the Computer did not come online in time",
+        }),
+        undefined,
+        "Space Computer",
+      ),
+    ).toBe("Space Computer 未及时上线。");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "I lost my Computer before the action returned.",
+        }),
+      ),
+    ).toBe("电脑在操作完成前断开了连接。");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          exit_code: 1,
+          error: "exit code: 1\nstdout:\n7.6.10",
+        }),
+      ),
+    ).toBe("退出码 1 · stdout:");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          exit_code: 1,
+          error: "exit code: 1",
+        }),
+      ),
+    ).toBe("退出码 1");
+  });
+
   it("falls back to an unrepeated result hint", () => {
     expect(
       actionErrorLine(action({ status: "failed", summary: "check deploy", result_hint: "exit 1" })),

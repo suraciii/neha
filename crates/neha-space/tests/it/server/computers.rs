@@ -4333,3 +4333,54 @@ async fn freezing_an_account_closes_its_local_computer_channel() {
     );
     running.shutdown().await;
 }
+
+/// An on-demand liveness probe (triggered when an in-flight request times out)
+/// sends an immediate Ping and reaps a silent half-open channel after its
+/// short probe deadline instead of waiting for the full idle window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_liveness_probe_pings_and_closes_a_silent_computer_channel() {
+    let (_dir, running, invite) = running().await;
+    running.test_fields().links.use_fast_timeouts_for_test();
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
+        panic!("the channel begins with its Welcome frame");
+    };
+    assert!(matches!(
+        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
+        HostFrame::Welcome { .. }
+    ));
+
+    let link = running
+        .test_fields()
+        .links
+        .link(computer)
+        .expect("the Computer channel is registered");
+    link.request_liveness_probe();
+    let ping = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the liveness probe sends an immediate Ping")
+        .expect("the channel stays open long enough to deliver Ping")
+        .expect("a valid WebSocket frame");
+    let Message::Text(ping_text) = ping else {
+        panic!("expected a text Ping frame, got {ping:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<HostFrame>(ping_text.as_str()).unwrap(),
+        HostFrame::Ping,
+        "expected Ping from liveness probe"
+    );
+    // Withhold Pong: the probe deadline (250ms under fast timeouts) must close
+    // the silent channel promptly.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), closed(&mut device))
+            .await
+            .expect("the silent channel closes after the probe deadline"),
+        "the silent channel must close after missing its liveness probe"
+    );
+    wait_offline(&mut socket, computer).await;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

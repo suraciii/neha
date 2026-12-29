@@ -46,7 +46,9 @@ import {
   budgetFailureCopy,
   failureCodeOf,
   failureKey,
+  failureLooksLikeLostComputer,
   failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
   isTransientRunFailure,
   quotaFailureKey,
   quotaFailureOf,
@@ -1962,6 +1964,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               // copy; the record keeps the English sentence for diagnosis.
               if (failureLooksLikeQueueExhausted(failure)) {
                 return t("chat.activity.queueExhausted");
+              }
+              if (failureLooksLikeWakeTimeout(failure)) {
+                return t("chat.activity.wakeTimeout");
+              }
+              if (failureLooksLikeLostComputer(failure)) {
+                return t("chat.activity.lostComputer");
               }
               const code =
                 activity?.failed && activity.error !== null

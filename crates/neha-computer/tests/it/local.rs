@@ -216,6 +216,25 @@ async fn read_file_turns_png_and_jpeg_into_bounded_pictures() {
             runtime.take_picture().is_none(),
             "the picture is taken once"
         );
+
+        // Strict-schema Models/gateways may still supply default line-window
+        // arguments when reading an image; ignore them and return the picture.
+        let with_window = runtime
+            .execute(Action::ReadFile {
+                path: name.to_owned(),
+                offset: Some(1),
+                limit: Some(1),
+            })
+            .await;
+        assert_eq!(
+            with_window.status,
+            ActionStatus::Succeeded,
+            "{with_window:?}"
+        );
+        assert!(
+            runtime.take_picture().is_some(),
+            "offset/limit on an image read must still deliver the picture"
+        );
     }
 
     std::fs::write(runtime.workspace().join("note.txt"), "plain text").unwrap();
@@ -3006,7 +3025,7 @@ fn a_symlinked_bot_folder_is_served_natively() {
 }
 
 #[tokio::test]
-async fn read_file_paginates_lines_and_rejects_offset_or_limit_on_images() {
+async fn read_file_paginates_lines_and_ignores_offset_or_limit_on_images() {
     let (_dir, runtime) = runtime();
     std::fs::write(
         runtime.workspace().join("lines.txt"),
@@ -3041,20 +3060,18 @@ async fn read_file_paginates_lines_and_rejects_offset_or_limit_on_images() {
     );
 
     write_test_image(&runtime.workspace().join("pic.png"), "PNG");
-    let bad_img = runtime
+    let img = runtime
         .execute(Action::ReadFile {
             path: "pic.png".to_owned(),
             offset: Some(1),
             limit: None,
         })
         .await;
-    assert_eq!(bad_img.status, ActionStatus::Failed);
+    assert_eq!(img.status, ActionStatus::Succeeded, "{img:?}");
     assert!(
-        bad_img.output.text.contains("offset or limit"),
-        "{}",
-        bad_img.output.text
+        runtime.take_picture().is_some(),
+        "offset/limit on an image read must be ignored and still return the picture"
     );
-    assert!(runtime.take_picture().is_none());
 }
 
 #[tokio::test]

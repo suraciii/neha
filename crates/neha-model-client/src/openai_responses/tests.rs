@@ -393,6 +393,7 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
     assert_eq!(body["tools"][0]["name"], "read_file");
     assert_eq!(body["tools"][0]["description"], "Read a file.");
     assert_eq!(body["tools"][0]["parameters"]["type"], "object");
+    assert_eq!(body["tools"][0]["strict"], false);
 
     let continuation = reply
         .continuation

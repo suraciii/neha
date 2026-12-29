@@ -32,8 +32,10 @@ import {
   budgetFailureCopy,
   failureCodeOf,
   failureKey,
+  failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeQueueExhausted,
+  failureLooksLikeWakeTimeout,
   quotaFailureKey,
   quotaFailureOf,
 } from "@/shared/lib/errors";
@@ -92,7 +94,7 @@ interface RunDetailsViewProps {
   // to reach the place its Provider is repaired.
   onOpenSettingsModels?: (model?: string, scope?: ProviderScope) => void;
   // The Bots the Space knows, so the meta line names the Bot that ran it.
-  bots?: { id: string; name: string }[];
+  bots?: { id: string; name: string; computer?: string | null }[];
   // The Computers the Chat knows, so each Action row names the machine it ran
   // on. Without one of these sources no row gains a label: an older page keeps
   // the reader it had.
@@ -721,6 +723,27 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     if (failureLooksLikeQueueExhausted(raw)) {
       return t("chat.activity.queueExhausted");
     }
+    if (failureLooksLikeWakeTimeout(raw)) {
+      let failedComputer: { id: string; name: string } | null = null;
+      const allSteps = steps();
+      for (let i = allSteps.length - 1; i >= 0 && failedComputer === null; i -= 1) {
+        const stepActions = allSteps[i]?.actions ?? [];
+        for (let j = stepActions.length - 1; j >= 0; j -= 1) {
+          const item = stepActions[j];
+          if (item && (item.status === "failed" || item.status === "timed_out")) {
+            failedComputer = actionComputer(item);
+            break;
+          }
+        }
+      }
+      const target = failedComputer ?? homeComputer();
+      return target
+        ? t("chat.activity.wakeTimeoutNamed", { computer: target.name })
+        : t("chat.activity.wakeTimeout");
+    }
+    if (failureLooksLikeLostComputer(raw)) {
+      return t("chat.activity.lostComputer");
+    }
     const quota = quotaFailureOf(undefined, raw);
     if (quota !== null) {
       return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
@@ -835,14 +858,59 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     return parts.join(" · ");
   };
 
-  // The Computer one call ran on, named the way the Chat names it. A call that
-  // recorded no Computer (an MCP tool or a record operation) belongs to no
-  // machine group.
-  const actionComputer = (action: TraceAction): { id: string; name: string } | null => {
-    const id = action.computer?.trim() ?? "";
+  const homeComputer = createMemo((): { id: string; name: string } | null => {
+    const botId = run()?.bot?.trim() ?? "";
+    if (botId === "") return null;
+    const bot = props.bots?.find((entry) => entry.id === botId);
+    const id = bot?.computer?.trim() ?? "";
     if (id === "") return null;
     const name = computerNameOf(id, props.computers, props.computerNames);
     return name === null || name === "" ? null : { id, name };
+  });
+
+  const isBuiltInComputerTool = (action: TraceAction): boolean => {
+    if (action.server != null) return false;
+    const tool = action.tool;
+    return (
+      tool === "shell" ||
+      tool === "read_file" ||
+      tool === "write_file" ||
+      tool === "edit_file" ||
+      tool === "list_files" ||
+      tool === "run_skill_script" ||
+      tool === "screenshot" ||
+      tool === "screen_act" ||
+      tool.startsWith("browser_") ||
+      tool.startsWith("app_") ||
+      tool.startsWith("process_") ||
+      tool.startsWith("document_")
+    );
+  };
+
+  const hasNonHomeComputerAction = createMemo(() => {
+    const homeId = homeComputer()?.id ?? null;
+    return steps().some((step) =>
+      step.actions.some((action) => {
+        const id = action.computer?.trim() ?? "";
+        return id !== "" && id !== homeId;
+      }),
+    );
+  });
+
+  // The Computer one call ran on, named the way the Chat names it. When a Run
+  // switches between a granted Computer and the Bot's Home Computer, built-in
+  // Home Computer calls (which omit `action.computer`) resolve to the Home
+  // Computer so switching back from a granted machine gets its own heading.
+  const actionComputer = (action: TraceAction): { id: string; name: string } | null => {
+    const id = action.computer?.trim() ?? "";
+    if (id !== "") {
+      const name = computerNameOf(id, props.computers, props.computerNames);
+      return name === null || name === "" ? null : { id, name };
+    }
+    if (hasNonHomeComputerAction() && isBuiltInComputerTool(action)) {
+      return homeComputer();
+    }
+    return null;
   };
 
   // Contiguous calls on one Computer share one heading. The map remembers
@@ -1437,9 +1505,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                     const action = row.action;
                                     const headline = () => actionHeadline(action);
                                     const computer = () => actionComputer(action);
+                                    const errorComputerName = () =>
+                                      computer()?.name ??
+                                      (isBuiltInComputerTool(action)
+                                        ? (homeComputer()?.name ?? null)
+                                        : null);
                                     const errorLine = () =>
                                       row.status === "failed" || row.status === "timed_out"
-                                        ? actionErrorLine(action)
+                                        ? actionErrorLine(action, undefined, errorComputerName())
                                         : "";
                                     const suffix = () => actionSuffix(action);
                                     const group = () => computerGroups().get(action.action);
@@ -1476,6 +1549,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                                   kind: "action",
                                                   step: row.step,
                                                   action,
+                                                  computerName: errorComputerName(),
                                                 },
                                                 event.currentTarget,
                                               )

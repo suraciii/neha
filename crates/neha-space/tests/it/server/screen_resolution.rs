@@ -953,3 +953,42 @@ async fn an_append_failure_after_the_ack_closes_the_link_and_restates_the_record
     )
     .await;
 }
+
+// Regression: waking a sleeping Hosted Worker for a screen action must bind
+// the Worker channel *before* taking `screen_geometry`. The Worker's Hello
+// handshake acquires the same `screen_geometry` gate before sending Welcome;
+// holding the gate across a cold wake would deadlock until WAKE_TIMEOUT.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_hosted_screen_action_wakes_the_worker_without_deadlocking_screen_geometry() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task) =
+        scripted_provider(vec![tool("screenshot", json!({})), text("done")]).await;
+    command(&mut socket, Id::new(), provider_add_images(base)).await;
+    let (_bot, chat, computer) = resizable_computer(&mut socket).await;
+
+    // Submit while the Hosted Worker is still asleep (no channel connected).
+    let run = run_of(&submit(&mut socket, chat, "look", None).await);
+    // Wait for the Supervisor start request to register the token, then connect
+    // the Worker. Under the old lock ordering this handshake deadlocked for 60s.
+    let mut device = tokio::time::timeout(
+        Duration::from_secs(5),
+        connect_worker(&running, &tokens, computer),
+    )
+    .await
+    .expect("Worker Hello must not deadlock against a waking screen action");
+    let look = tokio::time::timeout(Duration::from_secs(5), answer_screen_picture(&mut device))
+        .await
+        .expect("the screenshot reaches the newly woken Worker");
+    assert!(
+        matches!(
+            look,
+            WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+            }
+        ),
+        "expected screenshot action after wake: {look:?}"
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
