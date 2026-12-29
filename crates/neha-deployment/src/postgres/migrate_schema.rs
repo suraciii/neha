@@ -2947,7 +2947,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn contract_backfills_schema_77_event_facts_and_run_steers_from_a_previous_writer() {
+    async fn offline_upgrade_backfills_event_facts_and_run_steers_from_a_schema_76_writer() {
         use neha::id::Id;
         use neha::record::{Author, EventDraft, EventKind};
         use neha::time::Timestamp;
@@ -2960,28 +2960,8 @@ mod tests {
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
-        for ddl in [
-            "DROP TABLE run_steers",
-            "ALTER TABLE tasks DROP COLUMN external_taint",
-            "ALTER TABLE tasks DROP COLUMN origin_message_id",
-            "DROP INDEX runs_queued_at",
-            "ALTER TABLE runs DROP COLUMN origin_automation_id",
-            "ALTER TABLE runs DROP COLUMN queued_at",
-            "ALTER TABLE runs DROP COLUMN locale",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(ddl))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-        }
-        sqlx::query("UPDATE neha_schema SET version = 76, min_reader_version = 76")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        run_migrate_schema(&mut conn, SchemaMigration::Expand)
-            .await
-            .unwrap();
-
+        // Seed a partially expanded v76 database. The current Store can only
+        // open the fixture before we rewind the reader gate below N-2.
         let space = Id::new();
         let owner = Id::new();
         let bot = Id::new();
@@ -3326,7 +3306,7 @@ mod tests {
             .await
             .unwrap();
             // A schema 77 writer during the rollout already recorded a few
-            // facts; contract must keep those values and fill only NULLs.
+            // facts; migration must keep those values and fill only NULLs.
             sqlx::query("UPDATE tasks SET external_taint = 1 WHERE space_id = $1 AND task_id = $2")
                 .bind(*space.as_uuid())
                 .bind(task_clean.to_string())
@@ -3342,11 +3322,16 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // A repeated expand (the rolling upgrade's N-1-compatible phase) must
-        // not backfill facts while the reader gate is still below 77.
-        run_migrate_schema(&mut conn, SchemaMigration::Expand)
+        // A v76 writer is no longer eligible for rolling expand. Refusing
+        // it must leave the partially populated facts untouched.
+        sqlx::query("UPDATE neha_schema SET version = 76, min_reader_version = 76")
+            .execute(&mut *conn)
             .await
             .unwrap();
+        let refusal = run_migrate_schema(&mut conn, SchemaMigration::Expand)
+            .await
+            .expect_err("schema 76 requires offline migration");
+        assert!(refusal.to_string().contains("--offline"), "{refusal}");
         assert_eq!(
             count_space_rows(&mut conn, space, "run_steers").await,
             0,
@@ -3368,7 +3353,12 @@ mod tests {
             "expand must not backfill schema 77 event facts before contract"
         );
 
-        run_migrate_schema(&mut conn, SchemaMigration::Contract)
+        // The setup Store was the only live node in this isolated schema.
+        sqlx::query("DELETE FROM cluster_nodes")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        run_migrate_schema(&mut conn, SchemaMigration::Offline)
             .await
             .unwrap();
         for (task, expected) in [
@@ -3481,7 +3471,7 @@ mod tests {
                 steer.to_string(),
                 steer_event.seq.as_i64()
             )],
-            "contract seeds live run_steers rows and drops a deleted Run's steer"
+            "offline migration seeds live run_steers rows and drops a deleted Run's steer"
         );
         drop(conn);
         admin.close().await;
