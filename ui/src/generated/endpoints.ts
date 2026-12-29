@@ -152,6 +152,7 @@ export const spaceEndpoints = {
   diagnostics: "/api/diagnostics",
   filesById: (id: string) => `/api/files/${encodeURIComponent(id)}`,
   filesByIdPreview: (id: string) => `/api/files/${encodeURIComponent(id)}/preview`,
+  hooksByAutomationId: (automationId: string) => `/hooks/v1/${encodeURIComponent(automationId)}`,
   logout: "/api/logout",
   logoutSpace: "/api/logout/space",
   mcpCardSandbox: "/api/mcp/card/sandbox",

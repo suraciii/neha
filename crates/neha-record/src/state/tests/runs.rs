@@ -5735,6 +5735,8 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let schedule_run = Id::new();
@@ -5835,6 +5837,8 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let watcher_child = Id::new();

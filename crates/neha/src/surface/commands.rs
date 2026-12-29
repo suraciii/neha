@@ -14,18 +14,18 @@ use crate::record::{
 use crate::seq::Seq;
 
 use super::{
-    AutomationCreate, BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop,
-    BotCreate, BotSharing, BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus,
-    BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
-    BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch, ComputerCreate,
-    ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, EntityResolve,
-    GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall,
-    McpAppResource, McpSignInStart, MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled,
-    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
-    RunItemDetail, RunList, RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss,
-    SkillDraftShow, SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
-    StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate,
+    AutomationCreate, AutomationFire, AutomationWebhookSecretGenerate, AutomationWebhookTest,
+    BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop, BotCreate, BotSharing,
+    BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, BotTemplateExport, BotTemplateImport,
+    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
+    CatalogSearch, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
+    ComputerUpdate, EntityResolve, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor,
+    LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend,
+    ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit,
+    ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList, RunTrace, Search,
+    SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo, SkillUpdate,
+    SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig, UsageSummaryRequest,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -159,6 +159,14 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
+    /// Issues or rotates one Webhook Automation's access secret. The response
+    /// carries the plaintext secret exactly once.
+    AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate),
+    /// Replays one sample payload through a Webhook Automation's real
+    /// untrusted-source admission path without an external HTTP request.
+    AutomationWebhookTest(AutomationWebhookTest),
+    /// Fires a Webhook Automation from the authenticated local Session.
+    AutomationFire(AutomationFire),
     /// Connects a Provider to the Space.
     ProviderAdd(ProviderAdd),
     /// Connects a known vendor whose preset comes from the catalog.

@@ -94,6 +94,9 @@ pub(super) enum ChatCommand {
         /// Queue a new Run behind the Bot's active Runs.
         #[arg(long, conflicts_with = "steer")]
         queue: bool,
+        /// Print the Message, Run, and reply as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List a Chat's or Group's Files.
     Files {
@@ -595,6 +598,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             in_flight_mode,
             steer,
             queue,
+            json,
         } = command
         else {
             bail!(
@@ -625,6 +629,21 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
         let post = bot
             .send(chat, text.unwrap_or_default(), uploaded.as_ref())
             .await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "message_id": post.message,
+                    "run_id": serde_json::Value::Null,
+                    "status": "sent",
+                    "reply_text": serde_json::Value::Null,
+                    "waiting": false,
+                    "runs": [],
+                    "file": post.file,
+                }))?
+            );
+            return Ok(());
+        }
         println!("Sent {} in Chat {chat}.", post.message);
         if let Some(file) = post.file {
             println!("  file {} ({})", file.id, file.name);
@@ -660,6 +679,7 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             in_flight_mode,
             steer,
             queue,
+            json,
         } => {
             if group.is_some() && cwd.is_some() {
                 bail!("a Group send cannot name --cwd yet");
@@ -714,6 +734,11 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             });
             let result: MessageSendResult =
                 client::command_message_send(&credential, command).await?;
+            if json {
+                report_chat_send_json(&credential, conversation, &result, group_send, no_wait)
+                    .await?;
+                return Ok(());
+            }
             if no_wait {
                 report_send_targets(&result);
                 print_uploaded_files(&uploaded);
@@ -861,6 +886,173 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// One Run in the structured answer of `neha chat send --json`.
+#[derive(serde::Serialize)]
+struct ChatSendRunReport {
+    run_id: Id,
+    bot: Id,
+    status: String,
+    reply_text: Option<String>,
+    waiting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Id>,
+}
+
+/// The structured answer of `neha chat send --json`.
+#[derive(serde::Serialize)]
+struct ChatSendReport {
+    message_id: Id,
+    run_id: Option<Id>,
+    status: String,
+    reply_text: Option<String>,
+    waiting: bool,
+    runs: Vec<ChatSendRunReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Prints the structured answer of `neha chat send --json`.
+async fn report_chat_send_json(
+    credential: &Credential,
+    conversation: Id,
+    result: &MessageSendResult,
+    in_group: bool,
+    no_wait: bool,
+) -> Result<()> {
+    let mut runs: Vec<ChatSendRunReport> = Vec::with_capacity(result.targets.len());
+    let mut waiting = false;
+    let mut failure: Option<anyhow::Error> = None;
+
+    for target in &result.targets {
+        let run = target.run();
+        let bot = target.bot();
+        if no_wait {
+            runs.push(ChatSendRunReport {
+                run_id: run,
+                bot,
+                status: dispatch_target_status(target).to_owned(),
+                reply_text: None,
+                waiting: false,
+                error: None,
+                approval: None,
+                question: None,
+            });
+            continue;
+        }
+        let view = match follow_run_json(credential, run).await {
+            Ok(view) => view,
+            Err(error) => {
+                runs.push(ChatSendRunReport {
+                    run_id: run,
+                    bot,
+                    status: "error".to_owned(),
+                    reply_text: None,
+                    waiting: false,
+                    error: Some(format!("{error:#}")),
+                    approval: None,
+                    question: None,
+                });
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+                continue;
+            }
+        };
+        let status = view.status;
+        let mut entry = ChatSendRunReport {
+            run_id: run,
+            bot,
+            status: status.as_str().to_owned(),
+            reply_text: None,
+            waiting: status == neha::record::RunStatus::Waiting,
+            error: None,
+            approval: None,
+            question: None,
+        };
+        match status {
+            neha::record::RunStatus::Waiting => {
+                waiting = true;
+                entry.approval = view.approval;
+                entry.question = view.question;
+            }
+            neha::record::RunStatus::Succeeded => {
+                match reply_text(credential, conversation, &view, in_group).await {
+                    Ok(Some(text)) => entry.reply_text = Some(text),
+                    Ok(None) => {}
+                    Err(error) => {
+                        entry.error = Some(format!("{error:#}"));
+                        if failure.is_none() {
+                            failure = Some(error);
+                        }
+                    }
+                }
+            }
+            neha::record::RunStatus::Failed => {
+                entry.error = view.error.clone();
+                if failure.is_none() {
+                    failure = Some(anyhow!(
+                        "{}",
+                        view.error.as_deref().unwrap_or("the run failed")
+                    ));
+                }
+            }
+            _ => {}
+        }
+        runs.push(entry);
+    }
+
+    let (run_id, status, reply_text) = if runs.len() == 1 {
+        let entry = &runs[0];
+        (
+            Some(entry.run_id),
+            entry.status.clone(),
+            entry.reply_text.clone(),
+        )
+    } else if result.targets.is_empty() || no_wait {
+        (None, "sent".to_owned(), None)
+    } else if failure.is_some() {
+        (None, "error".to_owned(), None)
+    } else if waiting {
+        (None, "waiting".to_owned(), None)
+    } else {
+        (None, "completed".to_owned(), None)
+    };
+    let error = failure.as_ref().map(|error| format!("{error:#}"));
+    let report = ChatSendReport {
+        message_id: result.message,
+        run_id,
+        status,
+        reply_text,
+        waiting,
+        runs,
+        error,
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Follows one Run for `--json` without printing or answering waits.
+async fn follow_run_json(credential: &Credential, run: Id) -> Result<RunShowResult> {
+    client::wait_for_run_until(credential, run, |_| {}, |_| true).await
+}
+
+/// The wire word for the dispatch result of a `--no-wait` target.
+fn dispatch_target_status(target: &DispatchTarget) -> &'static str {
+    match target {
+        DispatchTarget::Queued { .. } => "queued",
+        DispatchTarget::Steered { .. } => "steered",
+        DispatchTarget::Answered { .. } => "answered",
+        DispatchTarget::Expired { .. } => "expired",
+    }
 }
 
 fn write_chat_export(bytes: &[u8], out: Option<&std::path::Path>) -> Result<()> {
@@ -2265,7 +2457,7 @@ fn is_one_component(name: &str) -> bool {
 
 /// Reads the text of the Message a finished run replied with, together with
 /// any Cards the Run staged (including card-only Runs whose `reply` is `None`).
-async fn reply_text(
+pub(super) async fn reply_text(
     credential: &Credential,
     chat: Id,
     run: &RunShowResult,
@@ -2390,7 +2582,7 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    fn new(follow: bool) -> Self {
+    pub(super) fn new(follow: bool) -> Self {
         Self {
             follow,
             queued: None,

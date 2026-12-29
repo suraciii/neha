@@ -43,7 +43,7 @@ use neha_record_sql::store::ProjectedStore;
 use neha_record_sql::store::read::HistoryRequest;
 use neha_record_sql::store::read::HistorySnapshot;
 
-use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
+use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools_with};
 #[cfg(test)]
 use neha_bot::run::redaction::Scrubbed;
 
@@ -550,7 +550,11 @@ async fn resume_run_inner(
             .plane
             .flags
             .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
-        let mut offered = offered_tools(
+        let webhook_triggers = deps
+            .plane
+            .flags
+            .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, run.acting);
+        let mut offered = offered_tools_with(
             state,
             store.backend(),
             plane.config.policy.security.clone(),
@@ -569,6 +573,7 @@ async fn resume_run_inner(
             super::execution::existing_run_token(plane, run.id).as_deref(),
             pending.model.context_limit,
             interactive_widgets,
+            webhook_triggers,
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
@@ -683,7 +688,11 @@ async fn resume_run_inner(
         .plane
         .flags
         .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, run.acting);
-    let mut recovered_offered = offered_tools(
+    let webhook_triggers = deps
+        .plane
+        .flags
+        .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, run.acting);
+    let mut recovered_offered = offered_tools_with(
         state,
         store.backend(),
         plane.config.policy.security.clone(),
@@ -704,6 +713,7 @@ async fn resume_run_inner(
             .as_ref()
             .map_or(0, |pending| pending.model.context_limit),
         interactive_widgets,
+        webhook_triggers,
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);

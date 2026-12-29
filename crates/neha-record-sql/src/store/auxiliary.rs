@@ -2730,7 +2730,8 @@ pub async fn set_min_reader_version(exec: &mut DbExec<'_>, version: i64) -> Resu
 /// Clears the 3 live Computer credential tables (`computer_tokens`,
 /// `computer_codes`, `computer_tickets`), any of the 5 retired pre-v39
 /// identity tables still present in the database, every `p2p_peers` pairing
-/// row, and every `worker:` secret in `space_secrets`.
+/// row, every `worker:` secret, and every `automation-webhook:` secret in
+/// `space_secrets`.
 pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     if exec.dialect().is_postgres() {
         for (_, delete_sql) in LIVE_CREDENTIAL_TABLES {
@@ -2775,7 +2776,54 @@ pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result
         }
     }
     delete_secrets(exec, "worker:").await?;
+    delete_secrets(exec, "automation-webhook:").await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod restore_secret_cleanup_tests {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection as _, SqliteConnection};
+
+    use crate::db::DbExec;
+
+    #[tokio::test]
+    async fn restore_drops_automation_webhook_secrets_but_keeps_provider_keys() {
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
+                .await
+                .unwrap();
+        crate::schema::migrate(&mut connection).await.unwrap();
+        for name in [
+            "worker:ephemeral",
+            "automation-webhook:space",
+            "automation-webhook:work:credential",
+            "provider:keep",
+        ] {
+            sqlx::query(
+                "INSERT INTO space_secrets (name, ciphertext, updated_at) VALUES (?, ?, 0)",
+            )
+            .bind(name)
+            .bind(&b"sealed"[..])
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+
+        {
+            let mut exec = DbExec::Sqlite(&mut connection);
+            super::invalidate_restored_credentials_in(&mut exec)
+                .await
+                .unwrap();
+        }
+
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM space_secrets ORDER BY name")
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec!["provider:keep".to_owned()]);
+    }
 }
 
 #[cfg(test)]

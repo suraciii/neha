@@ -30,6 +30,64 @@ pub struct AutomationCreate {
     pub time_zone: Option<String>,
 }
 
+/// The parameters of `automation_webhook_secret_generate`.
+///
+/// The response carries the plaintext secret exactly once; no Record event,
+/// command result snapshot, or Bot context ever stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AutomationWebhookSecretGenerate {
+    /// The Webhook Automation whose access secret to issue.
+    pub work: Id,
+    /// Whether to replace an existing secret. An initial issue omits this.
+    #[serde(default)]
+    pub rotate: bool,
+}
+
+/// The parameters of `automation_webhook_test`.
+///
+/// The caller supplies the external payload to replay through the same
+/// admission, untrusted-source, and rate-limit path as a real delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AutomationWebhookTest {
+    /// The Webhook Automation to test.
+    pub work: Id,
+    /// The sample payload text, at most 64 KiB.
+    pub payload: String,
+    /// `application/json` or `text/plain`; absent means `text/plain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub content_type: Option<String>,
+}
+
+/// The parameters of `automation_fire`.
+///
+/// It starts a Webhook Automation from an authenticated local Session, so a
+/// pure Local Space has a first-class trigger without an external URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AutomationFire {
+    /// The Webhook Automation to fire.
+    pub work: Id,
+    /// The payload text, at most 64 KiB; absent sends a pure signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub payload: Option<String>,
+    /// `application/json` or `text/plain`; absent means `text/plain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub content_type: Option<String>,
+    /// A caller-chosen deduplication key of at most 128 printable ASCII
+    /// characters; a repeat within 24 hours returns the first firing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub idempotency_key: Option<String>,
+}
+
 /// The parameters of `bot_create`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

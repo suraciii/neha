@@ -36,6 +36,7 @@ Neha ships the following personal experimental features (off by default):
 Neha ships the following Space experimental features (off by default):
 
 - `bot_temp_chat_link` — 24-hour revocable text-only Temporary chat links for Bots on Hosted Deployments with a configured public origin.
+- `webhook_triggers` — Webhook triggers for Automations: authenticated requests from external apps and scripts start a saved Automation. A Space Owner or Admin enables it for the Space in **Settings → Preferences → Experimental features**.
 
 When a build ships user-facing experimental features, **Settings → Preferences** groups them by who they affect:
 

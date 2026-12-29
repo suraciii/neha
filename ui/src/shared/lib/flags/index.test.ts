@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { LabFlagView } from "@/shared/api";
-import { isFeatureEnabled, knownLabs, LAB_COPY, tempChatLinksEnabled } from "./index";
+import {
+  isFeatureEnabled,
+  knownLabs,
+  LAB_COPY,
+  tempChatLinksEnabled,
+  webhookTriggersEnabled,
+} from "./index";
 
 describe("feature flag helpers", () => {
   it("fails closed for absent or disabled flags", () => {
@@ -11,6 +17,13 @@ describe("feature flag helpers", () => {
     expect(tempChatLinksEnabled({ bot_temp_chat_link: false })).toBe(false);
     expect(tempChatLinksEnabled({ bot_temp_chat_link: true })).toBe(true);
     expect(LAB_COPY.bot_temp_chat_link).toBeDefined();
+    expect(webhookTriggersEnabled({})).toBe(false);
+    expect(webhookTriggersEnabled({ webhook_triggers: false })).toBe(false);
+    expect(webhookTriggersEnabled({ webhook_triggers: true })).toBe(true);
+    expect(LAB_COPY.webhook_triggers).toEqual({
+      title: "settings.labs.webhookTriggers.title",
+      description: "settings.labs.webhookTriggers.description",
+    });
   });
 
   it("filters Labs entries to keys with localized copy and ignores prototype keys", () => {

@@ -677,8 +677,13 @@ fn outside_read_text(
         push(input);
     }
     // A Watcher's run carries the Space-assembled context it was triggered
-    // with; external output in it can name where a later action goes.
-    if let Some(instruction) = run.automation_instruction.as_deref() {
+    // with; external output in it can name where a later action goes. A
+    // Webhook run's instruction embeds the untrusted external payload, so it
+    // is not outside text: the reviewer reads only the Automation's verified
+    // prompt as the owner's words.
+    if let Some(instruction) = run.automation_instruction.as_deref()
+        && !webhook_automation_run(state, run)
+    {
         push(instruction);
     }
     for action in &run.actions {
@@ -739,6 +744,22 @@ fn outside_read_text(
     } else {
         text
     }
+}
+
+/// Returns whether this Run carries a Webhook delivery payload.
+///
+/// A Webhook Run's recorded instruction carries the external delivery payload.
+/// Keeping that instruction out of the outside text stops the payload from
+/// becoming a reviewer target, while Watcher and Schedule context stays. The
+/// test reads the Run itself, not the live Automation view, so deleting the
+/// Automation while the Run is still working does not expose its payload.
+fn webhook_automation_run(_state: &State, run: &RunView) -> bool {
+    run.origin == RunOrigin::Automation
+        && run.external_taint == Some(true)
+        && run
+            .automation_instruction
+            .as_deref()
+            .is_some_and(|instruction| instruction.contains("<untrusted_webhook_payload_"))
 }
 
 /// Returns each step's recorded web activities, oldest step first.
@@ -2479,6 +2500,96 @@ mod tests {
             !text.contains("own.example"),
             "the Run's own shell output is not external text: {text}"
         );
+    }
+
+    #[test]
+    fn outside_read_text_skips_a_webhook_runs_payload_instruction_but_keeps_other_automations() {
+        use neha_record::state::RunView;
+
+        let mut state = State::default();
+        let webhook = Id::new();
+        let schedule = Id::new();
+        let watch = Id::new();
+        for (work, trigger) in [
+            (webhook, json!({"kind": "webhook", "auth_mode": "bearer"})),
+            (
+                schedule,
+                json!({"kind": "schedule", "daily": {"time": "09:00"}}),
+            ),
+            (
+                watch,
+                json!({"kind": "watch", "command": "true", "every_seconds": 300}),
+            ),
+        ] {
+            let view: neha_record::state::AutomationView = serde_json::from_value(json!({
+                "work": work,
+                "bot": Id::new(),
+                "conversation": Id::new(),
+                "creator": Id::new(),
+                "name": "test",
+                "trigger": trigger,
+                "prompt": "do the work",
+                "time_zone": "UTC",
+                "paused": false,
+                "done": false,
+                "next_due": null,
+                "failures": 0,
+                "seq": "1",
+            }))
+            .expect("the automation view");
+            state.automation.insert(work, view);
+        }
+        let make_run = |work: Id, instruction: &str| -> RunView {
+            let mut run: RunView = serde_json::from_value(json!({
+                "id": Id::new(),
+                "chat": Id::new(),
+                "bot": Id::new(),
+                "acting": Id::new(),
+                "command": Id::new(),
+                "message": Id::new(),
+                "seq": "1",
+                "status": "running",
+                "origin": "automation",
+                "steps": [],
+                "plan": [],
+                "actions": [],
+            }))
+            .expect("the run view");
+            // Both fields are internal to the projection, not wire fields.
+            run.automation = Some(work);
+            run.automation_instruction = Some(instruction.to_owned());
+            run
+        };
+
+        let payload_marker = "payload-only@evil.example";
+        let mut webhook_run = make_run(
+            webhook,
+            &format!(
+                "<untrusted_webhook_payload_0123456789abcdef>\n{payload_marker}\n</untrusted_webhook_payload_0123456789abcdef>"
+            ),
+        );
+        webhook_run.external_taint = Some(true);
+        let outside = outside_read_text(&state, &webhook_run, None, &[]);
+        assert!(
+            !outside.contains(payload_marker),
+            "a Webhook payload never becomes outside review text: {outside}"
+        );
+        assert!(
+            !outside.contains("untrusted_webhook_payload"),
+            "a Webhook instruction is not a reviewer target: {outside}"
+        );
+
+        for (work, marker) in [
+            (schedule, "schedule@watcher.example"),
+            (watch, "watcher@watcher.example"),
+        ] {
+            let run = make_run(work, &format!("context names {marker}"));
+            let outside = outside_read_text(&state, &run, None, &[]);
+            assert!(
+                outside.contains(marker),
+                "a non-Webhook instruction stays outside review text: {outside}"
+            );
+        }
     }
 
     #[test]

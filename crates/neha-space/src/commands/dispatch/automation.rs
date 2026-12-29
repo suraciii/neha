@@ -17,7 +17,7 @@ pub(super) async fn dispatch(
     command: CommandCall,
 ) -> Result<Outcome, ApiError> {
     match command {
-        CommandCall::AutomationList { bot } => automation_list(context, account.id, bot),
+        CommandCall::AutomationList { bot } => automation_list(context, account.id, bot).await,
         CommandCall::AutomationCreate(arguments) => {
             automation_create(context, account, command_id, fingerprint, arguments).await
         }
@@ -32,6 +32,15 @@ pub(super) async fn dispatch(
         }
         CommandCall::AutomationHistory { work, limit } => {
             automation_history(context, account.id, work, limit).await
+        }
+        CommandCall::AutomationWebhookSecretGenerate(arguments) => {
+            automation_webhook_secret_generate(context, account, arguments).await
+        }
+        CommandCall::AutomationWebhookTest(arguments) => {
+            automation_webhook_test(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::AutomationFire(arguments) => {
+            automation_fire(context, account, command_id, fingerprint, arguments).await
         }
         _other => Err(ApiError::internal("command routed to the wrong domain")),
     }

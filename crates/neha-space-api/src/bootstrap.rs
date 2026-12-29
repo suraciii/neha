@@ -7,6 +7,27 @@ use neha::deployment::{AddressMode, DeploymentMode, UxMode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Where an external service can reach this Space's Webhook ingress
+/// (`POST /hooks/v1/{automation_id}`).
+///
+/// The client reads this capability instead of guessing the topology from
+/// the page's hostname, so the Automations page can state honestly whether
+/// a Webhook URL will work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "space.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookReachability {
+    /// A Hosted Space: the ingress answers on the Deployment's public origin.
+    Public,
+    /// A Local Space reached through a configured external origin (a Relay,
+    /// Tailscale, or a reverse proxy). The computer must be awake and Neha
+    /// running for a delivery to arrive.
+    Relay,
+    /// A Local Space with no external origin: only `neha automation fire`
+    /// on this machine can trigger the Automation.
+    LocalOnly,
+}
+
 /// The unauthenticated Deployment facts a Space browser page reads before connecting.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "space.ts")]
@@ -62,4 +83,15 @@ pub struct SpaceBootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub client_downloads_disabled: Option<bool>,
+    /// Whether an external service can reach this Space's Webhook ingress.
+    /// Absent from a Space built before the field existed; the client then
+    /// offers no Webhook setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub webhook_reachability: Option<WebhookReachability>,
+    /// The origin a Webhook URL is built on (`<origin>/hooks/v1/<id>`). Absent
+    /// when the Space has no external origin to receive deliveries on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub webhook_base_origin: Option<String>,
 }

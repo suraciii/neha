@@ -121,6 +121,20 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("automation_history").expect("the map answers automation_history");
                 "automation_history"
             }
+            CommandCall::AutomationWebhookSecretGenerate(..) => {
+                result_type("automation_webhook_secret_generate")
+                    .expect("the map answers automation_webhook_secret_generate");
+                "automation_webhook_secret_generate"
+            }
+            CommandCall::AutomationWebhookTest(..) => {
+                result_type("automation_webhook_test")
+                    .expect("the map answers automation_webhook_test");
+                "automation_webhook_test"
+            }
+            CommandCall::AutomationFire(..) => {
+                result_type("automation_fire").expect("the map answers automation_fire");
+                "automation_fire"
+            }
             CommandCall::ProviderAdd(..) => {
                 result_type("provider_add").expect("the map answers provider_add");
                 "provider_add"
@@ -1550,7 +1564,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        224,
+        227,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

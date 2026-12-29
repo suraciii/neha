@@ -9,13 +9,22 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onCleanup,
   Show,
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { Account, AutomationFireView, AutomationView, Bot, Commands } from "@/shared/api";
+import type {
+  Account,
+  AutomationFireView,
+  AutomationView,
+  Bot,
+  Commands,
+  WebhookAuthMode,
+  WebhookReachability,
+} from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
   AUTOMATIONS_PUSH_HINT_DISMISS_KEY,
@@ -46,6 +55,7 @@ import {
   automationWhen,
   automationWorkdayHint,
 } from "../model/automation";
+import WebhookSetup from "./WebhookSetup";
 import "./AutomationsPage.css";
 
 interface AutomationsPageProps {
@@ -72,6 +82,13 @@ interface AutomationsPageProps {
   mutesLoaded?: boolean;
   // Suppresses this prompt while the PWA roster banner is already on screen.
   suppressNotifyHint?: boolean;
+  // Whether the Space enabled Webhook triggers; setup stays hidden while off.
+  webhookEnabled?: boolean;
+  // What the Space's bootstrap says about external Webhook reachability.
+  webhookReachability?: WebhookReachability;
+  webhookBaseOrigin?: string | null;
+  // Opens Remote Access in the desktop shell, when this shell exposes it.
+  onOpenRemoteAccess?: () => void;
   onOpenBot: (bot: Bot) => void;
   onBack: () => void;
 }
@@ -144,6 +161,18 @@ function runResult(firing: AutomationFireView): string | null {
   }
 }
 
+function webhookStatus(work: AutomationView, configured: boolean): string {
+  const parts = [
+    configured
+      ? t("automations.webhook.status.secretReady")
+      : t("automations.webhook.status.secretNeeded"),
+  ];
+  if (work.webhook_queued_count > 0) {
+    parts.push(t("automations.webhook.status.queued", { count: work.webhook_queued_count }));
+  }
+  return parts.join(" · ");
+}
+
 function AutomationFiring(props: { firing: AutomationFireView; timeZone: string }) {
   const outcome = () => outcomeOf(props.firing);
   const skipDetail = () =>
@@ -186,6 +215,7 @@ function AutomationFiring(props: { firing: AutomationFireView; timeZone: string 
 interface AutomationRowProps {
   work: AutomationView;
   bot: Bot | undefined;
+  commands: Commands;
   spacePaused: boolean;
   soloLocal: boolean;
   busy: boolean;
@@ -194,6 +224,11 @@ interface AutomationRowProps {
   expanded: boolean;
   history: AutomationFireView[] | undefined;
   historyError: string | null;
+  webhookEnabled: boolean;
+  webhookSetupOpen: boolean;
+  webhookSecretConfigured: boolean;
+  webhookReachability: WebhookReachability;
+  webhookBaseOrigin: string | null;
   onPause: (work: AutomationView, paused: boolean) => void;
   onRun: (work: string) => void;
   onOpenBot: (bot: Bot) => void;
@@ -203,12 +238,20 @@ interface AutomationRowProps {
   onArmDelete: () => void;
   onCancelDelete: () => void;
   onDelete: () => Promise<void>;
+  onToggleWebhookSetup: () => void;
+  onCloseWebhookSetup: () => void;
+  onWebhookSecretConfigured: (mode: WebhookAuthMode) => void;
+  onWebhookWorkChanged: (work: AutomationView) => Promise<void> | void;
+  onOpenRemoteAccess?: () => void;
 }
 
 function AutomationRow(props: AutomationRowProps) {
   let menuTrigger: HTMLButtonElement | undefined;
+  const setupId = createUniqueId();
   const state = () => stateOf(props.work, props.spacePaused, props.soloLocal);
   const canManage = () => props.work.can_manage === true;
+  const isWebhook = () => props.work.trigger.kind === "webhook";
+  const setupAvailable = () => canManage() && props.webhookEnabled && isWebhook();
   return (
     <li class="automations-page__row" data-work={props.work.work}>
       <div class="automations-page__text">
@@ -216,9 +259,16 @@ function AutomationRow(props: AutomationRowProps) {
         <span class="automations-page__meta">
           {automationWhen(props.work.trigger, props.work.time_zone, locale())}
         </span>
-        <span class="automations-page__meta">
-          {automationNext(props.work.next_due, props.work.time_zone, locale())}
-        </span>
+        <Show when={!isWebhook()}>
+          <span class="automations-page__meta">
+            {automationNext(props.work.next_due, props.work.time_zone, locale())}
+          </span>
+        </Show>
+        <Show when={isWebhook()}>
+          <span class="automations-page__hint" data-webhook-status={props.work.work}>
+            {webhookStatus(props.work, props.webhookSecretConfigured)}
+          </span>
+        </Show>
         <Show
           when={automationWorkdayHint(
             props.work.trigger,
@@ -264,6 +314,18 @@ function AutomationRow(props: AutomationRowProps) {
               {t("automations.openBot")}
             </Button>
           )}
+        </Show>
+        <Show when={setupAvailable()}>
+          <Button
+            variant="quiet"
+            ariaExpanded={props.webhookSetupOpen}
+            ariaControls={props.webhookSetupOpen ? setupId : undefined}
+            onClick={props.onToggleWebhookSetup}
+          >
+            {props.webhookSetupOpen
+              ? t("automations.webhook.setup.hide")
+              : t("automations.webhook.setup")}
+          </Button>
         </Show>
         <ActionMenu
           label={t("notify.rowMenu", { name: props.work.name })}
@@ -312,6 +374,22 @@ function AutomationRow(props: AutomationRowProps) {
           />
         </Show>
       </div>
+      <Show when={setupAvailable() && props.webhookSetupOpen}>
+        <WebhookSetup
+          id={setupId}
+          work={props.work}
+          commands={props.commands}
+          bot={props.bot}
+          reachability={props.webhookReachability}
+          baseOrigin={props.webhookBaseOrigin}
+          secretConfigured={props.webhookSecretConfigured}
+          onSecretConfigured={props.onWebhookSecretConfigured}
+          onWorkChanged={props.onWebhookWorkChanged}
+          onOpenBot={props.onOpenBot}
+          onOpenRemoteAccess={props.onOpenRemoteAccess}
+          onClose={props.onCloseWebhookSetup}
+        />
+      </Show>
       <Show when={props.expanded}>
         <div class="automations-page__history" data-automations-history={props.work.work}>
           <div class="automations-page__history-head">
@@ -394,6 +472,14 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   const [histories, setHistories] = createSignal<Record<string, AutomationFireView[]>>({});
   const [historyErrors, setHistoryErrors] = createSignal<Record<string, string | null>>({});
   const [armedDelete, setArmedDelete] = createSignal<string | null>(null);
+  // One Webhook setup panel at a time; closing or switching rows drops its
+  // one-time secret with the component instance.
+  const [expandedWebhook, setExpandedWebhook] = createSignal<string | null>(null);
+  // A freshly issued secret answers as configured before the next list read,
+  // keyed by the auth mode it was issued for so a mode switch retires it.
+  const [webhookConfigured, setWebhookConfigured] = createSignal<Record<string, WebhookAuthMode>>(
+    {},
+  );
   const [newBotMenu, setNewBotMenu] = createSignal(false);
   let newBotTrigger: HTMLButtonElement | undefined;
   let reads = 0;
@@ -453,8 +539,17 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       setHistories({});
       setHistoryErrors({});
       setArmedDelete(null);
+      setExpandedWebhook(null);
+      setWebhookConfigured({});
       historyGeneration += 1;
       void load();
+    },
+  );
+
+  createEffect(
+    () => props.webhookEnabled,
+    (enabled) => {
+      if (enabled !== true) setExpandedWebhook(null);
     },
   );
 
@@ -639,6 +734,35 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     const open = !expanded()[work];
     setExpanded((current) => ({ ...current, [work]: open }));
     if (open && histories()[work] === undefined) void loadHistory(work);
+  }
+
+  function toggleWebhookSetup(work: string): void {
+    setExpandedWebhook((current) => (current === work ? null : work));
+  }
+
+  function closeWebhookSetup(): void {
+    setExpandedWebhook(null);
+  }
+
+  function markWebhookSecretConfigured(work: string, authMode: WebhookAuthMode): void {
+    setWebhookConfigured((current) => ({ ...current, [work]: authMode }));
+  }
+
+  function webhookSecretConfigured(work: AutomationView): boolean {
+    if (work.webhook_secret_configured) return true;
+    if (work.trigger.kind !== "webhook") return false;
+    return webhookConfigured()[work.work] === work.trigger.auth_mode;
+  }
+
+  async function applyWebhookWork(updated: AutomationView): Promise<void> {
+    setWebhookConfigured((current) => {
+      if (!(updated.work in current)) return current;
+      const next = { ...current };
+      delete next[updated.work];
+      return next;
+    });
+    setRows((current) => current.map((row) => (row.work === updated.work ? updated : row)));
+    await load();
   }
 
   function composeCreate(bot: Bot): void {
@@ -864,6 +988,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                         <AutomationRow
                           work={work}
                           bot={group.bot}
+                          commands={props.commands}
                           spacePaused={spacePaused()}
                           soloLocal={props.soloLocal === true}
                           busy={busy() !== null}
@@ -874,6 +999,11 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                           expanded={expanded()[work.work] === true}
                           history={histories()[work.work]}
                           historyError={historyErrors()[work.work] ?? null}
+                          webhookEnabled={props.webhookEnabled === true}
+                          webhookSetupOpen={expandedWebhook() === work.work}
+                          webhookSecretConfigured={webhookSecretConfigured(work)}
+                          webhookReachability={props.webhookReachability ?? "local_only"}
+                          webhookBaseOrigin={props.webhookBaseOrigin ?? null}
                           onPause={(target, paused) => void setPaused(target, paused)}
                           onRun={(target) => void runNow(target)}
                           onOpenBot={props.onOpenBot}
@@ -883,6 +1013,13 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                           onArmDelete={() => setArmedDelete(work.work)}
                           onCancelDelete={() => setArmedDelete(null)}
                           onDelete={() => remove(work)}
+                          onToggleWebhookSetup={() => toggleWebhookSetup(work.work)}
+                          onCloseWebhookSetup={closeWebhookSetup}
+                          onWebhookSecretConfigured={(mode) =>
+                            markWebhookSecretConfigured(work.work, mode)
+                          }
+                          onWebhookWorkChanged={applyWebhookWork}
+                          onOpenRemoteAccess={props.onOpenRemoteAccess}
                         />
                       )}
                     </For>

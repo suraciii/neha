@@ -185,10 +185,13 @@ pub(crate) mod suggestions;
 mod vault;
 pub(crate) mod voice_dialog;
 mod web_search;
+pub(crate) mod webhook;
 use crate::commands::approvals::{RuleInput, approval_decide, rule_add, rule_remove};
 use crate::commands::automation::{
-    create as automation_create, history as automation_history, list as automation_list,
-    remove as automation_remove, run_now as automation_run, update as automation_update,
+    create as automation_create, fire as automation_fire, history as automation_history,
+    list as automation_list, remove as automation_remove, run_now as automation_run,
+    update as automation_update, webhook_secret_generate as automation_webhook_secret_generate,
+    webhook_test as automation_webhook_test,
 };
 pub(crate) use crate::commands::bots::ensure_primary_bot;
 use crate::commands::bots::{
@@ -603,6 +606,9 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::AutomationUpdate(_)
         | CommandCall::AutomationRemove { .. }
         | CommandCall::AutomationRun { .. }
+        | CommandCall::AutomationWebhookSecretGenerate(_)
+        | CommandCall::AutomationWebhookTest(_)
+        | CommandCall::AutomationFire(_)
         | CommandCall::ProviderAdd(_)
         | CommandCall::ProviderConnect(_)
         | CommandCall::ProviderRefresh { .. }

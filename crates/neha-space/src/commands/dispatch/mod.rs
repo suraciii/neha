@@ -296,7 +296,10 @@ impl RouteCommand for CommandCall {
             | CommandCall::AutomationUpdate(_)
             | CommandCall::AutomationRemove { .. }
             | CommandCall::AutomationRun { .. }
-            | CommandCall::AutomationHistory { .. } => Routed::Automation(self),
+            | CommandCall::AutomationHistory { .. }
+            | CommandCall::AutomationWebhookSecretGenerate(_)
+            | CommandCall::AutomationWebhookTest(_)
+            | CommandCall::AutomationFire(_) => Routed::Automation(self),
             CommandCall::MemoryList { .. }
             | CommandCall::MemorySave { .. }
             | CommandCall::MemoryRemove { .. } => Routed::Memory(self),

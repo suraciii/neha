@@ -1,58 +1,84 @@
 //! The `neha automation` command family.
 
-use std::io::Write;
+use std::io::{Read as _, Write};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use neha::id::Id;
 use neha::record::{
     AutomationDaily, AutomationMonthly, AutomationOutcome, AutomationSchedule,
-    AutomationSkipReason, AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWeekday,
-    AutomationWeekly, AutomationWorkdays,
+    AutomationSkipReason, AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWebhook,
+    AutomationWeekday, AutomationWeekly, AutomationWorkdays, WebhookAuthMode,
 };
-use neha::surface::{AutomationCreate, CommandCall};
+use neha::surface::{
+    AutomationCreate, AutomationFire, AutomationWebhookSecretGenerate, CommandCall,
+};
 use neha::time::Timestamp;
 use neha_record::state::{AutomationFireView, AutomationView};
 use neha_space_api::responses::{
-    AutomationCreateResult, AutomationRemoveResult, AutomationRunResult, AutomationUpdateResult,
-    BotListEntry,
+    AutomationCreateResult, AutomationFireResult, AutomationRemoveResult, AutomationRunResult,
+    AutomationUpdateResult, AutomationWebhookSecretResult, BotListEntry,
 };
 
-use super::escape_text;
+use super::chats::{Progress, reply_text};
 use super::resolve::{confirm_destructive, resolve_bot};
+use super::{escape_text, waiting_advice};
 use crate::client::{self, Credential};
 
 /// Trigger options shared by `automation create` and `automation update`.
 #[derive(Args, Default)]
 pub(super) struct TriggerArgs {
     /// Run once at this RFC 3339 instant, for example `2026-12-31T09:00:00Z`.
-    #[arg(long, value_name = "RFC3339", conflicts_with_all = ["every", "daily", "weekly", "monthly", "workdays", "watch", "watch_every"])]
+    #[arg(long, value_name = "RFC3339", conflicts_with_all = ["every", "daily", "weekly", "monthly", "workdays", "watch", "watch_every", "webhook"])]
     pub(super) at: Option<String>,
     /// Repeat every interval (at least 5m), for example `15m`, `1h`, or `300s`.
-    #[arg(long, value_name = "DURATION", conflicts_with_all = ["at", "daily", "weekly", "monthly", "workdays", "watch", "watch_every"])]
+    #[arg(long, value_name = "DURATION", conflicts_with_all = ["at", "daily", "weekly", "monthly", "workdays", "watch", "watch_every", "webhook"])]
     pub(super) every: Option<String>,
     /// Run every day at `HH:MM` in the Automation's time zone.
-    #[arg(long, value_name = "HH:MM", conflicts_with_all = ["at", "every", "weekly", "monthly", "workdays", "watch", "watch_every"])]
+    #[arg(long, value_name = "HH:MM", conflicts_with_all = ["at", "every", "weekly", "monthly", "workdays", "watch", "watch_every", "webhook"])]
     pub(super) daily: Option<String>,
     /// Run on selected weekdays as `DAYS:HH:MM`, for example `mon,wed,fri:09:00`.
-    #[arg(long, value_name = "DAYS:HH:MM", conflicts_with_all = ["at", "every", "daily", "monthly", "workdays", "watch", "watch_every"])]
+    #[arg(long, value_name = "DAYS:HH:MM", conflicts_with_all = ["at", "every", "daily", "monthly", "workdays", "watch", "watch_every", "webhook"])]
     pub(super) weekly: Option<String>,
     /// Run monthly as `DAY:HH:MM`, for example `1:09:00` or `15:08:30`.
-    #[arg(long, value_name = "DAY:HH:MM", conflicts_with_all = ["at", "every", "daily", "weekly", "workdays", "watch", "watch_every"])]
+    #[arg(long, value_name = "DAY:HH:MM", conflicts_with_all = ["at", "every", "daily", "weekly", "workdays", "watch", "watch_every", "webhook"])]
     pub(super) monthly: Option<String>,
     /// Run on statutory workdays as `CALENDAR:HH:MM`, for example `CN:07:30`.
-    #[arg(long, value_name = "CALENDAR:HH:MM", conflicts_with_all = ["at", "every", "daily", "weekly", "monthly", "watch", "watch_every"])]
+    #[arg(long, value_name = "CALENDAR:HH:MM", conflicts_with_all = ["at", "every", "daily", "weekly", "monthly", "watch", "watch_every", "webhook"])]
     pub(super) workdays: Option<String>,
     /// Watch a shell command and trigger only when its output changes.
-    #[arg(long, value_name = "COMMAND", conflicts_with_all = ["at", "every", "daily", "weekly", "monthly", "workdays"])]
+    #[arg(long, value_name = "COMMAND", conflicts_with_all = ["at", "every", "daily", "weekly", "monthly", "workdays", "webhook"])]
     pub(super) watch: Option<String>,
     /// Interval between Watcher checks (at least 5m, defaults to 5m with --watch).
-    #[arg(long, value_name = "DURATION", requires = "watch")]
+    #[arg(
+        long,
+        value_name = "DURATION",
+        requires = "watch",
+        conflicts_with = "webhook"
+    )]
     pub(super) watch_every: Option<String>,
+    /// Trigger when an authenticated external request arrives (Webhook).
+    #[arg(long, conflicts_with_all = ["at", "every", "daily", "weekly", "monthly", "workdays", "watch", "watch_every"])]
+    pub(super) webhook: bool,
+    /// Webhook authentication: `bearer` (default) or `standard-webhooks`.
+    #[arg(long, value_name = "MODE", requires = "webhook", value_parser = ["bearer", "standard-webhooks"])]
+    pub(super) auth: Option<String>,
 }
 
 impl TriggerArgs {
     pub(super) fn into_trigger(self) -> Result<Option<AutomationTrigger>> {
+        if self.webhook {
+            let auth_mode = match self.auth.as_deref() {
+                None | Some("bearer") => WebhookAuthMode::Bearer,
+                Some("standard-webhooks") => WebhookAuthMode::StandardWebhooks,
+                Some(other) => {
+                    bail!("unknown Webhook auth mode {other:?}; use bearer or standard-webhooks")
+                }
+            };
+            let trigger = AutomationTrigger::Webhook(AutomationWebhook { auth_mode });
+            trigger.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+            return Ok(Some(trigger));
+        }
         if let Some(at) = self.at {
             let instant: Timestamp = at
                 .trim()
@@ -145,7 +171,7 @@ pub(super) enum AutomationCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Create a scheduled or Watcher Automation for a Bot.
+    /// Create a scheduled, Watcher, or Webhook Automation for a Bot.
     Create {
         /// The Bot that runs the Automation (id or exact name).
         #[arg(long)]
@@ -191,7 +217,7 @@ pub(super) enum AutomationCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Change an Automation's name, prompt, or schedule/Watcher trigger.
+    /// Change an Automation's name, prompt, or schedule/Watcher/Webhook trigger.
     Update {
         /// The Automation identifier.
         work: Id,
@@ -203,6 +229,52 @@ pub(super) enum AutomationCommand {
         prompt: Option<String>,
         #[command(flatten)]
         trigger: TriggerArgs,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate or rotate the one-time access secret of a Webhook Automation.
+    Webhook {
+        #[command(subcommand)]
+        command: WebhookCommand,
+    },
+    /// Fire a Webhook Automation from this signed-in CLI.
+    Fire {
+        /// The Automation identifier.
+        work: Id,
+        /// The request body as text.
+        #[arg(long, value_name = "TEXT", conflicts_with_all = ["payload_file", "stdin"])]
+        text: Option<String>,
+        /// Read the request body from a file.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["text", "stdin"])]
+        payload_file: Option<std::path::PathBuf>,
+        /// Read the request body from standard input.
+        #[arg(long, conflicts_with_all = ["text", "payload_file"])]
+        stdin: bool,
+        /// The body media type: `text/plain` (default) or `application/json`.
+        #[arg(long, value_name = "TYPE")]
+        content_type: Option<String>,
+        /// Suppress duplicate firings for 24 hours with this key.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
+        /// Wait for the firing's Run to end and print its reply.
+        #[arg(long)]
+        wait: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum WebhookCommand {
+    /// Generate or rotate a Webhook Automation's one-time access secret.
+    Secret {
+        /// The Webhook Automation identifier.
+        work: Id,
+        /// Replace an existing secret; the old secret stops working immediately.
+        #[arg(long)]
+        rotate: bool,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
@@ -299,7 +371,7 @@ pub(super) async fn automation(command: AutomationCommand) -> Result<()> {
             json,
         } => {
             let trigger = trigger.into_trigger()?.context(
-                "specify a trigger with --at, --every, --daily, --weekly, --monthly, --workdays, or --watch",
+                "specify a trigger with --at, --every, --daily, --weekly, --monthly, --workdays, --watch, or --webhook",
             )?;
             let bot = resolve_bot(&credential, &bot).await?;
             let zone = time_zone.unwrap_or_else(|| "UTC".to_owned());
@@ -335,6 +407,19 @@ pub(super) async fn automation(command: AutomationCommand) -> Result<()> {
                     automation_local_time(&next.to_string(), &zone)?
                 ),
                 None => println!("  next run none"),
+            }
+            if matches!(trigger, AutomationTrigger::Webhook(_)) {
+                if let Some(auth_mode) = result.auth_mode {
+                    println!("  auth {}", webhook_auth_mode_wire(auth_mode));
+                }
+                match result.secret_configured {
+                    Some(true) => println!("  secret configured"),
+                    Some(false) => println!(
+                        "  secret not configured: generate one with `neha automation webhook secret {}`",
+                        result.work
+                    ),
+                    None => {}
+                }
             }
             if result.space_paused == Some(true) {
                 println!("  note: Automations are currently paused in this Space");
@@ -411,9 +496,343 @@ pub(super) async fn automation(command: AutomationCommand) -> Result<()> {
             );
             println!("  next run {}", automation_next_due(view)?);
         }
+        AutomationCommand::Webhook {
+            command: WebhookCommand::Secret { work, rotate, json },
+        } => {
+            let result: AutomationWebhookSecretResult = client::command_typed(
+                &credential,
+                CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+                    work,
+                    rotate,
+                }),
+            )
+            .await
+            .with_context(|| format!("cannot generate the Webhook secret of Automation {work}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
+            println!(
+                "Webhook secret for Automation {work} ({}):",
+                webhook_auth_mode_label(result.auth_mode)
+            );
+            // The secret is shown exactly once and is never stored or logged
+            // by the CLI; print it verbatim so it can be copied.
+            println!("  secret {}", result.secret);
+            if rotate {
+                println!(
+                    "  This secret is shown only once; the previous secret stopped working immediately."
+                );
+            } else {
+                println!("  This secret is shown only once and cannot be read again.");
+            }
+            println!("  auth {}", webhook_auth_mode_wire(result.auth_mode));
+            match result.endpoint_url.as_deref() {
+                Some(endpoint) => println!("  endpoint {}", escape_text(endpoint)),
+                None => {
+                    println!("  endpoint not available: this Space has no public address");
+                    println!("  fire it on this computer with `neha automation fire {work}`");
+                    println!("  or enable Remote Access so external services can reach it");
+                }
+            }
+        }
+        AutomationCommand::Fire {
+            work,
+            text,
+            payload_file,
+            stdin,
+            content_type,
+            idempotency_key,
+            wait,
+            json,
+        } => {
+            let (payload, inferred_json) = fire_payload(text, payload_file, stdin)?;
+            let content_type = fire_content_type(content_type, payload.as_deref(), inferred_json);
+            let result: AutomationFireResult = client::command_typed(
+                &credential,
+                CommandCall::AutomationFire(AutomationFire {
+                    work,
+                    payload,
+                    content_type,
+                    idempotency_key,
+                }),
+            )
+            .await
+            .with_context(|| format!("cannot fire Automation {work}"))?;
+            report_fire(&credential, work, result, wait, json).await?;
+        }
     }
 
     Ok(())
+}
+
+/// The human name of one Webhook authentication mode.
+fn webhook_auth_mode_label(mode: WebhookAuthMode) -> &'static str {
+    match mode {
+        WebhookAuthMode::Bearer => "Bearer token",
+        WebhookAuthMode::StandardWebhooks => "Standard Webhooks (HMAC-SHA256)",
+    }
+}
+
+/// The wire name of one Webhook authentication mode.
+fn webhook_auth_mode_wire(mode: WebhookAuthMode) -> &'static str {
+    match mode {
+        WebhookAuthMode::Bearer => "bearer",
+        WebhookAuthMode::StandardWebhooks => "standard_webhooks",
+    }
+}
+
+/// Reads the body of `automation fire` from `--text`, `--payload-file`, or
+/// `--stdin`.
+///
+/// The bool says whether a payload file names a JSON body by its extension.
+/// Empty input is a pure signal, so it carries no body.
+fn fire_payload(
+    text: Option<String>,
+    payload_file: Option<std::path::PathBuf>,
+    stdin: bool,
+) -> Result<(Option<String>, bool)> {
+    if let Some(text) = text {
+        return Ok(((!text.is_empty()).then_some(text), false));
+    }
+    if let Some(path) = payload_file {
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("cannot read payload file {}", path.display()))?;
+        let text = String::from_utf8(bytes)
+            .with_context(|| format!("payload file {} is not UTF-8", path.display()))?;
+        let json = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+        return Ok(((!text.is_empty()).then_some(text), json));
+    }
+    if stdin {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("cannot read the payload from standard input")?;
+        return Ok(((!text.is_empty()).then_some(text), false));
+    }
+
+    Ok((None, false))
+}
+
+/// Chooses the body media type for `automation fire`.
+///
+/// An explicit `--content-type` always wins. A non-empty body otherwise
+/// defaults to `text/plain`, or to `application/json` when it was read from a
+/// `.json` file. A pure signal carries no media type.
+fn fire_content_type(
+    explicit: Option<String>,
+    payload: Option<&str>,
+    inferred_json: bool,
+) -> Option<String> {
+    match explicit {
+        Some(value) => Some(value),
+        None if payload.is_none() => None,
+        None if inferred_json => Some("application/json".to_owned()),
+        None => Some("text/plain".to_owned()),
+    }
+}
+
+/// Reports what one `automation fire` did, waiting for its Run when asked.
+async fn report_fire(
+    credential: &Credential,
+    work: Id,
+    result: AutomationFireResult,
+    wait: bool,
+    json: bool,
+) -> Result<()> {
+    if json && !wait {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    match &result {
+        AutomationFireResult::Fired { outcome, .. } => {
+            let run = match outcome {
+                AutomationOutcome::Started { run, .. } | AutomationOutcome::Checked { run } => {
+                    Some(*run)
+                }
+                AutomationOutcome::Skipped { .. } => None,
+            };
+            if json {
+                return match run {
+                    Some(run) => wait_for_firing_run(credential, work, run, true).await,
+                    None => {
+                        let value =
+                            firing_wait_json(work, None, None, "skipped", None, false, None);
+                        println!("{}", serde_json::to_string_pretty(&value)?);
+                        Ok(())
+                    }
+                };
+            }
+            println!("Fired Automation {work}.");
+            println!("  {}", automation_outcome_text(outcome));
+            match run {
+                Some(run) if wait => wait_for_firing_run(credential, work, run, false).await,
+                _ => Ok(()),
+            }
+        }
+        AutomationFireResult::Queued { firing_id, .. } => {
+            if json {
+                let value =
+                    firing_wait_json(work, Some(*firing_id), None, "queued", None, false, None);
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
+            }
+            println!("Queued firing {firing_id} for Automation {work}.");
+            println!("  follow it with `neha run show {firing_id}`");
+            Ok(())
+        }
+        AutomationFireResult::Deduplicated { firing_id, .. } => {
+            if json {
+                let value = firing_wait_json(
+                    work,
+                    Some(*firing_id),
+                    None,
+                    "deduplicated",
+                    None,
+                    false,
+                    None,
+                );
+                println!("{}", serde_json::to_string_pretty(&value)?);
+                return Ok(());
+            }
+            println!("Deduplicated firing {firing_id} for Automation {work}.");
+            println!("  follow it with `neha run show {firing_id}`");
+            Ok(())
+        }
+    }
+}
+
+/// Waits for one firing's Run to end and reports its reply or wait.
+async fn wait_for_firing_run(credential: &Credential, work: Id, run: Id, json: bool) -> Result<()> {
+    let mut progress = (!json).then_some(Progress::new(false));
+    let waited = client::wait_for_run_until(
+        credential,
+        run,
+        |view| {
+            if let Some(progress) = progress.as_mut() {
+                progress.observed(view);
+            }
+        },
+        |_| true,
+    )
+    .await;
+    let view = match waited {
+        Ok(view) => view,
+        Err(error) => {
+            if json {
+                let value = firing_wait_json(
+                    work,
+                    Some(run),
+                    Some(run),
+                    "error",
+                    None,
+                    false,
+                    Some(&format!("{error:#}")),
+                );
+                println!("{}", serde_json::to_string_pretty(&value)?);
+            }
+            return Err(error);
+        }
+    };
+    let status = view.status;
+    if status == neha::record::RunStatus::Waiting {
+        if json {
+            let value = firing_wait_json(work, Some(run), Some(run), "waiting", None, true, None);
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else if let Some(approval) = view.approval {
+            println!("{}", waiting_advice(run, approval));
+        } else if let Some(question) = view.question {
+            println!(
+                "run {run} is waiting for question {question}; follow it with `neha run show {run}`"
+            );
+        } else {
+            println!("run {run} is waiting; follow it with `neha run show {run}`");
+        }
+        return Ok(());
+    }
+    let reply = if status == neha::record::RunStatus::Succeeded {
+        match reply_text(credential, view.chat, &view, true).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                if json {
+                    let value = firing_wait_json(
+                        work,
+                        Some(run),
+                        Some(run),
+                        "succeeded",
+                        None,
+                        false,
+                        Some(&format!("{error:#}")),
+                    );
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    if json {
+        let value = firing_wait_json(
+            work,
+            Some(run),
+            Some(run),
+            status.as_str(),
+            reply.as_deref(),
+            false,
+            view.error.as_deref(),
+        );
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        if let Some(reply) = reply.as_deref() {
+            println!("{reply}");
+        }
+        println!("  run {run} ({})", status.as_str());
+        if status == neha::record::RunStatus::Cancelled {
+            println!("The run was stopped before it finished.");
+        }
+    }
+    if status == neha::record::RunStatus::Failed {
+        bail!("{}", view.error.as_deref().unwrap_or("the run failed"));
+    }
+    Ok(())
+}
+
+/// The structured answer of `automation fire --wait --json`.
+#[derive(serde::Serialize)]
+struct FireWaitReport {
+    work: Id,
+    firing_id: Option<Id>,
+    run: Option<Id>,
+    status: String,
+    reply_text: Option<String>,
+    waiting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Builds the structured answer of `automation fire --wait --json`.
+fn firing_wait_json(
+    work: Id,
+    firing_id: Option<Id>,
+    run: Option<Id>,
+    status: &str,
+    reply_text: Option<&str>,
+    waiting: bool,
+    error: Option<&str>,
+) -> FireWaitReport {
+    FireWaitReport {
+        work,
+        firing_id,
+        run,
+        status: status.to_owned(),
+        reply_text: reply_text.map(str::to_owned),
+        waiting,
+        error: error.map(str::to_owned),
+    }
 }
 
 /// Parses a human interval such as `300`, `300s`, `15m`, `2h`, or `1d` into seconds.
@@ -736,6 +1155,14 @@ pub(super) fn automation_trigger_text(trigger: &AutomationTrigger, zone: &str) -
             automation_interval(watch.every_seconds),
             watch.command
         )),
+        AutomationTrigger::Webhook(webhook) => Ok(match webhook.auth_mode {
+            WebhookAuthMode::Bearer => {
+                "When an external request carries its Bearer token".to_owned()
+            }
+            WebhookAuthMode::StandardWebhooks => {
+                "When an external request carries a valid Standard Webhooks signature".to_owned()
+            }
+        }),
     }
 }
 
@@ -882,6 +1309,73 @@ mod tests {
                 command: "git status".to_owned(),
                 every_seconds: 600,
             })
+        );
+    }
+
+    #[test]
+    fn webhook_trigger_parses_bearer_and_standard_webhooks() {
+        let bearer = TriggerArgs {
+            webhook: true,
+            ..TriggerArgs::default()
+        }
+        .into_trigger()
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            bearer,
+            AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::Bearer,
+            })
+        );
+
+        let standard = TriggerArgs {
+            webhook: true,
+            auth: Some("standard-webhooks".to_owned()),
+            ..TriggerArgs::default()
+        }
+        .into_trigger()
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            standard,
+            AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::StandardWebhooks,
+            })
+        );
+
+        assert!(TriggerArgs::default().into_trigger().unwrap().is_none());
+    }
+
+    #[test]
+    fn fire_payload_reads_files_and_defaults_the_media_type() {
+        let (payload, inferred) = fire_payload(Some(String::new()), None, false).unwrap();
+        assert_eq!((payload, inferred), (None, false));
+        assert_eq!(fire_content_type(None, None, false), None);
+        assert_eq!(
+            fire_content_type(None, Some("hello"), false),
+            Some("text/plain".to_owned())
+        );
+        assert_eq!(
+            fire_content_type(None, Some("{}"), true),
+            Some("application/json".to_owned())
+        );
+        assert_eq!(
+            fire_content_type(Some("text/plain".to_owned()), Some("{}"), true),
+            Some("text/plain".to_owned())
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let payload_file = directory.path().join("payload.json");
+        std::fs::write(&payload_file, "{\"release\":42}").unwrap();
+        let (payload, inferred) = fire_payload(None, Some(payload_file), false).unwrap();
+        assert_eq!(payload.as_deref(), Some("{\"release\":42}"));
+        assert!(inferred);
+
+        let error =
+            fire_payload(None, Some(directory.path().join("missing.json")), false).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot read payload file"),
+            "{error}"
         );
     }
 }

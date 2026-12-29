@@ -11,10 +11,15 @@ use super::{
     tunnel::{CopyOutcome, FrameProgress, TunnelActivity, copy_to_client},
 };
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
+use axum::Extension;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
+use axum::http::{Method, Request};
 use futures_util::future::BoxFuture;
 use http_body::Body as _;
+use http_body_util::BodyExt as _;
 use neha::id::Id;
 use std::collections::HashMap;
 use std::future::poll_fn;
@@ -107,6 +112,56 @@ fn placement(id: Id, owner_pod: Option<Uuid>) -> SpacePlacement {
     }
 }
 
+/// A directory that counts every Space address lookup, so a test can prove
+/// a request was refused before it could consult the routing directory.
+struct LookupCountingDirectory {
+    reads: AtomicUsize,
+    address_lookups: AtomicUsize,
+}
+
+impl ClusterDirectory for LookupCountingDirectory {
+    fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        _address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        self.address_lookups.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(None) })
+    }
+
+    fn lookup_space_by_id(
+        &self,
+        _id: Id,
+    ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+fn lookup_counting_directory() -> Arc<LookupCountingDirectory> {
+    Arc::new(LookupCountingDirectory {
+        reads: AtomicUsize::new(0),
+        address_lookups: AtomicUsize::new(0),
+    })
+}
+
+fn hook_request(path: String, host: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("host", host)
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn body_string(response: axum::response::Response) -> String {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
 fn config() -> Config {
     Config {
         domain: "neha.example".to_owned(),
@@ -135,6 +190,140 @@ fn test_directory() -> Arc<PlacementDirectory> {
         placements: Mutex::new(HashMap::new()),
         reads: AtomicUsize::new(0),
     })
+}
+
+#[tokio::test]
+async fn a_malformed_webhook_path_is_a_json_404_before_any_space_lookup() {
+    let directory = lookup_counting_directory();
+    let mut single_origin = config();
+    single_origin.single_space_address = Some("default".to_owned());
+    let state = Arc::new(
+        State::new(single_origin, directory.clone(), None)
+            .await
+            .unwrap(),
+    );
+    let peer = SocketAddr::from(([203, 0, 113, 9], 40000));
+    let send = |path: String| async {
+        super::handle(
+            Extension(Arc::clone(&state)),
+            ConnectInfo(peer),
+            hook_request(path, "neha.example"),
+        )
+        .await
+    };
+    let startup_reads = directory.reads.load(Ordering::SeqCst);
+
+    for path in [
+        "/hooks/v1".to_owned(),
+        "/hooks/v1/".to_owned(),
+        "/hooks/v1/not-an-id".to_owned(),
+        "/hooks/v1/01890a5d-ac96-474b-bcce-b302099a8057".to_owned(),
+        format!("/hooks/v1/{}/extra", Id::new()),
+        format!("/hooks/v1/{}/", Id::new()),
+    ] {
+        let response = send(path.clone()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "application/json",
+            "{path}"
+        );
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store", "{path}");
+        assert_eq!(
+            response.headers()["x-content-type-options"],
+            "nosniff",
+            "{path}"
+        );
+        assert_eq!(
+            body_string(response).await,
+            r#"{"error":"not_found"}"#,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        directory.address_lookups.load(Ordering::SeqCst),
+        0,
+        "no malformed path reaches the routing directory"
+    );
+    assert_eq!(directory.reads.load(Ordering::SeqCst), startup_reads);
+
+    // A well-formed delivery is an API request to the default Space: it is
+    // looked up there, never treated as a browser shell route for the Host
+    // (which would consult the membership snapshot first).
+    let response = send(format!("/hooks/v1/{}", Id::new())).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "the SingleOrigin default Space is missing"
+    );
+    assert_eq!(directory.address_lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        directory.reads.load(Ordering::SeqCst),
+        startup_reads,
+        "an API route skips the browser-shell owner check"
+    );
+}
+
+#[tokio::test]
+async fn webhook_deliveries_spend_their_own_per_address_budget_before_routing() {
+    let directory = lookup_counting_directory();
+    let mut config = config();
+    // The unknown-Space budget must not interfere: the Webhook budget is
+    // counted on its own.
+    config.unknown_rate_limit = 1_000;
+    let state = Arc::new(State::new(config, directory.clone(), None).await.unwrap());
+    let peer = SocketAddr::from(([203, 0, 113, 9], 40000));
+    let send = |path: String, host: &str| {
+        let request = hook_request(path, host);
+        let state = Arc::clone(&state);
+        async move { super::handle(Extension(state), ConnectInfo(peer), request).await }
+    };
+    let hook = format!("/hooks/v1/{}", Id::new());
+
+    for _ in 0..60 {
+        assert_eq!(
+            send(hook.clone(), "team.neha.example").await.status(),
+            StatusCode::NOT_FOUND,
+            "an unknown Space is a plain 404 inside the budget"
+        );
+    }
+    assert_eq!(
+        directory.address_lookups.load(Ordering::SeqCst),
+        1,
+        "the negative cache answers the repeated lookups"
+    );
+
+    let limited = send(hook.clone(), "team.neha.example").await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers()[RETRY_AFTER], "60");
+    assert_eq!(limited.headers()[CONTENT_TYPE], "application/json");
+    assert_eq!(
+        body_string(limited).await,
+        r#"{"error":"rate_limited","retry_after_seconds":60}"#
+    );
+    assert_eq!(
+        directory.address_lookups.load(Ordering::SeqCst),
+        1,
+        "a refused delivery never reaches the routing directory"
+    );
+
+    // The budget is one per Space host and client address.
+    assert_eq!(
+        send(hook, "other.neha.example").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // A malformed path stays the uniform 404 whatever the budget spent.
+    let response = send("/hooks/v1/not-an-id".to_owned(), "team.neha.example").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_string(response).await, r#"{"error":"not_found"}"#);
+    // A path outside the namespace keeps its own classification.
+    assert_eq!(
+        send("/hooks/v2/x".to_owned(), "team.neha.example")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(directory.address_lookups.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

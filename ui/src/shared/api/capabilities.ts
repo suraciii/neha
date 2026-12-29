@@ -3,7 +3,9 @@
 // preview read it, so a Space without a document engine never offers an
 // Office preview that must fail.
 import { createSignal } from "solid-js";
-import type { SpaceBootstrap } from "@/generated/space";
+import type { SpaceBootstrap, WebhookReachability } from "@/generated/space";
+
+export type { WebhookReachability } from "@/generated/space";
 
 // The bootstrap's `document_preview` field, read through an intersection so
 // the client also compiles against a bootstrap type generated before the
@@ -29,6 +31,55 @@ export function documentPreviewEnabled(): boolean {
   return documentPreview();
 }
 
+/** Where an external service can reach this Space's Webhook ingress. */
+export interface WebhookCapability {
+  reachability: WebhookReachability;
+  /** The external origin a Webhook URL is built on, without a trailing slash. */
+  baseOrigin: string | null;
+}
+
+/**
+ * Reads what the Space's bootstrap says about Webhook reachability. A Space
+ * built before the capability existed omits it, and any mode without a usable
+ * external origin is read as `local_only` so the client never shows a URL that
+ * cannot receive requests.
+ */
+export function spaceWebhookCapability(
+  bootstrap: SpaceBootstrap | null | undefined,
+): WebhookCapability {
+  const reachability = bootstrap?.webhook_reachability;
+  if (reachability !== "public" && reachability !== "relay") {
+    return { reachability: "local_only", baseOrigin: null };
+  }
+  const raw = bootstrap?.webhook_base_origin;
+  const baseOrigin = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+  if (baseOrigin === "") {
+    return { reachability: "local_only", baseOrigin: null };
+  }
+  return { reachability, baseOrigin };
+}
+
+// Fail closed until the Space's bootstrap says an external service can reach
+// the Webhook ingress.
+const [webhookReachabilitySignal, setWebhookReachability] =
+  createSignal<WebhookReachability>("local_only");
+const [webhookBaseOriginSignal, setWebhookBaseOrigin] = createSignal<string | null>(null);
+
+// Whether an external service can reach this Space's Webhook ingress.
+export function webhookReachability(): WebhookReachability {
+  return webhookReachabilitySignal();
+}
+
+// The origin a Webhook URL is built on, when the Space has one.
+export function webhookBaseOrigin(): string | null {
+  return webhookBaseOriginSignal();
+}
+
+/** The capability pair the Automations page reads to render a Webhook setup. */
+export function webhookCapability(): WebhookCapability {
+  return { reachability: webhookReachabilitySignal(), baseOrigin: webhookBaseOriginSignal() };
+}
+
 /**
  * Records what the Space's bootstrap says it can do. The page boot calls it
  * with the bootstrap it read, or null when the Space has none, which keeps
@@ -36,4 +87,7 @@ export function documentPreviewEnabled(): boolean {
  */
 export function applySpaceBootstrap(bootstrap: SpaceBootstrap | null | undefined): void {
   setDocumentPreview(spaceAllowsDocumentPreview(bootstrap));
+  const webhook = spaceWebhookCapability(bootstrap);
+  setWebhookReachability(webhook.reachability);
+  setWebhookBaseOrigin(webhook.baseOrigin);
 }

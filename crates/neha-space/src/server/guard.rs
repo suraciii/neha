@@ -10,7 +10,7 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use super::origin::OriginKind;
+use super::origin::{OriginKind, ResolvedOrigin};
 use super::{ApiError, MatchedRoute, SpaceServer, resolve, same_authority};
 use crate::error::ErrorCause;
 
@@ -178,6 +178,47 @@ pub(super) async fn guard(
     if resolved.kind == OriginKind::PublicPages && !is_public_snapshot_path(&path) {
         return public_not_found();
     }
+    // The Webhook ingress is called by other servers, not by a browser page:
+    // it carries no Session cookie, authenticates its own credential (a
+    // Bearer token or Standard Webhooks signatures), and answers 401 in its
+    // own JSON shape. The Host check above still applies, but the browser
+    // Session rules do not: applied here they would turn a bad credential
+    // into a generic 403 or 401 before the handler could answer.
+    let is_webhook = neha::routing::is_space_webhook_namespace(&path);
+    if !is_webhook
+        && let Some(response) = refuse_cross_site_browser_request(&request, host, &resolved)
+    {
+        return response;
+    }
+
+    // A Webhook response is per-delivery and never for a cache.
+    let mut response = next.run(request).await;
+    add_space_security_headers(
+        &mut response,
+        Some(resolved.origin.as_str()),
+        resolved.emit_hsts,
+        host,
+    );
+    if path == "/healthz" || path == "/api" || path.starts_with("/api/") || is_webhook {
+        let headers = response.headers_mut();
+        if !headers.contains_key("cache-control") {
+            headers.insert("cache-control", HeaderValue::from_static("no-store"));
+        }
+    }
+    response
+}
+
+/// Applies the browser Session rules to one non-Webhook request, returning
+/// the refusal when the request fails them.
+///
+/// A request that names a browser `Origin` must name this Space's own
+/// authority (or carry an explicit Bearer credential), and a malformed
+/// `Authorization` header is refused before any handler reads it.
+fn refuse_cross_site_browser_request(
+    request: &Request,
+    host: &str,
+    resolved: &ResolvedOrigin,
+) -> Option<Response> {
     let is_safe_method = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -189,12 +230,14 @@ pub(super) async fn guard(
     let bearer = match neha_net::credentials::request_credential(request.headers()) {
         Ok(credential) => credential.is_some(),
         Err(_) => {
-            return ApiError::new(
-                axum::http::StatusCode::UNAUTHORIZED,
-                neha::error::ErrorCode::Unauthorized,
-                "the Authorization header is not valid",
-            )
-            .into_response();
+            return Some(
+                ApiError::new(
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    neha::error::ErrorCode::Unauthorized,
+                    "the Authorization header is not valid",
+                )
+                .into_response(),
+            );
         }
     };
     if let Some(origin) = origin {
@@ -206,29 +249,18 @@ pub(super) async fn guard(
         if resolved.kind == OriginKind::PublicPages {
             if !is_safe_method && !same_site {
                 tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a cross-site browser Origin targeted a public POST route");
-                return ApiError::forbidden("a browser Origin must name this Space")
-                    .into_response();
+                return Some(
+                    ApiError::forbidden("a browser Origin must name this Space").into_response(),
+                );
             }
         } else if (!same_site || !resolved.is_browser()) && !bearer {
             tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a browser Origin did not name this Space");
-            return ApiError::forbidden("a browser Origin must name this Space").into_response();
+            return Some(
+                ApiError::forbidden("a browser Origin must name this Space").into_response(),
+            );
         }
     }
-
-    let mut response = next.run(request).await;
-    add_space_security_headers(
-        &mut response,
-        Some(resolved.origin.as_str()),
-        resolved.emit_hsts,
-        host,
-    );
-    if path == "/healthz" || path == "/api" || path.starts_with("/api/") {
-        let headers = response.headers_mut();
-        if !headers.contains_key("cache-control") {
-            headers.insert("cache-control", HeaderValue::from_static("no-store"));
-        }
-    }
-    response
+    None
 }
 
 /// Whether one request path is exactly a public snapshot route: a Page
@@ -307,4 +339,124 @@ fn content_security_policy(public_url: Option<&str>, host: &str) -> String {
          font-src 'self'; manifest-src 'self'; worker-src 'self'; \
          connect-src 'self' {http} {ws}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::extract::{ConnectInfo, Request};
+    use axum::http::{HeaderValue, Method, StatusCode, header};
+    use tower::ServiceExt as _;
+
+    /// Opens one Hosted Space that also serves the public Pages origin, so a
+    /// single boot covers both the Space's own origin and the public one.
+    async fn space_with_public_pages() -> (tempfile::TempDir, crate::OpeningSpace) {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("config.toml"),
+            "[public_pages]\norigin = \"https://pages.example.com\"\nallow_public_page_links = true\n",
+        )
+        .unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).expect("test options");
+        options.public_url = Some("https://space.example.com".to_owned());
+        options.proxy = neha_net::proxy::ProxyConfig::standalone_for_test();
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = None;
+        let opened = crate::OpeningSpace::open(options).await.unwrap();
+        (directory, opened)
+    }
+
+    fn post(path: &str, host: &str, headers: &[(&'static str, &str)]) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, host);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let mut request = builder.body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                12345,
+            ))));
+        request
+    }
+
+    #[tokio::test]
+    async fn the_webhook_ingress_bypasses_the_browser_rules_but_keeps_the_host_rules() {
+        let (_directory, opened) = space_with_public_pages().await;
+        let app = opened.server().router();
+        let hook = format!("/hooks/v1/{}", neha::id::Id::new());
+        let space_host = "space.example.com";
+
+        // The caller is a server, not a page: another site's Origin, a
+        // malformed Authorization header, or an unknown Bearer token all
+        // reach the handler, which owns the credential answer.
+        for headers in [
+            &[("origin", "https://evil.example")][..],
+            &[("authorization", "Basic bm90LWEtYmVhcmVy")][..],
+            &[
+                ("origin", "https://evil.example"),
+                ("authorization", "Bearer nht_not-a-real-token"),
+            ][..],
+        ] {
+            let response = app
+                .clone()
+                .oneshot(post(&hook, space_host, headers))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{headers:?}");
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store")),
+                "{headers:?}"
+            );
+            assert_eq!(
+                response.headers().get("x-content-type-options"),
+                Some(&HeaderValue::from_static("nosniff")),
+                "{headers:?}"
+            );
+            assert!(response.headers().get(header::SET_COOKIE).is_none());
+        }
+
+        // Every other route keeps the browser rules.
+        let cross_site = app
+            .clone()
+            .oneshot(post(
+                "/api/me",
+                space_host,
+                &[("origin", "https://evil.example")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+        let malformed = app
+            .clone()
+            .oneshot(post(
+                "/api/me",
+                space_host,
+                &[("authorization", "Basic bm90LWEtYmVhcmVy")],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), StatusCode::UNAUTHORIZED);
+
+        // The public Pages origin and a foreign Host stay closed to it.
+        let pages = app
+            .clone()
+            .oneshot(post(&hook, "pages.example.com", &[]))
+            .await
+            .unwrap();
+        assert_eq!(pages.status(), StatusCode::NOT_FOUND);
+        let foreign = app
+            .clone()
+            .oneshot(post(&hook, "evil.example", &[]))
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    }
 }

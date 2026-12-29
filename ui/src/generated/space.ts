@@ -64,4 +64,25 @@ client_downloads?: ClientDownloadsConfig,
  * Whether the Operator turned every native download off. Absent from a
  * Space that predates the field.
  */
-client_downloads_disabled?: boolean, };
+client_downloads_disabled?: boolean,
+/**
+ * Whether an external service can reach this Space's Webhook ingress.
+ * Absent from a Space built before the field existed; the client then
+ * offers no Webhook setup.
+ */
+webhook_reachability?: WebhookReachability,
+/**
+ * The origin a Webhook URL is built on (`<origin>/hooks/v1/<id>`). Absent
+ * when the Space has no external origin to receive deliveries on.
+ */
+webhook_base_origin?: string, };
+
+/**
+ * Where an external service can reach this Space's Webhook ingress
+ * (`POST /hooks/v1/{automation_id}`).
+ *
+ * The client reads this capability instead of guessing the topology from
+ * the page's hostname, so the Automations page can state honestly whether
+ * a Webhook URL will work.
+ */
+export type WebhookReachability = "public" | "relay" | "local_only";

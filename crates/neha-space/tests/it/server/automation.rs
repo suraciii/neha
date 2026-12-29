@@ -5,10 +5,14 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalMode, AutomationOutcome, AutomationTrigger, AutomationWatch, EventKind,
-    NotificationScope, RunOrigin, RunStatus,
+    ApprovalMode, AutomationOutcome, AutomationSchedule, AutomationTrigger, AutomationUpdate,
+    AutomationWatch, AutomationWebhook, EventKind, NotificationScope, RunOrigin, RunStatus,
+    WebhookAuthMode,
 };
-use neha::surface::{AutomationCreate, CommandCall, MessageSend};
+use neha::surface::{
+    AutomationCreate, AutomationWebhookSecretGenerate, AutomationWebhookTest, CommandCall, LabsSet,
+    MessageSend,
+};
 use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
@@ -4271,5 +4275,864 @@ async fn automation_create_command_opens_chat_and_replays_idempotently() {
     assert_eq!(code, ErrorCode::NotFound);
 
     member_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+/// Enables the Space-scoped Webhook Labs flag for the local owner.
+async fn enable_webhook_labs(socket: &mut Socket) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::LabsSet(LabsSet {
+            key: "webhook_triggers".to_owned(),
+            enabled: Some(true),
+        }),
+    )
+    .await;
+}
+
+async fn create_webhook_work(
+    socket: &mut Socket,
+    bot: Id,
+    chat: Id,
+    auth_mode: WebhookAuthMode,
+) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::AutomationCreate(AutomationCreate {
+            bot,
+            conversation: Some(chat),
+            name: "External event".to_owned(),
+            trigger: AutomationTrigger::Webhook(AutomationWebhook { auth_mode }),
+            prompt: "Summarize the event for the user.".to_owned(),
+            time_zone: Some("UTC".to_owned()),
+        }),
+    )
+    .await;
+    assert_eq!(created["secret_configured"], json!(false), "{created}");
+    assert_eq!(created["name"], json!("External event"), "{created}");
+    serde_json::from_value(created["work"].clone()).unwrap()
+}
+
+async fn issue_webhook_secret(socket: &mut Socket, work: Id) -> String {
+    let issued = command(
+        socket,
+        Id::new(),
+        CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+            work,
+            rotate: false,
+        }),
+    )
+    .await;
+    issued["secret"].as_str().unwrap().to_owned()
+}
+
+fn webhook_url(running: &Running, work: Id) -> String {
+    format!("{}/hooks/v1/{work}", running.url())
+}
+
+struct WebhookSigner {
+    id: String,
+    timestamp: i64,
+    signature: String,
+}
+
+fn sign_webhook(secret: &str, id: &str, timestamp: i64, body: &str) -> WebhookSigner {
+    use base64::Engine as _;
+    use hmac::{Hmac, KeyInit, Mac as _};
+    use sha2::Sha256;
+    let key = secret
+        .strip_prefix("whsec_")
+        .expect("the signing secret prefix");
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(key)
+        .expect("the signing secret is base64");
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("HMAC accepts the key");
+    mac.update(format!("{id}.{timestamp}.").as_bytes());
+    mac.update(body.as_bytes());
+    let signature = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+    WebhookSigner {
+        id: id.to_owned(),
+        timestamp,
+        signature: format!("v1,{signature}"),
+    }
+}
+
+fn unix_seconds(clock: &ManualClock) -> i64 {
+    clock.now().as_microseconds() / 1_000_000
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_delivery_authenticates_deduplicates_and_taints_its_run() {
+    let fixture = fixture(vec![text("webhook reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let url = webhook_url(&fixture.running, work);
+    let client = reqwest::Client::new();
+
+    // Before a secret is generated every credential is refused.
+    let unconfigured = client
+        .post(&url)
+        .header("Authorization", "Bearer nht_not-a-real-token")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unconfigured.status(), 401);
+
+    let secret = issue_webhook_secret(&mut socket, work).await;
+    assert!(secret.starts_with("nht_"));
+    {
+        let page = fixture
+            .running
+            .test_fields()
+            .store
+            .events_from(neha::seq::Seq::ZERO, 100_000)
+            .await
+            .unwrap();
+        assert!(
+            !page
+                .events
+                .iter()
+                .any(|event| serde_json::to_string(&event.data)
+                    .unwrap()
+                    .contains(&secret)),
+            "the plaintext Webhook secret never enters a Record event"
+        );
+        let listed = list_work(&mut socket, fixture.local.bot).await;
+        assert!(listed[0].get("secret").is_none(), "{listed}");
+        assert_eq!(
+            listed[0]["webhook_secret_configured"],
+            json!(true),
+            "{listed}"
+        );
+    }
+    let unauthorized = client
+        .post(&url)
+        .header("Authorization", "Bearer nht_wrong")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthorized.status(), 401);
+    assert!(unauthorized.headers().get("set-cookie").is_none());
+
+    let payload = r#"{"event":"ping"}"#;
+    let first = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", "event-1")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 202);
+    assert_eq!(first.headers()["cache-control"], "no-store");
+    assert!(first.headers().get("set-cookie").is_none());
+    let first: Value = first.json().await.unwrap();
+    assert_eq!(first["status"], "accepted", "{first}");
+    let firing: Id = serde_json::from_value(first["firing_id"].clone()).unwrap();
+
+    fixture
+        .wait_for_full("the Webhook Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    {
+        let state = fixture.full_state().await;
+        let run = state
+            .all_runs()
+            .find(|run| run.automation == Some(work))
+            .expect("the Webhook Run is recorded");
+        assert_eq!(run.origin, RunOrigin::Automation);
+        assert_eq!(run.external_taint, Some(true));
+        assert_eq!(run.tainted, Some(true));
+        let instruction = run.automation_instruction.as_deref().unwrap();
+        assert!(instruction.contains("Automation instruction:\nSummarize the event for the user."));
+        assert!(instruction.contains(payload), "{instruction}");
+        assert!(
+            instruction.contains("untrusted_webhook_payload_"),
+            "the external payload carries an explicit untrusted boundary: {instruction}"
+        );
+        assert!(!state.attended(run));
+    }
+
+    // The same key replays as the first firing without starting another Run.
+    let duplicate = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", "event-1")
+        .body(payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 200);
+    let duplicate: Value = duplicate.json().await.unwrap();
+    assert_eq!(duplicate["status"], "deduplicated", "{duplicate}");
+    assert_eq!(
+        duplicate["firing_id"]
+            .as_str()
+            .unwrap()
+            .parse::<Id>()
+            .unwrap(),
+        firing
+    );
+    let state = fixture.full_state().await;
+    assert_eq!(
+        state
+            .all_runs()
+            .filter(|run| run.automation == Some(work))
+            .count(),
+        1,
+        "a duplicate delivery starts no second Run"
+    );
+
+    // A different key is a new firing, and the URL query never authenticates.
+    let query_only = client
+        .post(format!("{url}?token={secret}"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"event":"query"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query_only.status(), 401);
+    let second = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", "event-2")
+        .body(r#"{"event":"second"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 202);
+
+    // Rotation replaces the credential; the old token is refused at once.
+    let rotated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookSecretGenerate(AutomationWebhookSecretGenerate {
+            work,
+            rotate: true,
+        }),
+    )
+    .await;
+    let new_secret = rotated["secret"].as_str().unwrap();
+    assert_ne!(new_secret, secret);
+    assert!(new_secret.starts_with("nht_"));
+    let old_token = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "text/plain")
+        .body("old token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_token.status(), 401);
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_queue_waits_for_the_active_run_and_drains_in_order() {
+    let fixture = fixture(vec![
+        hold("first reply"),
+        text("second reply"),
+        text("third reply"),
+    ])
+    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let secret = issue_webhook_secret(&mut socket, work).await;
+    let url = webhook_url(&fixture.running, work);
+    let client = reqwest::Client::new();
+    let send = |key: &'static str, body: &'static str| {
+        let client = client.clone();
+        let url = url.clone();
+        let secret = secret.clone();
+        async move {
+            let response = client
+                .post(&url)
+                .header("Authorization", format!("Bearer {secret}"))
+                .header("Content-Type", "text/plain")
+                .header("Idempotency-Key", key)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        }
+    };
+    let (status, first) = send("q1", "first payload").await;
+    assert_eq!(status, 202);
+    assert_eq!(first["status"], "accepted", "{first}");
+    let (status, second) = send("q2", "second payload").await;
+    assert_eq!(status, 202);
+    assert_eq!(second["status"], "queued", "{second}");
+    let (status, third) = send("q3", "third payload").await;
+    assert_eq!(status, 202);
+    assert_eq!(third["status"], "queued", "{third}");
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    assert_eq!(listed[0]["webhook_queued_count"], json!(2), "{listed}");
+
+    // Only the active Run exists until its gate opens.
+    let state = fixture.full_state().await;
+    assert_eq!(
+        state
+            .all_runs()
+            .filter(|run| run.automation == Some(work))
+            .count(),
+        1
+    );
+    fixture.gates[0].open();
+    fixture
+        .wait_for_full("the queued Webhook Runs", |state| {
+            let runs: Vec<_> = state
+                .all_runs()
+                .filter(|run| run.automation == Some(work))
+                .collect();
+            runs.len() == 3 && runs.iter().all(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    assert_eq!(listed[0]["webhook_queued_count"], json!(0), "{listed}");
+    let state = fixture.full_state().await;
+    let mut ordered: Vec<_> = state
+        .all_runs()
+        .filter(|run| run.automation == Some(work))
+        .filter_map(|run| {
+            let instruction = run.automation_instruction.as_deref()?;
+            let payload = ["first payload", "second payload", "third payload"]
+                .into_iter()
+                .find(|payload| instruction.contains(payload))?;
+            Some((run.seq, payload))
+        })
+        .collect();
+    ordered.sort_by_key(|(seq, _)| *seq);
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, payload)| *payload)
+            .collect::<Vec<_>>(),
+        vec!["first payload", "second payload", "third payload"],
+        "queued deliveries drain in FIFO order"
+    );
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_webhooks_verifies_signatures_and_rejects_replays() {
+    let fixture = fixture(vec![text("signed reply"), text("signed second")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::StandardWebhooks,
+    )
+    .await;
+    let secret = issue_webhook_secret(&mut socket, work).await;
+    assert!(secret.starts_with("whsec_"));
+    let url = webhook_url(&fixture.running, work);
+    let client = reqwest::Client::new();
+    let body = r#"{"event":"signed"}"#;
+    let now = unix_seconds(&fixture.clock);
+    let signed = sign_webhook(&secret, "msg-1", now, body);
+    let accepted = client
+        .post(&url)
+        .header("webhook-id", &signed.id)
+        .header("webhook-timestamp", signed.timestamp.to_string())
+        .header("webhook-signature", format!("v1,AAAA {}", signed.signature))
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), 202);
+    let accepted: Value = accepted.json().await.unwrap();
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+
+    let tampered = client
+        .post(&url)
+        .header("webhook-id", "msg-2")
+        .header("webhook-timestamp", signed.timestamp.to_string())
+        .header(
+            "webhook-signature",
+            sign_webhook(&secret, "msg-2", now, r#"{"event":"original"}"#).signature,
+        )
+        .header("Content-Type", "application/json")
+        .body(r#"{"event":"tampered"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tampered.status(), 401);
+    let stale = client
+        .post(&url)
+        .header("webhook-id", "msg-3")
+        .header("webhook-timestamp", (now - 301).to_string())
+        .header(
+            "webhook-signature",
+            sign_webhook(&secret, "msg-3", now - 301, body).signature,
+        )
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), 401);
+    let missing = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    fixture
+        .wait_for_full("the signed Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webhook_ingress_hides_itself_when_paused_or_disabled_and_limits_the_body() {
+    let fixture = fixture(vec![text("signal reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let secret = issue_webhook_secret(&mut socket, work).await;
+    let url = webhook_url(&fixture.running, work);
+    let client = reqwest::Client::new();
+    let bearer = format!("Bearer {secret}");
+
+    let unknown = client
+        .post(webhook_url(&fixture.running, Id::new()))
+        .header("Authorization", &bearer)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    let schedule = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationCreate(AutomationCreate {
+            bot: fixture.local.bot,
+            conversation: Some(fixture.local.chat),
+            name: "Scheduled".to_owned(),
+            trigger: AutomationTrigger::Schedule(AutomationSchedule {
+                every_seconds: Some(3600),
+                ..AutomationSchedule::default()
+            }),
+            prompt: "Scheduled.".to_owned(),
+            time_zone: Some("UTC".to_owned()),
+        }),
+    )
+    .await;
+    let scheduled: Id = serde_json::from_value(schedule["work"].clone()).unwrap();
+    let not_webhook = client
+        .post(webhook_url(&fixture.running, scheduled))
+        .header("Authorization", &bearer)
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_webhook.status(), 404);
+
+    let unsupported = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "application/xml")
+        .body("<event/>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsupported.status(), 415);
+    let malformed = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), 400);
+    let bad_key = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "text/plain")
+        .header("Idempotency-Key", "x".repeat(129))
+        .body("signal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_key.status(), 400);
+    let too_large = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "text/plain")
+        .body("x".repeat(65 * 1024))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), 413);
+
+    // An empty body is a pure signal.
+    let signal = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Idempotency-Key", "signal-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signal.status(), 202);
+    fixture
+        .wait_for_full("the signal Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationUpdate(AutomationUpdate {
+            work,
+            name: None,
+            trigger: None,
+            prompt: None,
+            paused: Some(true),
+        }),
+    )
+    .await;
+    let paused = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "text/plain")
+        .body("paused")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paused.status(), 409);
+    let paused: Value = paused.json().await.unwrap();
+    assert_eq!(paused["error"], "paused", "{paused}");
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::LabsSet(LabsSet {
+            key: "webhook_triggers".to_owned(),
+            enabled: Some(false),
+        }),
+    )
+    .await;
+    let disabled = client
+        .post(&url)
+        .header("Authorization", &bearer)
+        .header("Content-Type", "text/plain")
+        .body("disabled")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disabled.status(), 404);
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_webhook_trigger_schema_and_create_tool_follow_the_flag() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "external event",
+                "when": {"kind": "webhook", "auth_mode": "bearer"},
+                "prompt": "Summarize the event."
+            }),
+        ),
+        text("created"),
+    ])
+    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    // The flag is off by default, so even the command surface refuses it.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationCreate(AutomationCreate {
+            bot: fixture.local.bot,
+            conversation: Some(fixture.local.chat),
+            name: "external event".to_owned(),
+            trigger: AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::Bearer,
+            }),
+            prompt: "Summarize the event.".to_owned(),
+            time_zone: Some("UTC".to_owned()),
+        }),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a Webhook create is refused while the flag is off"
+    );
+    enable_webhook_labs(&mut socket).await;
+
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "create a webhook automation",
+    )
+    .await;
+    fixture
+        .wait_for_full("the Webhook tool creation run", |state| {
+            state
+                .run_record(run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["trigger"]["kind"] == "webhook")
+        .unwrap_or_else(|| panic!("the Bot tool created a Webhook Automation: {listed}"));
+    assert_eq!(row["trigger"]["auth_mode"], json!("bearer"), "{row}");
+    assert_eq!(row["webhook_secret_configured"], json!(false), "{row}");
+    assert!(row.get("secret").is_none(), "{row}");
+    let requests = fixture.recorded.lock().unwrap().clone();
+    assert!(
+        requests.iter().any(|body| serde_json::to_string(body)
+            .unwrap()
+            .contains("standard_webhooks")),
+        "the Run that can create a Webhook Automation is offered its schema"
+    );
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_webhook_test_fires_the_same_untrusted_path_without_a_secret() {
+    let fixture = fixture(vec![text("test reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let tested = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookTest(AutomationWebhookTest {
+            work,
+            payload: "sample payload".to_owned(),
+            content_type: None,
+        }),
+    )
+    .await;
+    assert_eq!(tested["outcome"]["kind"], "started", "{tested}");
+    fixture
+        .wait_for_full("the tested Webhook Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let state = fixture.full_state().await;
+    let run = state
+        .all_runs()
+        .find(|run| run.automation == Some(work))
+        .expect("the tested Run");
+    assert_eq!(run.external_taint, Some(true));
+    let instruction = run.automation_instruction.as_deref().unwrap();
+    assert!(instruction.contains("sample payload"), "{instruction}");
+    assert!(
+        instruction.contains("untrusted_webhook_payload_"),
+        "{instruction}"
+    );
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_last_webhook_automation_clears_its_sealed_state() {
+    let fixture = fixture(vec![text("test reply")]).await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let _ = issue_webhook_secret(&mut socket, work).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationWebhookTest(AutomationWebhookTest {
+            work,
+            payload: "payload".to_owned(),
+            content_type: None,
+        }),
+    )
+    .await;
+    fixture
+        .wait_for_full("the tested Webhook Run", |state| {
+            state
+                .all_runs()
+                .any(|run| run.automation == Some(work) && run.status == RunStatus::Succeeded)
+        })
+        .await;
+    let credential = format!("automation-webhook:{work}:credential");
+    let state_name = format!("automation-webhook:{work}:state");
+    {
+        let store = fixture.running.test_fields().store;
+        assert!(
+            store.secret(&credential).await.unwrap().is_some(),
+            "the credential is sealed while the Automation exists"
+        );
+        assert!(
+            store.secret(&state_name).await.unwrap().is_some(),
+            "the Webhook state is sealed while the Automation exists"
+        );
+    }
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::AutomationRemove { work },
+    )
+    .await;
+    let mut cleared = false;
+    for _ in 0..200 {
+        let store = fixture.running.test_fields().store;
+        if store.secret(&credential).await.unwrap().is_none()
+            && store.secret(&state_name).await.unwrap().is_none()
+        {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        cleared,
+        "removing the last Webhook Automation clears its sealed credential and state"
+    );
+    let listed = list_work(&mut socket, fixture.local.bot).await;
+    assert_eq!(listed.as_array().unwrap().len(), 0, "{listed}");
+    let _ = socket.close(None).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sixth_delivery_in_the_minute_is_rate_limited_with_retry_after() {
+    let fixture = fixture(vec![
+        hold("first reply"),
+        text("second reply"),
+        text("third reply"),
+        text("fourth reply"),
+        text("fifth reply"),
+    ])
+    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    enable_webhook_labs(&mut socket).await;
+    let work = create_webhook_work(
+        &mut socket,
+        fixture.local.bot,
+        fixture.local.chat,
+        WebhookAuthMode::Bearer,
+    )
+    .await;
+    let secret = issue_webhook_secret(&mut socket, work).await;
+    let url = webhook_url(&fixture.running, work);
+    let client = reqwest::Client::new();
+    for index in 1..=5 {
+        let response = client
+            .post(&url)
+            .header("Authorization", format!("Bearer {secret}"))
+            .header("Content-Type", "text/plain")
+            .header("Idempotency-Key", format!("burst-{index}"))
+            .body(format!("payload {index}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 202, "delivery {index}");
+        let body: Value = response.json().await.unwrap();
+        let expected = if index == 1 { "accepted" } else { "queued" };
+        assert_eq!(body["status"], expected, "delivery {index}: {body}");
+    }
+    let limited = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {secret}"))
+        .header("Content-Type", "text/plain")
+        .header("Idempotency-Key", "burst-6")
+        .body("payload 6")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), 429);
+    let retry_after: u64 = limited
+        .headers()
+        .get("retry-after")
+        .expect("a rate-limited delivery names when to retry")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry_after > 0 && retry_after <= 60, "{retry_after}");
+    assert!(limited.headers().get("set-cookie").is_none());
+    let body: Value = limited.json().await.unwrap();
+    assert_eq!(body["error"], "rate_limited", "{body}");
+    assert_eq!(body["retry_after_seconds"], json!(retry_after), "{body}");
+
+    // The five admitted deliveries still drain cleanly once the active Run ends.
+    fixture.gates[0].open();
+    fixture
+        .wait_for_full("the five admitted Webhook Runs", |state| {
+            state
+                .all_runs()
+                .filter(|run| run.automation == Some(work))
+                .filter(|run| run.status == RunStatus::Succeeded)
+                .count()
+                == 5
+        })
+        .await;
+    let _ = socket.close(None).await;
     fixture.shutdown().await;
 }

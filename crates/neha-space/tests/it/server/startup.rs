@@ -1439,6 +1439,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
             "root_origin": expected_origin,
+            "webhook_reachability": "local_only",
         })
     );
 
@@ -1527,6 +1528,8 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
             "root_origin": "https://remote.neha.test",
+            "webhook_reachability": "relay",
+            "webhook_base_origin": "https://remote.neha.test",
         })
     );
 
@@ -1546,6 +1549,10 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "public_pages_enabled": false,
             "document_preview": neha_computer::document_preview_available(),
             "root_origin": "http://neha-dual.localhost:7337",
+            // The Webhook capability describes the Space, not the request's
+            // origin: the loopback page still learns the external ingress.
+            "webhook_reachability": "relay",
+            "webhook_base_origin": "https://remote.neha.test",
         })
     );
     drop(dual_space);
@@ -1621,6 +1628,8 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "document_preview": neha_computer::document_preview_available(),
             "root_origin": "https://neha.example.com",
             "allow_private_endpoints": false,
+            "webhook_reachability": "public",
+            "webhook_base_origin": "https://team.neha.example.com",
         })
     );
     drop(sub_space);

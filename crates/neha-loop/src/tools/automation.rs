@@ -35,6 +35,16 @@ pub const AUTOMATION_NAMES: [&str; 6] = [
 /// [`super::specs`], so an ordinary conversation never offers them up front.
 #[must_use]
 pub fn automation_specs() -> Vec<ToolSpec> {
+    automation_specs_with(false)
+}
+
+/// Returns the Automation tool schemas for a Run whose Space has the
+/// `webhook_triggers` Labs flag on.
+///
+/// The Webhook trigger branch is absent while the flag is off, so a Model
+/// never sees a trigger the Space would refuse.
+#[must_use]
+pub fn automation_specs_with(webhook_triggers: bool) -> Vec<ToolSpec> {
     let work =
         json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
     let prompt = json!({
@@ -43,12 +53,17 @@ pub fn automation_specs() -> Vec<ToolSpec> {
         "maxLength": 16384,
         "description": "Describe the recurring goal/intent (not frozen MCP tool arguments that may drift), and state when to reply `NO_REPLY` if nothing changed."
     });
-    let when = automation_when_schema();
+    let when = automation_when_schema(webhook_triggers);
+    let mut create_description = "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger. Result has `message`; after saving, confirm the schedule to the User from `message`, keeping its date, time, weekday, and zone exact and never computing them yourself, then end this turn — do not test-run it or install dependencies unless explicitly asked to run now or check the environment. On `space_paused: true`, say it is saved but all Automations are paused until resumed.".to_owned();
+    let mut update_description = "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to change an existing Automation. Result has `message`; confirm the change from it, keeping its date, time, weekday, and zone exact and never computing them yourself.".to_owned();
+    if webhook_triggers {
+        create_description.push_str(" A Webhook trigger starts the work only when an authenticated external request arrives. After saving one, tell the User to open Workspace → Automations and generate its access secret there; if `present_action` is available, offer it with target `{\"kind\":\"automations\"}`. Never ask for, accept, or return a secret in Chat.");
+        update_description.push_str(" A Webhook trigger starts the work only when an authenticated external request arrives; its access secret is generated in Workspace → Automations and never in Chat.");
+    }
     vec![
         ToolSpec {
             name: AUTOMATION_CREATE.to_owned(),
-            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger. Result has `message`; after saving, confirm the schedule to the User from `message`, keeping its date, time, weekday, and zone exact and never computing them yourself, then end this turn — do not test-run it or install dependencies unless explicitly asked to run now or check the environment. On `space_paused: true`, say it is saved but all Automations are paused until resumed."
-                .to_owned(),
+            description: create_description,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -68,8 +83,7 @@ pub fn automation_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: AUTOMATION_UPDATE.to_owned(),
-            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to change an existing Automation. Result has `message`; confirm the change from it, keeping its date, time, weekday, and zone exact and never computing them yourself."
-                .to_owned(),
+            description: update_description,
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -108,44 +122,60 @@ pub fn automation_specs() -> Vec<ToolSpec> {
 /// and update. A `workdays` schedule names a holiday calendar and a local
 /// wall-clock time, so a Bot can schedule statutory workdays without listing
 /// every adjusted weekend itself.
-fn automation_when_schema() -> serde_json::Value {
+fn automation_when_schema(webhook_triggers: bool) -> serde_json::Value {
+    let mut branches = vec![
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": {"const": "schedule"},
+                "at": {"type": "string", "format": "date-time"},
+                "every_seconds": {"type": "integer", "minimum": 300},
+                "daily": {"type": "object", "properties": {"time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["time"], "additionalProperties": false},
+                "weekly": {"type": "object", "properties": {"weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["weekdays", "time"], "additionalProperties": false},
+                "monthly": {"type": "object", "properties": {"day": {"type": "integer", "minimum": 1, "maximum": 31}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["day", "time"], "additionalProperties": false},
+                "workdays": {
+                    "type": "object",
+                    "description": "A local time on the statutory workdays of a calendar, including its adjusted weekend workdays.",
+                    "properties": {
+                        "calendar": {"const": "CN", "description": "CN is China's statutory workday calendar."},
+                        "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Local time in the saved time zone."}
+                    },
+                    "required": ["calendar", "time"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+        }),
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": {"const": "watch"},
+                "command": {"type": "string", "minLength": 1, "maxLength": 16384},
+                "every_seconds": {"type": "integer", "minimum": 300, "description": "Defaults to 900 seconds."}
+            },
+            "required": ["kind", "command"],
+            "additionalProperties": false
+        }),
+    ];
+    if webhook_triggers {
+        branches.push(json!({
+            "type": "object",
+            "description": "Starts only when an authenticated external HTTP request arrives (or the local CLI fires it).",
+            "properties": {
+                "kind": {"const": "webhook"},
+                "auth_mode": {
+                    "enum": ["bearer", "standard_webhooks"],
+                    "description": "How external callers authenticate. Defaults to bearer; standard_webhooks uses HMAC-SHA256."
+                }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+        }));
+    }
     json!({
         "description": "A structured schedule or Watcher trigger. For statutory workdays, such as China's adjusted working days, use `workdays` with calendar CN and a local HH:MM time.",
-        "oneOf": [
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"const": "schedule"},
-                    "at": {"type": "string", "format": "date-time"},
-                    "every_seconds": {"type": "integer", "minimum": 300},
-                    "daily": {"type": "object", "properties": {"time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["time"], "additionalProperties": false},
-                    "weekly": {"type": "object", "properties": {"weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["weekdays", "time"], "additionalProperties": false},
-                    "monthly": {"type": "object", "properties": {"day": {"type": "integer", "minimum": 1, "maximum": 31}, "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"}}, "required": ["day", "time"], "additionalProperties": false},
-                    "workdays": {
-                        "type": "object",
-                        "description": "A local time on the statutory workdays of a calendar, including its adjusted weekend workdays.",
-                        "properties": {
-                            "calendar": {"const": "CN", "description": "CN is China's statutory workday calendar."},
-                            "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Local time in the saved time zone."}
-                        },
-                        "required": ["calendar", "time"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["kind"],
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": {
-                    "kind": {"const": "watch"},
-                    "command": {"type": "string", "minLength": 1, "maxLength": 16384},
-                    "every_seconds": {"type": "integer", "minimum": 300, "description": "Defaults to 900 seconds."}
-                },
-                "required": ["kind", "command"],
-                "additionalProperties": false
-            }
-        ]
+        "oneOf": branches
     })
 }
 

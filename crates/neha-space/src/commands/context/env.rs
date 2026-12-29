@@ -72,6 +72,10 @@ pub(crate) struct AutomationEnv<'a> {
     pub(crate) links: &'a ComputerLinks,
     pub(crate) bot_host: &'a dyn BotHost,
     pub(crate) quota: &'a dyn neha_bot::ports::BotQuotaPort,
+    pub(crate) plugins: Plugins<'a>,
+    pub(crate) secrets: Secrets<'a>,
+    pub(crate) browser_origin: &'a str,
+    pub(crate) external_origin: Option<&'a str>,
 }
 
 /// The record and Computer services shared by workspace setup and screen access.
@@ -385,6 +389,10 @@ impl CommandContext<'_> {
             links: self.links(),
             bot_host: self.bot_host,
             quota: self,
+            plugins: self.plugins,
+            secrets: self.secrets,
+            browser_origin: self.browser_origin(),
+            external_origin: self.external_origin(),
         }
     }
 }

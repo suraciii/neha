@@ -40,6 +40,10 @@ export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
     title: "settings.labs.botTempChatLink.title",
     description: "settings.labs.botTempChatLink.description",
   },
+  webhook_triggers: {
+    title: "settings.labs.webhookTriggers.title",
+    description: "settings.labs.webhookTriggers.description",
+  },
 };
 
 /**
@@ -65,6 +69,14 @@ export function channelsEnabled(flags: Readonly<Record<string, boolean>>): boole
  */
 export function tempChatLinksEnabled(flags: Readonly<Record<string, boolean>>): boolean {
   return isFeatureEnabled(flags, "bot_temp_chat_link");
+}
+
+/**
+ * Whether Webhook triggers are enabled for this Space. The setup controls
+ * stay hidden while off; existing rows and history remain readable.
+ */
+export function webhookTriggersEnabled(flags: Readonly<Record<string, boolean>>): boolean {
+  return isFeatureEnabled(flags, "webhook_triggers");
 }
 
 /**

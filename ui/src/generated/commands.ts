@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
@@ -372,7 +372,72 @@ space_paused?: boolean,
 /**
  * Optional Hosted Compute billing notice for a Watcher.
  */
-notice?: string, };
+notice?: string,
+/**
+ * The created Webhook Automation's display name. Absent for every other
+ * trigger so an existing result keeps its exact wire shape.
+ */
+name?: string,
+/**
+ * The created Webhook Automation's authentication mode. Absent for every
+ * other trigger.
+ */
+auth_mode?: WebhookAuthMode,
+/**
+ * Whether a Webhook access secret is configured. A creation never issues
+ * one, so a Webhook creation answers `false`; the secret itself never
+ * enters a result or the Record.
+ */
+secret_configured?: boolean, };
+
+/**
+ * What a local `automation_fire` or `automation_webhook_test` did.
+ */
+export type AutomationFireResult = {
+/**
+ * The User who asked.
+ */
+user: string,
+/**
+ * The Automation that was triggered.
+ */
+work: string,
+/**
+ * What the occurrence did.
+ */
+outcome: AutomationOutcome, } | {
+/**
+ * The User who asked.
+ */
+user: string,
+/**
+ * The Automation that accepted the delivery.
+ */
+work: string,
+/**
+ * The Run that the queued delivery will become.
+ */
+firing_id: string,
+/**
+ * Always `queued`.
+ */
+status: string, } | {
+/**
+ * The User who asked.
+ */
+user: string,
+/**
+ * The Automation that accepted the delivery.
+ */
+work: string,
+/**
+ * The Run of the first delivery.
+ */
+firing_id: string,
+/**
+ * Always `deduplicated`.
+ */
+status: string, };
 
 /**
  * The Automation a removal ended.
@@ -436,6 +501,24 @@ user: string,
  * The changed Automation.
  */
 work: AutomationView, };
+
+/**
+ * The one-time answer of issuing or rotating a Webhook access secret.
+ */
+export type AutomationWebhookSecretResult = {
+/**
+ * The plaintext secret, shown once and never stored in the Record.
+ */
+secret: string,
+/**
+ * The authentication mode the secret was issued for.
+ */
+auth_mode: WebhookAuthMode,
+/**
+ * The Space's external webhook origin plus the Automation path, when the
+ * Space is reachable from outside; absent for a pure Local Space.
+ */
+endpoint_url?: string, };
 
 /**
  * The File removed from one Board's Library.
@@ -5521,6 +5604,9 @@ export type CommandResultMap = {
   automation_remove: AutomationRemoveResult;
   automation_run: AutomationRunResult;
   automation_history: Array<AutomationFireView>;
+  automation_webhook_secret_generate: AutomationWebhookSecretResult;
+  automation_webhook_test: AutomationFireResult;
+  automation_fire: AutomationFireResult;
   provider_add: ProviderWriteResult;
   provider_connect: ProviderWriteResult;
   provider_refresh: ProviderRefreshResult;

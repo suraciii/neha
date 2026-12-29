@@ -112,6 +112,8 @@ import {
   type Group,
   isLocalDeployment,
   type ResolvedEntity,
+  webhookBaseOrigin,
+  webhookReachability,
 } from "@/shared/api";
 import { appDownloadStateFrom } from "@/shared/client-apps";
 import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
@@ -145,7 +147,13 @@ import {
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { channelsEnabled, knownLabs, LAB_COPY, tempChatLinksEnabled } from "@/shared/lib/flags";
+import {
+  channelsEnabled,
+  knownLabs,
+  LAB_COPY,
+  tempChatLinksEnabled,
+  webhookTriggersEnabled,
+} from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
@@ -2475,6 +2483,14 @@ export default function App() {
                                   mutesLoaded={mutesLoaded()}
                                   suppressNotifyHint={pwaNotifyBannerVisible()}
                                   events={automationEvents}
+                                  webhookEnabled={webhookTriggersEnabled(shellState.featureFlags)}
+                                  webhookReachability={webhookReachability()}
+                                  webhookBaseOrigin={webhookBaseOrigin()}
+                                  onOpenRemoteAccess={
+                                    typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
+                                      ? () => void navigation.openRemoteAccess()
+                                      : undefined
+                                  }
                                   onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
                                   onOpenBot={(bot) => void openBotDetails(bot, "automations")}
                                   onBack={() => selectView("chats")}

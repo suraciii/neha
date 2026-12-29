@@ -2295,6 +2295,16 @@ pub struct AutomationView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workday_calendar_known: Option<bool>,
+    /// Whether this Webhook Automation has a sealed access secret configured.
+    ///
+    /// Filled per read for a Webhook Automation; an absent field and any other
+    /// trigger read as false. The secret itself never enters the record.
+    #[serde(default)]
+    pub webhook_secret_configured: bool,
+    /// How many admitted external deliveries wait for this Webhook Automation
+    /// to finish its active Run. Filled per read; zero for other triggers.
+    #[serde(default)]
+    pub webhook_queued_count: u32,
 }
 
 /// One Automation occurrence in history.

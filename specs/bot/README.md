@@ -12,14 +12,15 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Primary and specialist memory**: A Primary Bot's Owner Memory applies only in the owner's solo containers, while a specialist Bot's Owner Memory is training that applies in every conversation. Current-container memory takes precedence on conflict.
 - **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools live in Skills and MCP Plugins, and a coding agent is ordinary Computer software driven through the process tools.
 - **Primary Bot owns Space management**: Every User has one built-in Primary Bot that cannot be deleted, switched, or shared directly; it MAY still join Groups and Boards. Space management belongs to that Bot alone: it spans the owner's Bots, Computers, Groups, and Boards, routes stray ideas to the right Board, and coordinates work while specialist tools run.
-- **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules and Watchers run on their own cadence. Both stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
+- **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules, Watchers, and Webhook triggers fire outside the conversation. All stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
 
 ## Principles
 
 - **In-process loop, isolated execution**: The Bot loop runs inside the Space and acts on the world only through Computers, MCP servers, and the Record; it never reads Space host secrets.
 - **Acting User authority**: New Bots default to their owner's Default Computer and MAY start on or move to another Computer. When shared, every Action runs strictly under the Acting User's authority.
 - **Calm, verified output**: Tool noise stays collapsed by default. The Bot returns verified outcomes (Files, Pages, or clear answers) and pauses for a Question or Approval when human judgment matters.
-- **Natural Automations, no visual workflow maze**: Users describe Schedules and Watchers in plain language; Watchers stay lightweight and alert the User only when something matters. A quiet check that needs no attention ends with `NO_REPLY` without a trailing reply or push.
+- **Natural Automations, no visual workflow maze**: Users describe Schedules, Watchers, and Webhook triggers in plain language; Watchers stay lightweight and alert the User only when something matters. A quiet check that needs no attention ends with `NO_REPLY` without a trailing reply or push.
+- **Webhook payloads stay untrusted data**: A Webhook trigger runs the saved prompt with the external payload separated as untrusted data. It reuses Automation rate limits, quiet `NO_REPLY` output, and the `UnattendedExternal` external-taint approval boundary.
 - **Split by context domain and permission boundary**: Bot boundaries follow durable context and authority, not role titles. A new Bot earns its place only when its durable context or authority would otherwise dilute or overreach another's.
 - **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
 - **One digest, not a stream**: After an absence, the Primary Bot MAY summarize waiting requests and recent Task results in one collapsible card. It never writes per-event receipt Messages into the Chat, and fewer than two items stay silent.
@@ -30,7 +31,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 ## Non-goals
 
-- Visual node-graph workflow editors, raw cron/RRULE authoring, or external webhook/email triggers for Automations.
+- Visual node-graph workflow editors, raw cron/RRULE authoring, or inbound email gateways and vendor-specific webhook adapters for Automations.
 
 ## Gaps
 

@@ -2446,6 +2446,8 @@ mod approval {
                     fingerprint: None,
                     can_manage: None,
                     workday_calendar_known: None,
+                    webhook_secret_configured: false,
+                    webhook_queued_count: 0,
                 },
             );
             let run = state
@@ -4042,6 +4044,8 @@ mod approval {
                     fingerprint: None,
                     can_manage: None,
                     workday_calendar_known: None,
+                    webhook_secret_configured: false,
+                    webhook_queued_count: 0,
                 },
             );
             let run = state.runs.get_mut(&panel.run.id).expect("the Run");

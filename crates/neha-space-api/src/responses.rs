@@ -74,9 +74,10 @@ pub use runtime::{
     VaultEntryResult, VaultExpiredStatus, VaultList, VaultRequest, VaultSubmitResult, VaultUse,
 };
 pub use space::{
-    ApprovalExceptionsResult, AutomationCreateResult, AutomationRemoveResult, AutomationRunResult,
-    AutomationUpdateResult, ConversationReadState, EffectiveReviewModel, FeatureFlagDetailView,
-    FeatureFlagsResult, LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
+    ApprovalExceptionsResult, AutomationCreateResult, AutomationFireResult, AutomationRemoveResult,
+    AutomationRunResult, AutomationUpdateResult, AutomationWebhookSecretResult,
+    ConversationReadState, EffectiveReviewModel, FeatureFlagDetailView, FeatureFlagsResult,
+    LabFlagView, LabsSetResult, NotificationListResult, NotificationMuteEntry,
     NotificationMuteResult, PreferenceApprovalModeSetResult, PreferenceListResult,
     PreferenceSetResult, PresenceReportResult, ReadMarkAllThreadsResult, ReadMarkResult,
     ReadStateListResult, RelevantPreview, ReviewModelSource, SpaceConcurrencyUsage,
@@ -119,6 +120,9 @@ macro_rules! with_command_results {
             "automation_remove" => $crate::responses::AutomationRemoveResult,
             "automation_run" => $crate::responses::AutomationRunResult,
             "automation_history" => ::std::vec::Vec<$crate::state::AutomationFireView>,
+            "automation_webhook_secret_generate" => $crate::responses::AutomationWebhookSecretResult,
+            "automation_webhook_test" => $crate::responses::AutomationFireResult,
+            "automation_fire" => $crate::responses::AutomationFireResult,
             "provider_add" => $crate::responses::ProviderWriteResult,
             "provider_connect" => $crate::responses::ProviderWriteResult,
             "provider_refresh" => $crate::responses::ProviderRefreshResult,

@@ -761,6 +761,11 @@ impl Secrets {
             .map(|(text, _)| text))
     }
 
+    /// Returns whether one named auxiliary secret is stored, without opening it.
+    pub(crate) async fn has_named_secret(&self, name: &str) -> Result<bool, SecretsError> {
+        Ok(self.store.secret(name).await?.is_some())
+    }
+
     /// Returns one named auxiliary secret together with its stored ciphertext
     /// for conditional CAS replacement.
     pub(crate) async fn get_named_secret_slot(

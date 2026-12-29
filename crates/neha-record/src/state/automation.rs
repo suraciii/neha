@@ -60,6 +60,7 @@ where
         AutomationTrigger::Watch(_) => {
             crate::state::schedule::next_due(&data.trigger, event.at, &data.time_zone)
         }
+        AutomationTrigger::Webhook(_) => None,
     };
     state.insert_automation(
         data.work,
@@ -83,6 +84,8 @@ where
             last_failed_run: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     Ok(())

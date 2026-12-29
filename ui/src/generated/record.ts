@@ -783,7 +783,7 @@ conversation: string, };
 /**
  * What makes an Automation due.
  */
-export type AutomationTrigger = { "kind": "schedule" } & AutomationSchedule | { "kind": "watch" } & AutomationWatch;
+export type AutomationTrigger = { "kind": "schedule" } & AutomationSchedule | { "kind": "watch" } & AutomationWatch | { "kind": "webhook" } & AutomationWebhook;
 
 /**
  * The partial update shared by the command and Bot tool.
@@ -822,6 +822,18 @@ command: string,
  * The interval between checks, at least 300 seconds.
  */
 every_seconds: number, };
+
+/**
+ * The Webhook trigger configuration stored in the Record.
+ *
+ * It NEVER stores a plaintext secret or a secret hash; the sealed credential
+ * lives beside the record in the Space's secret store.
+ */
+export type AutomationWebhook = {
+/**
+ * How incoming HTTP requests authenticate.
+ */
+auth_mode: WebhookAuthMode, };
 
 /**
  * The weekdays a weekly Automation may name.
@@ -5504,6 +5516,11 @@ url: string,
  * The Provider's short excerpt, when it gave one.
  */
 snippet?: string, };
+
+/**
+ * Inbound authentication protocol for a Webhook Automation.
+ */
+export type WebhookAuthMode = "bearer" | "standard_webhooks";
 
 /**
  * Structured metadata stored in [`crate::record::CardData::input`] for a

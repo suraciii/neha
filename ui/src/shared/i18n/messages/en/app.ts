@@ -103,6 +103,64 @@ const app = {
   "automations.spacePaused": "Automations for this Space are paused. Individual settings are kept.",
   "automations.spacePausedPersonal": "All Automations are paused. Individual settings are kept.",
   "automations.title": "Automations",
+  "automations.webhook.setup": "Webhook setup",
+  "automations.webhook.setup.hide": "Hide webhook setup",
+  "automations.webhook.close": "Close webhook setup",
+  "automations.webhook.status.secretReady": "Secret ready",
+  "automations.webhook.status.secretNeeded": "Secret needed",
+  "automations.webhook.status.queued": "{count} queued",
+  "automations.webhook.endpoint": "Endpoint URL",
+  "automations.webhook.endpoint.copy": "Copy endpoint URL",
+  "automations.webhook.endpoint.copied": "Endpoint URL copied",
+  "automations.webhook.endpoint.copyFailed": "Could not copy the endpoint URL",
+  "automations.webhook.relayHint":
+    "While your computer sleeps or Neha is closed, external services cannot reach this endpoint.",
+  "automations.webhook.localHint":
+    "This computer has no address that outside services can reach. Run this command on this computer, or turn on Remote Access so the Space gets an HTTPS address.",
+  "automations.webhook.localCommand": "Local command",
+  "automations.webhook.remoteAccess": "Open Remote Access",
+  "automations.webhook.example.title": "Example request",
+  "automations.webhook.example.copy": "Copy example request",
+  "automations.webhook.example.copied": "Example request copied",
+  "automations.webhook.example.copyFailed": "Could not copy the example request",
+  "automations.webhook.secret.title": "Access secret",
+  "automations.webhook.secret.hint":
+    "The secret authenticates incoming requests. It is shown once when generated and is never sent to the Bot or stored in the Space Record.",
+  "automations.webhook.secret.generate": "Generate secret",
+  "automations.webhook.secret.rotate": "Rotate secret",
+  "automations.webhook.secret.rotateConfirm": "Replace secret",
+  "automations.webhook.secret.rotateHint":
+    "Rotate this secret? The current secret stops working immediately.",
+  "automations.webhook.secret.configured": "Secret configured",
+  "automations.webhook.secret.oneTime":
+    "Copy this secret now. It is shown only once and will not be shown again.",
+  "automations.webhook.secret.copy": "Copy secret",
+  "automations.webhook.secret.copied": "Secret copied",
+  "automations.webhook.secret.copyFailed": "Could not copy the secret",
+  "automations.webhook.auth.advanced": "Authentication options",
+  "automations.webhook.auth.current": "Current mode: {mode}",
+  "automations.webhook.auth.bearer": "Bearer token (default)",
+  "automations.webhook.auth.standard": "Standard Webhooks (HMAC-SHA256)",
+  "automations.webhook.auth.switch": "Switch to {mode}",
+  "automations.webhook.auth.switchConfirm": "Switch and reset secret",
+  "automations.webhook.auth.switchHint":
+    "Switching replaces the authentication mode and removes the current secret. The old secret stops working immediately.",
+  "automations.webhook.auth.hint": "Requests use this mode. Switching it asks for a new secret.",
+  "automations.webhook.test.title": "Send a test request",
+  "automations.webhook.test.hint":
+    "The text is sent as a plain-text body through the same review and limit rules as an external request.",
+  "automations.webhook.test.label": "Test payload",
+  "automations.webhook.test.placeholder": "Type a sample request body",
+  "automations.webhook.test.send": "Send test",
+  "automations.webhook.test.sending": "Sending test…",
+  "automations.webhook.test.started":
+    "Test request started a Run. The result will appear in the Bot's Chat.",
+  "automations.webhook.test.queued": "Test request is queued behind the active Run.",
+  "automations.webhook.test.deduplicated":
+    "Test request repeated an earlier request and did not run again.",
+  "automations.webhook.test.skipped": "Test request was skipped: {reason}",
+  "automations.webhook.note":
+    "External requests consume Model usage and Hosted Computer time, and each trigger follows the same security review boundary as other outside sources.",
   "boards.active": "Active",
   "boards.advanced.claim": "Claims ready Tasks",
   "boards.advanced.claimants": "Claiming ready Tasks",
@@ -924,6 +982,7 @@ const app = {
   "bot.automation.trigger.monthly": "On day {day} of every month at {time}",
   "bot.automation.trigger.once": "Once at {at}",
   "bot.automation.trigger.watch": "{interval}, watching {command}",
+  "bot.automation.trigger.webhook": "When an authenticated external request arrives",
   "bot.automation.trigger.weekly": "Every {days} at {time}",
   "bot.automation.trigger.workdays": "China workdays at {time} (adjusted days included)",
   "bot.automation.trigger.workdays.unknownYear":
@@ -4036,6 +4095,9 @@ const app = {
   "settings.labs.botTempChatLink.title": "24-hour temporary Bot chat links",
   "settings.labs.botTempChatLink.description":
     "Let Bot owners create revocable 24-hour text-only chat links for guests outside this Space.",
+  "settings.labs.webhookTriggers.title": "Webhook triggers",
+  "settings.labs.webhookTriggers.description":
+    "Start an Automation when an external app or script sends an authenticated request to its Webhook endpoint.",
   "settings.sections": "Settings sections",
   "settings.solo.computers": "Computers",
   "settings.solo.usage": "Usage",

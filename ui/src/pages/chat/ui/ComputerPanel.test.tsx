@@ -1372,6 +1372,8 @@ describe("ComputerPanel activity and details", () => {
       done: false,
       next_due: "2026-12-18T17:00:00.000Z",
       failures: 0,
+      webhook_secret_configured: false,
+      webhook_queued_count: 0,
       seq: "1",
     };
     // The panel's preview never offers per-row pause; it hands the reader to
@@ -1682,6 +1684,8 @@ describe("ComputerPanel activity and details", () => {
       done: false,
       next_due: "2026-12-18T17:00:00.000Z",
       failures: 0,
+      webhook_secret_configured: false,
+      webhook_queued_count: 0,
       seq: "1",
     };
     const schedule = scheduleProps({ rows: [work] });

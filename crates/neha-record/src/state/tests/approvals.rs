@@ -2454,6 +2454,8 @@ fn local_trust_tier_matrix_covers_watched_shared_unattended_and_schedule() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let schedule_run = Id::new();
@@ -2571,6 +2573,8 @@ fn owner_schedule_first_use_answer_retires_the_bots_first_use() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let run = Id::new();
@@ -2883,6 +2887,8 @@ fn process_event_local_trust_tier_and_origin_lineage_matrix() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let schedule_wake = Id::new();
@@ -3614,6 +3620,8 @@ fn parse_process_wake_attended_header_and_watched_tainted_tier() {
             fingerprint: None,
             can_manage: None,
             workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
         },
     );
     let tainted_schedule = Id::new();
