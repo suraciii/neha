@@ -20,7 +20,7 @@ name: CI
 # Packaging runs in nightly.yml.
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/*']
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -63,6 +63,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           HEAD_SHA: ${{ github.sha }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           FORCE_CHAOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-chaos') }}
@@ -81,11 +82,12 @@ jobs:
                 "${extra[@]}" --github-output "$GITHUB_OUTPUT"
               ;;
             push)
-              # Diff against the last successful main CI commit rather than
-              # github.event.before: when concurrency drops an intermediate
-              # pending push, diffing from the last green commit keeps its
-              # changed code in scope.
-              last="$(gh run list --workflow=ci.yml --branch=main --event=push \
+              # Diff against the last successful CI commit on this branch
+              # rather than github.event.before: when concurrency drops an
+              # intermediate pending push, diffing from the last green commit
+              # keeps its changed code in scope. Fresh release/* branches have
+              # no prior green run and therefore fail closed to --all.
+              last="$(gh run list --workflow=ci.yml --branch="$REF_NAME" --event=push \
                 --status=success --limit=1 --json headSha --jq '.[0].headSha // ""' || true)"
               if [ -n "$last" ] && [ "$last" != "$HEAD_SHA" ]; then
                 python3 scripts/ci_changes.py \

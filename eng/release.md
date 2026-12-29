@@ -13,7 +13,7 @@
 
 ## Release workflow and assets
 
-The release workflow validates the tag format, confirms the tagged commit is on `main` with green `ci.yml` and `cross-platform.yml` runs, and validates `[workspace.package].version` before creating or reusing a draft release. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
+The release workflow validates the tag format and `[workspace.package].version`, then confirms the tagged commit is on `main` (or the matching `release/<YYYY.M.N>` branch) with green `ci.yml` and `cross-platform.yml` runs on that branch before creating or reusing a draft release. The release stays a draft until every platform build, smoke check, signed manifest verification, and asset-set check succeeds.
 
 | Platform | Required release assets |
 | --- | --- |
