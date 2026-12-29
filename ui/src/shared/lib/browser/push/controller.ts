@@ -58,6 +58,7 @@ export function createDevicePushSetting(
   // keeps two presses in one tick from both prompting or clearing each other.
   let activeOperation: number | null = null;
   let operationSeq = 0;
+  let readSeq = 0;
 
   function beginOperation(): number | null {
     if (activeOperation !== null) return null;
@@ -78,7 +79,9 @@ export function createDevicePushSetting(
 
   async function readState(initOptions: { force?: boolean }, owner: number | null) {
     const generation = sync.generation();
-    const isStale = () => generation !== sync.generation() || activeOperation !== owner;
+    const readTicket = ++readSeq;
+    const isStale = () =>
+      generation !== sync.generation() || activeOperation !== owner || readTicket !== readSeq;
     const capability = support();
     if (capability === "desktop-shell") {
       setState("desktop-shell");

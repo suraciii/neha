@@ -306,7 +306,7 @@ pub fn plain_text_entity_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
     let mut fence: Option<(char, usize)> = None;
-    let mut skip_brackets_until = 0usize;
+    let mut link_scan = LinkScanState::default();
     let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         if index == 0 || chars[index - 1] == '\n' {
@@ -356,12 +356,9 @@ pub fn plain_text_entity_links(text: &str) -> String {
                 index += 2;
             }
             '!' if chars.get(index + 1) == Some(&'[') => {
-                if let Some(end) = consume_entity_markdown_link(
-                    &chars,
-                    index + 1,
-                    &mut skip_brackets_until,
-                    &mut out,
-                ) {
+                if let Some(end) =
+                    consume_entity_markdown_link(&chars, index + 1, &mut link_scan, &mut out)
+                {
                     index = end;
                 } else {
                     out.push('!');
@@ -370,7 +367,7 @@ pub fn plain_text_entity_links(text: &str) -> String {
             }
             '[' => {
                 if let Some(end) =
-                    consume_entity_markdown_link(&chars, index, &mut skip_brackets_until, &mut out)
+                    consume_entity_markdown_link(&chars, index, &mut link_scan, &mut out)
                 {
                     index = end;
                 } else {
@@ -387,6 +384,12 @@ pub fn plain_text_entity_links(text: &str) -> String {
     out
 }
 
+#[derive(Default)]
+struct LinkScanState {
+    skip_brackets_until: usize,
+    next_paren: Option<usize>,
+}
+
 fn has_neha_scheme(value: &str) -> bool {
     value
         .as_bytes()
@@ -394,28 +397,33 @@ fn has_neha_scheme(value: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"neha:"))
 }
 
+fn has_neha_scheme_chars(chars: &[char]) -> bool {
+    chars.len() >= 5
+        && chars[0].eq_ignore_ascii_case(&'n')
+        && chars[1].eq_ignore_ascii_case(&'e')
+        && chars[2].eq_ignore_ascii_case(&'h')
+        && chars[3].eq_ignore_ascii_case(&'a')
+        && chars[4] == ':'
+}
+
 fn consume_entity_markdown_link(
     chars: &[char],
     open: usize,
-    skip_brackets_until: &mut usize,
+    link_scan: &mut LinkScanState,
     out: &mut String,
 ) -> Option<usize> {
-    let (close, target, end) = parse_markdown_link(chars, open, skip_brackets_until)?;
+    let (close, target, end) = parse_markdown_link(chars, open, link_scan)?;
     if let Some((kind, id)) = parse_entity_uri(&target) {
         let label: String = chars[open + 1..close].iter().collect();
         push_entity_plain_label(out, &label, &target, kind, id);
         return Some(end);
     }
-    if has_neha_scheme(&target) {
-        let label: String = chars[open + 1..close].iter().collect();
-        let trimmed = label.trim();
-        if !trimmed.is_empty() && trimmed != target && !has_neha_scheme(trimmed) {
-            out.push_str(trimmed);
-        }
-        return Some(end);
+    let label: String = chars[open + 1..close].iter().collect();
+    let trimmed = label.trim();
+    if !trimmed.is_empty() && trimmed != target && !has_neha_scheme(trimmed) {
+        out.push_str(trimmed);
     }
-    *skip_brackets_until = close + 1;
-    None
+    Some(end)
 }
 
 fn push_entity_plain_label(
@@ -507,34 +515,56 @@ fn find_code_span_end(chars: &[char], start: usize, run: usize) -> Option<usize>
 fn parse_markdown_link(
     chars: &[char],
     open: usize,
-    skip_brackets_until: &mut usize,
+    state: &mut LinkScanState,
 ) -> Option<(usize, String, usize)> {
-    if open < *skip_brackets_until || chars.get(open) != Some(&'[') {
+    if open < state.skip_brackets_until || chars.get(open) != Some(&'[') {
         return None;
     }
     let Some(close) = find_unescaped(chars, open + 1, ']') else {
-        *skip_brackets_until = chars.len();
+        state.skip_brackets_until = chars.len();
         return None;
     };
     if chars.get(close + 1) != Some(&'(') {
-        *skip_brackets_until = close + 1;
+        state.skip_brackets_until = close + 1;
         return None;
     }
-    let Some(target_close) = find_unescaped(chars, close + 2, ')') else {
-        *skip_brackets_until = chars.len();
-        return None;
+    let target_close = match state.next_paren {
+        Some(paren) if paren >= close + 2 => paren,
+        _ => {
+            let Some(paren) = find_unescaped(chars, close + 2, ')') else {
+                state.skip_brackets_until = chars.len();
+                return None;
+            };
+            state.next_paren = Some(paren);
+            paren
+        }
     };
-    let raw_target = chars[close + 2..target_close].iter().collect::<String>();
-    let Some(target) = raw_target
-        .split_whitespace()
-        .next()
-        .map(|token| token.trim_matches(|character| character == '<' || character == '>'))
-        .filter(|token| !token.is_empty())
-    else {
-        *skip_brackets_until = close + 1;
+    let raw = &chars[close + 2..target_close];
+    let start = raw
+        .iter()
+        .position(|character| !character.is_whitespace())
+        .unwrap_or(raw.len());
+    let rest = &raw[start..];
+    let trim_start = rest
+        .iter()
+        .position(|character| *character != '<' && *character != '>')
+        .unwrap_or(rest.len());
+    let after_trim = &rest[trim_start..];
+    if !has_neha_scheme_chars(after_trim) {
+        state.skip_brackets_until = close + 1;
         return None;
-    };
-    Some((close, target.to_owned(), target_close + 1))
+    }
+    let end = after_trim
+        .iter()
+        .position(|character| character.is_whitespace())
+        .unwrap_or(after_trim.len());
+    let mut token = &after_trim[..end];
+    while let Some(&last) = token.last()
+        && (last == '<' || last == '>')
+    {
+        token = &token[..token.len() - 1];
+    }
+    Some((close, token.iter().collect(), target_close + 1))
 }
 
 fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
@@ -696,6 +726,18 @@ mod tests {
             .map(|run| format!("{} ", "`".repeat(run)))
             .collect();
         assert_eq!(plain_text_entity_links(&unmatched_ticks), unmatched_ticks);
+
+        let repeated_spaced_open = format!("{})", "[a](x ".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_spaced_open),
+            repeated_spaced_open
+        );
+
+        let repeated_unspaced_open = format!("{})", "[a](x".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_unspaced_open),
+            repeated_unspaced_open
+        );
     }
 
     #[test]

@@ -141,7 +141,7 @@ export function createRunRuntime(deps: RunDeps) {
   const yieldedRuns = new Set<string>();
   // Per-part refresh tickets so an older overlapping refresh cannot overwrite
   // a newer full or scoped read for the same Conversation.
-  const refreshSeq = { messages: 0, approvals: 0, files: 0, vault: 0 };
+  const refreshSeq = { messages: 0, approvals: 0, files: 0, vault: 0, run: 0 };
 
   function readRun(key: string, run: string, owner: "restore" | "reconcile") {
     const existing = runReads.get(key);
@@ -955,6 +955,7 @@ export function createRunRuntime(deps: RunDeps) {
     const approvalSeq = wants("approvals") ? ++refreshSeq.approvals : 0;
     const fileSeq = wants("files") ? ++refreshSeq.files : 0;
     const vaultSeq = wants("vault") ? ++refreshSeq.vault : 0;
+    const runSeq = wants("run") ? ++refreshSeq.run : 0;
     try {
       const [raw, cards, listed, requests] = await Promise.all([
         wants("messages")
@@ -1050,13 +1051,16 @@ export function createRunRuntime(deps: RunDeps) {
           setPreview(deps.setChatState, chat.id, null);
         }
       }
-      if (wants("run")) await reconcileRun(chat, shown ?? deps.chat.messages, generation);
+      if (runSeq !== 0 && runSeq === refreshSeq.run) {
+        await reconcileRun(chat, shown ?? deps.chat.messages, generation);
+      }
     } catch (reason) {
       const stillLatest =
         (messageSeq !== 0 && messageSeq === refreshSeq.messages) ||
         (approvalSeq !== 0 && approvalSeq === refreshSeq.approvals) ||
         (fileSeq !== 0 && fileSeq === refreshSeq.files) ||
-        (vaultSeq !== 0 && vaultSeq === refreshSeq.vault);
+        (vaultSeq !== 0 && vaultSeq === refreshSeq.vault) ||
+        (runSeq !== 0 && runSeq === refreshSeq.run);
       if (isCurrentChat(chat, generation) && stillLatest) {
         deps.updateShell({ error: reason });
       }

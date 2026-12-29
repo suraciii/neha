@@ -115,7 +115,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
     let chars: Vec<char> = line.chars().collect();
     let mut prose = String::new();
     let mut index = 0;
-    let mut skip_brackets_until = 0usize;
+    let mut link_scan = LinkScanState::default();
     let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         match chars[index] {
@@ -137,9 +137,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
                 index += 2;
             }
             '!' if chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, target, end)) =
-                    parse_link(&chars, index + 1, &mut skip_brackets_until)
-                {
+                if let Some((label, target, end)) = parse_link(&chars, index + 1, &mut link_scan) {
                     collect_link_entity_refs(&label, &target, tokens, &mut prose);
                     index = end;
                 } else {
@@ -148,9 +146,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
                 }
             }
             '[' => {
-                if let Some((label, target, end)) =
-                    parse_link(&chars, index, &mut skip_brackets_until)
-                {
+                if let Some((label, target, end)) = parse_link(&chars, index, &mut link_scan) {
                     collect_link_entity_refs(&label, &target, tokens, &mut prose);
                     index = end;
                 } else {
@@ -701,7 +697,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
     let mut out = String::with_capacity(chars.len());
     let mut text = String::new();
     let mut index = 0;
-    let mut skip_brackets_until = 0usize;
+    let mut link_scan = LinkScanState::default();
     let mut unmatched_code_runs = HashSet::<usize>::new();
     let mut unmatched_emphasis = HashSet::<(char, usize)>::new();
     while index < chars.len() {
@@ -726,9 +722,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
                 }
             }
             '!' if links && chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, url, end)) =
-                    parse_link(chars, index + 1, &mut skip_brackets_until)
-                {
+                if let Some((label, url, end)) = parse_link(chars, index + 1, &mut link_scan) {
                     flush_plain_text(&mut out, &mut text, titles);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
@@ -738,8 +732,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
                 }
             }
             '[' if links => {
-                if let Some((label, url, end)) = parse_link(chars, index, &mut skip_brackets_until)
-                {
+                if let Some((label, url, end)) = parse_link(chars, index, &mut link_scan) {
                     flush_plain_text(&mut out, &mut text, titles);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
@@ -975,39 +968,68 @@ fn strip_code_padding(inner: &str) -> &str {
     }
 }
 
+#[derive(Default)]
+struct LinkScanState {
+    skip_brackets_until: usize,
+    next_paren: Option<usize>,
+}
+
 /// Parses `[label](target)` starting at the opening bracket.
 fn parse_link(
     chars: &[char],
     open: usize,
-    skip_brackets_until: &mut usize,
+    state: &mut LinkScanState,
 ) -> Option<(String, String, usize)> {
-    if open < *skip_brackets_until || chars.get(open) != Some(&'[') {
+    if open < state.skip_brackets_until || chars.get(open) != Some(&'[') {
         return None;
     }
     let Some(close) = find_unescaped(chars, open + 1, ']') else {
-        *skip_brackets_until = chars.len();
+        state.skip_brackets_until = chars.len();
         return None;
     };
     if chars.get(close + 1) != Some(&'(') {
-        *skip_brackets_until = close + 1;
+        state.skip_brackets_until = close + 1;
         return None;
     }
-    let Some(target_close) = find_unescaped(chars, close + 2, ')') else {
-        *skip_brackets_until = chars.len();
-        return None;
+    let target_close = match state.next_paren {
+        Some(paren) if paren >= close + 2 => paren,
+        _ => {
+            let Some(paren) = find_unescaped(chars, close + 2, ')') else {
+                state.skip_brackets_until = chars.len();
+                return None;
+            };
+            state.next_paren = Some(paren);
+            paren
+        }
     };
-    let raw_target = chars[close + 2..target_close].iter().collect::<String>();
-    let Some(target) = raw_target
-        .split_whitespace()
-        .next()
-        .map(|token| token.trim_matches(|character| character == '<' || character == '>'))
-        .filter(|token| !token.is_empty())
-    else {
-        *skip_brackets_until = close + 1;
+    let raw = &chars[close + 2..target_close];
+    let start = raw
+        .iter()
+        .position(|character| !character.is_whitespace())
+        .unwrap_or(raw.len());
+    let rest = &raw[start..];
+    let end = rest
+        .iter()
+        .position(|character| character.is_whitespace())
+        .unwrap_or(rest.len());
+    let mut token = &rest[..end];
+    while let Some(&first) = token.first()
+        && (first == '<' || first == '>')
+    {
+        token = &token[1..];
+    }
+    while let Some(&last) = token.last()
+        && (last == '<' || last == '>')
+    {
+        token = &token[..token.len() - 1];
+    }
+    if token.is_empty() {
+        state.skip_brackets_until = close + 1;
         return None;
-    };
+    }
     let label = chars[open + 1..close].iter().collect::<String>();
-    Some((label, target.to_owned(), target_close + 1))
+    let target = token.iter().collect::<String>();
+    Some((label, target, target_close + 1))
 }
 
 /// Finds `target` from `start`, skipping escaped characters.
@@ -1651,5 +1673,12 @@ mod tests {
             markdown_to_plain(&format!("| {unmatched_ticks}| b |")),
             format!("{} | b", unmatched_ticks.trim())
         );
+
+        let repeated_empty_angle_targets = format!("{})", "[a](<> ".repeat(10_000));
+        assert_eq!(
+            markdown_to_plain(&repeated_empty_angle_targets),
+            repeated_empty_angle_targets
+        );
+        assert!(collect_entity_ref_tokens(&repeated_empty_angle_targets).is_empty());
     }
 }

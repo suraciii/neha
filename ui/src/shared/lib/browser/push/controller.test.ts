@@ -260,6 +260,36 @@ describe("device push controller", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
+  it("drops an older initialise that settles after a newer recheck completed", async () => {
+    const { stub } = installNotification("denied");
+    registrationFor({ existing: fakeSubscription() });
+    let resolveFirstStatus!: (value: { key: string; muted: boolean }) => void;
+    let calls = 0;
+    vi.spyOn(api, "pushStatus").mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstStatus = resolve;
+        });
+      }
+      return Promise.resolve({ key: "BOr", muted: false });
+    });
+    vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const controller = createDevicePushSetting();
+
+    const firstInit = controller.initialise();
+    stub.permission = "granted";
+    expect(await controller.recheck()).toBe("on");
+
+    // Even if permission later changes or firstInit rejects/resolves, the stale
+    // initialise must not overwrite the newer recheck result.
+    stub.permission = "denied";
+    resolveFirstStatus({ key: "BOr", muted: false });
+    await firstInit;
+
+    expect(controller.state()).toBe("on");
+  });
+
   it("reads null permission when Notification is unavailable", () => {
     vi.stubGlobal("Notification", undefined);
     const controller = createDevicePushSetting();
