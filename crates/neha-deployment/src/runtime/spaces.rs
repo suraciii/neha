@@ -236,6 +236,14 @@ impl DeploymentRuntime {
                     .map_err(|error| HostingError::Message(error.to_string()))
             })
             .await?;
+            background_step("expired Session cleanup", async {
+                self.cp
+                    .store()
+                    .prune_expired_sessions(Timestamp::now().as_microseconds())
+                    .await
+                    .map_err(HostingError::from)
+            })
+            .await?;
             self.reconcile_drifted_space_directories().await;
             ran = true;
         }

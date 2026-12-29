@@ -1434,6 +1434,18 @@ pub(crate) fn read(
     })
 }
 
+/// Reads the Hot state and serializes the owned answer after releasing the lock.
+pub(crate) fn read_json<T: serde::Serialize>(
+    state: neha_record::state::StateRef<'_>,
+    read: impl FnOnce(&State) -> Result<T, ApiError>,
+) -> Result<Outcome, ApiError> {
+    let answer = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        read(&state)?
+    };
+    Outcome::read(answer)
+}
+
 /// Reports Desktop quotas and the effective Hosted Compute pricing.
 async fn computer_capabilities(
     context: &CommandContext<'_>,

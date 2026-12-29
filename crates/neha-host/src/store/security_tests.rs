@@ -174,6 +174,21 @@ pub async fn space_session_full_contract(store: &HostStore) {
         .await
         .expect("full resolution")
         .expect("a live Space credential");
+    let native = store
+        .resolve_host_session_full(space_id, &token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(native.role, "member");
+    assert_eq!(native.session.id, session.id);
+    assert_eq!(native.account.id, member.id);
+    assert!(
+        store
+            .resolve_host_session_full(space_id, &token_hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let stepwise = store
         .resolve_space_session(space_id, &space_token)
         .await
@@ -249,10 +264,9 @@ pub async fn space_session_full_contract(store: &HostStore) {
             .is_none(),
         "an unknown token resolves nothing"
     );
-    let root_token_text = String::from_utf8_lossy(&token).into_owned();
     assert!(
         store
-            .resolve_space_session_full(space_id, &super::hash_token(&root_token_text))
+            .resolve_space_session_full(space_id, &token)
             .await
             .expect("a root Session token")
             .is_none(),
@@ -272,6 +286,13 @@ pub async fn space_session_full_contract(store: &HostStore) {
             .resolve_space_session_full(space_id, &token_hash)
             .await
             .expect("disabled Space")
+            .is_none()
+    );
+    assert!(
+        store
+            .resolve_host_session_full(space_id, &token)
+            .await
+            .unwrap()
             .is_none()
     );
     assert!(
@@ -326,6 +347,13 @@ pub async fn space_session_full_contract(store: &HostStore) {
             .expect("departed Member")
             .is_none(),
         "a departed Member's Space credential must not resolve"
+    );
+    assert!(
+        store
+            .resolve_host_session_full(space_id, &token)
+            .await
+            .unwrap()
+            .is_none()
     );
     store
         .complete_space_member_cleanup(space_id, member.id)
@@ -1299,4 +1327,137 @@ impl ChannelStatusExt for super::push_relay::PushRelayChannelStatus {
     fn is_missing(&self) -> bool {
         matches!(self, super::push_relay::PushRelayChannelStatus::Missing)
     }
+}
+
+/// Exercises expired-session cleanup on every Host backend: an expired root
+/// Session, its derived and orphaned Space credentials, and an expired handoff
+/// leave, while live credentials and a consumed handoff an in-flight issuance
+/// still rechecks stay.
+pub async fn expired_session_cleanup_contract(store: &HostStore) {
+    use neha::time::Timestamp;
+
+    let owner = store
+        .create_local_account(&unique_username("cleanup"), "Owner", "hash", false, 2)
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    store
+        .insert_space(space_id, &unique_address("cleanup"), "Cleanup", owner.id)
+        .await
+        .unwrap();
+    store.activate_space(space_id).await.unwrap();
+    let now = Timestamp::now().as_microseconds();
+    let live_token = unique_token();
+    let live = store
+        .create_session(owner.id, "browser", "Live", &live_token)
+        .await
+        .unwrap();
+    let live_space_token = store
+        .issue_space_session(space_id, owner.id, live.id)
+        .await
+        .unwrap();
+    let stale = store
+        .create_session(owner.id, "browser", "Idle", &unique_token())
+        .await
+        .unwrap();
+    let aged = store
+        .create_session(owner.id, "browser", "Aged", &unique_token())
+        .await
+        .unwrap();
+    let stale_space_token = store
+        .issue_space_session(space_id, owner.id, stale.id)
+        .await
+        .unwrap();
+
+    let orphan_token = super::random_token();
+    let expired_hash = unique_token();
+    let consumed_hash = unique_token();
+    {
+        let mut tx = store.begin_write().await.unwrap();
+        {
+            let mut exec = tx.exec();
+            let (idle_cutoff, age_cutoff) = super::sessions::liveness_cutoffs(now);
+            for (column, cutoff, session) in [
+                ("last_seen", idle_cutoff, stale.id),
+                ("created_at", age_cutoff, aged.id),
+            ] {
+                let mut expired = exec.sql();
+                expired
+                    .push("UPDATE host_sessions SET ")
+                    .push(column)
+                    .push(" = ")
+                    .bind(cutoff)
+                    .push(" WHERE id = ")
+                    .bind(session);
+                exec.execute(expired).await.unwrap();
+            }
+            let orphan_hash = super::hash_token(&orphan_token);
+            let mut orphan = exec.sql();
+            orphan
+                .insert_unscoped("space_sessions")
+                .col("id", Id::new())
+                .col("token_hash", &orphan_hash)
+                .col("space_id", space_id)
+                .col("account_id", owner.id)
+                .col("host_session_id", Id::new())
+                .col("created_at", now)
+                .col("last_seen", now)
+                .finish();
+            exec.execute(orphan).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    store
+        .create_handoff(&expired_hash, space_id, owner.id, live.id, now - 1)
+        .await
+        .unwrap();
+    store
+        .create_handoff(
+            &consumed_hash,
+            space_id,
+            owner.id,
+            live.id,
+            now + 60_000_000,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .consume_handoff(&consumed_hash, space_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    store.prune_expired_sessions(now).await.unwrap();
+    assert_eq!(store.session_ids(owner.id).await.unwrap(), [live.id]);
+    let mut read = store.begin_read().await.unwrap();
+    let mut exec = read.exec();
+    let mut q = exec.sql();
+    q.push("SELECT 1 FROM handoffs WHERE code_hash = ")
+        .bind(&expired_hash);
+    assert!(exec.fetch_optional(q).await.unwrap().is_none());
+    drop(read);
+    assert!(
+        store
+            .resolve_space_session(space_id, &live_space_token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    for token in [&stale_space_token, &orphan_token] {
+        assert!(
+            store
+                .resolve_space_session(space_id, token.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    // Issuance rechecks the consumed row, so cleanup keeps it until expiry.
+    store
+        .issue_space_session_from_handoff(space_id, owner.id, live.id, &consumed_hash)
+        .await
+        .unwrap();
 }

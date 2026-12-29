@@ -1589,6 +1589,27 @@ impl State {
         self.background(chat, None, viewer)
     }
 
+    /// Returns the Subagents working in each Conversation, keyed by Conversation.
+    ///
+    /// A list read needs every Conversation's background at once; this groups
+    /// the active Subagent Runs in one pass instead of scanning all Runs once
+    /// per Conversation like [`Self::background_for_chat`].
+    #[must_use]
+    pub fn background_for_chats(&self, viewer: Option<Id>) -> HashMap<Id, Vec<SubagentView>> {
+        let mut runs_by_chat: HashMap<Id, Vec<&RunView>> = HashMap::new();
+        for run in self
+            .runs
+            .values()
+            .filter(|run| run.subagent.is_some() && run.status.is_active())
+        {
+            runs_by_chat.entry(run.chat).or_default().push(run);
+        }
+        runs_by_chat
+            .into_iter()
+            .map(|(chat, runs)| (chat, self.background_views(runs, viewer)))
+            .collect()
+    }
+
     /// Returns the Subagents working in one Group Thread.
     #[must_use]
     pub fn background_for_thread(
@@ -1637,18 +1658,22 @@ impl State {
     }
 
     fn background(&self, chat: Id, thread: Option<Id>, viewer: Option<Id>) -> Vec<SubagentView> {
-        let mut latest: HashMap<Id, &RunView> = HashMap::new();
-        for run in self
+        let runs = self
             .runs
             .values()
             .filter(|run| run.chat == chat && run.subagent.is_some() && run.status.is_active())
-        {
-            if let Some(thread) = thread {
-                let anchor_thread = self.run_thread_id(run);
-                if anchor_thread != Some(thread) {
-                    continue;
-                }
-            }
+            .filter(|run| thread.is_none_or(|thread| self.run_thread_id(run) == Some(thread)));
+        self.background_views(runs, viewer)
+    }
+
+    /// Picks each Subagent's representative active Run and builds its views.
+    fn background_views<'a>(
+        &self,
+        runs: impl IntoIterator<Item = &'a RunView>,
+        viewer: Option<Id>,
+    ) -> Vec<SubagentView> {
+        let mut latest: HashMap<Id, &RunView> = HashMap::new();
+        for run in runs {
             let subagent = run.subagent.expect("filtered to Subagent Runs");
             latest
                 .entry(subagent)

@@ -66,6 +66,21 @@ pub const PUSH_RELAY_INDEXES: [(&str, &str); 4] = [
     ),
 ];
 
+/// Host v24 Session lookup indexes shared by SQLite and PostgreSQL. Existing
+/// PostgreSQL deployments build them concurrently, outside the schema
+/// transaction.
+pub const SESSION_INDEXES: [(&str, &str); 3] = [
+    ("host_sessions_account", "host_sessions(account_id)"),
+    (
+        "space_sessions_host_space",
+        "space_sessions(host_session_id, space_id)",
+    ),
+    (
+        "space_sessions_space_account",
+        "space_sessions(space_id, account_id)",
+    ),
+];
+
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA`.
 const SQLITE_HOST_SCHEMA: [&str; 52] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
@@ -370,6 +385,13 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
     for (name, target) in PUSH_RELAY_INDEXES {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE INDEX IF NOT EXISTS {name} ON {target}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (name, target) in SESSION_INDEXES {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE INDEX IF NOT EXISTS {name} ON {target}"
         )))
@@ -1751,6 +1773,60 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(seen, 2);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_v23_adds_session_lookup_indexes_without_losing_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = open_sqlite(directory.path()).await.unwrap();
+        sqlx::raw_sql(
+            "DROP INDEX host_sessions_account;
+             DROP INDEX space_sessions_host_space;
+             DROP INDEX space_sessions_space_account;
+             INSERT INTO host_sessions \
+                 (id, token_hash, account_id, kind, name, created_at, last_seen) \
+                 VALUES ('host-session', X'01', 'account', 'browser', 'Web', 1, 2);
+             INSERT INTO space_sessions \
+                 (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
+                 VALUES ('space-session', X'02', 'space', 'account', 'host-session', 1, 2);
+             PRAGMA user_version = 23;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let pool = open_sqlite(directory.path()).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for (name, target) in super::SESSION_INDEXES {
+            let sql: String = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+            )
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let table = target.split('(').next().unwrap();
+            assert!(
+                sql.contains(table),
+                "index {name} must cover {target}: {sql}"
+            );
+        }
+        let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sessions, 1);
+        let space_sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_sessions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(space_sessions, 1);
         pool.close().await;
     }
 

@@ -2546,9 +2546,9 @@ impl ComputerLinks {
     pub fn new() -> Self {
         Self {
             links: Mutex::new(HashMap::new()),
-            changes: tokio::sync::broadcast::Sender::new(128),
-            channel_changes: tokio::sync::broadcast::Sender::new(128),
-            background_changes: tokio::sync::broadcast::Sender::new(128),
+            changes: tokio::sync::broadcast::Sender::new(512),
+            channel_changes: tokio::sync::broadcast::Sender::new(512),
+            background_changes: tokio::sync::broadcast::Sender::new(512),
             hosted_workers: false,
             public_host: Mutex::new(None),
             access: Mutex::new(HashMap::new()),
@@ -3800,6 +3800,15 @@ impl ComputerLinks {
     /// for the writer to stop dispatching, so the revoke's answer is not sent
     /// while an Action can still leave the Space.
     pub async fn forget(&self, computer: Id) -> bool {
+        self.close_channels(computer, true).await
+    }
+
+    /// Stops an Account's live writers without changing an offline pairing.
+    pub(crate) async fn disconnect_channels(&self, computer: Id) -> bool {
+        self.close_channels(computer, false).await
+    }
+
+    async fn close_channels(&self, computer: Id, forget_pairing: bool) -> bool {
         // Keep the link discoverable by Computer id while its writer stops, so
         // a retry after a timeout awaits the same completion instead of
         // finding an empty table and claiming shutdown succeeded.
@@ -3844,6 +3853,9 @@ impl ComputerLinks {
                 }
             }
         };
+        if !forget_pairing && link.is_none() && maintenance.is_none() {
+            return true;
+        }
         self.clear_metadata(computer);
         let mut all_stopped = true;
         let frame_timeout = self.frame_timeout();

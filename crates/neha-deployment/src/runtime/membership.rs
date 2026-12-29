@@ -1207,7 +1207,7 @@ impl Hosting {
             })
     }
 
-    /// Repairs the Space-local identity for an already-admitted Host Member.
+    /// Control messages and handoffs don't carry a live Membership proof.
     pub(super) async fn ensure_cluster_identity(
         &self,
         space_id: Id,
@@ -1229,6 +1229,18 @@ impl Hosting {
             .space_membership(space_id, account_id)
             .await?
             .ok_or(HostingError::NotFound("no such Member"))?;
+        self.provision_cluster_identity(space_id, account_id, display_name, &role)
+            .await
+    }
+
+    /// Repairs the Space-local identity for an already-admitted Host Member.
+    pub(super) async fn provision_cluster_identity(
+        &self,
+        space_id: Id,
+        account_id: Id,
+        display_name: &str,
+        role: &str,
+    ) -> Result<(), HostingError> {
         let runtime = self
             .spaces
             .read()
@@ -1239,6 +1251,24 @@ impl Hosting {
                 HostingError::Unavailable("the Space Owner has no open runtime".to_owned())
             })?;
         let subject = self.cp.subject(space_id, account_id);
+        // A departed Member keeps the identity row, not the roster entry.
+        // Only a completed join can bypass serialized role and join repair.
+        if let Some(local) = runtime
+            .server
+            .identity
+            .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+            .await
+            .map_err(HostingError::Identity)?
+            && runtime
+                .server
+                .state
+                .read()
+                .map_err(|_| HostingError::Unavailable("the Space state is locked".to_owned()))?
+                .users
+                .contains_key(&local.id)
+        {
+            return Ok(());
+        }
         if role == "owner" {
             runtime
                 .server

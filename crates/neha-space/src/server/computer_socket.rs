@@ -251,10 +251,38 @@ fn recorded_computer_owner(server: &SpaceServer, computer: Id) -> Option<Id> {
         .map(|view| view.owner)
 }
 
-async fn computer_member_active(server: &SpaceServer, computer: Id) -> bool {
-    match recorded_computer_owner(server, computer) {
-        Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
-        None => false,
+/// The verified Account behind one Computer channel.
+///
+/// Resolved once while the channel's final authentication check holds the
+/// revocation gate: the Computer's recorded owner and that owner's immutable
+/// delegated subject (`None` when this Space's authority checks no delegated
+/// Membership). Every later check compares the recorded owner and asks the
+/// authority about the subject alone, instead of re-reading `account_identities`
+/// on every frame and heartbeat.
+#[derive(Clone)]
+struct ChannelOwner {
+    owner: Id,
+    subject: Option<String>,
+}
+
+impl ChannelOwner {
+    /// Returns whether the same Account still owns the Computer and belongs
+    /// to this Space.
+    async fn is_active(&self, server: &SpaceServer, computer: Id) -> bool {
+        if recorded_computer_owner(server, computer) != Some(self.owner) {
+            return false;
+        }
+        if !server.authority.requires_delegated_subject() {
+            return true;
+        }
+        let Some(subject) = self.subject.as_deref() else {
+            return false;
+        };
+        server
+            .authority
+            .member_active(&server.space_id, subject)
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -668,21 +696,28 @@ struct Greeting {
 
 /// Verifies under the revocation gate that a token still authorizes one
 /// Computer and that its owner is active.
-async fn still_authorized(server: &SpaceServer, computer: Id, token: &str) -> bool {
-    let allowed = match server.identity.authenticate_computer(token).await {
-        Ok(Some(found)) => {
-            found == computer
-                && computer_is_recorded(server, computer).unwrap_or(false)
-                && match recorded_computer_owner(server, computer) {
-                    Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
-                    None => false,
-                }
-        }
-        Ok(None) | Err(_) => false,
+///
+/// Returns the verified owner the channel holds for its lifetime, or `None`
+/// when the handshake must be refused.
+async fn still_authorized(server: &SpaceServer, computer: Id, token: &str) -> Option<ChannelOwner> {
+    if server.identity.authenticate_computer(token).await.ok()? != Some(computer) {
+        return None;
+    }
+    let owner = recorded_computer_owner(server, computer)?;
+    let subject = if server.authority.requires_delegated_subject() {
+        server.identity.delegated_subject(owner).await.ok()?
+    } else {
+        None
     };
+    let owner = ChannelOwner { owner, subject };
+    if !owner.is_active(server, computer).await {
+        return None;
+    }
     #[cfg(any(test, feature = "test-support"))]
-    let allowed = allowed && !final_check_refused_for_test(computer);
-    allowed
+    if final_check_refused_for_test(computer) {
+        return None;
+    }
+    Some(owner)
 }
 
 /// The update capability recorded with a refusal.
@@ -784,7 +819,7 @@ async fn reject_computer_version(
     );
     if local {
         let revoking = server.links.lock_revocations().await;
-        if !still_authorized(server, computer, token).await {
+        if still_authorized(server, computer, token).await.is_none() {
             return;
         }
         let rejection = match route {
@@ -1040,12 +1075,12 @@ async fn handle_computer_socket(
     // Hello passed its checks. The gate makes the final authentication and the
     // link publication one step: a revoked token cannot register a channel.
     let revoking = server.links.lock_revocations().await;
-    if !still_authorized(&server, computer, &token).await {
+    let Some(channel_owner) = still_authorized(&server, computer, &token).await else {
         // Nothing was switched: a greeting that fails here, as one whose token
         // a revoke deleted after the HTTP check, leaves the previous
         // connection's sessions, windows, and startup rules as they are.
         return;
-    }
+    };
     if matches!(route, HandshakeRoute::UpdateOnly { .. }) {
         let (frames, outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
         // Queue the maintenance Welcome before publishing the link, so an
@@ -1075,7 +1110,7 @@ async fn handle_computer_socket(
         if let Some((target_version, target_build_id)) = notice {
             spawn_update_notice(&server, computer, target_version, target_build_id);
         }
-        serve_maintenance(socket, server, computer, link, outgoing).await;
+        serve_maintenance(socket, server, computer, link, outgoing, channel_owner).await;
         return;
     }
 
@@ -1294,14 +1329,11 @@ async fn handle_computer_socket(
         let link = Arc::clone(&link);
         let mut closing = link.closed_signal();
         let mut sink = sink;
+        let channel_owner = channel_owner.clone();
         async move {
             let mut cancelled_mid_send = false;
             let mut stopping = false;
             loop {
-                if !computer_member_active(&writer_server, link.computer).await {
-                    link.close();
-                    break;
-                }
                 // A revoke can land between publishing the link and this
                 // writer subscribing; the close signal already recorded then
                 // would not wake `changed`, so read the current value too.
@@ -1317,7 +1349,10 @@ async fn handle_computer_socket(
                     _ = closing.changed() => break,
                     frame = outgoing.recv() => {
                         let Some(mut frame) = frame else { break; };
-                        if !computer_member_active(&writer_server, link.computer).await {
+                        if !channel_owner
+                            .is_active(&writer_server, link.computer)
+                            .await
+                        {
                             link.close();
                             break;
                         }
@@ -1377,7 +1412,10 @@ async fn handle_computer_socket(
                             cancelled_mid_send = true;
                             break;
                         }
-                        if !computer_member_active(&writer_server, link.computer).await {
+                        if !channel_owner
+                            .is_active(&writer_server, link.computer)
+                            .await
+                        {
                             cancelled_mid_send = true;
                             link.close();
                             break;
@@ -1461,10 +1499,9 @@ async fn handle_computer_socket(
         tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
     let mut last_pong = Instant::now();
     loop {
-        if *closing.borrow()
-            || server.is_closed()
-            || !computer_member_active(&server, computer).await
-        {
+        // An Account freeze or departure closes the link itself, so the close
+        // signal ends this idle loop without a per-tick Membership read.
+        if *closing.borrow() || server.is_closed() {
             break;
         }
         tokio::select! {
@@ -1490,7 +1527,7 @@ async fn handle_computer_socket(
             }
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
-                if !computer_member_active(&server, computer).await {
+                if !channel_owner.is_active(&server, computer).await {
                     break;
                 }
                 let text = match message {
@@ -1773,6 +1810,7 @@ async fn serve_maintenance(
     computer: Id,
     link: Arc<computer_link::MaintenanceLink>,
     mut outgoing: mpsc::Receiver<HostFrame>,
+    channel_owner: ChannelOwner,
 ) {
     struct MaintenanceWriterGuard<'a>(&'a computer_link::MaintenanceLink);
     impl Drop for MaintenanceWriterGuard<'_> {
@@ -1792,7 +1830,7 @@ async fn serve_maintenance(
     loop {
         if link.is_closed()
             || server.is_closed()
-            || !computer_member_active(&server, computer).await
+            || !channel_owner.is_active(&server, computer).await
         {
             break;
         }
@@ -2287,6 +2325,7 @@ mod tests {
     struct MaintenanceTestState {
         server: Arc<crate::server::SpaceServer>,
         computer: Id,
+        owner: Id,
     }
 
     async fn maintenance_test_ws(
@@ -2314,7 +2353,12 @@ mod tests {
                 neha_computer::channel::MAINTENANCE_PROTOCOL_MIN_VERSION,
                 neha_computer::channel::ChannelMode::UpdateOnly,
             ));
-            super::serve_maintenance(socket, state.server, state.computer, link, outgoing).await;
+            let owner = super::ChannelOwner {
+                owner: state.owner,
+                subject: None,
+            };
+            super::serve_maintenance(socket, state.server, state.computer, link, outgoing, owner)
+                .await;
         })
     }
 
@@ -2383,6 +2427,7 @@ mod tests {
             .with_state(MaintenanceTestState {
                 server: Arc::clone(&server),
                 computer,
+                owner,
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
