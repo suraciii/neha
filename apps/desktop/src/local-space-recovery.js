@@ -479,6 +479,9 @@ function createLocalSpaceRecovery({ ctx, lib }) {
   async function runRestore(rawConfirmation) {
     const current = refusal();
     if (current === null) return { ok: false, code: "local_recovery.no_refusal" };
+    if (ctx.quitting || ctx.desktopUpdater?.getState().status === "installing") {
+      return { ok: false, code: "local_recovery.stop_failed" };
+    }
     const snapshot = { ...current };
     delete current.error;
     const requested =
@@ -537,6 +540,9 @@ function createLocalSpaceRecovery({ ctx, lib }) {
       ctx.localOrigin = null;
       ctx.localListening = undefined;
       ctx.localSpaceNeedsStart = false;
+      // A quit or update that waited for the copy owns the next start.
+      if (ctx.quitting || ctx.desktopUpdater?.getState().status === "installing")
+        return { ok: true };
       try {
         await ctx.openLocalSpace();
       } catch (error) {

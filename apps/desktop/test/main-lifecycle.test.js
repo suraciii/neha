@@ -666,6 +666,25 @@ test("fail forcibly tears down the companion and every live Picker helper", (t) 
   assert.equal(main.ctx.hasLocalServices(), false);
 });
 
+test("quit waits for a Local Space restore even after services stopped", async (t) => {
+  const main = createLifecycleShell(t);
+  main.ctx.cleanupDone = true;
+  const { promise, resolve } = Promise.withResolvers();
+  main.ctx.localSpaceRestoreTask = promise;
+  let prevented = 0;
+  const quit = () => main.handlers.get("before-quit")({ preventDefault: () => prevented++ });
+  quit();
+  await flush();
+  quit();
+  assert.equal(prevented, 2);
+  assert.equal(main.quitCalls(), 0);
+
+  main.ctx.localSpaceRestoreTask = null;
+  resolve();
+  await flush();
+  assert.equal(main.quitCalls(), 1);
+});
+
 test("quiesce waits for a stopped pairing write before reporting done", async (t) => {
   const main = createLifecycleShell(t);
   let release;
