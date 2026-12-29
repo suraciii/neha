@@ -6,6 +6,7 @@ import type {
   TelegramAuthStarted,
 } from "@/generated/channel";
 import type { SpaceSettings } from "@/generated/commands";
+import { hostEndpoints, spaceEndpoints } from "@/generated/endpoints";
 import type {
   AuthenticatorSetup,
   BrowserConnectPolled,
@@ -503,7 +504,7 @@ export async function synthesizeSpeech(
 ): Promise<Response> {
   const headers = new Headers({ "content-type": "application/json" });
   if (typeof window !== "undefined") headers.set("Origin", window.location.origin);
-  const response = await fetch("/api/voice/speech", {
+  const response = await fetch(spaceEndpoints.voiceSpeech, {
     method: "POST",
     credentials: "include",
     headers,
@@ -535,12 +536,12 @@ let prefetchedMe: Promise<Account> | null = null;
 
 export function prefetchSpaceBoot(includeMe: boolean): void {
   if (prefetchedSpaceBootstrap === null) {
-    const request = apiRequest<SpaceBootstrap>("/api/space/bootstrap");
+    const request = apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap);
     void request.catch(() => {});
     prefetchedSpaceBootstrap = request;
   }
   if (includeMe && prefetchedMe === null) {
-    const request = apiRequest<Account>("/api/me");
+    const request = apiRequest<Account>(spaceEndpoints.me);
     void request.catch(() => {});
     prefetchedMe = request;
   }
@@ -558,7 +559,7 @@ export const api = {
       prefetchedMe = null;
       return pending;
     }
-    return apiRequest<Account>("/api/me");
+    return apiRequest<Account>(spaceEndpoints.me);
   },
   spaceBootstrap: () => {
     if (prefetchedSpaceBootstrap !== null) {
@@ -566,19 +567,19 @@ export const api = {
       prefetchedSpaceBootstrap = null;
       return pending;
     }
-    return apiRequest<SpaceBootstrap>("/api/space/bootstrap");
+    return apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap);
   },
-  deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
-  hostMe: () => apiRequest<HostMe>("/api/host/me"),
+  deploymentConfig: () => apiRequest<DeploymentConfig>(hostEndpoints.config),
+  hostMe: () => apiRequest<HostMe>(hostEndpoints.me),
   // The external identities this Account linked, oldest first. Linking one is
   // a browser navigation: the answer names the provider URL to hand the
   // browser to.
-  identities: () => apiRequest<IdentitiesResponse>("/api/host/identities"),
+  identities: () => apiRequest<IdentitiesResponse>(hostEndpoints.identities),
   // Starts a provider sign-in whose invitation must stay out of every URL.
   // The answer names the provider's address; handing the browser to it is the
   // caller's part, exactly as for a link.
   startExternalSignIn: (request: ExternalSignInRequest) =>
-    apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(request.providerId)}/start`, {
+    apiRequest<UrlResponse>(hostEndpoints.oauthByProviderStart(request.providerId), {
       method: "POST",
       body: JSON.stringify({
         ...(request.returnTo === undefined ? {} : { return_to: request.returnTo }),
@@ -587,50 +588,50 @@ export const api = {
       }),
     }),
   linkIdentity: (providerId: string) =>
-    apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(providerId)}/link`, {
+    apiRequest<UrlResponse>(hostEndpoints.oauthByProviderLink(providerId), {
       method: "POST",
     }),
   // Finishes a link the provider just proved. The callback cannot check the
   // Session cookie across sites, so it hands the one-time value back to the
   // page that started the link; that same-origin request carries the cookie.
   completeIdentityLink: (token: string) =>
-    apiRequest<LinkedIdentityResponse>("/api/host/identities/link/complete", {
+    apiRequest<LinkedIdentityResponse>(hostEndpoints.identitiesLinkComplete, {
       method: "POST",
       body: JSON.stringify({ token }),
     }),
   unlinkIdentity: (id: string) =>
-    apiRequestVoid(`/api/host/identities/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    apiRequestVoid(hostEndpoints.identitiesById(id), { method: "DELETE" }),
   // Ends this client's session, or every session of the account, and clears
   // the session cookie the browser holds.
   logout: (all: boolean) =>
-    apiRequest<{ signed_out: boolean }>("/api/host/logout", {
+    apiRequest<{ signed_out: boolean }>(hostEndpoints.logout, {
       method: "POST",
       body: JSON.stringify({ all }),
     }),
   logoutSpace: () =>
     // The Space requires a JSON body on this POST; an empty object keeps the
     // request valid while ending only this Space Session.
-    apiRequestVoid("/api/logout/space", { method: "POST", body: "{}" }),
+    apiRequestVoid(spaceEndpoints.logoutSpace, { method: "POST", body: "{}" }),
   setup: (body: { token: string; username?: string; email?: string; password: string }) =>
-    apiRequest<HostAccount | LoginChallenge>("/api/host/setup", {
+    apiRequest<HostAccount | LoginChallenge>(hostEndpoints.setup, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   login: (identifier: string, password: string): Promise<LoginResult> =>
-    apiRequest<LoginResult>("/api/host/login", {
+    apiRequest<LoginResult>(hostEndpoints.login, {
       method: "POST",
       body: JSON.stringify({ identifier, password }),
     }),
   loginAuthenticator: async (challenge: string, code: string): Promise<HostAccount> => {
     const body = JSON.stringify({ challenge, code });
     try {
-      return await apiRequest<HostAccount>("/api/host/login/authenticator", {
+      return await apiRequest<HostAccount>(hostEndpoints.loginAuthenticator, {
         method: "POST",
         body,
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
-        return apiRequest<HostAccount>("/api/host/login/totp", {
+        return apiRequest<HostAccount>(hostEndpoints.loginTotp, {
           method: "POST",
           body,
         });
@@ -639,12 +640,12 @@ export const api = {
     }
   },
   requestLoginCode: (email: string) =>
-    apiRequest<{ sent: boolean }>("/api/host/login/code/request", {
+    apiRequest<{ sent: boolean }>(hostEndpoints.loginCodeRequest, {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
   verifyLoginCode: (email: string, code: string, displayName?: string): Promise<EmailOtpResult> =>
-    apiRequest<EmailOtpResult>("/api/host/login/code/verify", {
+    apiRequest<EmailOtpResult>(hostEndpoints.loginCodeVerify, {
       method: "POST",
       body: JSON.stringify({
         email,
@@ -659,72 +660,72 @@ export const api = {
     password: string;
     code?: string;
   }): Promise<OpenRegisterResult> =>
-    apiRequest<OpenRegisterResult>("/api/host/register", {
+    apiRequest<OpenRegisterResult>(hostEndpoints.register, {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  passkeys: () => apiRequest<PasskeyView[]>("/api/host/passkeys"),
+  passkeys: () => apiRequest<PasskeyView[]>(hostEndpoints.passkeys),
   removePasskey: (id: string) =>
-    apiRequestVoid(`/api/host/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    apiRequestVoid(hostEndpoints.passkeysById(id), { method: "DELETE" }),
   renamePasskey: (id: string, name: string) =>
-    apiRequestVoid(`/api/host/passkeys/${encodeURIComponent(id)}`, {
+    apiRequestVoid(hostEndpoints.passkeysById(id), {
       method: "PATCH",
       body: JSON.stringify({ name }),
     }),
   passkeyRegisterStart: () =>
-    apiRequest<PasskeyOptions>("/api/host/passkeys/register/start", { method: "POST" }),
+    apiRequest<PasskeyOptions>(hostEndpoints.passkeysRegisterStart, { method: "POST" }),
   passkeyRegisterFinish: (challenge: string, credential: unknown, name?: string) =>
-    apiRequest<PasskeyView>("/api/host/passkeys/register/finish", {
+    apiRequest<PasskeyView>(hostEndpoints.passkeysRegisterFinish, {
       method: "POST",
       body: JSON.stringify({ challenge, credential, ...(name === undefined ? {} : { name }) }),
     }),
   passkeyLoginStart: (identifier?: string) => {
     const trimmed = identifier?.trim() ?? "";
-    return apiRequest<PasskeyOptions>("/api/host/passkeys/login/start", {
+    return apiRequest<PasskeyOptions>(hostEndpoints.passkeysLoginStart, {
       method: "POST",
       body: JSON.stringify(trimmed === "" ? {} : { identifier: trimmed }),
     });
   },
   passkeyLoginFinish: (challenge: string, credential: unknown) =>
-    apiRequest<HostAccount>("/api/host/passkeys/login/finish", {
+    apiRequest<HostAccount>(hostEndpoints.passkeysLoginFinish, {
       method: "POST",
       body: JSON.stringify({ challenge, credential }),
     }),
   authenticatorStart: () =>
-    apiRequest<AuthenticatorSetup>("/api/host/authenticator/start", { method: "POST" }),
+    apiRequest<AuthenticatorSetup>(hostEndpoints.authenticatorStart, { method: "POST" }),
   authenticatorConfirm: (code: string) =>
-    apiRequestVoid("/api/host/authenticator/confirm", {
+    apiRequestVoid(hostEndpoints.authenticatorConfirm, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
   authenticatorRemove: (code: string) =>
-    apiRequestVoid("/api/host/authenticator/remove", {
+    apiRequestVoid(hostEndpoints.authenticatorRemove, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
-  sessions: () => apiRequest<Session[]>("/api/host/sessions"),
+  sessions: () => apiRequest<Session[]>(hostEndpoints.sessions),
   revokeSession: (id: string) =>
-    apiRequestVoid(`/api/host/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  revokeOtherSessions: () => apiRequestVoid("/api/host/sessions/revoke-others", { method: "POST" }),
+    apiRequestVoid(hostEndpoints.sessionsById(id), { method: "DELETE" }),
+  revokeOtherSessions: () => apiRequestVoid(hostEndpoints.sessionsRevokeOthers, { method: "POST" }),
   changePassword: (current: string, next: string) =>
-    apiRequestVoid("/api/host/password/change", {
+    apiRequestVoid(hostEndpoints.passwordChange, {
       method: "POST",
       body: JSON.stringify({ current, new: next }),
     }),
   requestPasswordReset: (email: string) =>
-    apiRequest<{ sent: boolean }>("/api/host/password/request", {
+    apiRequest<{ sent: boolean }>(hostEndpoints.passwordRequest, {
       method: "POST",
       body: JSON.stringify({ email }),
     }),
   resetPassword: (email: string, code: string, password: string) =>
-    apiRequestVoid("/api/host/password/reset", {
+    apiRequestVoid(hostEndpoints.passwordReset, {
       method: "POST",
       body: JSON.stringify({ email, code, password }),
     }),
   requestEmailVerification: () =>
-    apiRequest<{ sent: boolean }>("/api/host/email/verify/request", { method: "POST" }),
+    apiRequest<{ sent: boolean }>(hostEndpoints.emailVerifyRequest, { method: "POST" }),
   verifyEmail: (code: string) =>
-    apiRequest<HostAccount>("/api/host/email/verify", {
+    apiRequest<HostAccount>(hostEndpoints.emailVerify, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
@@ -733,7 +734,7 @@ export const api = {
   // deployment without it changes the address at once and answers the updated
   // Account with `sent: false`.
   requestEmailChange: (body: { email: string; password?: string; authenticator?: string }) =>
-    apiRequest<EmailChangeResponse>("/api/host/email/change/request", {
+    apiRequest<EmailChangeResponse>(hostEndpoints.emailChangeRequest, {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -741,17 +742,17 @@ export const api = {
   // `{notification: "pending"}` when ending the other Sessions is still in
   // flight, so callers refresh the identity instead of reading the body.
   confirmEmailChange: (body: { email: string; code: string }) =>
-    apiRequest<HostAccount | { notification: "pending" }>("/api/host/email/change/confirm", {
+    apiRequest<HostAccount | { notification: "pending" }>(hostEndpoints.emailChangeConfirm, {
       method: "POST",
       body: JSON.stringify({ email: body.email, code: body.code }),
     }),
   spaceInvitationLookup: (token: string) =>
-    apiRequest<SpaceInvitationLookup>("/api/host/space-invitations/lookup", {
+    apiRequest<SpaceInvitationLookup>(hostEndpoints.spaceInvitationsLookup, {
       method: "POST",
       body: JSON.stringify({ token }),
     }),
   verifySpaceInvitation: (token: string, email: string) =>
-    apiRequest<{ verification_required: boolean }>("/api/host/space-invitations/verify", {
+    apiRequest<{ verification_required: boolean }>(hostEndpoints.spaceInvitationsVerify, {
       method: "POST",
       body: JSON.stringify({ token, email }),
     }),
@@ -763,43 +764,40 @@ export const api = {
     password: string;
     code?: string;
   }) =>
-    apiRequest<SpaceInvitationRegistration>("/api/host/space-invitations/register", {
+    apiRequest<SpaceInvitationRegistration>(hostEndpoints.spaceInvitationsRegister, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   acceptSpaceInvitation: (token: string, displayName?: string) =>
-    apiRequest<UrlResponse>("/api/host/space-invitations/accept", {
+    apiRequest<UrlResponse>(hostEndpoints.spaceInvitationsAccept, {
       method: "POST",
       body: JSON.stringify({ token, ...(displayName ? { display_name: displayName } : {}) }),
     }),
   // Hands one live invitation to the Neha desktop app through a single-use
   // code. The invitation itself never enters the link.
   desktopHandoff: (token: string) =>
-    apiRequest<{ code: string; expires_in: number }>(
-      "/api/host/space-invitations/desktop-handoff",
-      {
-        method: "POST",
-        body: JSON.stringify({ token }),
-      },
-    ),
-  spaceMembers: () => apiRequest<SpaceMember[]>("/api/space/members"),
+    apiRequest<{ code: string; expires_in: number }>(hostEndpoints.spaceInvitationsDesktopHandoff, {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  spaceMembers: () => apiRequest<SpaceMember[]>(spaceEndpoints.spaceMembers),
   renameSpace: (name: string) =>
-    apiRequest<{ name: string }>("/api/space/name", {
+    apiRequest<{ name: string }>(spaceEndpoints.spaceName, {
       method: "PATCH",
       body: JSON.stringify({ name }),
     }),
   memberRemoveImpact: (localUserId: string) =>
-    apiRequest<DepartureImpact>(
-      `/api/space/members/${encodeURIComponent(localUserId)}/remove-impact`,
-      { method: "POST" },
-    ),
-  removeMember: (localUserId: string) =>
-    apiRequestVoid(`/api/space/members/${encodeURIComponent(localUserId)}/remove`, {
+    apiRequest<DepartureImpact>(spaceEndpoints.spaceMembersByLocalUserIdRemoveImpact(localUserId), {
       method: "POST",
     }),
-  leaveImpact: () => apiRequest<DepartureImpact>("/api/space/leave-impact", { method: "POST" }),
-  leaveSpace: () => apiRequestVoid("/api/space/leave", { method: "POST" }),
-  spaceInvitations: () => apiRequest<SpaceInvitation[]>("/api/space/invitations"),
+  removeMember: (localUserId: string) =>
+    apiRequestVoid(spaceEndpoints.spaceMembersByLocalUserIdRemove(localUserId), {
+      method: "POST",
+    }),
+  leaveImpact: () =>
+    apiRequest<DepartureImpact>(spaceEndpoints.spaceLeaveImpact, { method: "POST" }),
+  leaveSpace: () => apiRequestVoid(spaceEndpoints.spaceLeave, { method: "POST" }),
+  spaceInvitations: () => apiRequest<SpaceInvitation[]>(spaceEndpoints.spaceInvitations),
   createSpaceInvitation: (
     label: string,
     requestId: string,
@@ -810,7 +808,7 @@ export const api = {
     // The note is optional: a blank note leaves the label off the request
     // instead of sending an empty value the Space refuses.
     const note = label.trim();
-    return apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
+    return apiRequest<CreatedSpaceInvitation>(spaceEndpoints.spaceInvitations, {
       method: "POST",
       body: JSON.stringify({
         ...(note === "" ? {} : { label: note }),
@@ -822,32 +820,32 @@ export const api = {
     });
   },
   spaceInvitationStatus: (id: string) =>
-    apiRequest<SpaceInvitation>(`/api/space/invitations/${encodeURIComponent(id)}`),
+    apiRequest<SpaceInvitation>(spaceEndpoints.spaceInvitationsByInvitationId(id)),
   spaceInvitationUrl: (id: string) =>
-    apiRequest<SpaceInvitationUrl>(`/api/space/invitations/${encodeURIComponent(id)}/url`),
+    apiRequest<SpaceInvitationUrl>(spaceEndpoints.spaceInvitationsByInvitationIdUrl(id)),
   revokeSpaceInvitation: (id: string) =>
-    apiRequestVoid(`/api/space/invitations/${encodeURIComponent(id)}/revoke`, {
+    apiRequestVoid(spaceEndpoints.spaceInvitationsByInvitationIdRevoke(id), {
       method: "POST",
     }),
   // Browser connect: a phone starts a request and polls it until a signed-in
   // computer approves it. The server sets the binding cookie on start and the
   // Session cookie on approval, so the browser never handles either token.
   connectStart: (pair?: string | null) =>
-    apiRequest<BrowserConnectStarted>("/api/host/connect/start", {
+    apiRequest<BrowserConnectStarted>(hostEndpoints.connectStart, {
       method: "POST",
       body: JSON.stringify({ pair: pair ?? null }),
     }),
   connectPoll: (device: string) =>
-    apiRequest<BrowserConnectPolled>(`/api/host/connect/${encodeURIComponent(device)}/poll`, {
+    apiRequest<BrowserConnectPolled>(hostEndpoints.connectByDevicePoll(device), {
       method: "POST",
     }),
   // The signed-in computer's half: one QR link, then its state while a phone
   // waits for a decision.
-  connectPair: () => apiRequest<ConnectPairResponse>("/api/host/connect/pair", { method: "POST" }),
+  connectPair: () => apiRequest<ConnectPairResponse>(hostEndpoints.connectPair, { method: "POST" }),
   // A short-lived self-hosted direct code. Unavailable unless the deployment
   // runs `--direct`; the caller may ignore that failure and keep the web flow.
   directPair: (computerPair = false) =>
-    apiRequest<DirectPairResponse>("/api/host/direct/pair", {
+    apiRequest<DirectPairResponse>(hostEndpoints.directPair, {
       method: "POST",
       body: JSON.stringify({ computer_pair: computerPair }),
     }),
@@ -855,21 +853,21 @@ export const api = {
   // session that minted it; any other reader, and a code the Space forgot,
   // is a 404 the caller reads as expired.
   directPairState: (pairId: string) =>
-    apiRequest<DirectPairState>(`/api/host/direct/pair/${encodeURIComponent(pairId)}`),
+    apiRequest<DirectPairState>(hostEndpoints.directPairByPairId(pairId)),
   connectPairState: (nonce: string) =>
-    apiRequest<ConnectPairState>(`/api/host/connect/pair/${encodeURIComponent(nonce)}`),
+    apiRequest<ConnectPairState>(hostEndpoints.connectPairByNonce(nonce)),
   devicePreview: (code: string) =>
-    apiRequest<DevicePreview>("/api/host/devices/preview", {
+    apiRequest<DevicePreview>(hostEndpoints.devicesPreview, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
   deviceApprove: (code: string) =>
-    apiRequest<DeviceApprovalResponse>("/api/host/devices/approve", {
+    apiRequest<DeviceApprovalResponse>(hostEndpoints.devicesApprove, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
   deviceDeny: (code: string) =>
-    apiRequestVoid("/api/host/devices/deny", {
+    apiRequestVoid(hostEndpoints.devicesDeny, {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
@@ -881,7 +879,7 @@ export const api = {
     mediaType: string,
     options?: UploadFileOptions,
   ): Promise<FileSummary> => {
-    const path = `/api/chats/${encodeURIComponent(chat)}/files?${new URLSearchParams({ name, media_type: mediaType })}`;
+    const path = `${spaceEndpoints.chatsByChatFiles(chat)}?${new URLSearchParams({ name, media_type: mediaType })}`;
     if (options?.onProgress !== undefined && typeof XMLHttpRequest !== "undefined") {
       return uploadFileWithProgress(path, file, mediaType, options);
     }
@@ -901,7 +899,7 @@ export const api = {
   // The Space resolves which speech-to-text Models this reader can use. The
   // answer is never cached: availability changes as Providers connect or
   // disconnect in Settings.
-  voiceConfig: () => apiRequest<VoiceConfig>("/api/voice/config"),
+  voiceConfig: () => apiRequest<VoiceConfig>(spaceEndpoints.voiceConfig),
   // The recording bytes are the body; polish, duration, and the optional
   // Provider/Model/Chat rides in the query. There is no automatic retry: a
   // failed attempt keeps its Blob so the reader's Retry re-sends it once.
@@ -918,56 +916,59 @@ export const api = {
     if (options.chat !== undefined && options.chat !== "") {
       query.set("chat", options.chat);
     }
-    return apiRequest<VoiceTranscribeResult>(`/api/voice/transcribe?${query.toString()}`, {
-      method: "POST",
-      body: blob,
-      headers: { "content-type": blob.type || "audio/webm" },
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    return apiRequest<VoiceTranscribeResult>(
+      `${spaceEndpoints.voiceTranscribe}?${query.toString()}`,
+      {
+        method: "POST",
+        body: blob,
+        headers: { "content-type": blob.type || "audio/webm" },
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
+    );
   },
   // The audio bytes are the body of the streaming answer; the player reads
   // them, so the transport returns the Response without consuming it.
   synthesizeSpeech,
-  pushStatus: () => apiRequest<PushStatus>("/api/push"),
+  pushStatus: () => apiRequest<PushStatus>(spaceEndpoints.push),
   subscribePush: (body: PushSubscriptionBody) =>
-    apiRequest<{ subscribed: boolean }>("/api/push/subscriptions", {
+    apiRequest<{ subscribed: boolean }>(spaceEndpoints.pushSubscriptions, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   unsubscribePush: (endpoint: string) =>
-    apiRequest<{ subscribed: boolean }>("/api/push/subscriptions", {
+    apiRequest<{ subscribed: boolean }>(spaceEndpoints.pushSubscriptions, {
       method: "DELETE",
       body: JSON.stringify({ endpoint }),
     }),
   // The signed-in User's Chat channels. The Space reads and writes only their
   // own connection; the bot token never crosses this boundary.
-  channels: () => apiRequest<ChannelsResponse>("/api/channels"),
+  channels: () => apiRequest<ChannelsResponse>(spaceEndpoints.channels),
   startChannelAuth: (body: { target_bot_id?: string } = {}) =>
-    apiRequest<ChannelAuthStarted>("/api/channels/weixin/auth/start", {
+    apiRequest<ChannelAuthStarted>(spaceEndpoints.channelsWeixinAuthStart, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   pollChannelAuth: (authId: string) =>
-    apiRequest<ChannelAuthPoll>(`/api/channels/weixin/auth/${encodeURIComponent(authId)}`),
+    apiRequest<ChannelAuthPoll>(spaceEndpoints.channelsWeixinAuthByAuth(authId)),
   startTelegramAuth: (body: { bot_token: string; target_bot_id?: string }) =>
-    apiRequest<TelegramAuthStarted>("/api/channels/telegram/auth/start", {
+    apiRequest<TelegramAuthStarted>(spaceEndpoints.channelsTelegramAuthStart, {
       method: "POST",
       body: JSON.stringify(body),
     }),
   pollTelegramAuth: (authId: string) =>
-    apiRequest<ChannelAuthPoll>(`/api/channels/telegram/auth/${encodeURIComponent(authId)}`),
+    apiRequest<ChannelAuthPoll>(spaceEndpoints.channelsTelegramAuthByAuth(authId)),
   patchChannel: (
     kind: string,
     body: { target_bot_id?: string; sync_mode?: ChannelSyncMode; follow_primary?: boolean },
   ) =>
-    apiRequest<ChannelSummary>(`/api/channels/${encodeURIComponent(kind)}`, {
+    apiRequest<ChannelSummary>(spaceEndpoints.channelsByKind(kind), {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
   disconnectChannel: (kind: string) =>
-    apiRequestVoid(`/api/channels/${encodeURIComponent(kind)}`, { method: "DELETE" }),
+    apiRequestVoid(spaceEndpoints.channelsByKind(kind), { method: "DELETE" }),
   setMyLocale: (locale: "en-US" | "zh-CN") =>
-    apiRequest<{ locale: "en-US" | "zh-CN" }>("/api/me/locale", {
+    apiRequest<{ locale: "en-US" | "zh-CN" }>(spaceEndpoints.meLocale, {
       method: "PUT",
       body: JSON.stringify({ locale }),
     }),
@@ -975,7 +976,7 @@ export const api = {
   // machine that redeems it becomes a Local Computer without a second approval.
   // The answer carries the token once; the Space keeps only its digest.
   createComputerPairToken: () =>
-    apiRequest<ComputerPairToken>("/api/computers/pair-token", {
+    apiRequest<ComputerPairToken>(spaceEndpoints.computersPairToken, {
       method: "POST",
       body: JSON.stringify({}),
     }),
@@ -983,14 +984,12 @@ export const api = {
   // and the Space runs the work in the background while the client polls the
   // job it answers.
   startSshUpgrade: (computer: string, request: SshUpgradeRequest) =>
-    apiRequest<SshUpgradeStarted>(`/api/computers/${encodeURIComponent(computer)}/ssh-upgrade`, {
+    apiRequest<SshUpgradeStarted>(spaceEndpoints.computersByComputerSshUpgrade(computer), {
       method: "POST",
       body: JSON.stringify(request),
     }),
   sshUpgradeJob: (computer: string, job: string) =>
-    apiRequest<SshUpgradeJob>(
-      `/api/computers/${encodeURIComponent(computer)}/ssh-upgrade/${encodeURIComponent(job)}`,
-    ),
+    apiRequest<SshUpgradeJob>(spaceEndpoints.computersByComputerSshUpgradeByJob(computer, job)),
 };
 
 // Space policy fields the Space-origin bootstrap may carry while an older

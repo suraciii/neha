@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod catalog;
 pub mod channel;
 pub mod directory;
+pub mod endpoints;
 pub mod identity;
 pub mod plugins;
 pub mod responses;

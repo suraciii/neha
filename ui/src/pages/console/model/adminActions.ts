@@ -1,6 +1,7 @@
 //! Admin account/Space actions and their confirmation state.
 
 import { createSignal } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { call, HostError } from "./hostApi";
@@ -47,7 +48,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
   async function loadAdminAccounts() {
     const generation = ++accountsGeneration;
     try {
-      const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
+      const value = await call<AdminAccountsResponse>("GET", hostEndpoints.adminAccounts);
       if (generation === accountsGeneration) setAdminAccounts(value.accounts);
     } catch (reason) {
       // A failure from a superseded read (for example after sign-out) must not
@@ -59,7 +60,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
   async function loadAdminSpaces() {
     const generation = ++spacesGeneration;
     try {
-      const value = await call<AdminSpacesResponse>("GET", "/api/host/admin/spaces");
+      const value = await call<AdminSpacesResponse>("GET", hostEndpoints.adminSpaces);
       if (generation === spacesGeneration) setAdminSpaces(value.spaces);
     } catch (reason) {
       if (generation === spacesGeneration) throw reason;
@@ -70,7 +71,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     const generation = ++systemGeneration;
     setLoadingSystem(true);
     try {
-      const value = await call<AdminSystemView>("GET", "/api/host/admin/system");
+      const value = await call<AdminSystemView>("GET", hostEndpoints.adminSystem);
       if (generation === systemGeneration) setAdminSystem(value);
     } catch (reason) {
       if (generation === systemGeneration) {
@@ -123,11 +124,9 @@ export function createAdminActions(deps: AdminActionsDeps) {
     }
     const disabled = value.status !== "disabled";
     await deps.withBusy(async () => {
-      const updated = await call<AdminAccount>(
-        "PATCH",
-        `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
-        { disabled },
-      );
+      const updated = await call<AdminAccount>("PATCH", hostEndpoints.adminAccountsById(value.id), {
+        disabled,
+      });
       setArmedAccount(null);
       setAdminAccounts((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
@@ -148,10 +147,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
       return;
     }
     await deps.withBusy(async () => {
-      await call(
-        "POST",
-        `/api/host/admin/accounts/${encodeURIComponent(value.id)}/reset-authenticator`,
-      );
+      await call("POST", hostEndpoints.adminAccountsByIdResetAuthenticator(value.id));
       setArmedResetAuthenticator(null);
       setAdminAccounts((current) =>
         current.map((entry) =>
@@ -170,11 +166,9 @@ export function createAdminActions(deps: AdminActionsDeps) {
     if (deps.busy() || !Number.isInteger(quota) || quota < 0 || quota > 100) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const updated = await call<AdminAccount>(
-        "PATCH",
-        `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
-        { space_quota: quota },
-      );
+      const updated = await call<AdminAccount>("PATCH", hostEndpoints.adminAccountsById(value.id), {
+        space_quota: quota,
+      });
       setAdminAccounts((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
@@ -197,11 +191,9 @@ export function createAdminActions(deps: AdminActionsDeps) {
     }
     const disabled = value.status !== "disabled";
     await deps.withBusy(async () => {
-      const updated = await call<AdminSpace>(
-        "PATCH",
-        `/api/host/admin/spaces/${encodeURIComponent(value.id)}`,
-        { disabled },
-      );
+      const updated = await call<AdminSpace>("PATCH", hostEndpoints.adminSpacesById(value.id), {
+        disabled,
+      });
       setArmedSpace(null);
       setAdminSpaces((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
@@ -227,7 +219,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     }
     await deps.withBusy(async () => {
       try {
-        await call("POST", `/api/host/admin/spaces/${encodeURIComponent(value.id)}/restore`);
+        await call("POST", hostEndpoints.adminSpacesByIdRestore(value.id));
         setArmedSpace(null);
       } catch (reason) {
         if (reason instanceof HostError && reason.status === 404) {
@@ -261,11 +253,9 @@ export function createAdminActions(deps: AdminActionsDeps) {
     const next = trimmed === "" ? null : trimmed;
     let saved = false;
     await deps.withBusy(async () => {
-      const updated = await call<AdminSpace>(
-        "PUT",
-        `/api/host/admin/spaces/${encodeURIComponent(value.id)}/domain`,
-        { custom_host: next },
-      );
+      const updated = await call<AdminSpace>("PUT", hostEndpoints.adminSpacesByIdDomain(value.id), {
+        custom_host: next,
+      });
       setAdminSpaces((current) =>
         current.map((entry) => (entry.id === updated.id ? updated : entry)),
       );
@@ -303,7 +293,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
       return;
     }
     await deps.withBusy(async () => {
-      await call("POST", "/api/host/admin/spaces/release-address", { address: value.address });
+      await call("POST", hostEndpoints.adminSpacesReleaseAddress, { address: value.address });
       setArmedReleaseAddress(null);
       setAdminSpaces((current) => current.filter((entry) => entry.id !== value.id));
       deps.setNotice(t("console.admin.spaces.released", { address: value.address }));
@@ -316,7 +306,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     if (recipient === "") return false;
     let sent = false;
     await deps.withBusy(async () => {
-      const answer = await call<MailTestResponse>("POST", "/api/host/admin/mail/test", {
+      const answer = await call<MailTestResponse>("POST", hostEndpoints.adminMailTest, {
         to: recipient,
       });
       if (answer.sent) {

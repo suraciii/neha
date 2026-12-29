@@ -5,6 +5,7 @@
 // The wire shapes come from the generated `src/generated` types; the parsing
 // and HTTP helpers below are the client's own.
 
+import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   BotPicture,
   BotTemplate,
@@ -88,7 +89,7 @@ export const BOT_TEMPLATE_FORMAT = "neha-bot-template";
 export const BOT_TEMPLATE_VERSION = 1;
 export const BOT_TEMPLATE_MEDIA_TYPE = "application/vnd.neha.bot-template+json";
 export const BOT_TEMPLATE_FILE_SUFFIX = ".neha-bot";
-export const BOT_TEMPLATE_FILES_PATH = "/api/bot-template/files";
+export const BOT_TEMPLATE_FILES_PATH = spaceEndpoints.botTemplateFiles;
 
 export const MAX_BOT_TEMPLATE_BYTES = 2 * 1024 * 1024;
 export const MAX_TEMPLATE_NAME_CHARS = 120;

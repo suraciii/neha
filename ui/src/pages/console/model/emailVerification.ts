@@ -1,6 +1,7 @@
 //! Requesting and verifying a Host account's email code.
 
 import type { Accessor } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { call, HostError } from "./hostApi";
 import type { Account, Config } from "./hostTypes";
@@ -40,7 +41,7 @@ export function createEmailVerification(deps: EmailVerificationDeps) {
       deps.setEmailVerificationError(null);
       deps.setEmailCodeBusy("request");
       try {
-        await call("POST", "/api/host/email/verify/request");
+        await call("POST", hostEndpoints.emailVerifyRequest);
         deps.setEmailCode("");
         deps.setEmailCodeSent(true);
         return true;
@@ -73,7 +74,7 @@ export function createEmailVerification(deps: EmailVerificationDeps) {
       deps.setEmailVerificationError(null);
       deps.setEmailCodeBusy("verify");
       try {
-        const updated = await call<Account>("POST", "/api/host/email/verify", { code });
+        const updated = await call<Account>("POST", hostEndpoints.emailVerify, { code });
         let refreshed: Config | null = null;
         let superseded = false;
         try {

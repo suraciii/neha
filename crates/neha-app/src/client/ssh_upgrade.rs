@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use neha::id::Id;
+use neha_space_api::endpoints as space_api;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -61,8 +62,9 @@ pub async fn start(
 ) -> Result<Id> {
     let response = space_http_client(&credential.url)?
         .post(format!(
-            "{}/api/computers/{computer}/ssh-upgrade",
-            credential.url.trim_end_matches('/')
+            "{}{}",
+            credential.url.trim_end_matches('/'),
+            space_api::computers_by_computer_ssh_upgrade(computer)
         ))
         .bearer_auth(&credential.token)
         .timeout(REQUEST_TIMEOUT)
@@ -88,8 +90,9 @@ pub async fn start(
 pub async fn status(credential: &Credential, computer: Id, job: Id) -> Result<UpgradeStatus> {
     let response = space_http_client(&credential.url)?
         .get(format!(
-            "{}/api/computers/{computer}/ssh-upgrade/{job}",
-            credential.url.trim_end_matches('/')
+            "{}{}",
+            credential.url.trim_end_matches('/'),
+            space_api::computers_by_computer_ssh_upgrade_by_job(computer, job)
         ))
         .bearer_auth(&credential.token)
         .timeout(REQUEST_TIMEOUT)

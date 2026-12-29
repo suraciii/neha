@@ -1,6 +1,7 @@
 //! Operator Account invitation state and link actions.
 
 import { createSignal } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { call } from "./hostApi";
 import type { CreatedInvitation, Invitation, InvitationsResponse } from "./hostTypes";
@@ -25,7 +26,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   async function loadInvitations() {
     const generation = ++invitationsGeneration;
     try {
-      const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
+      const value = await call<InvitationsResponse>("GET", hostEndpoints.invitations);
       if (generation === invitationsGeneration) setInvitations(value.invitations);
     } catch (reason) {
       if (generation === invitationsGeneration) throw reason;
@@ -49,7 +50,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
       }
       setGenerated(null);
       setArmedRevoke(null);
-      const answer = await call<CreatedInvitation>("POST", "/api/host/invitations", { quota });
+      const answer = await call<CreatedInvitation>("POST", hostEndpoints.invitations, { quota });
       setGenerated(answer);
       setInvitations((current) => [
         answer.invitation,
@@ -75,7 +76,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     }
     void deps.withBusy(async () => {
       setArmedRevoke(null);
-      await call("DELETE", `/api/host/invitations/${encodeURIComponent(invitation.id)}`);
+      await call("DELETE", hostEndpoints.invitationsById(invitation.id));
       setInvitations((current) => current.filter((known) => known.id !== invitation.id));
       if (generated()?.invitation.id === invitation.id) {
         setGenerated(null);

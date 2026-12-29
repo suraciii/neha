@@ -1,6 +1,7 @@
 //! The invitation join flow: redeem or create an account from an invite link.
 
 import { type Accessor, createEffect, createSignal, type Setter } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { call, HostError } from "./hostApi";
 import type { AcceptInvitationResponse, Account, Config } from "./hostTypes";
@@ -126,7 +127,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
       deps.setSendingCode("invite");
       try {
         const address = email().trim();
-        await call("POST", "/api/host/invitations/verify", {
+        await call("POST", hostEndpoints.invitationsVerify, {
           token: value,
           email: address,
         });
@@ -147,7 +148,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     const value = deps.joinToken();
     if (!value) return;
     void deps.withBusy(async () => {
-      const answer = await call<AcceptInvitationResponse>("POST", "/api/host/invitations/accept", {
+      const answer = await call<AcceptInvitationResponse>("POST", hostEndpoints.invitationsAccept, {
         token: value,
       });
       if (!answer.account) throw new HostError(t("console.error.generic"));
@@ -174,7 +175,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
       const requireEmail = deps.config()?.require_email !== false;
       const identifier = email().trim();
       const name = displayName().trim();
-      const account = await call<Account>("POST", "/api/host/invitations/redeem", {
+      const account = await call<Account>("POST", hostEndpoints.invitationsRedeem, {
         token: value,
         ...(requireEmail ? { email: identifier } : { username: identifier }),
         ...(name !== "" ? { display_name: name } : {}),
@@ -222,7 +223,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
 
       setInviteQuota(null);
       setInviteLookupStatus("loading");
-      void call<{ quota: number }>("POST", "/api/host/invitations/lookup", {
+      void call<{ quota: number }>("POST", hostEndpoints.invitationsLookup, {
         token: value,
       })
         .then((answer) => {

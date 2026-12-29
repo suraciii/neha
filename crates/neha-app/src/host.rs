@@ -33,6 +33,8 @@ use neha_space::server::{
 };
 
 use neha::id::Id;
+use neha_host_api::endpoints as host_api;
+use neha_space_api::endpoints as space_api;
 
 use crate::client::{self, Credential, SignedIn};
 
@@ -274,7 +276,7 @@ fn credential_path() -> Result<PathBuf> {
 pub async fn config(url: &str) -> Result<DeploymentConfig> {
     let url = crate::computer::normalized_any_space_url(url)?;
     let response = client()
-        .get(format!("{url}/api/host/config"))
+        .get(format!("{url}{}", host_api::CONFIG))
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -469,7 +471,7 @@ pub async fn login(url: &str, identifier: &str, password: &str) -> Result<LoginO
     let url = crate::computer::normalized_any_space_url(url)?;
     let origin = origin(&url)?;
     let response = client()
-        .post(format!("{url}/api/host/login"))
+        .post(format!("{url}{}", host_api::LOGIN))
         .header(ORIGIN, &origin)
         .json(&serde_json::json!({
             "identifier": identifier,
@@ -511,7 +513,7 @@ pub async fn login_authenticator(url: &str, challenge: &str, code: &str) -> Resu
     let origin_header = origin(&url)?;
     let payload = serde_json::json!({"challenge": challenge, "code": code});
     let mut response = client()
-        .post(format!("{url}/api/host/login/authenticator"))
+        .post(format!("{url}{}", host_api::LOGIN_AUTHENTICATOR))
         .header(ORIGIN, &origin_header)
         .json(&payload)
         .send()
@@ -522,7 +524,7 @@ pub async fn login_authenticator(url: &str, challenge: &str, code: &str) -> Resu
     // endpoint; a 404 route miss leaves the one-use challenge unconsumed.
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         response = client()
-            .post(format!("{url}/api/host/login/totp"))
+            .post(format!("{url}{}", host_api::LOGIN_TOTP))
             .header(ORIGIN, &origin_header)
             .json(&payload)
             .send()
@@ -548,7 +550,7 @@ pub async fn request_email_otp(url: &str, email: &str) -> Result<()> {
     let url = crate::computer::normalized_any_space_url(url)?;
     let origin = origin(&url)?;
     let response = client()
-        .post(format!("{url}/api/host/login/code/request"))
+        .post(format!("{url}{}", host_api::LOGIN_CODE_REQUEST))
         .header(ORIGIN, &origin)
         .json(&serde_json::json!({ "email": email }))
         .send()
@@ -592,7 +594,7 @@ pub async fn verify_email_otp(
         },
     };
     let response = client()
-        .post(format!("{url}/api/host/login/code/verify"))
+        .post(format!("{url}{}", host_api::LOGIN_CODE_VERIFY))
         .header(ORIGIN, &origin)
         .json(&payload)
         .send()
@@ -663,7 +665,7 @@ pub async fn register_open(
         },
     };
     let response = client()
-        .post(format!("{url}/api/host/register"))
+        .post(format!("{url}{}", host_api::REGISTER))
         .header(ORIGIN, &origin)
         .json(&payload)
         .send()
@@ -703,7 +705,7 @@ pub async fn setup(
         object.insert(field.to_owned(), serde_json::json!(identifier));
     }
     let response = client()
-        .post(format!("{url}/api/host/setup"))
+        .post(format!("{url}{}", host_api::SETUP))
         .header(ORIGIN, origin(&url)?)
         .json(&body)
         .send()
@@ -741,7 +743,7 @@ pub async fn request_password_reset(url: &str, email: &str) -> Result<()> {
     let url = crate::computer::normalized_any_space_url(url)?;
     let origin = origin(&url)?;
     let response = client()
-        .post(format!("{url}/api/host/password/request"))
+        .post(format!("{url}{}", host_api::PASSWORD_REQUEST))
         .header(ORIGIN, &origin)
         .json(&serde_json::json!({"email": email}))
         .send()
@@ -757,7 +759,7 @@ pub async fn reset_password(url: &str, email: &str, code: &str, password: &str) 
     let url = crate::computer::normalized_any_space_url(url)?;
     let origin = origin(&url)?;
     let response = client()
-        .post(format!("{url}/api/host/password/reset"))
+        .post(format!("{url}{}", host_api::PASSWORD_RESET))
         .header(ORIGIN, &origin)
         .json(&serde_json::json!({
             "email": email,
@@ -776,7 +778,11 @@ pub async fn reset_password(url: &str, email: &str, code: &str, password: &str) 
 pub async fn request_email_verification(credential: &HostCredential) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/email/verify/request", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::EMAIL_VERIFY_REQUEST
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
@@ -792,7 +798,7 @@ pub async fn request_email_verification(credential: &HostCredential) -> Result<(
 pub async fn verify_email(credential: &HostCredential, code: &str) -> Result<HostAccount> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/email/verify", credential.url))
+        .post(format!("{}{}", credential.url, host_api::EMAIL_VERIFY))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
@@ -811,7 +817,7 @@ pub async fn verify_email(credential: &HostCredential, code: &str) -> Result<Hos
 pub async fn logout(credential: &HostCredential, all: bool) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/logout", credential.url))
+        .post(format!("{}{}", credential.url, host_api::LOGOUT))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"all": all}))
@@ -834,7 +840,7 @@ pub async fn logout(credential: &HostCredential, all: bool) -> Result<()> {
 /// Lists the Spaces one Account belongs to.
 pub async fn spaces(credential: &HostCredential) -> Result<Vec<SpaceView>> {
     let response = client()
-        .get(format!("{}/api/host/spaces", credential.url))
+        .get(format!("{}{}", credential.url, host_api::SPACES))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -869,7 +875,7 @@ pub async fn account_security(credential: &HostCredential) -> Result<HostMe> {
 /// Reads `/api/host/me` for the saved Host Session.
 async fn me_response(credential: &HostCredential) -> Result<reqwest::Response> {
     let response = client()
-        .get(format!("{}/api/host/me", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ME))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -884,7 +890,7 @@ async fn me_response(credential: &HostCredential) -> Result<reqwest::Response> {
 /// Lists the Account's live Host Sessions.
 pub async fn sessions(credential: &HostCredential) -> Result<Vec<SessionView>> {
     let response = client()
-        .get(format!("{}/api/host/sessions", credential.url))
+        .get(format!("{}{}", credential.url, host_api::SESSIONS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -901,7 +907,11 @@ pub async fn sessions(credential: &HostCredential) -> Result<Vec<SessionView>> {
 pub async fn revoke_session(credential: &HostCredential, id: &str) -> Result<()> {
     let id = path_segment(id)?;
     let response = client()
-        .delete(format!("{}/api/host/sessions/{id}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::sessions_by_id(id)
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -916,8 +926,9 @@ pub async fn revoke_other_sessions(credential: &HostCredential) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/sessions/revoke-others",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::SESSIONS_REVOKE_OTHERS
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -932,7 +943,7 @@ pub async fn revoke_other_sessions(credential: &HostCredential) -> Result<()> {
 /// Lists the Passkeys registered on the signed-in Account.
 pub async fn passkeys(credential: &HostCredential) -> Result<Vec<PasskeyView>> {
     let response = client()
-        .get(format!("{}/api/host/passkeys", credential.url))
+        .get(format!("{}{}", credential.url, host_api::PASSKEYS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -950,7 +961,11 @@ pub async fn rename_passkey(credential: &HostCredential, id: &str, name: &str) -
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/passkeys/{id}", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::passkeys_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({ "name": name }))
@@ -967,7 +982,11 @@ pub async fn remove_passkey(credential: &HostCredential, id: &str) -> Result<()>
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/passkeys/{id}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::passkeys_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -981,7 +1000,7 @@ pub async fn remove_passkey(credential: &HostCredential, id: &str) -> Result<()>
 /// Lists the external identities linked to the signed-in Account.
 pub async fn identities(credential: &HostCredential) -> Result<LinkedIdentities> {
     let response = client()
-        .get(format!("{}/api/host/identities", credential.url))
+        .get(format!("{}{}", credential.url, host_api::IDENTITIES))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1003,7 +1022,11 @@ pub async fn unlink_identity(credential: &HostCredential, identity: &Id) -> Resu
     let identity = path_segment(&identity)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/identities/{identity}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::identities_by_id(identity)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -1020,7 +1043,11 @@ pub async fn unlink_identity(credential: &HostCredential, identity: &Id) -> Resu
 /// Starts Authenticator enrollment and returns its one-time seed.
 pub async fn start_authenticator(credential: &HostCredential) -> Result<AuthenticatorSetup> {
     let response = client()
-        .post(format!("{}/api/host/authenticator/start", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::AUTHENTICATOR_START
+        ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
         .send()
@@ -1037,7 +1064,11 @@ pub async fn start_authenticator(credential: &HostCredential) -> Result<Authenti
 /// Confirms a waiting Authenticator with a current code.
 pub async fn confirm_authenticator(credential: &HostCredential, code: &str) -> Result<()> {
     let response = client()
-        .post(format!("{}/api/host/authenticator/confirm", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::AUTHENTICATOR_CONFIRM
+        ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
         .send()
@@ -1051,7 +1082,11 @@ pub async fn confirm_authenticator(credential: &HostCredential, code: &str) -> R
 /// Removes the signed-in Account's Authenticator with a current code.
 pub async fn remove_authenticator(credential: &HostCredential, code: &str) -> Result<()> {
     let response = client()
-        .post(format!("{}/api/host/authenticator/remove", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::AUTHENTICATOR_REMOVE
+        ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
         .send()
@@ -1067,8 +1102,9 @@ pub async fn reset_authenticator(credential: &HostCredential, account_id: &str) 
     let account_id = path_segment(account_id)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/accounts/{account_id}/reset-authenticator",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_accounts_by_id_reset_authenticator(account_id)
         ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
@@ -1083,7 +1119,7 @@ pub async fn reset_authenticator(credential: &HostCredential, account_id: &str) 
 /// Changes the signed-in Account's password and keeps this Session.
 pub async fn change_password(credential: &HostCredential, current: &str, new: &str) -> Result<()> {
     let response = client()
-        .post(format!("{}/api/host/password/change", credential.url))
+        .post(format!("{}{}", credential.url, host_api::PASSWORD_CHANGE))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"current": current, "new": new}))
         .send()
@@ -1101,7 +1137,11 @@ pub async fn request_email_change(
 ) -> Result<EmailChangeAnswer> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/email/change/request", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::EMAIL_CHANGE_REQUEST
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(body)
@@ -1125,7 +1165,11 @@ pub async fn confirm_email_change(
 ) -> Result<()> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/email/change/confirm", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::EMAIL_CHANGE_CONFIRM
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"email": email, "code": code}))
@@ -1143,7 +1187,7 @@ pub async fn approve_device(
     code: &str,
 ) -> Result<DeviceApprovalResponse> {
     let response = client()
-        .post(format!("{}/api/host/devices/approve", credential.url))
+        .post(format!("{}{}", credential.url, host_api::DEVICES_APPROVE))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
         .send()
@@ -1160,7 +1204,7 @@ pub async fn approve_device(
 /// Opens the QR pairing nonce a phone can scan.
 pub async fn create_connect_pair(credential: &HostCredential) -> Result<ConnectPairResponse> {
     let response = client()
-        .post(format!("{}/api/host/connect/pair", credential.url))
+        .post(format!("{}{}", credential.url, host_api::CONNECT_PAIR))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
         .send()
@@ -1183,7 +1227,7 @@ pub async fn direct_pair(
     computer_pair: bool,
 ) -> Result<neha_host_api::routes::DirectPairResponse> {
     let response = client()
-        .post(format!("{}/api/host/direct/pair", credential.url))
+        .post(format!("{}{}", credential.url, host_api::DIRECT_PAIR))
         .bearer_auth(&credential.token)
         .json(&neha_host_api::routes::DirectPairRequest { computer_pair })
         .send()
@@ -1205,8 +1249,9 @@ pub async fn connect_pair_state(
     let nonce = path_segment(nonce)?;
     let response = client()
         .get(format!(
-            "{}/api/host/connect/pair/{}",
-            credential.url, nonce
+            "{}{}",
+            credential.url,
+            host_api::connect_pair_by_nonce(nonce)
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -1232,8 +1277,9 @@ pub async fn direct_pair_state(
     let pair_id = path_segment(pair_id)?;
     let response = client()
         .get(format!(
-            "{}/api/host/direct/pair/{}",
-            credential.url, pair_id
+            "{}{}",
+            credential.url,
+            host_api::direct_pair_by_pair_id(pair_id)
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -1250,7 +1296,7 @@ pub async fn direct_pair_state(
 /// Declines a pending terminal or browser sign-in.
 pub async fn deny_device(credential: &HostCredential, code: &str) -> Result<()> {
     let response = client()
-        .post(format!("{}/api/host/devices/deny", credential.url))
+        .post(format!("{}{}", credential.url, host_api::DEVICES_DENY))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"code": code}))
         .send()
@@ -1264,7 +1310,7 @@ pub async fn deny_device(credential: &HostCredential, code: &str) -> Result<()> 
 /// Lists every deployment Account for an Operator.
 pub async fn admin_accounts(credential: &HostCredential) -> Result<Vec<AdminAccountView>> {
     let response = client()
-        .get(format!("{}/api/host/admin/accounts", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_ACCOUNTS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1304,7 +1350,11 @@ async fn patch_admin_account(
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/accounts/{id}", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_accounts_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&body)
@@ -1322,7 +1372,7 @@ async fn patch_admin_account(
 /// Lists every deployment Space for an Operator.
 pub async fn admin_spaces(credential: &HostCredential) -> Result<Vec<AdminSpaceView>> {
     let response = client()
-        .get(format!("{}/api/host/admin/spaces", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_SPACES))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1345,7 +1395,11 @@ pub async fn set_space_disabled(
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/spaces/{id}", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_spaces_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"disabled": disabled}))
@@ -1370,8 +1424,9 @@ pub async fn set_space_custom_domain(
     let origin = origin(&credential.url)?;
     let response = client()
         .put(format!(
-            "{}/api/host/admin/spaces/{id}/domain",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_spaces_by_id_domain(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1393,8 +1448,9 @@ pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Res
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/spaces/{id}/restore",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_spaces_by_id_restore(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1458,7 +1514,11 @@ pub async fn admin_import_space(
     }
     let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(file));
     let response = client()
-        .post(format!("{}/api/host/admin/spaces/import", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_SPACES_IMPORT
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .query(&query)
@@ -1481,8 +1541,9 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/spaces/release-address",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_SPACES_RELEASE_ADDRESS
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1498,7 +1559,7 @@ pub async fn release_sealed_address(credential: &HostCredential, address: &str) 
 /// Reads the Deployment registration admission policy (Operator only).
 pub async fn admin_admission(credential: &HostCredential) -> Result<AdmissionSettings> {
     let response = client()
-        .get(format!("{}/api/host/admin/admission", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_ADMISSION))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1518,7 +1579,7 @@ pub async fn admin_update_admission(
 ) -> Result<AdmissionSettings> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/admission", credential.url))
+        .patch(format!("{}{}", credential.url, host_api::ADMIN_ADMISSION))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(patch)
@@ -1537,7 +1598,7 @@ pub async fn admin_update_admission(
 pub async fn mail_test(credential: &HostCredential, to: &str) -> Result<MailTestResponse> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/admin/mail/test", credential.url))
+        .post(format!("{}{}", credential.url, host_api::ADMIN_MAIL_TEST))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({ "to": to }))
@@ -1555,7 +1616,7 @@ pub async fn mail_test(credential: &HostCredential, to: &str) -> Result<MailTest
 /// Lists Deployment hosted Providers and billing configuration (Operator only).
 pub async fn admin_providers(credential: &HostCredential) -> Result<AdminProvidersResponse> {
     let response = client()
-        .get(format!("{}/api/host/admin/providers", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_PROVIDERS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1575,7 +1636,7 @@ pub async fn admin_add_provider(
 ) -> Result<AdminProviderCreatedResponse> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/admin/providers", credential.url))
+        .post(format!("{}{}", credential.url, host_api::ADMIN_PROVIDERS))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(body)
@@ -1593,7 +1654,7 @@ pub async fn admin_add_provider(
 /// Fetches the Operator's read-only Deployment system configuration snapshot.
 pub async fn admin_system(credential: &HostCredential) -> Result<AdminSystemView> {
     let response = client()
-        .get(format!("{}/api/host/admin/system", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_SYSTEM))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1609,7 +1670,7 @@ pub async fn admin_system(credential: &HostCredential) -> Result<AdminSystemView
 /// Lists catalog vendors available for Deployment hosted Providers (Operator only).
 pub async fn admin_catalog(credential: &HostCredential) -> Result<AdminCatalogResponse> {
     let response = client()
-        .get(format!("{}/api/host/admin/catalog", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_CATALOG))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1630,8 +1691,9 @@ pub async fn admin_preview_provider(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/providers/preview",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_PROVIDERS_PREVIEW
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1656,7 +1718,11 @@ pub async fn admin_update_provider(
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/providers/{id}", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_providers_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(body)
@@ -1680,8 +1746,9 @@ pub async fn admin_refresh_provider(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/providers/{id}/refresh",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_providers_by_id_refresh(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1706,8 +1773,9 @@ pub async fn admin_add_model(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/providers/{provider_id}/models",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_providers_by_id_models(provider_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1728,7 +1796,11 @@ pub async fn admin_delete_model(credential: &HostCredential, id: &str) -> Result
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/admin/models/{id}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_models_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -1748,8 +1820,9 @@ pub async fn admin_test_provider(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/providers/{id}/test",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_providers_by_id_test(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -1769,7 +1842,7 @@ pub async fn admin_web_search(
     credential: &HostCredential,
 ) -> Result<neha::surface::WebSearchConfigView> {
     let response = client()
-        .get(format!("{}/api/host/admin/web-search", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_WEB_SEARCH))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1789,7 +1862,7 @@ pub async fn admin_update_web_search(
 ) -> Result<neha::surface::WebSearchConfigView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .put(format!("{}/api/host/admin/web-search", credential.url))
+        .put(format!("{}{}", credential.url, host_api::ADMIN_WEB_SEARCH))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(update)
@@ -1811,7 +1884,11 @@ pub async fn admin_set_web_search_key(
 ) -> Result<neha::surface::WebSearchConfigView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .put(format!("{}/api/host/admin/web-search/key", credential.url))
+        .put(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_WEB_SEARCH_KEY
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(request)
@@ -1832,7 +1909,11 @@ pub async fn admin_clear_web_search_key(
 ) -> Result<neha::surface::WebSearchConfigView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/admin/web-search/key", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_WEB_SEARCH_KEY
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -1852,7 +1933,11 @@ pub async fn admin_test_web_search(
 ) -> Result<AdminWebSearchTestResponse> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/admin/web-search/test", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_WEB_SEARCH_TEST
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -1871,7 +1956,11 @@ pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Res
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/admin/providers/{id}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_providers_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -1885,7 +1974,7 @@ pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Res
 /// Lists all Deployment hosted Models (Operator only).
 pub async fn admin_models(credential: &HostCredential) -> Result<AdminModelsResponse> {
     let response = client()
-        .get(format!("{}/api/host/admin/models", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_MODELS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1907,7 +1996,11 @@ pub async fn admin_update_model(
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/models/{id}", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::admin_models_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(patch)
@@ -1925,7 +2018,11 @@ pub async fn admin_update_model(
 /// Reads global Deployment billing policy (Operator only).
 pub async fn admin_billing_config(credential: &HostCredential) -> Result<BillingConfigResponse> {
     let response = client()
-        .get(format!("{}/api/host/admin/billing/config", credential.url))
+        .get(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_BILLING_CONFIG
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1945,7 +2042,11 @@ pub async fn admin_update_billing_config(
 ) -> Result<BillingConfigResponse> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/billing/config", credential.url))
+        .patch(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_BILLING_CONFIG
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(patch)
@@ -1963,7 +2064,7 @@ pub async fn admin_update_billing_config(
 /// Lists all Space credit balances and exposure totals (Operator only).
 pub async fn admin_credits(credential: &HostCredential) -> Result<AdminCreditsOverview> {
     let response = client()
-        .get(format!("{}/api/host/admin/credits", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_CREDITS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1979,7 +2080,7 @@ pub async fn admin_credits(credential: &HostCredential) -> Result<AdminCreditsOv
 /// Reads the Deployment's plugin catalog settings and built-in plugins (Operator only).
 pub async fn admin_plugin_settings(credential: &HostCredential) -> Result<AdminPluginSettingsView> {
     let response = client()
-        .get(format!("{}/api/host/admin/plugins", credential.url))
+        .get(format!("{}{}", credential.url, host_api::ADMIN_PLUGINS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1999,7 +2100,7 @@ pub async fn admin_update_plugin_settings(
 ) -> Result<AdminPluginSettingsView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/admin/plugins", credential.url))
+        .patch(format!("{}{}", credential.url, host_api::ADMIN_PLUGINS))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(settings)
@@ -2020,7 +2121,11 @@ pub async fn admin_reset_plugin_settings(
 ) -> Result<AdminPluginSettingsView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/admin/plugins/reset", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_PLUGINS_RESET
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
@@ -2040,7 +2145,11 @@ pub async fn admin_oauth_clients(
     credential: &HostCredential,
 ) -> Result<Vec<AdminMcpOAuthClientView>> {
     let response = client()
-        .get(format!("{}/api/host/admin/oauth-clients", credential.url))
+        .get(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_OAUTH_CLIENTS
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -2060,7 +2169,11 @@ pub async fn admin_add_oauth_client(
 ) -> Result<AdminMcpOAuthClientView> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/admin/oauth-clients", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_OAUTH_CLIENTS
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(input)
@@ -2085,8 +2198,9 @@ pub async fn admin_update_oauth_client(
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!(
-            "{}/api/host/admin/oauth-clients/{id}",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_oauth_clients_by_id(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2108,8 +2222,9 @@ pub async fn admin_delete_oauth_client(credential: &HostCredential, id: &str) ->
     let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!(
-            "{}/api/host/admin/oauth-clients/{id}",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_oauth_clients_by_id(id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2128,8 +2243,9 @@ pub async fn admin_reset_oauth_clients(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/oauth-clients/reset",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::ADMIN_OAUTH_CLIENTS_RESET
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2151,7 +2267,7 @@ pub async fn account_billing(
     period: &str,
 ) -> Result<AccountBillingOverview> {
     let response = client()
-        .get(format!("{}/api/host/billing", credential.url))
+        .get(format!("{}{}", credential.url, host_api::BILLING))
         .query(&[("period", period)])
         .bearer_auth(&credential.token)
         .send()
@@ -2173,8 +2289,9 @@ pub async fn admin_credit_detail(
     let account_id = path_segment(account_id)?;
     let response = client()
         .get(format!(
-            "{}/api/host/admin/credits/{account_id}",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_credits_by_id(account_id)
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -2199,8 +2316,9 @@ pub async fn admin_grant_credit(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/credits/{account_id}/grant",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_credits_by_id_grant(account_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2227,8 +2345,9 @@ pub async fn admin_revoke_credit(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/admin/credits/{account_id}/revoke",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_credits_by_id_revoke(account_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2254,8 +2373,9 @@ pub async fn admin_set_credit_suspended(
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!(
-            "{}/api/host/admin/credits/{account_id}",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::admin_credits_by_id(account_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -2303,7 +2423,7 @@ fn admin_usage_url(
     account_id: Option<&str>,
     kind: &str,
 ) -> Result<String> {
-    let mut url = reqwest::Url::parse(&format!("{deployment}/api/host/admin/usage"))
+    let mut url = reqwest::Url::parse(&format!("{deployment}{}", host_api::ADMIN_USAGE))
         .context("invalid deployment URL")?;
     {
         let mut pairs = url.query_pairs_mut();
@@ -2323,7 +2443,7 @@ fn admin_usage_url(
 pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, HostInvitation)> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/invitations", credential.url))
+        .post(format!("{}{}", credential.url, host_api::INVITATIONS))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"quota": quota}))
@@ -2342,7 +2462,7 @@ pub async fn invite(credential: &HostCredential, quota: u32) -> Result<(String, 
 /// Lists the deployment's Account invitations for an Operator.
 pub async fn invitations(credential: &HostCredential) -> Result<Vec<HostInvitation>> {
     let response = client()
-        .get(format!("{}/api/host/invitations", credential.url))
+        .get(format!("{}{}", credential.url, host_api::INVITATIONS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -2361,7 +2481,11 @@ pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .delete(format!("{}/api/host/invitations/{id}", credential.url))
+        .delete(format!(
+            "{}{}",
+            credential.url,
+            host_api::invitations_by_id(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -2376,7 +2500,11 @@ pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
 pub async fn accept(credential: &HostCredential, token: &str) -> Result<(HostAccount, bool)> {
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/invitations/accept", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::INVITATIONS_ACCEPT
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"token": token}))
@@ -2395,7 +2523,7 @@ pub async fn accept(credential: &HostCredential, token: &str) -> Result<(HostAcc
 /// Reads the quota an Account invitation grants without consuming it.
 pub async fn lookup_invitation(url: &str, token: &str) -> Result<u32> {
     let response = client()
-        .post(format!("{url}/api/host/invitations/lookup"))
+        .post(format!("{url}{}", host_api::INVITATIONS_LOOKUP))
         .json(&serde_json::json!({"token": token}))
         .send()
         .await
@@ -2412,7 +2540,7 @@ pub async fn lookup_invitation(url: &str, token: &str) -> Result<u32> {
 /// Requests the email code required to redeem an Account invitation.
 pub async fn verify_invitation(url: &str, token: &str, email: &str) -> Result<bool> {
     let response = client()
-        .post(format!("{url}/api/host/invitations/verify"))
+        .post(format!("{url}{}", host_api::INVITATIONS_VERIFY))
         .header(ORIGIN, origin(url)?)
         .json(&serde_json::json!({"token": token, "email": email}))
         .send()
@@ -2454,7 +2582,7 @@ pub async fn redeem_invitation(
         }
     }
     let response = client()
-        .post(format!("{url}/api/host/invitations/redeem"))
+        .post(format!("{url}{}", host_api::INVITATIONS_REDEEM))
         .header(ORIGIN, origin(url)?)
         .json(&body)
         .send()
@@ -2496,7 +2624,7 @@ pub async fn create(
         custom_host,
     };
     let response = client()
-        .post(format!("{}/api/host/spaces", credential.url))
+        .post(format!("{}{}", credential.url, host_api::SPACES))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&payload)
@@ -2517,7 +2645,7 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .patch(format!("{}/api/host/spaces/{id}", credential.url))
+        .patch(format!("{}{}", credential.url, host_api::spaces_by_id(id)))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"name": name}))
@@ -2534,7 +2662,11 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/spaces/{id}/delete", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::spaces_by_id_delete(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({"name": name}))
@@ -2550,7 +2682,7 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
 /// Reads what the signed-in Member's own Leave would dispose.
 pub async fn leave_impact(credential: &HostCredential, id: &str) -> Result<DepartureImpact> {
     let id = path_segment(id)?;
-    impact(credential, &format!("/api/host/spaces/{id}/leave-impact")).await
+    impact(credential, &host_api::spaces_by_id_leave_impact(id)).await
 }
 
 async fn impact(credential: &HostCredential, path: &str) -> Result<DepartureImpact> {
@@ -2572,7 +2704,11 @@ pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> 
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
-        .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            host_api::spaces_by_id_leave(id)
+        ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
@@ -3715,7 +3851,7 @@ mod tests {
 /// Lists the selected Space's Members through its Settings directory.
 pub async fn space_members(credential: &Credential) -> Result<Vec<SpaceDirectoryMember>> {
     let response = client()
-        .get(format!("{}/api/space/members", credential.url))
+        .get(format!("{}{}", credential.url, space_api::SPACE_MEMBERS))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -3754,7 +3890,11 @@ pub async fn create_space_invitation(
         }
     }
     let response = client()
-        .post(format!("{}/api/space/invitations", credential.url))
+        .post(format!(
+            "{}{}",
+            credential.url,
+            space_api::SPACE_INVITATIONS
+        ))
         .bearer_auth(&credential.token)
         .json(&body)
         .send()
@@ -3803,7 +3943,11 @@ impl InvitationLandingKind {
 /// Lists the selected Space's invitation metadata.
 pub async fn space_invitations(credential: &Credential) -> Result<Vec<SpaceDirectoryInvitation>> {
     let response = client()
-        .get(format!("{}/api/space/invitations", credential.url))
+        .get(format!(
+            "{}{}",
+            credential.url,
+            space_api::SPACE_INVITATIONS
+        ))
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -3825,8 +3969,9 @@ pub async fn space_invitation_url(credential: &Credential, invitation_id: &str) 
     let invitation_id = path_segment(invitation_id)?;
     let response = client()
         .get(format!(
-            "{}/api/space/invitations/{invitation_id}/url",
-            credential.url
+            "{}{}",
+            credential.url,
+            space_api::space_invitations_by_invitation_id_url(invitation_id)
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -3849,8 +3994,9 @@ pub async fn revoke_space_invitation_by_id(
     let invitation_id = path_segment(invitation_id)?;
     let response = client()
         .post(format!(
-            "{}/api/space/invitations/{invitation_id}/revoke",
-            credential.url
+            "{}{}",
+            credential.url,
+            space_api::space_invitations_by_invitation_id_revoke(invitation_id)
         ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
@@ -3870,8 +4016,9 @@ pub async fn space_remove_impact(
     let local_user_id = path_segment(local_user_id)?;
     let response = client()
         .get(format!(
-            "{}/api/space/members/{local_user_id}/remove-impact",
-            credential.url
+            "{}{}",
+            credential.url,
+            space_api::space_members_by_local_user_id_remove_impact(local_user_id)
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -3890,8 +4037,9 @@ pub async fn space_remove_member(credential: &Credential, local_user_id: &str) -
     let local_user_id = path_segment(local_user_id)?;
     let response = client()
         .post(format!(
-            "{}/api/space/members/{local_user_id}/remove",
-            credential.url
+            "{}{}",
+            credential.url,
+            space_api::space_members_by_local_user_id_remove(local_user_id)
         ))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
@@ -3928,8 +4076,9 @@ pub async fn lookup_space_invitation(
     credential: Option<&HostCredential>,
 ) -> Result<SpaceInvitationInfo> {
     let mut request = client().post(format!(
-        "{}/api/host/space-invitations/lookup",
-        url.trim_end_matches('/')
+        "{}{}",
+        url.trim_end_matches('/'),
+        host_api::SPACE_INVITATIONS_LOOKUP
     ));
     if let Some(credential) = credential {
         request = request.bearer_auth(&credential.token);
@@ -3952,7 +4101,7 @@ pub async fn lookup_space_invitation(
 pub async fn verify_space_invitation(url: &str, token: &str, email: &str) -> Result<bool> {
     let origin = origin(url)?;
     let response = client()
-        .post(format!("{url}/api/host/space-invitations/verify"))
+        .post(format!("{url}{}", host_api::SPACE_INVITATIONS_VERIFY))
         .header(ORIGIN, origin)
         .json(&serde_json::json!({"token": token, "email": email}))
         .send()
@@ -4007,7 +4156,7 @@ pub async fn register_space_invitation(
         }
     }
     let response = client()
-        .post(format!("{url}/api/host/space-invitations/register"))
+        .post(format!("{url}{}", host_api::SPACE_INVITATIONS_REGISTER))
         .header(ORIGIN, origin)
         .json(&body)
         .send()
@@ -4065,8 +4214,9 @@ pub async fn accept_space_invitation(
     }
     let response = client()
         .post(format!(
-            "{}/api/host/space-invitations/accept",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::SPACE_INVITATIONS_ACCEPT
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -4089,8 +4239,9 @@ pub async fn received_space_invitations(
 ) -> Result<ReceivedSpaceInvitationsResponse> {
     let response = client()
         .get(format!(
-            "{}/api/host/space-invitations/received",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::SPACE_INVITATIONS_RECEIVED
         ))
         .bearer_auth(&credential.token)
         .send()
@@ -4118,8 +4269,9 @@ pub async fn accept_received_space_invitation(
     };
     let response = client()
         .post(format!(
-            "{}/api/host/space-invitations/received/{invitation_id}/accept",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::space_invitations_received_by_id_accept(invitation_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -4144,8 +4296,9 @@ pub async fn decline_received_space_invitation(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/space-invitations/received/{invitation_id}/decline",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::space_invitations_received_by_id_decline(invitation_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
@@ -4221,8 +4374,9 @@ pub async fn space_credential(
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
-            "{}/api/host/spaces/{space_id}/enter",
-            credential.url
+            "{}{}",
+            credential.url,
+            host_api::spaces_by_id_enter(space_id)
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)

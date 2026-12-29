@@ -1,6 +1,7 @@
 // The Console pages a Hosted Space's menus link to, computed by the App from the
 // deployment and the signed-in Account. A Local Deployment has no Console, so
 // the App hands null and the menus keep Local Settings and Sign out.
+import { spaceEndpoints } from "@/generated/endpoints";
 export interface ConsoleLinks {
   account: string;
   spaces: string;
@@ -19,7 +20,7 @@ export interface ConsoleLinks {
 // request authenticates; a refused or malformed answer counts as none.
 export async function fetchSpaceInvitationCount(): Promise<number> {
   try {
-    const response = await fetch("/api/space/invitations/received-count", {
+    const response = await fetch(spaceEndpoints.spaceInvitationsReceivedCount, {
       credentials: "same-origin",
     });
     if (!response.ok) return 0;

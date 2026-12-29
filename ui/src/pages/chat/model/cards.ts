@@ -1,3 +1,4 @@
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { Card, FileSummary } from "@/shared/api";
 import { MAX_FILE_BYTES } from "@/shared/api";
 import type { ResolvedTheme } from "@/shared/lib/interaction";
@@ -154,8 +155,8 @@ function cardFrameSource(csp: string): string | null {
 export function cardSandboxUrl(csp: string): string {
   const frame = cardFrameSource(csp);
   return frame === null
-    ? "/api/mcp/card/sandbox"
-    : `/api/mcp/card/sandbox?csp=${encodeURIComponent(frame)}`;
+    ? spaceEndpoints.mcpCardSandbox
+    : `${spaceEndpoints.mcpCardSandbox}?csp=${encodeURIComponent(frame)}`;
 }
 
 // Reads a Card's HTML from the Space. A File's bytes are the one transfer the
@@ -163,7 +164,7 @@ export function cardSandboxUrl(csp: string): string {
 // and no bearer token is ever handed to the frame.
 export async function loadCardHtml(file: string, size: number | null): Promise<string> {
   if (size !== null && size > MAX_CARD_BYTES) throw new Error("card-too-large");
-  const response = await fetch(`/api/files/${encodeURIComponent(file)}`, {
+  const response = await fetch(spaceEndpoints.filesById(file), {
     credentials: "same-origin",
   });
   if (!response.ok) throw new Error("card-unavailable");

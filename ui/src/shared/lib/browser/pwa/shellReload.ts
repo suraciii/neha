@@ -9,12 +9,14 @@
 // sessionStorage, so the phone's screen survives without putting the fragment
 // on the request line.
 
+import { hostEndpoints, spaceEndpoints } from "@/generated/endpoints";
+
 import { clearCursor } from "../session/cursor";
 import { pageRelease } from "./release";
 import { SHELL_CACHE_PREFIX } from "./shellCache";
 
-const RECOVERY_PATH = "/api/shell";
-const HOST_PROBE_PATH = "/api/host/config";
+const RECOVERY_PATH = spaceEndpoints.shell;
+const HOST_PROBE_PATH = hostEndpoints.config;
 // Any matching cache's "/" entry is the navigation fallback, so a stale copy
 // would reopen the build the page left.
 // The handoff between the page leaving and the recovered page taking over. It

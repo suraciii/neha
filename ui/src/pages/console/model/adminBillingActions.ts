@@ -1,6 +1,7 @@
 //! Operator Deployment hosted Models and Account Credits state & HTTP actions.
 
 import { createSignal } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import type {
   ProviderTestResult,
   StoredWebSearchConfig,
@@ -165,9 +166,9 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     setLoadingModels(true);
     try {
       const [providersAnswer, modelsAnswer, catalogAnswer] = await Promise.all([
-        call<AdminProvidersResponse>("GET", "/api/host/admin/providers"),
-        call<AdminModelsResponse>("GET", "/api/host/admin/models"),
-        call<AdminCatalogResponse>("GET", "/api/host/admin/catalog").catch(() => ({
+        call<AdminProvidersResponse>("GET", hostEndpoints.adminProviders),
+        call<AdminModelsResponse>("GET", hostEndpoints.adminModels),
+        call<AdminCatalogResponse>("GET", hostEndpoints.adminCatalog).catch(() => ({
           vendors: [] as AdminCatalogVendor[],
         })),
       ]);
@@ -190,8 +191,8 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     const generation = ++modelsGeneration;
     try {
       const [providersAnswer, modelsAnswer] = await Promise.all([
-        call<AdminProvidersResponse>("GET", "/api/host/admin/providers"),
-        call<AdminModelsResponse>("GET", "/api/host/admin/models"),
+        call<AdminProvidersResponse>("GET", hostEndpoints.adminProviders),
+        call<AdminModelsResponse>("GET", hostEndpoints.adminModels),
       ]);
       if (generation !== modelsGeneration) return;
       setDeploymentConfig(modelsAnswer.config ?? providersAnswer.config);
@@ -206,7 +207,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   async function loadBillingConfig() {
     const generation = ++billingConfigGeneration;
     try {
-      const answer = await call<BillingConfigResponse>("GET", "/api/host/admin/billing/config");
+      const answer = await call<BillingConfigResponse>("GET", hostEndpoints.adminBillingConfig);
       if (generation === billingConfigGeneration) setDeploymentConfig(answer.config);
     } catch (reason) {
       if (generation === billingConfigGeneration) reportAdminError(reason);
@@ -217,7 +218,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     const generation = ++creditsGeneration;
     setLoadingCredits(true);
     try {
-      const overview = await call<AdminCreditsOverview>("GET", "/api/host/admin/credits");
+      const overview = await call<AdminCreditsOverview>("GET", hostEndpoints.adminCredits);
       if (generation !== creditsGeneration) return;
       setCreditsOverview(overview);
       setDeploymentConfig(overview.config);
@@ -235,7 +236,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     try {
       const overview = await call<AccountBillingOverview>(
         "GET",
-        `/api/host/billing?period=${USAGE_PERIOD_QUERY[period]}`,
+        `${hostEndpoints.billing}?period=${USAGE_PERIOD_QUERY[period]}`,
       );
       if (generation === accountBillingGeneration) setAccountBilling(overview);
     } catch (reason) {
@@ -250,7 +251,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     try {
       const detail = await call<AdminAccountCreditDetail>(
         "GET",
-        `/api/host/admin/credits/${encodeURIComponent(accountId)}`,
+        hostEndpoints.adminCreditsById(accountId),
       );
       if (generation !== creditDetailGeneration) return;
       setCreditDetails((current) => ({ ...current, [accountId]: detail }));
@@ -265,7 +266,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     const generation = ++webSearchGeneration;
     setLoadingWebSearch(true);
     try {
-      const answer = await call<WebSearchConfigView>("GET", "/api/host/admin/web-search");
+      const answer = await call<WebSearchConfigView>("GET", hostEndpoints.adminWebSearch);
       if (generation === webSearchGeneration) setWebSearch(answer);
     } catch (reason) {
       if (generation === webSearchGeneration) reportAdminError(reason);
@@ -279,7 +280,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     let saved = false;
     await deps.withBusy(async () => {
       const input: AdminWebSearchUpdateInput = { config };
-      const answer = await call<WebSearchConfigView>("PUT", "/api/host/admin/web-search", input);
+      const answer = await call<WebSearchConfigView>("PUT", hostEndpoints.adminWebSearch, input);
       setWebSearch(answer);
       deps.setNotice(t("console.admin.webSearch.saved"));
       saved = true;
@@ -292,11 +293,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     let saved = false;
     await deps.withBusy(async () => {
       const input: AdminWebSearchKeyInput = { api_key: apiKey };
-      const answer = await call<WebSearchConfigView>(
-        "PUT",
-        "/api/host/admin/web-search/key",
-        input,
-      );
+      const answer = await call<WebSearchConfigView>("PUT", hostEndpoints.adminWebSearchKey, input);
       setWebSearch(answer);
       deps.setNotice(t("console.admin.webSearch.key.saved"));
       saved = true;
@@ -307,7 +304,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   async function clearWebSearchKey(): Promise<void> {
     if (deps.busy()) return;
     await deps.withBusy(async () => {
-      const answer = await call<WebSearchConfigView>("DELETE", "/api/host/admin/web-search/key");
+      const answer = await call<WebSearchConfigView>("DELETE", hostEndpoints.adminWebSearchKey);
       setWebSearch(answer);
       deps.setNotice(t("console.admin.webSearch.key.cleared"));
     });
@@ -316,7 +313,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   // A diagnostic test is not a write, so it keeps its state in the section
   // instead of taking the Console's global busy flag or notice.
   function testWebSearch(): Promise<WebSearchTestResult> {
-    return call<WebSearchTestResult>("POST", "/api/host/admin/web-search/test");
+    return call<WebSearchTestResult>("POST", hostEndpoints.adminWebSearchTest);
   }
 
   // Reads the Deployment's hosted usage. The selected period and family stay in
@@ -336,7 +333,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       if (kind !== "all") query.set("kind", kind);
       const usage = await call<AdminUsageSummary>(
         "GET",
-        `/api/host/admin/usage?${query.toString()}`,
+        `${hostEndpoints.adminUsage}?${query.toString()}`,
       );
       if (generation === usageGeneration) setAdminUsage(usage);
     } catch (reason) {
@@ -363,7 +360,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
     const paused = !(deploymentConfig()?.managed_models_paused ?? false);
     await deps.withBusy(async () => {
-      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+      const answer = await call<BillingConfigResponse>("PATCH", hostEndpoints.adminBillingConfig, {
         managed_models_paused: paused,
       });
       setArmedGlobalPause(false);
@@ -377,7 +374,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+      const answer = await call<BillingConfigResponse>("PATCH", hostEndpoints.adminBillingConfig, {
         default_initial_credit_micro_usd: microUsd,
       });
       setDeploymentConfig(answer.config);
@@ -392,7 +389,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+      const answer = await call<BillingConfigResponse>("PATCH", hostEndpoints.adminBillingConfig, {
         hosted_compute_rate_micro_usd_per_hour: microUsdPerHour,
       });
       setDeploymentConfig(answer.config);
@@ -410,7 +407,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let saved = false;
     await deps.withBusy(async () => {
-      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+      const answer = await call<BillingConfigResponse>("PATCH", hostEndpoints.adminBillingConfig, {
         catalog_credits_per_usd: creditsPerUsd,
         ...(resyncCatalogPrices ? { resync_catalog_prices: true } : {}),
       });
@@ -443,7 +440,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       false
     );
     await deps.withBusy(async () => {
-      const answer = await call<BillingConfigResponse>("PATCH", "/api/host/admin/billing/config", {
+      const answer = await call<BillingConfigResponse>("PATCH", hostEndpoints.adminBillingConfig, {
         hosted_compute_paused: paused,
       });
       setArmedComputePause(false);
@@ -459,7 +456,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     let added = false;
     await deps.withBusy(async () => {
       try {
-        await call<AdminProviderCreatedResponse>("POST", "/api/host/admin/providers", input);
+        await call<AdminProviderCreatedResponse>("POST", hostEndpoints.adminProviders, input);
       } catch (reason) {
         setProviderConnectError(
           reason instanceof HostError && reason.status === 503
@@ -484,7 +481,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     try {
       return await call<AdminPreviewModelsResponse>(
         "POST",
-        "/api/host/admin/providers/preview",
+        hostEndpoints.adminProvidersPreview,
         input,
       );
     } finally {
@@ -502,13 +499,13 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   async function testProviderDraft(
     input: AdminTestProviderDraftInput,
   ): Promise<AdminProviderTestResponse> {
-    return await call<AdminProviderTestResponse>("POST", "/api/host/admin/providers/test", input);
+    return await call<AdminProviderTestResponse>("POST", hostEndpoints.adminProvidersTest, input);
   }
 
   async function testProvider(providerId: string): Promise<AdminProviderTestResponse> {
     return await call<AdminProviderTestResponse>(
       "POST",
-      `/api/host/admin/providers/${encodeURIComponent(providerId)}/test`,
+      hostEndpoints.adminProvidersByIdTest(providerId),
     );
   }
 
@@ -521,7 +518,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     await deps.withBusy(async () => {
       await call<AdminProviderUpdatedResponse>(
         "PATCH",
-        `/api/host/admin/providers/${encodeURIComponent(providerId)}`,
+        hostEndpoints.adminProvidersById(providerId),
         patch,
       );
       await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
@@ -539,7 +536,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     await deps.withBusy(async () => {
       result = await call<AdminProviderRefreshedResponse>(
         "POST",
-        `/api/host/admin/providers/${encodeURIComponent(providerId)}/refresh`,
+        hostEndpoints.adminProvidersByIdRefresh(providerId),
       );
       await loadAdminModels();
       deps.setNotice(
@@ -557,7 +554,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     await deps.withBusy(async () => {
       await call<AdminModelUpdatedResponse>(
         "POST",
-        `/api/host/admin/providers/${encodeURIComponent(providerId)}/models`,
+        hostEndpoints.adminProvidersByIdModels(providerId),
         input,
       );
       await loadAdminModels();
@@ -571,7 +568,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let removed = false;
     await deps.withBusy(async () => {
-      await call("DELETE", `/api/host/admin/models/${encodeURIComponent(modelId)}`);
+      await call("DELETE", hostEndpoints.adminModelsById(modelId));
       await loadAdminModels();
       deps.setNotice(t("console.admin.models.modelRemoved"));
       removed = true;
@@ -586,7 +583,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       return;
     }
     await deps.withBusy(async () => {
-      await call("DELETE", `/api/host/admin/providers/${encodeURIComponent(provider.id)}`);
+      await call("DELETE", hostEndpoints.adminProvidersById(provider.id));
       setArmedRemoveProvider(null);
       await Promise.all([loadAdminModels(), loadAdminWebSearch()]);
       deps.setNotice(provider.name);
@@ -597,11 +594,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let updated = false;
     await deps.withBusy(async () => {
-      await call<AdminModelUpdatedResponse>(
-        "PATCH",
-        `/api/host/admin/models/${encodeURIComponent(modelId)}`,
-        patch,
-      );
+      await call<AdminModelUpdatedResponse>("PATCH", hostEndpoints.adminModelsById(modelId), patch);
       await loadAdminModels();
       updated = true;
     });
@@ -617,10 +610,16 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     if (deps.busy()) return false;
     let done = false;
     await deps.withBusy(async () => {
-      await call("POST", `/api/host/admin/credits/${encodeURIComponent(accountId)}/${kind}`, {
-        amount_micro_usd: amountMicroUsd,
-        ...(note.trim() === "" ? {} : { note: note.trim() }),
-      });
+      await call(
+        "POST",
+        kind === "grant"
+          ? hostEndpoints.adminCreditsByIdGrant(accountId)
+          : hostEndpoints.adminCreditsByIdRevoke(accountId),
+        {
+          amount_micro_usd: amountMicroUsd,
+          ...(note.trim() === "" ? {} : { note: note.trim() }),
+        },
+      );
       await loadAdminCredits();
       if (expandedCreditAccount() === accountId) {
         await loadCreditDetail(accountId);
@@ -641,7 +640,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     }
     const nextSuspended = !row.suspended;
     await deps.withBusy(async () => {
-      await call("PATCH", `/api/host/admin/credits/${encodeURIComponent(row.account_id)}`, {
+      await call("PATCH", hostEndpoints.adminCreditsById(row.account_id), {
         suspended: nextSuspended,
       });
       setArmedSuspendCredit(null);

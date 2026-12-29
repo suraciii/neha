@@ -56,7 +56,7 @@ pub(crate) use self::ticket::{TicketError, ticket_from_request};
 
 /// The same-origin relative path a Computer fetches the manifest envelope
 /// from; the `ApplyUpdate` frame names it.
-pub const MANIFEST_PATH: &str = "/api/computer/update/manifest";
+pub use neha_space_api::endpoints::COMPUTER_UPDATE_MANIFEST as MANIFEST_PATH;
 /// The artifact route; `{target}/{kind}` follows it.
 pub const ARTIFACT_PATH_PREFIX: &str = "/api/computer/update/artifact/";
 /// The Desktop feed route; `{filename}` follows it.
@@ -395,7 +395,10 @@ impl ComputerUpdates {
             .locate(&release, target_triple, CLI_ARTIFACT_KIND)
             .await?;
         Ok(CliUpdate {
-            artifact_path: format!("{ARTIFACT_PATH_PREFIX}{target_triple}/{CLI_ARTIFACT_KIND}"),
+            artifact_path: neha_space_api::endpoints::computer_update_artifact_by_target_by_kind(
+                target_triple,
+                CLI_ARTIFACT_KIND,
+            ),
             sha256: artifact.sha256,
             size: artifact.size,
             filename: artifact.filename,

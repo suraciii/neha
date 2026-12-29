@@ -14,6 +14,7 @@ use neha_computer::daemon::{
     self, CheckReport, Progress, ProgressSink, SpaceSource, TrustPolicy, UpdateEngine, UpdateError,
     UpdateRequest,
 };
+use neha_space_api::endpoints as space_api;
 
 /// The options `neha update` takes.
 #[derive(Args, Debug)]
@@ -29,9 +30,6 @@ pub(super) struct Update {
     #[arg(long)]
     trust_space_builds: bool,
 }
-
-/// The manifest envelope's path on every Space.
-const MANIFEST_PATH: &str = "/api/computer/update/manifest";
 
 /// Runs `neha update`.
 pub(super) async fn run(command: Update) -> Result<()> {
@@ -60,7 +58,10 @@ async fn run_with_config(command: Update, config: &daemon::Config) -> Result<()>
         trust,
         daemon::Limits::default(),
     )?;
-    let report = engine.check(MANIFEST_PATH).await.map_err(honest)?;
+    let report = engine
+        .check(space_api::COMPUTER_UPDATE_MANIFEST)
+        .await
+        .map_err(honest)?;
     if command.check {
         print!("{}", check_text(&report, config.display_space_url()));
         return Ok(());
@@ -84,7 +85,7 @@ async fn run_with_config(command: Update, config: &daemon::Config) -> Result<()>
         format!("cli-{:032x}", rand::random::<u128>()),
         report.target_version.clone(),
         Some(report.target_build_id.clone()),
-        MANIFEST_PATH.to_owned(),
+        space_api::COMPUTER_UPDATE_MANIFEST.to_owned(),
         Some(report.artifact_sha256.clone()),
     )?;
     println!(

@@ -1,6 +1,7 @@
 //! The dialogs that delete or leave one Space.
 
 import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import type { DepartureImpact } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
@@ -122,7 +123,7 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
     setError(null);
     setNotFound(false);
     try {
-      await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/delete`, {
+      await call("POST", hostEndpoints.spacesByIdDelete(props.space.id), {
         name: confirmation(),
       });
       props.onDeleted(props.space);
@@ -275,7 +276,7 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
     try {
       const impact = await call<DepartureImpact>(
         "GET",
-        `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave-impact`,
+        hostEndpoints.spacesByIdLeaveImpact(props.space.id),
       );
       if (!alive || request !== impactRequest) return;
       setImpact(impact);
@@ -293,7 +294,7 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
     setError(null);
     let refused = false;
     try {
-      await call("POST", `/api/host/spaces/${encodeURIComponent(props.space.id)}/leave`);
+      await call("POST", hostEndpoints.spacesByIdLeave(props.space.id));
       props.onLeft(props.space);
     } catch (reason) {
       if (

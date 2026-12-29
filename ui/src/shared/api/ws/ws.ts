@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 
 import { pageRelease } from "@/shared/lib/browser";
 import { ProtocolError } from "@/shared/lib/errors";
@@ -867,7 +868,7 @@ export class Commands {
       const scheme = location.protocol === "https:" ? "wss:" : "ws:";
       let socket: WebSocket;
       try {
-        socket = new WebSocket(`${scheme}//${location.host}/api/socket`);
+        socket = new WebSocket(`${scheme}//${location.host}${spaceEndpoints.socket}`);
       } catch (error) {
         this.reconnecting = false;
         reject(error);
@@ -1268,7 +1269,7 @@ export class Commands {
   // only the Space's answer tells a lost session from a lost connection.
   private async probeRefusedSession(): Promise<boolean> {
     try {
-      const response = await fetch("/api/me", { credentials: "same-origin" });
+      const response = await fetch(spaceEndpoints.me, { credentials: "same-origin" });
       return response.status === 401;
     } catch {
       return false;

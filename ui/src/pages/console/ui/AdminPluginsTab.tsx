@@ -2,6 +2,7 @@
 //! official OAuth clients for MCP plugins.
 
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import Badge from "@/shared/ui/Badge";
@@ -351,8 +352,8 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     setLoadError(null);
     try {
       const [nextView, nextClients] = await Promise.all([
-        call<AdminPluginSettingsView>("GET", "/api/host/admin/plugins"),
-        call<AdminMcpOAuthClientView[]>("GET", "/api/host/admin/oauth-clients"),
+        call<AdminPluginSettingsView>("GET", hostEndpoints.adminPlugins),
+        call<AdminMcpOAuthClientView[]>("GET", hostEndpoints.adminOauthClients),
       ]);
       applyView(nextView);
       setClients(nextClients);
@@ -365,8 +366,8 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
 
   async function reloadOAuthState(): Promise<void> {
     const [nextView, nextClients] = await Promise.all([
-      call<AdminPluginSettingsView>("GET", "/api/host/admin/plugins"),
-      call<AdminMcpOAuthClientView[]>("GET", "/api/host/admin/oauth-clients"),
+      call<AdminPluginSettingsView>("GET", hostEndpoints.adminPlugins),
+      call<AdminMcpOAuthClientView[]>("GET", hostEndpoints.adminOauthClients),
     ]);
     applyView(nextView, true);
     setClients(nextClients);
@@ -380,7 +381,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     try {
       const next = await call<AdminPluginSettingsView>(
         "PATCH",
-        "/api/host/admin/plugins",
+        hostEndpoints.adminPlugins,
         draftSettings(),
       );
       applyView(next);
@@ -398,7 +399,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     setSettingsError(null);
     setSettingsNotice(null);
     try {
-      const next = await call<AdminPluginSettingsView>("POST", "/api/host/admin/plugins/reset");
+      const next = await call<AdminPluginSettingsView>("POST", hostEndpoints.adminPluginsReset);
       applyView(next);
       setArmedResetSettings(false);
       setSettingsNotice(t("console.admin.plugins.reset_done"));
@@ -455,11 +456,11 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     let saved = false;
     try {
       if (editing === null) {
-        await call<AdminMcpOAuthClientView>("POST", "/api/host/admin/oauth-clients", input);
+        await call<AdminMcpOAuthClientView>("POST", hostEndpoints.adminOauthClients, input);
       } else {
         await call<AdminMcpOAuthClientView>(
           "PATCH",
-          `/api/host/admin/oauth-clients/${encodeURIComponent(editing)}`,
+          hostEndpoints.adminOauthClientsById(editing),
           input,
         );
       }
@@ -494,7 +495,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     setOauthNotice(null);
     let deleted = false;
     try {
-      await call<null>("DELETE", `/api/host/admin/oauth-clients/${encodeURIComponent(client.id)}`);
+      await call<null>("DELETE", hostEndpoints.adminOauthClientsById(client.id));
       deleted = true;
     } catch (reason) {
       setOauthError(messageFor(reason));
@@ -525,7 +526,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     try {
       nextClients = await call<AdminMcpOAuthClientView[]>(
         "POST",
-        "/api/host/admin/oauth-clients/reset",
+        hostEndpoints.adminOauthClientsReset,
       );
     } catch (reason) {
       setOauthError(messageFor(reason));
@@ -540,7 +541,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
     resetClientForm();
     setOauthNotice(t("console.admin.plugins.oauth.reset_done"));
     try {
-      const nextView = await call<AdminPluginSettingsView>("GET", "/api/host/admin/plugins");
+      const nextView = await call<AdminPluginSettingsView>("GET", hostEndpoints.adminPlugins);
       applyView(nextView, true);
     } catch (reason) {
       setOauthError(messageFor(reason));

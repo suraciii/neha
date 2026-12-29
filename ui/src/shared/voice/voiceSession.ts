@@ -12,6 +12,7 @@
 // in tests without a browser or a server.
 
 import { createSignal } from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { VoiceClientFrame } from "@/generated/voice";
 import { setVoiceMicDeviceId, type VoiceSessionMode, voiceMicDeviceId } from "@/shared/dictation";
 import { claimAudioChannel } from "./coordinator";
@@ -256,7 +257,7 @@ export function voiceSessionUrl(
   appendPreference(parts, "voice", preferences.voice);
   appendPreference(parts, "language", preferences.language);
   appendPreference(parts, "locale", preferences.locale);
-  return `${secure ? "wss:" : "ws:"}//${host}/api/voice/session?${parts.join("&")}`;
+  return `${secure ? "wss:" : "ws:"}//${host}${spaceEndpoints.voiceSession}?${parts.join("&")}`;
 }
 
 type WebAudioScope = typeof globalThis & {

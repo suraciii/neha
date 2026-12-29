@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { FileCard } from "@/entities/file";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
@@ -82,7 +83,7 @@ export default function AudioPlayer(props: {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const name = () => props.file?.name ?? props.id;
-  const src = () => `/api/files/${encodeURIComponent(props.id)}?inline=1`;
+  const src = () => `${spaceEndpoints.filesById(props.id)}?inline=1`;
   // The action whose answer may still write this player. Another File takes
   // over the lock and the note, and an older answer can touch neither.
   let actionGeneration = 0;
@@ -287,7 +288,7 @@ export default function AudioPlayer(props: {
                 variant="quiet"
                 size="sm"
                 icon="download"
-                href={`/api/files/${encodeURIComponent(props.id)}`}
+                href={spaceEndpoints.filesById(props.id)}
                 download={name()}
                 label={t("chat.file.download", { name: name() })}
                 title={t("chat.file.downloadShort")}

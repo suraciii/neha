@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Loading, onSettled, Show } from "solid-js";
+import { hostEndpoints } from "@/generated/endpoints";
 import type { AdmissionSettings, HostAccount, RegistrationMode } from "@/shared/api";
 import {
   deviceLoginFromReturnTo,
@@ -392,7 +393,7 @@ export default function ConsoleApp() {
 
   async function saveAdmission(mode: RegistrationMode, defaultSpaceQuota: number): Promise<void> {
     await withBusy(async () => {
-      const updated = await call<AdmissionSettings>("PATCH", "/api/host/admin/admission", {
+      const updated = await call<AdmissionSettings>("PATCH", hostEndpoints.adminAdmission, {
         registration_mode: mode,
         default_space_quota: defaultSpaceQuota,
       });
@@ -571,7 +572,7 @@ export default function ConsoleApp() {
   ): Promise<Config | null> {
     const generation = ++configGeneration;
     const epoch = configEpoch;
-    const value = await call<Config>("GET", "/api/host/config");
+    const value = await call<Config>("GET", hostEndpoints.config);
     const nextAccountId = value.account?.id ?? null;
     if (
       generation !== configGeneration ||
@@ -901,7 +902,7 @@ export default function ConsoleApp() {
       account()?.id === accountId;
     setSpacesLoaded(false);
     try {
-      const value = await call<SpacesResponse>("GET", "/api/host/spaces");
+      const value = await call<SpacesResponse>("GET", hostEndpoints.spaces);
       // A Spaces read that answers after a sign-out, Account switch, or a newer
       // read belongs to an earlier session and must not publish rows into this
       // one.
@@ -983,7 +984,7 @@ export default function ConsoleApp() {
       let nextSuggestedAddress: string | null = null;
       let target: Space | undefined;
       try {
-        const answer = await call<SpacesResponse>("GET", "/api/host/spaces");
+        const answer = await call<SpacesResponse>("GET", hostEndpoints.spaces);
         availableSpaces = answer.spaces;
         nextSuggestedAddress = answer.suggested_address ?? null;
         target = availableSpaces.find((space) => space.id === spaceId);
@@ -1000,10 +1001,7 @@ export default function ConsoleApp() {
         return;
       }
       try {
-        const answer = await call<UrlResponse>(
-          "POST",
-          `/api/host/spaces/${encodeURIComponent(target.id)}/enter`,
-        );
+        const answer = await call<UrlResponse>("POST", hostEndpoints.spacesByIdEnter(target.id));
         browserLocation.assign(answer.url);
       } catch (reason) {
         setError(errorText(reason));
@@ -1117,7 +1115,7 @@ export default function ConsoleApp() {
     void withBusy(async () => {
       invalidateConfigRefresh();
       try {
-        await call("POST", "/api/host/logout", {});
+        await call("POST", hostEndpoints.logout, {});
       } catch (reason) {
         // The Session already ended: clear this client's Account view as a
         // successful sign-out would instead of leaving an error it cannot fix.
