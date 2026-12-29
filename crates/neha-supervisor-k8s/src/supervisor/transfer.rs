@@ -36,6 +36,13 @@ use super::{EPOCH_ATTEMPTS, ManagedRole, REQUEST_BUDGET, Supervisor};
 // after a wake has cancelled it. Only the latest cancellation matters.
 const CANCELLED_ARCHIVE: &str = "neha.cancelled-archive-generation";
 
+/// Whether the PVC's cancellation fence names this archive generation.
+pub(super) fn archive_cancelled(pvc: &PersistentVolumeClaim, generation: u64) -> bool {
+    pvc.annotations()
+        .get(CANCELLED_ARCHIVE)
+        .is_some_and(|value| value == &generation.to_string())
+}
+
 impl Supervisor {
     /// Starts an asynchronous archive Job for one stopped Worker.
     pub async fn archive_worker(
@@ -322,22 +329,10 @@ impl Supervisor {
             if job.as_ref().is_some_and(job_is_complete) {
                 return Err(Error::Conflict("the archive Job completed".into()));
             }
+            let had_job = job.is_some();
             // Fence repairs before removing the Job, including across a restart.
-            if pvc.annotations().get(CANCELLED_ARCHIVE) != Some(&generation.to_string()) {
-                let patch = json!({ "metadata": {
-                    "resourceVersion": resource_version(pvc.meta())?,
-                    "annotations": { CANCELLED_ARCHIVE: generation.to_string() },
-                }});
-                self.assert_live()?;
-                self.pvcs
-                    .patch(
-                        &pvc_name(computer),
-                        &PatchParams::default(),
-                        &Patch::Merge(&patch),
-                    )
-                    .await
-                    .map_err(backend_error)?;
-            }
+            self.fence_cancelled_archive(computer, space_id, epoch, generation, &pvc)
+                .await?;
             if let Some(mut current) = job {
                 let name = current.name_any();
                 let mut deleted = false;
@@ -392,13 +387,82 @@ impl Supervisor {
             self.reconcile_delete_transfer_secret(computer, space_id, generation)
                 .await?;
             if pvc_has_intent(&pvc, TransferKind::Archive) {
-                self.clear_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION)
+                if had_job {
+                    self.clear_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION)
+                        .await?;
+                } else {
+                    // Without a Job the create may still be in flight, so only
+                    // an expired intent (or one for another generation) may
+                    // be cleared here.
+                    self.resolve_transfer_intent(
+                        computer,
+                        space_id,
+                        &pvc,
+                        TransferKind::Archive,
+                        false,
+                    )
                     .await?;
+                }
             }
             self.clear_transfer_label_when_idle(computer, space_id)
                 .await
         }))
         .await
+    }
+
+    /// Records the cancelled archive generation with a resourceVersion CAS.
+    ///
+    /// A concurrent PVC write fails closed and retries from a fresh read that
+    /// re-validates the owner, UID, epoch, and recorded archive generation.
+    async fn fence_cancelled_archive(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        generation: u64,
+        expected: &PersistentVolumeClaim,
+    ) -> Result<(), Error> {
+        if archive_cancelled(expected, generation) {
+            return Ok(());
+        }
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self.pvcs.get(&pvc_name(computer)).await.map_err(|error| {
+                if is_not_found(&error) {
+                    Error::Conflict("the Worker PVC disappeared".to_owned())
+                } else {
+                    backend_error(error)
+                }
+            })?;
+            validate_pvc_owner(&current, computer, space_id)?;
+            ensure_same_uid(&current, expected)?;
+            ensure_epoch_not_regressed(pvc_epoch(&current)?, epoch)?;
+            if pvc_transfer_generation(&current, TransferKind::Archive)? != generation {
+                return Err(Error::Conflict("the archive generation changed".into()));
+            }
+            if archive_cancelled(&current, generation) {
+                return Ok(());
+            }
+            let resource_version = resource_version(current.meta())?;
+            let patch = json!({ "metadata": {
+                "resourceVersion": resource_version,
+                "annotations": { CANCELLED_ARCHIVE: generation.to_string() },
+            }});
+            self.assert_live()?;
+            match self
+                .pvcs
+                .patch(
+                    &pvc_name(computer),
+                    &PatchParams::default(),
+                    &Patch::Merge(&patch),
+                )
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
     }
 
     /// Returns the archive state for one Worker without requiring an epoch.

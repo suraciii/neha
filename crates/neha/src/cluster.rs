@@ -413,11 +413,8 @@ impl std::str::FromStr for WorkerImageAllowlist {
         }
         let mut prefixes = Vec::new();
         for prefix in value.split(',').map(str::trim) {
-            if validate_worker_image(Some(prefix)).is_err()
-                || prefix.starts_with('/')
-                || prefix.contains("//")
-                || prefix.contains('*')
-            {
+            let candidate = prefix.strip_suffix('/').unwrap_or(prefix);
+            if validate_worker_image(Some(candidate)).is_err() {
                 return Err(WorkerImageError::InvalidPrefix);
             }
             prefixes.push(prefix.to_owned());
@@ -437,11 +434,11 @@ impl WorkerImageAllowlist {
         let Some(image) = requested.map(str::trim) else {
             return Ok(());
         };
-        // A short local image prefix must never authorize a registry hostname.
         if image == default_image
-            || self.0.iter().any(|prefix| {
-                image.starts_with(prefix) && (prefix.contains('/') || !image.contains('/'))
-            })
+            || self
+                .0
+                .iter()
+                .any(|prefix| prefix_matches_image(prefix, image))
         {
             Ok(())
         } else {
@@ -450,11 +447,24 @@ impl WorkerImageAllowlist {
     }
 }
 
+/// A bare string prefix can never extend across an image reference boundary.
+fn prefix_matches_image(prefix: &str, image: &str) -> bool {
+    if prefix.ends_with(['/', ':', '@']) {
+        return image.len() > prefix.len() && image.starts_with(prefix);
+    }
+    let Some(suffix) = image.strip_prefix(prefix) else {
+        return false;
+    };
+    suffix.is_empty()
+        || suffix.starts_with(':')
+        || suffix.starts_with('@')
+        || (prefix.contains('/') && suffix.starts_with('/'))
+}
+
 /// Validates the optional Worker image override both Supervisors accept.
 ///
 /// `None` means the Supervisor's configured default. A value must not be blank
-/// and must not contain whitespace or control characters, which no Docker image
-/// reference can.
+/// and must have a readable repository path before an optional tag or digest.
 pub fn validate_worker_image(image: Option<&str>) -> Result<(), WorkerImageError> {
     let Some(image) = image else {
         return Ok(());
@@ -463,9 +473,22 @@ pub fn validate_worker_image(image: Option<&str>) -> Result<(), WorkerImageError
     if image.is_empty() {
         return Err(WorkerImageError::Empty);
     }
-    if image
-        .chars()
-        .any(|character| character.is_whitespace() || character.is_control())
+    if image.chars().any(|character| {
+        character.is_whitespace() || character.is_control() || matches!(character, '?' | '#' | '*')
+    }) || image.starts_with('/')
+        || image.ends_with('/')
+        || image.contains("//")
+    {
+        return Err(WorkerImageError::NotAReference);
+    }
+    let name = image.split_once('@').map_or(image, |(name, _)| name);
+    let repository = name
+        .rsplit_once(':')
+        .filter(|(_, tail)| !tail.contains('/'))
+        .map_or(name, |(repository, _)| repository);
+    if repository
+        .split('/')
+        .any(|segment| matches!(segment, "." | ".."))
     {
         return Err(WorkerImageError::NotAReference);
     }
@@ -805,10 +828,11 @@ mod tests {
             Err(WorkerImageError::NotAllowed)
         );
         let policy: WorkerImageAllowlist = "registry.example/team/, local-".parse().unwrap();
-        for image in [default, "registry.example/team/python:v1", "local-rust:1"] {
+        for image in [default, "registry.example/team/python:v1"] {
             policy.check(default, Some(image)).unwrap();
         }
         for image in [
+            "local-rust:1",
             "registry.example/team-evil/a",
             "local-evil.example/image",
             "registry.example/team/a b",
@@ -818,6 +842,103 @@ mod tests {
         for invalid in [",", "repo/,,other/", "*", "https://registry.example/"] {
             assert!(invalid.parse::<WorkerImageAllowlist>().is_err());
         }
+    }
+
+    #[test]
+    fn worker_image_prefixes_respect_repository_tags_and_digests() {
+        use super::{WorkerImageAllowlist, WorkerImageError, validate_worker_image};
+
+        let default = "worker:stable";
+        let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let policy: WorkerImageAllowlist =
+            "ghcr.io/foo,ghcr.io/team/,localhost:5000/team,neha-worker"
+                .parse()
+                .unwrap();
+        for image in [
+            "ghcr.io/foo/img:1",
+            "ghcr.io/foo:v1",
+            &format!("ghcr.io/foo@{digest}"),
+            "ghcr.io/team/python:v1",
+            "localhost:5000/team/py:1",
+            "neha-worker:v1",
+            "ghcr.io/team/python@sha256:0123",
+        ] {
+            validate_worker_image(Some(image)).unwrap();
+            policy
+                .check(default, Some(image))
+                .unwrap_or_else(|error| panic!("{image}: {error}"));
+        }
+        for image in [
+            "ghcr.io/foobar/img:1",
+            "ghcr.io/foo-evil:1",
+            "ghcr.io/team-evil/py:1",
+            "localhost:5000/team-evil/py:1",
+            "neha-worker-evil:v1",
+            "neha-worker/evil:v1",
+            "ghcr.io/team/../other/evil:1",
+            "ghcr.io/team//img:1",
+            "ghcr.io/team/img?x=1",
+            "ghcr.io/team/img#frag",
+        ] {
+            let result = policy.check(default, Some(image));
+            if let Err(error) = &result {
+                assert!(matches!(
+                    error,
+                    WorkerImageError::NotAllowed | WorkerImageError::NotAReference
+                ));
+            }
+            assert!(result.is_err(), "{image}");
+        }
+        for image in [
+            "/ghcr.io/team/img:1",
+            "ghcr.io/team/img/",
+            "ghcr.io/team//img:1",
+            "ghcr.io/team/./img:1",
+            "ghcr.io/team/../other/img:1",
+            "ghcr.io/team/img?x=1",
+            "ghcr.io/team/img#frag",
+            "ghcr.io/team/img*",
+        ] {
+            assert_eq!(
+                validate_worker_image(Some(image)),
+                Err(WorkerImageError::NotAReference),
+                "{image}"
+            );
+        }
+        let prefixes: WorkerImageAllowlist = "worker:,ghcr.io/foo@,ghcr.io/team/".parse().unwrap();
+        prefixes.check(default, Some("worker:v1")).unwrap();
+        prefixes
+            .check(default, Some(&format!("ghcr.io/foo@{digest}")))
+            .unwrap();
+        prefixes.check(default, Some("ghcr.io/team/py:1")).unwrap();
+        assert_eq!(
+            prefixes.check(default, Some("worker:")),
+            Err(WorkerImageError::NotAllowed)
+        );
+        assert_eq!(
+            prefixes.check(default, Some("ghcr.io/foo@")),
+            Err(WorkerImageError::NotAllowed)
+        );
+        for invalid in ["/repo", "repo//img", "repo/../img", "repo?x", "repo#x", "*"] {
+            assert!(
+                invalid.parse::<WorkerImageAllowlist>().is_err(),
+                "{invalid}"
+            );
+        }
+        let namespace: WorkerImageAllowlist = "repo/".parse().unwrap();
+        namespace.check(default, Some("repo/img:1")).unwrap();
+        assert_eq!(
+            namespace.check(default, Some("repo:1")),
+            Err(WorkerImageError::NotAllowed)
+        );
+        let repository: WorkerImageAllowlist = "ghcr.io/team/python".parse().unwrap();
+        repository
+            .check(default, Some("ghcr.io/team/python:v1"))
+            .unwrap();
+        assert_eq!(
+            repository.check(default, Some("ghcr.io/team/python-evil:latest")),
+            Err(WorkerImageError::NotAllowed)
+        );
     }
 
     #[test]
