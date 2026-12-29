@@ -104,6 +104,25 @@ pub struct HostOrigin {
     pub cookie_name: String,
 }
 
+/// The business pool used for cluster ownership and cross-Pod coordination.
+/// A local deployment has no such pool, even in a PostgreSQL-enabled build.
+#[derive(Default)]
+pub enum ClusterPool {
+    /// No cross-process coordinator.
+    #[default]
+    Local,
+    /// The deployment's business pool, distinct from the control pool.
+    #[cfg(feature = "postgres")]
+    Postgres(sqlx::PgPool),
+}
+
+impl ClusterPool {
+    /// Whether the deployment needs cross-Pod ownership checks.
+    pub fn is_configured(&self) -> bool {
+        !matches!(self, Self::Local)
+    }
+}
+
 /// The host state a Deployment resolves before it hands authority to a
 /// [`ControlPlane`].
 ///
@@ -173,9 +192,8 @@ pub struct ControlPlaneInit {
     pub client_downloads: crate::client_downloads::ClientDownloads,
     /// The built-in Push Relay state.
     pub push_relay: std::sync::Arc<push_relay::PushRelay>,
-    #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
-    pub cluster_pool: Option<sqlx::PgPool>,
+    pub cluster_pool: ClusterPool,
     /// The deployment runtime installed behind the seam, once it exists.
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
     /// The running direct-access runtime, once `--direct` brought its P2P
@@ -266,9 +284,8 @@ pub struct ControlPlane {
     /// stream concurrency limits, per-channel rate limiting, and the
     /// in-process wake fanout.
     pub push_relay: std::sync::Arc<push_relay::PushRelay>,
-    #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
-    pub cluster_pool: Option<sqlx::PgPool>,
+    pub cluster_pool: ClusterPool,
     /// The deployment runtime installed behind the seam, once it exists.
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
     /// The running direct-access runtime, once `--direct` brought its P2P
@@ -321,7 +338,6 @@ impl ControlPlane {
             account_reservations: init.account_reservations,
             client_downloads: init.client_downloads,
             push_relay: init.push_relay,
-            #[cfg(feature = "postgres")]
             cluster_pool: init.cluster_pool,
             space_control: init.space_control,
             direct_access: init.direct_access,
@@ -850,7 +866,7 @@ impl ControlPlane {
         #[cfg(not(feature = "postgres"))]
         let _ = (namespace, key);
         #[cfg(feature = "postgres")]
-        if self.cluster_pool.is_some() {
+        if self.cluster_pool.is_configured() {
             // The lifecycle change lock lives on the dedicated directory lock
             // pool, never on the business pool: a holder's nested directory
             // queries must not compete with the transaction holding the lock.

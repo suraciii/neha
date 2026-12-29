@@ -205,7 +205,6 @@ fn push_safe_json_string(q: &mut Sql<'_>, column: &'static str, key: &'static st
                 .push(key)
                 .push("') ELSE NULL END) ELSE NULL END)");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             q.push("(CASE WHEN LENGTH(")
                 .push(column)
@@ -261,7 +260,6 @@ fn push_action_kinds(q: &mut Sql<'_>, tool: &'static str) {
             }
             q.push(", 1, 4096), '|||') ELSE NULL END) ELSE NULL END)");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             const PATHS: [&str; 4] = [
                 "{actions,0,kind}",
@@ -303,7 +301,6 @@ fn push_mcp_arg(q: &mut Sql<'_>) {
             push_sensitive_key_filter(q);
             q.push("))) ORDER BY mcp_scalar.rank, mcp_scalar.key LIMIT 1) ELSE NULL END) ELSE NULL END)");
         }
-        #[cfg(feature = "postgres")]
         Dialect::Postgres => {
             q.push("(CASE WHEN server_id IS NOT NULL AND LENGTH(arguments_json) = LENGTH(REPLACE(arguments_json, '\\u0000', '')) THEN (CASE WHEN jsonb_typeof(arguments_json::jsonb) = 'object' THEN (SELECT SUBSTR(mcp_scalar.scalar_text, 1, 4096) FROM (SELECT je.key AS key, CASE jsonb_typeof(je.value) WHEN 'string' THEN (je.value #>> '{}') WHEN 'number' THEN (je.value #>> '{}') WHEN 'boolean' THEN (je.value #>> '{}') ELSE NULL END AS scalar_text, CASE je.key");
             push_mcp_key_order(q);

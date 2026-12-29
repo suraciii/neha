@@ -21,9 +21,7 @@ use neha_record::store::rows::{BotCostTotals, RunCostTotals, UsageRecordRow};
 use neha_record::store::rows::{StoredMemberQuota, StoredQuotaPolicy};
 
 #[cfg(feature = "postgres")]
-use crate::postgres::cluster::ClusterNode;
-#[cfg(feature = "postgres")]
-use crate::postgres::lease::SpaceLease;
+use crate::postgres::{cluster::ClusterNode, lease::SpaceLease};
 
 use super::ProjectedStore;
 #[cfg(feature = "postgres")]

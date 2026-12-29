@@ -18,8 +18,6 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::stream::Stream;
 use neha::id::Id;
-#[cfg(feature = "postgres")]
-use neha_blob::blobs::Blobs;
 use neha_host_api::routes::ImportedSpace;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -48,7 +46,7 @@ pub(super) struct ImportSpaceQuery {
 /// Adapts an axum request body into a streamed `AsyncRead`.
 ///
 /// The body is read chunk by chunk; the archive never has to fit in memory.
-struct BodyReader {
+pub(in crate::runtime) struct BodyReader {
     stream: Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send>>,
     current: Bytes,
     done: bool,
@@ -101,7 +99,7 @@ impl AsyncRead for BodyReader {
 }
 
 /// One import failure, already safe to show a client.
-enum ImportError {
+pub(in crate::runtime) enum ImportError {
     /// An error the existing Host API error mapping already shapes.
     Host(HostApiError),
     /// A request or business refusal with its own status and code.
@@ -129,7 +127,7 @@ impl ImportError {
         }
     }
 
-    fn internal() -> Self {
+    pub(in crate::runtime) fn internal() -> Self {
         Self::Business {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "import_failed",
@@ -181,69 +179,15 @@ impl IntoResponse for ImportError {
 
 /// Where one import writes its Space data.
 #[derive(Clone)]
-struct ImportTarget {
-    space_path: std::path::PathBuf,
-    #[cfg(feature = "postgres")]
-    postgres_pool: Option<sqlx::PgPool>,
+pub(in crate::runtime) struct ImportTarget {
+    pub(in crate::runtime) space_path: std::path::PathBuf,
 }
 
 impl ImportTarget {
     fn for_space(hosting: &DeploymentRuntime, space_id: Id) -> Self {
         Self {
             space_path: hosting.space_path(space_id),
-            #[cfg(feature = "postgres")]
-            postgres_pool: hosting.cp.cluster_pool.clone(),
         }
-    }
-
-    async fn import(
-        &self,
-        hosting: &Arc<DeploymentRuntime>,
-        archive: BodyReader,
-        space_id: Id,
-        owner_subject: &str,
-        owner_display_name: &str,
-    ) -> Result<(), ImportError> {
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = self.postgres_pool.as_ref() {
-            let storage = hosting.cp.storage.for_space(space_id);
-            let blobs_dir = self.space_path.join("blobs");
-            let blobs = Blobs::open(&blobs_dir, &storage).map_err(|error| {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.import.blobs_open_failed",
-                    space = %space_id,
-                    error_kind = error.kind(),
-                    "the imported Space's File store could not be opened"
-                );
-                ImportError::internal()
-            })?;
-            return neha_space::transfer::import_postgres_archive(
-                pool,
-                &blobs,
-                archive,
-                space_id,
-                owner_subject,
-                owner_display_name,
-            )
-            .await
-            .map(|_| ())
-            .map_err(transfer_import_error);
-        }
-        let spaces_root = hosting.cp.config.root.join("spaces");
-        tokio::fs::create_dir_all(&spaces_root)
-            .await
-            .map_err(|_| ImportError::internal())?;
-        neha_space::transfer::import_sqlite_archive(
-            &self.space_path,
-            archive,
-            space_id,
-            owner_subject,
-            owner_display_name,
-        )
-        .await
-        .map(|_| ())
-        .map_err(transfer_import_error)
     }
 
     /// Removes every trace of a failed import and reports whether all cleanup
@@ -392,7 +336,33 @@ impl Drop for ImportCleanupGuard {
     }
 }
 
-fn transfer_import_error(error: neha_space::transfer::TransferError) -> ImportError {
+pub(in crate::runtime) async fn import_sqlite_target(
+    target: &ImportTarget,
+    hosting: &Arc<DeploymentRuntime>,
+    archive: BodyReader,
+    space_id: Id,
+    owner_subject: &str,
+    owner_display_name: &str,
+) -> Result<(), ImportError> {
+    let spaces_root = hosting.cp.config.root.join("spaces");
+    tokio::fs::create_dir_all(&spaces_root)
+        .await
+        .map_err(|_| ImportError::internal())?;
+    neha_space::transfer::import_sqlite_archive(
+        &target.space_path,
+        archive,
+        space_id,
+        owner_subject,
+        owner_display_name,
+    )
+    .await
+    .map(|_| ())
+    .map_err(transfer_import_error)
+}
+
+pub(in crate::runtime) fn transfer_import_error(
+    error: neha_space::transfer::TransferError,
+) -> ImportError {
     match error {
         neha_space::transfer::TransferError::InvalidArchive(_) => {
             ImportError::invalid("the archive is not a valid Space export")

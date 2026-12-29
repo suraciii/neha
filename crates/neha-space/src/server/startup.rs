@@ -62,28 +62,19 @@ use super::client::shell_recovery;
 use super::sessions::logout_space;
 use super::*;
 
+use super::backend::Backend;
+
+#[cfg(feature = "postgres")]
+mod postgres;
+
 #[cfg(feature = "postgres")]
 type ClusterNodeHandle = Arc<neha_record_sql::postgres::cluster::ClusterNode>;
 #[cfg(not(feature = "postgres"))]
-type ClusterNodeHandle = ();
+type ClusterNodeHandle = Arc<std::convert::Infallible>;
 #[cfg(feature = "postgres")]
 type DatabaseSelection = Option<neha_record_sql::postgres::Database>;
 #[cfg(not(feature = "postgres"))]
 type DatabaseSelection = Option<()>;
-
-#[cfg(feature = "postgres")]
-struct OpenedSpace {
-    store: Arc<ProjectedStore>,
-    record: Store,
-    identity: Identity,
-    ownership: Arc<dyn neha_record::ownership::OwnershipGuard>,
-    cluster_node: Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>>,
-    space_lease: Option<neha_record_sql::postgres::lease::SpaceLease>,
-}
-
-#[cfg(all(feature = "postgres", feature = "test-support"))]
-static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 /// Removes stale Space export artifacts left under `<home>/tmp` by a prior crash.
 ///
@@ -979,13 +970,12 @@ impl SpaceServer {
             neha_record_sql::postgres::Database::Sqlite => None,
         };
         #[cfg(feature = "postgres")]
-        let OpenedSpace {
+        let postgres::OpenedSpace {
             store,
             record,
             identity,
             ownership,
-            cluster_node,
-            space_lease,
+            backend,
         } = match database {
             neha_record_sql::postgres::Database::Postgres(pools) => {
                 let space_id = if let Some(space_id) = _space_id_override {
@@ -1003,7 +993,7 @@ impl SpaceServer {
                 .await?;
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
                 #[cfg(feature = "test-support")]
-                if FAIL_NEXT_OPEN
+                if postgres::FAIL_NEXT_OPEN
                     .lock()
                     .expect("activation failure injection")
                     .remove(&space_id)
@@ -1013,9 +1003,8 @@ impl SpaceServer {
                     ));
                 }
                 let cluster_node = record.cluster_node();
-                let space_lease = record.space_lease();
-                let lease = space_lease
-                    .clone()
+                let lease = record
+                    .space_lease()
                     .expect("a PostgreSQL Store holds its lease");
                 let store = record.open_projected().await?;
                 let ownership: Arc<dyn neha_record::ownership::OwnershipGuard> =
@@ -1023,13 +1012,15 @@ impl SpaceServer {
                 let identity =
                     Identity::open_postgres_fenced((*pools.business).clone(), space_id, lease)
                         .await?;
-                OpenedSpace {
+                postgres::OpenedSpace {
                     store,
                     record,
                     identity,
                     ownership,
-                    cluster_node,
-                    space_lease,
+                    backend: Backend {
+                        cluster_node,
+                        pg_pool,
+                    },
                 }
             }
             neha_record_sql::postgres::Database::Sqlite => {
@@ -1037,22 +1028,25 @@ impl SpaceServer {
                 apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
                 let store = record.open_projected().await?;
                 let identity = Identity::open(&home).await?;
-                OpenedSpace {
+                postgres::OpenedSpace {
                     store,
                     record,
                     identity,
                     ownership: home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
-                    cluster_node: None,
-                    space_lease: None,
+                    backend: Backend {
+                        cluster_node: None,
+                        pg_pool,
+                    },
                 }
             }
         };
         #[cfg(not(feature = "postgres"))]
-        let (store, record, identity, ownership): (
+        let (store, record, identity, ownership, backend): (
             Arc<ProjectedStore>,
             Store,
             Identity,
             Arc<dyn neha_record::ownership::OwnershipGuard>,
+            Backend,
         ) = {
             let record = Store::open_with_space(&home, space_id.as_deref()).await?;
             apply_workspace_archive_policy(&record, archive_policy, archive_always_on);
@@ -1063,6 +1057,7 @@ impl SpaceServer {
                 record,
                 identity,
                 home_lock.clone() as Arc<dyn neha_record::ownership::OwnershipGuard>,
+                Backend::default(),
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
@@ -1295,10 +1290,7 @@ impl SpaceServer {
             _home_lock: home_lock,
             ownership,
             record,
-            #[cfg(feature = "postgres")]
-            cluster_node,
-            #[cfg(feature = "postgres")]
-            space_lease,
+            backend,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
                 model: Arc::clone(&model),
@@ -1371,8 +1363,6 @@ impl SpaceServer {
             run_wake: std::sync::OnceLock::new(),
             run_deps: std::sync::OnceLock::new(),
             home,
-            #[cfg(feature = "postgres")]
-            pg_pool,
             storage,
             model,
             revocations,
@@ -1640,24 +1630,13 @@ impl SpaceServer {
         .await;
     }
 
-    /// Returns the shared Pod membership for PostgreSQL Spaces.
-    #[cfg(feature = "postgres")]
-    pub(crate) fn cluster_node(
-        &self,
-    ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
-        self.cluster_node.clone()
-    }
-
     /// Marks the Pod draining before shutdown releases any Space.
     ///
     /// Compute billing is intentionally flushed later by `stop_and_flush_billing`
     /// once active runs, background tasks, and accepted sockets have drained, so
     /// time elapsed during the drain window stays billed.
     pub(crate) async fn begin_drain(&self) {
-        #[cfg(feature = "postgres")]
-        if let Some(node) = self.cluster_node()
-            && let Err(error) = node.drain().await
-        {
+        if let Err(error) = self.backend.drain().await {
             tracing::warn!(
                 target: "neha::cluster",
                 event = "cluster.drain_failed",
@@ -1705,16 +1684,7 @@ impl SpaceServer {
 
     /// Closes this runtime immediately after local or database self-fencing.
     pub(crate) async fn fence_local(&self) -> bool {
-        let lost = self.ownership.assert_live().is_err() || {
-            #[cfg(feature = "postgres")]
-            {
-                self.cluster_node().is_some_and(|node| node.is_fenced())
-            }
-            #[cfg(not(feature = "postgres"))]
-            {
-                false
-            }
-        };
+        let lost = self.ownership.assert_live().is_err() || self.backend.is_fenced();
         if !lost {
             return false;
         }
@@ -1786,15 +1756,6 @@ impl SpaceServer {
             .clone()
     }
 
-    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) fn fail_next_open_for_test(space_id: Id) {
-        FAIL_NEXT_OPEN
-            .lock()
-            .expect("activation failure injection")
-            .insert(space_id);
-    }
-
     /// Opens a SQLite test Space whose File store is the given storage.
     ///
     /// Tests that exercise Workspace archives point the File store at a fake
@@ -1832,69 +1793,6 @@ impl SpaceServer {
             hosted_compute: None,
         });
         Self::open_delegated(options).await
-    }
-
-    /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) async fn open_postgres_for_test(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: Id,
-    ) -> Result<Self, ServerError> {
-        Self::open_postgres_for_test_with_clock(
-            home,
-            pool,
-            control_pool,
-            space_id,
-            Arc::new(crate::clock::SystemClock),
-        )
-        .await
-    }
-
-    /// Opens a PostgreSQL test runtime with an injected expiry clock.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    pub(crate) async fn open_postgres_for_test_with_clock(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: Id,
-        clock: Arc<dyn neha_record::clock::Clock>,
-    ) -> Result<Self, ServerError> {
-        let proxy = ProxyConfig::local_for_test();
-        let heartbeat = neha_record_sql::postgres::heartbeat_pool_from(&pool)
-            .await
-            .map_err(|error| ServerError::Postgres(error.to_string()))?;
-        let pools = Arc::new(neha_record_sql::postgres::PgPools {
-            business: Arc::new(pool),
-            control: Arc::new(control_pool),
-            heartbeat: Arc::new(heartbeat),
-        });
-        let mut options = SpaceOptions::new(home, WorkerPlan::LocalOnly, proxy.clone());
-        options.clock = clock;
-        options.delegated = Some(DelegatedSpaceOptions {
-            authority: Arc::new(super::test_support::TestSessionAuthority),
-            directory: Arc::new(super::test_support::TestSpaceDirectory),
-            space_id: Some(space_id.to_string()),
-            policy: Self::local_test_policy(proxy.deployment()),
-            cluster_node: None,
-            database: Some(neha_record_sql::postgres::Database::Postgres(pools)),
-            space_id_override: Some(space_id),
-            storage: None,
-            shared: None,
-            models: None,
-            deployment_plugins: None,
-            deployment_flags: None,
-            hosted_compute: None,
-        });
-        Self::open_with(options).await
-    }
-
-    /// The single-Space policy a test-only PostgreSQL open runs under.
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
-        DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
-            .expect("a single-origin policy needs no domain")
     }
 
     /// Recovers Runs interrupted before this start.
@@ -2762,10 +2660,7 @@ async fn resolve_path(path: &Path) -> Result<PathBuf, std::io::Error> {
 }
 
 async fn ready(State(server): State<Arc<SpaceServer>>) -> Response {
-    #[cfg(feature = "postgres")]
-    let fenced = server.cluster_node().is_some_and(|node| node.is_fenced());
-    #[cfg(not(feature = "postgres"))]
-    let fenced = false;
+    let fenced = server.is_fenced();
     if fenced {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3668,40 +3563,6 @@ mod projected_store_tests {
         server.store.checkpoint().await.unwrap();
     }
 
-    #[cfg(feature = "postgres")]
-    #[tokio::test]
-    async fn postgres_the_command_plane_and_projected_store_share_one_state() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
-        let control = neha_record_sql::postgres::control_pool_from(&pool)
-            .await
-            .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let space = Id::new();
-        let server = Arc::new(
-            SpaceServer::open_postgres_for_test(
-                Home::open(directory.path().join(space.to_string())).unwrap(),
-                (*pool).clone(),
-                control,
-                space,
-            )
-            .await
-            .unwrap(),
-        );
-
-        assert!(Arc::ptr_eq(&server.store, &server.plane.store));
-        assert!(server.store.shared_state().ptr_eq(&server.state));
-        server.store.drain().await;
-        server.store.checkpoint().await.unwrap();
-        drop(server);
-        pool.close().await;
-        neha_record_sql::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
-    }
-
     #[tokio::test]
     async fn metrics_and_diagnostics_use_projected_run_rows() {
         struct RestoreToken;
@@ -4399,48 +4260,6 @@ mod accepted_socket_passivation_tests {
             "dropping the accepted socket restores passivity"
         );
         server.close();
-    }
-}
-
-#[cfg(all(test, feature = "postgres"))]
-mod cluster_fencing_ready_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn ready_reports_503_while_the_cluster_node_is_fenced() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL ready fencing test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, schema) = neha_record_sql::postgres::test_pool(&url).await.unwrap();
-        let control = neha_record_sql::postgres::control_pool_from(&pool)
-            .await
-            .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let space = Id::new();
-        let home = crate::home::Home::open(directory.path().join("space")).unwrap();
-        let server = Arc::new(
-            crate::server::test_support::open_postgres(home, (*pool).clone(), control, space)
-                .await
-                .unwrap(),
-        );
-        assert_eq!(
-            ready(State(Arc::clone(&server))).await.status(),
-            StatusCode::OK
-        );
-        server
-            .cluster_node()
-            .expect("a PostgreSQL Space has a Pod membership")
-            .expire_watchdog_for_test();
-        assert_eq!(
-            ready(State(Arc::clone(&server))).await.status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        drop(server);
-        pool.close().await;
-        neha_record_sql::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 }
 

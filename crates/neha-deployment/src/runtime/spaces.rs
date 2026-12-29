@@ -81,23 +81,14 @@ impl DeploymentRuntime {
         id: Id,
         ignore_owner_lookup_error: bool,
     ) -> Result<(control::Owner, u64), HostingError> {
-        let target = match &self.placement {
-            SpacePlacement::InProcess { .. } => control::Owner::Local { epoch: 0 },
-            SpacePlacement::Cluster { .. } => {
-                #[cfg(feature = "postgres")]
-                {
-                    if ignore_owner_lookup_error {
-                        self.owner(id).await.unwrap_or(control::Owner::Unavailable)
-                    } else {
-                        self.owner(id).await?
-                    }
-                }
-                #[cfg(not(feature = "postgres"))]
-                {
-                    let _ = ignore_owner_lookup_error;
-                    control::Owner::Unavailable
-                }
+        let target = if self.placement.is_cluster() {
+            if ignore_owner_lookup_error {
+                self.owner(id).await.unwrap_or(control::Owner::Unavailable)
+            } else {
+                self.owner(id).await?
             }
+        } else {
+            control::Owner::Local { epoch: 0 }
         };
         let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
         let target = match target {
@@ -121,24 +112,23 @@ impl DeploymentRuntime {
         epoch: u64,
         stop_local_runtime: bool,
     ) -> Result<(), FencedStopError> {
-        match &self.placement {
-            SpacePlacement::Cluster { .. } => {
-                let request = match kind {
-                    FencedStopKind::Freeze => control::ControlRequest::Freeze {
-                        space_id: id,
-                        epoch,
-                    },
-                    FencedStopKind::Delete => control::ControlRequest::Delete {
-                        space_id: id,
-                        epoch,
-                    },
-                };
-                self.deliver_control_to(request, target, true)
-                    .await
-                    .map(|_| ())
-                    .map_err(FencedStopError::Control)
-            }
-            SpacePlacement::InProcess { .. } => match kind {
+        if self.placement.is_cluster() {
+            let request = match kind {
+                FencedStopKind::Freeze => control::ControlRequest::Freeze {
+                    space_id: id,
+                    epoch,
+                },
+                FencedStopKind::Delete => control::ControlRequest::Delete {
+                    space_id: id,
+                    epoch,
+                },
+            };
+            self.deliver_control_to(request, target, true)
+                .await
+                .map(|_| ())
+                .map_err(FencedStopError::Control)
+        } else {
+            match kind {
                 FencedStopKind::Delete => {
                     let workers = self
                         .stop_space_workers_at(id, true, epoch)
@@ -157,7 +147,7 @@ impl DeploymentRuntime {
                         .await
                         .map_err(FencedStopError::Workers)
                 }
-            },
+            }
         }
     }
 
@@ -250,52 +240,11 @@ impl DeploymentRuntime {
         Ok(ran)
     }
 
-    /// Removes every database, File store, and local-directory artifact for a
-    /// `creating` Space whose import or bootstrap did not complete.
-    pub(super) async fn cleanup_creating_space_artifacts(&self, space_id: Id) -> bool {
-        let mut cleaned = true;
-        #[cfg(feature = "postgres")]
-        let is_postgres = self.cp.cluster_pool.is_some();
-        #[cfg(not(feature = "postgres"))]
-        let is_postgres = false;
-        if is_postgres {
-            #[cfg(feature = "postgres")]
-            if let Some(pool) = self.cp.cluster_pool.as_ref()
-                && let Err(error) =
-                    neha_space::transfer::cleanup_postgres_space_rows(pool, space_id).await
-            {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.space.import.row_cleanup_failed",
-                    space = %space_id,
-                    error = %error,
-                    "a creating Space's database rows could not be removed"
-                );
-                cleaned = false;
-            }
-            match &self.cp.storage {
-                Storage::S3(base) => {
-                    if let Err(error) = neha_blob::blobs::purge_s3_space(base, space_id).await {
-                        tracing::warn!(
-                            target: "neha::hosting",
-                            event = "hosting.space.import.blob_cleanup_failed",
-                            space = %space_id,
-                            error_kind = error.kind(),
-                            "a creating Space's File store objects could not be purged"
-                        );
-                        cleaned = false;
-                    }
-                }
-                Storage::Local => {}
-            }
-        } else {
-            neha_space::transfer::cleanup_sqlite_space_dir(&self.space_path(space_id));
-            self.cleanup_sqlite_import_staging_dirs(space_id);
-        }
-        if self.remove_space_directory(space_id).await.is_err() {
-            cleaned = false;
-        }
-        cleaned
+    /// Removes one incomplete SQLite create's local Space directory and any
+    /// sibling import staging directories.
+    pub(in crate::runtime) fn cleanup_sqlite_creating_space_contents(&self, space_id: Id) {
+        neha_space::transfer::cleanup_sqlite_space_dir(&self.space_path(space_id));
+        self.cleanup_sqlite_import_staging_dirs(space_id);
     }
 
     /// Removes any sibling `<space_id>.import-*` staging directories left behind

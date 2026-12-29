@@ -25,7 +25,6 @@ use neha_record::store::PruneEventsReport;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::AppendResult;
-#[cfg(feature = "postgres")]
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
@@ -1457,7 +1456,6 @@ pub async fn read_history_snapshot(
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild and migration can validate sequence continuity before
 /// skipping them.
-#[cfg(feature = "postgres")]
 pub async fn read_raw_events_from(
     connection: &mut SqliteConnection,
     cursor: Seq,

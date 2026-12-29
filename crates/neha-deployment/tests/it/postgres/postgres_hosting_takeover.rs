@@ -1,7 +1,5 @@
 //! The Hosting claim path keeps a live draining Owner and takes over an expired one.
 
-#![cfg(feature = "postgres")]
-
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;

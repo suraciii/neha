@@ -23,8 +23,6 @@ use crate::identity::{
 use crate::secrets::{Secrets, SecretsError};
 use neha_record_sql::store::{AppendRequest, P2pPeer, P2pPeerKind, ReasoningWrite, Store};
 
-#[cfg(feature = "postgres")]
-mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
@@ -32,10 +30,6 @@ pub(super) struct ContractStores {
     pub(super) identity: Arc<Identity>,
     _directory: TempDir,
 }
-
-#[cfg(feature = "postgres")]
-static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
 pub(super) trait ContractFixture {
     async fn open() -> ContractStores;
@@ -760,4 +754,4 @@ macro_rules! contract_tests {
 
 contract_tests!(sqlite, sqlite_fixture::SqliteFixture);
 #[cfg(feature = "postgres")]
-contract_tests!(postgres, postgres_fixture::PostgresFixture);
+mod postgres_tests;

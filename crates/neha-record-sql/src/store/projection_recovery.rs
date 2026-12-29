@@ -9,8 +9,6 @@ use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_record::projection::ProjectionTable;
-#[cfg(feature = "postgres")]
-use neha_record::state::State;
 use serde_json::json;
 use sqlx::Row;
 use sqlx::{Value, ValueRef};
@@ -74,48 +72,6 @@ async fn set_sqlite_min_reader(pool: &sqlx::SqlitePool, version: i64) {
 
 /// Runs the offline migration seq0 rebuild transaction used as the PostgreSQL
 /// parity oracle now that runtime open no longer rebuilds projections.
-#[cfg(feature = "postgres")]
-async fn offline_pg_rebuild(pool: &sqlx::PgPool, space: Id) -> (State, Seq) {
-    let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
-        .await
-        .unwrap();
-    let rebuilt = crate::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    rebuilt
-}
-
-#[cfg(feature = "postgres")]
-async fn postgres_marker(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
-    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
-        .bind(*space.as_uuid())
-        .bind(key)
-        .fetch_optional(tx.conn_mut())
-        .await
-        .unwrap()
-}
-
-#[cfg(feature = "postgres")]
-async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, version: i64) {
-    let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
-         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(*space.as_uuid())
-    .bind(version.to_string())
-    .execute(tx.conn_mut())
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-}
-
 fn joined(user: Id, name: &str) -> EventDraft {
     EventDraft::new(
         EventKind::UserJoined,
@@ -1748,38 +1704,6 @@ async fn assert_bot_template_links_follow_their_events(pool: &sqlx::SqlitePool, 
     .unwrap();
     assert_eq!(orphans, 0, "a template link outlived its Bot");
 }
-#[cfg(feature = "postgres")]
-fn file_corpus() -> (Id, Id, Vec<EventDraft>) {
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let file = Id::new();
-    let drafts = vec![
-        joined(owner, "Owner"),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(owner),
-            json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/recovery"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(owner),
-            json!({"bot":bot,"owner":owner,"name":"Recovery","computer":computer,"chat":chat}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(owner),
-            json!({"chat":chat,"owner":owner,"bot":bot}),
-        ),
-        EventDraft::new(
-            EventKind::FileAdded,
-            Author::User(owner),
-            json!({"file":file,"chat":chat,"name":"report.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
-        ),
-    ];
-    (chat, file, drafts)
-}
 #[tokio::test]
 async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
     for table in ["questions", "file_scopes"] {
@@ -1902,364 +1826,6 @@ async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
         pool.close().await;
     }
 }
-#[cfg(feature = "postgres")]
-async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id, ids: &ParityIds) {
-    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
-        let runs: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1 AND run_id = $2")
-                .bind(*space.as_uuid())
-                .bind(run.to_string())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
-        assert_eq!(runs, 0, "a scoped cascade leaves no run row");
-        let actions: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM run_actions WHERE space_id = $1 AND run_id = $2",
-        )
-        .bind(*space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(actions, 0, "a scoped cascade leaves no action row");
-        let active_runs: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM active_runs WHERE space_id = $1 AND run_id = $2",
-        )
-        .bind(*space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(active_runs, 0, "a scoped cascade leaves no active_runs row");
-        let active_entries: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM active_run_entries WHERE space_id = $1 AND run_id = $2",
-        )
-        .bind(*space.as_uuid())
-        .bind(run.to_string())
-        .fetch_one(tx.conn_mut())
-        .await
-        .unwrap();
-        assert_eq!(
-            active_entries, 0,
-            "a scoped cascade leaves no active_run_entries row"
-        );
-    }
-    let orphan_actions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM run_actions a \
-         WHERE a.space_id = $1 \
-           AND NOT EXISTS (SELECT 1 FROM runs r \
-                           WHERE r.space_id = $1 AND r.run_id = a.run_id)",
-    )
-    .bind(*space.as_uuid())
-    .fetch_one(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(orphan_actions, 0, "an action outlived its run");
-    let links: Vec<(String, String)> = sqlx::query_as(
-        "SELECT page_id, token_hash FROM page_public_links \
-         WHERE space_id = $1 ORDER BY page_id",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(
-        links,
-        vec![(ids.public_link_pages[1].to_string(), public_link_token(4))],
-        "only the transfer Page keeps a public link after the cascades"
-    );
-    let template_links: Vec<(String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT bot_id, token_hash, revoked_at IS NOT NULL \
-         FROM bot_template_links WHERE space_id = $1 ORDER BY bot_id",
-    )
-    .bind(*space.as_uuid())
-    .fetch_all(tx.conn_mut())
-    .await
-    .unwrap();
-    let mut expected_template_links = vec![
-        (
-            ids.template_link_bot.to_string(),
-            Some(public_link_token(7)),
-            false,
-        ),
-        (ids.template_link_tombstone_bot.to_string(), None, true),
-    ];
-    expected_template_links.sort_by(|left, right| left.0.cmp(&right.0));
-    assert_eq!(
-        template_links, expected_template_links,
-        "only the updated and revoked Bots keep template link rows after the cascades"
-    );
-    let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
-    )
-    .bind(*space.as_uuid())
-    .bind(ids.root.to_string())
-    .fetch_one(tx.conn_mut())
-    .await
-    .unwrap();
-    assert_eq!(
-        status, "waiting",
-        "a removed Run must not hold the Thread's last status"
-    );
-}
-
-#[cfg(feature = "postgres")]
-/// The startup gate is the real lease/manifest/trust path, not a compile-time
-/// switch: every build compiles this code. A fresh Space and one repaired by
-/// the owner expansion open; a missing additive object refuses and names the
-/// expansion, and adding it back lets a rolling restart proceed.
-#[tokio::test]
-async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_objects() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    crate::postgres::initialize(&admin).await.unwrap();
-    let space = Id::new();
-
-    // A fresh Space opens with the current schema.
-    Store::open_postgres((*pool).clone(), space)
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
-
-    // Without an additive schema 63/64 table the runtime admission refuses and
-    // names the owner-side expansion, exactly as a Pod without the owner URL
-    // sees it. Each table is checked on its own.
-    for table in ["p2p_peers", "digest_watermarks"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let error = match Store::open_postgres((*pool).clone(), space).await {
-            Ok(_) => panic!("startup accepted a schema without {table}"),
-            Err(error) => error,
-        };
-        assert!(
-            error.to_string().contains("migrate-schema --expand"),
-            "{table}: {error}"
-        );
-
-        // Expand repairs the schema; a normal rolling restart then opens the
-        // Space.
-        let mut connection = admin.acquire().await.unwrap();
-        crate::postgres::schema::expand_space_in_tx(&mut connection)
-            .await
-            .unwrap();
-        crate::postgres::schema::ensure_concurrent_space_indexes(&mut connection)
-            .await
-            .unwrap();
-        drop(connection);
-    }
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
-         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"
-    )))
-    .execute(&admin)
-    .await
-    .unwrap();
-    Store::open_postgres((*pool).clone(), space)
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
-    admin.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let ids = append_parity_corpus(&projected).await;
-    assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
-    let incremental = postgres_dump(&pool, space).await;
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-    offline_pg_rebuild(&pool, space).await;
-    let rebuilt = postgres_dump(&pool, space).await;
-    assert_eq!(
-        incremental, rebuilt,
-        "PostgreSQL incremental rows differ from rebuild"
-    );
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (chat, file, drafts) = file_corpus();
-    let ids = projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:snapshot-setup".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    let owner = match ids.events.first().map(|event| event.author) {
-        Some(Author::User(owner)) => owner,
-        other => panic!("unexpected corpus author {other:?}"),
-    };
-    let bot = Id::new();
-    let computer = Id::new();
-    let second_chat = Id::new();
-
-    // Moving the same File ID into a second Conversation ensures both File
-    // projections match a seq0 rebuild.
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:snapshot-tail".to_owned(),
-            vec![
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/tail"}),
-                ),
-                EventDraft::new(
-                    EventKind::BotCreated,
-                    Author::User(owner),
-                    json!({"bot":bot,"owner":owner,"name":"Tail","computer":computer,"chat":second_chat}),
-                ),
-                EventDraft::new(
-                    EventKind::ChatCreated,
-                    Author::User(owner),
-                    json!({"chat":second_chat,"owner":owner,"bot":bot}),
-                ),
-                EventDraft::new(
-                    EventKind::FileAdded,
-                    Author::User(owner),
-                    json!({"file":file,"chat":second_chat,"name":"tail.csv","media_type":"text/csv","size":2,"sha256":"b".repeat(64)}),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-
-    let incremental = postgres_dump(&pool, space).await;
-    let incremental_state = projected.shared_state().read().unwrap().clone();
-    drop(projected);
-    let (rebuilt_state, rebuilt_seq) = offline_pg_rebuild(&pool, space).await;
-    let rebuilt = postgres_dump(&pool, space).await;
-    assert_eq!(
-        incremental, rebuilt,
-        "incremental multi-chat File projection rows differ from the seq0 rebuild"
-    );
-    let (snapshot_state, snapshot_seq) = crate::store::postgres::load_projection(&pool, space)
-        .await
-        .unwrap();
-    assert_eq!(snapshot_seq, rebuilt_seq);
-    let _ = (&incremental_state, &rebuilt_state);
-    assert!(snapshot_state.file_of(chat, file).is_some());
-    assert!(snapshot_state.file_of(second_chat, file).is_some());
-    assert!(
-        record
-            .reader()
-            .files_in_scope(chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    assert!(
-        record
-            .reader()
-            .files_in_scope(second_chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-}
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    sqlx::query("DROP TABLE questions")
-        .execute(&admin)
-        .await
-        .unwrap();
-    drop(projected);
-
-    let error = record.projection_metadata().await.unwrap_err();
-    assert!(error.to_string().contains("questions"), "{error}");
-    let error = match record.open_projected().await {
-        Ok(_) => panic!("a missing core projection table was served"),
-        Err(error) => error,
-    };
-    assert!(error.to_string().contains("questions"), "{error}");
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    // A fresh startup has no owner URL, so admission must refuse the corrupt
-    // schema before any Space is served. A missing baseline table is not a
-    // rollout object: expanding cannot recreate it.
-    let refused = Store::open_postgres((*pool).clone(), space).await;
-    let error = match refused {
-        Ok(_) => panic!("startup accepted a missing core projection table"),
-        Err(error) => error,
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("missing required Space baseline objects")
-            && !error.to_string().contains("--expand"),
-        "{error}"
-    );
-    admin.close().await;
-    pool.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
-}
-
 async fn marker(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
     sqlx::query_scalar("SELECT value FROM meta WHERE key = ?")
         .bind(key)
@@ -2303,52 +1869,6 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
                         } else {
                             panic!("unsupported SQLite value in projection dump")
                         }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("|")
-            })
-            .collect::<Vec<_>>();
-        values.sort();
-        dump.insert(table.to_owned(), values);
-    }
-    dump
-}
-
-#[cfg(feature = "postgres")]
-async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<String>> {
-    let mut dump = BTreeMap::new();
-    let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
-        .await
-        .unwrap();
-    for table in ProjectionTable::ALL.map(ProjectionTable::name) {
-        let columns = sqlx::query_scalar::<_, String>(
-            "SELECT column_name FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = $1 \
-             AND column_name <> 'space_id' ORDER BY ordinal_position",
-        )
-        .bind(table)
-        .fetch_all(tx.conn_mut())
-        .await
-        .unwrap();
-        let selection = columns
-            .iter()
-            .map(|column| format!("{column}::text AS {column}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {selection} FROM {table}"
-        )))
-        .fetch_all(tx.conn_mut())
-        .await
-        .unwrap();
-        let mut values = rows
-            .iter()
-            .map(|row| {
-                columns
-                    .iter()
-                    .map(|column| {
-                        row.get::<Option<String>, _>(column.as_str())
-                            .map_or_else(|| "null".to_owned(), |value| format!("t:{value}"))
                     })
                     .collect::<Vec<_>>()
                     .join("|")
@@ -2778,105 +2298,6 @@ async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missin
         err.to_string().contains("events shape"),
         "offline verify must reject missing middle event: {err}"
     );
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    // Keep the schema-77 compatibility gate active before the append that this
-    // test deliberately corrupts.
-    set_postgres_min_reader(&pool, space, 77).await;
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:pg-corpus".to_owned(),
-            recovery_corpus(),
-        ))
-        .await
-        .unwrap();
-    let expected_state = projected.shared_state().read().unwrap().clone();
-    let last = projected.last_seq().await.unwrap();
-    assert_eq!(last, Seq::from_i64(4).unwrap());
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let before = postgres_dump(&pool, space).await;
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let error = match record.open_projected().await {
-        Ok(_) => panic!("PostgreSQL runtime open must fail closed without projection_seq"),
-        Err(error) => error,
-    };
-    assert!(
-        matches!(error, StoreError::Refused(ref reason)
-            if reason.contains("saved state cursor is missing")),
-        "unexpected error: {error}"
-    );
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(postgres_marker(&pool, space, "projection_seq").await, None);
-    assert_eq!(
-        postgres_dump(&pool, space).await,
-        before,
-        "a refused open must not clear or rewrite projection rows"
-    );
-
-    // Offline migration rebuild remains the legal seq0 recovery path.
-    offline_pg_rebuild(&pool, space).await;
-    assert_eq!(
-        postgres_marker(&pool, space, "projection_seq")
-            .await
-            .as_deref(),
-        Some("4")
-    );
-    assert_eq!(
-        postgres_marker(&pool, space, "hot_state_manifest_version")
-            .await
-            .as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    neha_record::entities::verify_hot_state_parity(
-        &projected.shared_state().read().unwrap(),
-        &expected_state,
-    )
-    .unwrap();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the record is no longer shared")
-        .close()
-        .await
-        .unwrap();
     pool.close().await;
 }
 
@@ -3334,74 +2755,6 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     );
     let reopened_again = record.open_projected().await.unwrap();
     close_sqlite(record, reopened_again).await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically_to_replay() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let space = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let (active_run, decided_approval, decided_question, answered_vault_req) =
-        append_hot_hydration_edge_cases(&projected).await;
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let metadata = record.projection_metadata().await.unwrap();
-    assert_eq!(
-        metadata.trust(),
-        neha_record::projection::ProjectionTrust::Trusted
-    );
-    let hydrated =
-        neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
-            .unwrap();
-    assert!(hydrated.attended_runs.contains(&active_run));
-    assert!(hydrated.questions.contains_key(&decided_question));
-    assert!(
-        record
-            .reader()
-            .approval_by_id(decided_approval)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        record
-            .reader()
-            .vault_request(answered_vault_req)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
-    let reopened = record.open_projected().await.unwrap();
-    assert!(
-        reopened
-            .shared_state()
-            .read()
-            .unwrap()
-            .attended_runs
-            .contains(&active_run)
-    );
-    reopened.checkpoint().await.unwrap();
-    drop(reopened);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-    pool.close().await;
 }
 
 #[tokio::test]
@@ -4644,417 +3997,6 @@ async fn sqlite_cold_reopen_survives_orphaned_quiet_standing_runs_after_work_rem
     close_sqlite(reopened_record, reopened).await;
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let now = Timestamp::now();
-    let day_us = 86_400_000_000_i64;
-    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
-    let older_fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - 2 * day_us).unwrap();
-    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
-
-    // 1. Strict non-monotonic timestamps: seq=1 newer fresh, seq=2 old, seq=3
-    //    older fresh (cutoff <= seq3 < seq1) -> floor_seq must stay 0.
-    let space_prune = Id::new();
-    let rec = Arc::new(
-        Store::open_postgres((*pool).clone(), space_prune)
-            .await
-            .unwrap(),
-    );
-    let proj = rec.open_projected().await.unwrap();
-    for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
-        proj.append(
-            AppendRequest::new(
-                Id::new(),
-                format!("pg-non-mono:{idx}"),
-                vec![joined(Id::new(), &format!("PgMono{idx}"))],
-            )
-            .with_at(ts),
-        )
-        .await
-        .unwrap();
-    }
-    let report = proj.prune_events(7, 1, now).await.unwrap();
-    assert_eq!(report.floor_seq, Seq::ZERO);
-    assert_eq!(report.deleted_events, 0);
-    assert_eq!(
-        rec.events_from(Seq::ZERO, 10).await.unwrap().events.len(),
-        3
-    );
-    drop(proj);
-    Arc::try_unwrap(rec)
-        .ok()
-        .expect("record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    // 2. 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) orphaned quiet runs after
-    //    AutomationRemoved survive cold reopen on PostgreSQL.
-    let space_quiet = Id::new();
-    let rec_q = Arc::new(
-        Store::open_postgres((*pool).clone(), space_quiet)
-            .await
-            .unwrap(),
-    );
-    let proj_q = rec_q.open_projected().await.unwrap();
-    let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
-    proj_q
-        .append(
-            AppendRequest::new(
-                Id::new(),
-                "pg-orphan-quiet".to_owned(),
-                orphan_quiet_standing_drafts(sched, 270),
-            )
-            .with_at(sched),
-        )
-        .await
-        .unwrap();
-    drop(proj_q);
-    Arc::try_unwrap(rec_q)
-        .ok()
-        .expect("record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    let reopened_rec = Arc::new(
-        Store::open_postgres((*pool).clone(), space_quiet)
-            .await
-            .unwrap(),
-    );
-    let reopened = reopened_rec
-        .open_projected()
-        .await
-        .expect("PG cold reopen must succeed after >256 quiet runs remain for removed Automation");
-    assert!(
-        reopened
-            .shared_state()
-            .read()
-            .unwrap()
-            .automation
-            .is_empty()
-    );
-    assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);
-    drop(reopened);
-    Arc::try_unwrap(reopened_rec)
-        .ok()
-        .expect("record is no longer shared")
-        .close()
-        .await
-        .unwrap();
-
-    pool.close().await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
-        .await
-        .unwrap();
-
-    let space = Id::new();
-    let now = Timestamp::now();
-    let day_us = 86_400_000_000_i64;
-    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
-    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
-
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    let old_cmd = Id::new();
-    let fresh_cmd = Id::new();
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let run_id = Id::new();
-    let msg_id = Id::new();
-    let pg_run_cmd = Id::new();
-    projected
-        .append(
-            AppendRequest::new(
-                old_cmd,
-                "pg-ret:old".to_owned(),
-                vec![
-                    joined(owner, "PgAlice"),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/ws",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot,
-                            "owner": owner,
-                            "computer": computer,
-                            "name": "pg-helper",
-                            "chat": Id::new(),
-                        }),
-                    ),
-                ],
-            )
-            .with_at(old_ts)
-            .with_result(json!({"ok": true})),
-        )
-        .await
-        .unwrap();
-    projected
-        .append(
-            AppendRequest::new(
-                fresh_cmd,
-                "pg-ret:fresh".to_owned(),
-                vec![
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat": chat, "owner": owner, "bot": bot}),
-                    ),
-                    EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::User(owner),
-                        json!({"message": msg_id, "chat": chat, "text": "hello"}),
-                    ),
-                    EventDraft::new(
-                        EventKind::RunQueued,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run_id,
-                            "chat": chat,
-                            "bot": bot,
-                            "command": pg_run_cmd,
-                            "message": msg_id,
-                        }),
-                    )
-                    .acting(owner),
-                ],
-            )
-            .with_at(fresh_ts)
-            .with_result(json!({"ok": true})),
-        )
-        .await
-        .unwrap();
-
-    // 2. Bounded event retention prunes expired events at the current schema.
-    let pruned = projected.prune_events(7, 3, now).await.unwrap();
-    assert_eq!(pruned.floor_seq, Seq::from_i64(3).unwrap());
-    assert_eq!(pruned.deleted_events, 3);
-
-    // Cursor < floor_seq returns CursorExpired; idempotent replay after pruning succeeds.
-    assert!(matches!(
-        record.events_from(Seq::from_i64(2).unwrap(), 10).await,
-        Err(neha_record::store::StoreError::CursorExpired { .. })
-    ));
-    let replay = projected
-        .append(AppendRequest::new(
-            old_cmd,
-            "pg-ret:old".to_owned(),
-            vec![joined(Id::new(), "Dup")],
-        ))
-        .await
-        .unwrap();
-    assert!(replay.existing);
-    assert!(replay.events.is_empty());
-    assert_eq!(replay.last_seq, Seq::from_i64(3).unwrap());
-    assert_eq!(replay.result, Some(json!({"ok": true})));
-
-    // 3. Commands TTL pruning respects PG exclusions + pg_input_is_valid.
-    let cmd_in_flight = Id::new();
-    let cmd_internal_null_result = Id::new();
-    let cmd_unsettled = Id::new();
-    let cmd_corrupt_json = Id::new();
-    let cmd_settled_queued = Id::new();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        for (id, last_seq, result) in [
-            (cmd_in_flight, 0_i64, None),
-            (cmd_internal_null_result, 2, None),
-            (cmd_unsettled, 0, Some(r#"{"status":"running"}"#)),
-            (cmd_corrupt_json, 0, Some("not-json")),
-            (
-                cmd_settled_queued,
-                0,
-                Some(r#"{"status":"queued","settled":true}"#),
-            ),
-            (pg_run_cmd, 0, Some(r#"{"ok":true}"#)),
-        ] {
-            sqlx::query(
-                "INSERT INTO commands (space_id, command_id, fingerprint, first_seq, last_seq, result, created_at) \
-                 VALUES ($1, $2, 'fp', $3, $3, $4, $5)",
-            )
-            .bind(*space.as_uuid())
-            .bind(id.to_string())
-            .bind(last_seq)
-            .bind(result)
-            .bind(old_ts.as_microseconds())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        }
-        tx.commit().await.unwrap();
-    }
-    let deleted_cmds = projected.prune_expired_commands(7, now).await.unwrap();
-    assert_eq!(deleted_cmds, 4);
-    let remaining_pg: Vec<String> = {
-        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let rows: Vec<String> =
-            sqlx::query_scalar("SELECT command_id FROM commands WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .fetch_all(tx.conn_mut())
-                .await
-                .unwrap();
-        tx.commit().await.unwrap();
-        rows
-    };
-    for must_keep in [fresh_cmd, cmd_in_flight, cmd_unsettled, pg_run_cmd] {
-        assert!(
-            remaining_pg.iter().any(|id| id == &must_keep.to_string()),
-            "protected PG command {must_keep} was unexpectedly pruned: {remaining_pg:?}"
-        );
-    }
-    for must_drop in [
-        old_cmd,
-        cmd_internal_null_result,
-        cmd_corrupt_json,
-        cmd_settled_queued,
-    ] {
-        assert!(
-            !remaining_pg.iter().any(|id| id == &must_drop.to_string()),
-            "expired PG command {must_drop} should have been pruned"
-        );
-    }
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    // 4. Batched cold-Space purge over >5,000 events (multi-batch) preserves fencing tombstone & is retry-idempotent.
-    let purge_space = Id::new();
-    let record = Arc::new(
-        Store::open_postgres((*pool).clone(), purge_space)
-            .await
-            .unwrap(),
-    );
-    let projected = record.open_projected().await.unwrap();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "pg-purge:seed".to_owned(),
-            vec![joined(Id::new(), "Seed")],
-        ))
-        .await
-        .unwrap();
-    drop(projected);
-    assert!(matches!(
-        crate::store::postgres::purge(&pool, purge_space).await,
-        Err(crate::store::SqlError::AlreadyOwned)
-    ));
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
-
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, purge_space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
-             SELECT $1, g, 'space_updated', 'authority', 1, 0, '{}', NULL, NULL, '{}' \
-             FROM generate_series(2, 5201) AS g",
-        )
-        .bind(*purge_space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        sqlx::query("UPDATE space_cursors SET last_seq = 5201 WHERE space_id = $1")
-            .bind(*purge_space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    let token_before: i64 =
-        sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
-            .bind(*purge_space.as_uuid())
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-
-    crate::store::postgres::purge(&pool, purge_space)
-        .await
-        .unwrap();
-
-    let remaining_events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
-            .bind(*purge_space.as_uuid())
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    let remaining_meta: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
-        .bind(*purge_space.as_uuid())
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    let remaining_cursors: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_cursors WHERE space_id = $1")
-            .bind(*purge_space.as_uuid())
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(
-        (remaining_events, remaining_meta, remaining_cursors),
-        (0, 0, 0)
-    );
-
-    let tombstone: (Option<uuid::Uuid>, i64, bool) = sqlx::query_as(
-        "SELECT owner_pod_id, fencing_token, draining FROM space_leases WHERE space_id = $1",
-    )
-    .bind(*purge_space.as_uuid())
-    .fetch_one(&admin)
-    .await
-    .unwrap();
-    assert_eq!(tombstone, (None, token_before + 1, true));
-
-    crate::store::postgres::purge(&pool, purge_space)
-        .await
-        .unwrap();
-    let token_after_retry: i64 =
-        sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
-            .bind(*purge_space.as_uuid())
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-    assert_eq!(token_after_retry, token_before + 2);
-
-    admin.close().await;
-    pool.close().await;
-}
-
 #[tokio::test]
 async fn sqlite_v50_cold_reopen_keeps_six_large_collections_evicted_and_preserves_wakeup_and_grants()
  {
@@ -5689,246 +4631,1301 @@ async fn sqlite_vault_answered_in_same_batch_as_sibling_vault_requested_updates_
 }
 
 #[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_prune_space_events_guards_and_begin_read_readonly() {
-    let Some(url) = crate::postgres::test_database_url() else {
-        return;
-    };
-    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-    let admin = crate::postgres::test_admin_pool(&url, &schema)
+mod postgres_tests {
+    use super::*;
+    use neha_record::state::State;
+
+    async fn offline_pg_rebuild(pool: &sqlx::PgPool, space: Id) -> (State, Seq) {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
+            .await
+            .unwrap();
+        let rebuilt = crate::store::projection_metadata::rebuild_projections_in_tx(&mut tx.exec())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        rebuilt
+    }
+
+    async fn postgres_marker(pool: &sqlx::PgPool, space: Id, key: &str) -> Option<String> {
+        let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT value FROM meta WHERE space_id = $1 AND key = $2")
+            .bind(*space.as_uuid())
+            .bind(key)
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+    }
+
+    async fn set_postgres_min_reader(pool: &sqlx::PgPool, space: Id, version: i64) {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2) \
+         ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(version.to_string())
+        .execute(tx.conn_mut())
         .await
         .unwrap();
+        tx.commit().await.unwrap();
+    }
 
-    let space = Id::new();
-    let owner = Id::new();
-    let computer = Id::new();
-    let bot = Id::new();
-    let chat = Id::new();
-    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-    let projected = record.open_projected().await.unwrap();
-    projected
+    fn file_corpus() -> (Id, Id, Vec<EventDraft>) {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let file = Id::new();
+        let drafts = vec![
+            joined(owner, "Owner"),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/recovery"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot,"owner":owner,"name":"Recovery","computer":computer,"chat":chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat,"owner":owner,"bot":bot}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat,"name":"report.csv","media_type":"text/csv","size":1,"sha256":"a".repeat(64)}),
+            ),
+        ];
+        (chat, file, drafts)
+    }
+
+    async fn assert_postgres_run_scope_rows_are_gone(
+        pool: &sqlx::PgPool,
+        space: Id,
+        ids: &ParityIds,
+    ) {
+        let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        for run in [ids.cascade_run, ids.member_run, ids.foreign_run] {
+            let runs: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE space_id = $1 AND run_id = $2")
+                    .bind(*space.as_uuid())
+                    .bind(run.to_string())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(runs, 0, "a scoped cascade leaves no run row");
+            let actions: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM run_actions WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(run.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(actions, 0, "a scoped cascade leaves no action row");
+            let active_runs: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM active_runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(run.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(active_runs, 0, "a scoped cascade leaves no active_runs row");
+            let active_entries: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM active_run_entries WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(run.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                active_entries, 0,
+                "a scoped cascade leaves no active_run_entries row"
+            );
+        }
+        let orphan_actions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM run_actions a \
+         WHERE a.space_id = $1 \
+           AND NOT EXISTS (SELECT 1 FROM runs r \
+                           WHERE r.space_id = $1 AND r.run_id = a.run_id)",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(orphan_actions, 0, "an action outlived its run");
+        let links: Vec<(String, String)> = sqlx::query_as(
+            "SELECT page_id, token_hash FROM page_public_links \
+         WHERE space_id = $1 ORDER BY page_id",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            links,
+            vec![(ids.public_link_pages[1].to_string(), public_link_token(4))],
+            "only the transfer Page keeps a public link after the cascades"
+        );
+        let template_links: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT bot_id, token_hash, revoked_at IS NOT NULL \
+         FROM bot_template_links WHERE space_id = $1 ORDER BY bot_id",
+        )
+        .bind(*space.as_uuid())
+        .fetch_all(tx.conn_mut())
+        .await
+        .unwrap();
+        let mut expected_template_links = vec![
+            (
+                ids.template_link_bot.to_string(),
+                Some(public_link_token(7)),
+                false,
+            ),
+            (ids.template_link_tombstone_bot.to_string(), None, true),
+        ];
+        expected_template_links.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            template_links, expected_template_links,
+            "only the updated and revoked Bots keep template link rows after the cascades"
+        );
+        let status: String = sqlx::query_scalar(
+            "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(ids.root.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            status, "waiting",
+            "a removed Run must not hold the Thread's last status"
+        );
+    }
+
+    /// The startup gate is the real lease/manifest/trust path, not a compile-time
+    /// switch: every build compiles this code. A fresh Space and one repaired by
+    /// the owner expansion open; a missing additive object refuses and names the
+    /// expansion, and adding it back lets a rolling restart proceed.
+    #[tokio::test]
+    async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_objects() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        crate::postgres::initialize(&admin).await.unwrap();
+        let space = Id::new();
+
+        // A fresh Space opens with the current schema.
+        Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        // Without an additive schema 63/64 table the runtime admission refuses and
+        // names the owner-side expansion, exactly as a Pod without the owner URL
+        // sees it. Each table is checked on its own.
+        for table in ["p2p_peers", "digest_watermarks"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            let error = match Store::open_postgres((*pool).clone(), space).await {
+                Ok(_) => panic!("startup accepted a schema without {table}"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("migrate-schema --expand"),
+                "{table}: {error}"
+            );
+
+            // Expand repairs the schema; a normal rolling restart then opens the
+            // Space.
+            let mut connection = admin.acquire().await.unwrap();
+            crate::postgres::schema::expand_space_in_tx(&mut connection)
+                .await
+                .unwrap();
+            crate::postgres::schema::ensure_concurrent_space_indexes(&mut connection)
+                .await
+                .unwrap();
+            drop(connection);
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
+         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"
+    )))
+    .execute(&admin)
+    .await
+    .unwrap();
+        Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        pool.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let ids = append_parity_corpus(&projected).await;
+        assert_postgres_run_scope_rows_are_gone(&pool, space, &ids).await;
+        let incremental = postgres_dump(&pool, space).await;
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+        offline_pg_rebuild(&pool, space).await;
+        let rebuilt = postgres_dump(&pool, space).await;
+        assert_eq!(
+            incremental, rebuilt,
+            "PostgreSQL incremental rows differ from rebuild"
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (chat, file, drafts) = file_corpus();
+        let ids = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "recovery:snapshot-setup".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        let owner = match ids.events.first().map(|event| event.author) {
+            Some(Author::User(owner)) => owner,
+            other => panic!("unexpected corpus author {other:?}"),
+        };
+        let bot = Id::new();
+        let computer = Id::new();
+        let second_chat = Id::new();
+
+        // Moving the same File ID into a second Conversation ensures both File
+        // projections match a seq0 rebuild.
+        projected
         .append(AppendRequest::new(
             Id::new(),
-            "prune-guard:seed".to_owned(),
+            "recovery:snapshot-tail".to_owned(),
             vec![
-                joined(owner, "GuardOwner"),
                 EventDraft::new(
                     EventKind::ComputerCreated,
                     Author::User(owner),
-                    json!({
-                        "computer": computer,
-                        "owner": owner,
-                        "kind": "hosted",
-                        "workspace": "/tmp/ws",
-                    }),
+                    json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/tail"}),
                 ),
                 EventDraft::new(
                     EventKind::BotCreated,
                     Author::User(owner),
-                    json!({
-                        "bot": bot,
-                        "owner": owner,
-                        "computer": computer,
-                        "name": "guard-bot",
-                        "chat": chat,
-                    }),
+                    json!({"bot":bot,"owner":owner,"name":"Tail","computer":computer,"chat":second_chat}),
                 ),
                 EventDraft::new(
                     EventKind::ChatCreated,
                     Author::User(owner),
-                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                    json!({"chat":second_chat,"owner":owner,"bot":bot}),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({"file":file,"chat":second_chat,"name":"tail.csv","media_type":"text/csv","size":2,"sha256":"b".repeat(64)}),
                 ),
             ],
         ))
         .await
         .unwrap();
-    drop(projected);
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("record released")
-        .close()
-        .await
-        .unwrap();
 
-    // 1. ScopedPgTx::begin_read must reject DML at the PostgreSQL engine level (25006).
-    {
-        let mut read_tx = crate::db::ScopedPgTx::begin_read(&pool, space)
-            .await
-            .unwrap();
-        let write_err =
-            sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'ro_probe', '1')")
-                .bind(*space.as_uuid())
-                .execute(read_tx.conn_mut())
-                .await
-                .expect_err("ScopedPgTx::begin_read must enforce READ ONLY");
+        let incremental = postgres_dump(&pool, space).await;
+        let incremental_state = projected.shared_state().read().unwrap().clone();
+        drop(projected);
+        let (rebuilt_state, rebuilt_seq) = offline_pg_rebuild(&pool, space).await;
+        let rebuilt = postgres_dump(&pool, space).await;
         assert_eq!(
-            write_err
-                .as_database_error()
-                .and_then(|err| err.code())
+            incremental, rebuilt,
+            "incremental multi-chat File projection rows differ from the seq0 rebuild"
+        );
+        let (snapshot_state, snapshot_seq) = crate::store::postgres::load_projection(&pool, space)
+            .await
+            .unwrap();
+        assert_eq!(snapshot_seq, rebuilt_seq);
+        let _ = (&incremental_state, &rebuilt_state);
+        assert!(snapshot_state.file_of(chat, file).is_some());
+        assert!(snapshot_state.file_of(second_chat, file).is_some());
+        assert!(
+            record
+                .reader()
+                .files_in_scope(chat, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
+        assert!(
+            record
+                .reader()
+                .files_in_scope(second_chat, vec![file])
+                .await
+                .unwrap()
+                .contains_key(&file)
+        );
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        sqlx::query("DROP TABLE questions")
+            .execute(&admin)
+            .await
+            .unwrap();
+        drop(projected);
+
+        let error = record.projection_metadata().await.unwrap_err();
+        assert!(error.to_string().contains("questions"), "{error}");
+        let error = match record.open_projected().await {
+            Ok(_) => panic!("a missing core projection table was served"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("questions"), "{error}");
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        // A fresh startup has no owner URL, so admission must refuse the corrupt
+        // schema before any Space is served. A missing baseline table is not a
+        // rollout object: expanding cannot recreate it.
+        let refused = Store::open_postgres((*pool).clone(), space).await;
+        let error = match refused {
+            Ok(_) => panic!("startup accepted a missing core projection table"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("missing required Space baseline objects")
+                && !error.to_string().contains("--expand"),
+            "{error}"
+        );
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<String>> {
+        let mut dump = BTreeMap::new();
+        let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
+            .await
+            .unwrap();
+        for table in ProjectionTable::ALL.map(ProjectionTable::name) {
+            let columns = sqlx::query_scalar::<_, String>(
+                "SELECT column_name FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = $1 \
+             AND column_name <> 'space_id' ORDER BY ordinal_position",
+            )
+            .bind(table)
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            let selection = columns
+                .iter()
+                .map(|column| format!("{column}::text AS {column}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {selection} FROM {table}"
+            )))
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            let mut values = rows
+                .iter()
+                .map(|row| {
+                    columns
+                        .iter()
+                        .map(|column| {
+                            row.get::<Option<String>, _>(column.as_str())
+                                .map_or_else(|| "null".to_owned(), |value| format!("t:{value}"))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect::<Vec<_>>();
+            values.sort();
+            dump.insert(table.to_owned(), values);
+        }
+        dump
+    }
+
+    #[tokio::test]
+    async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        // Keep the schema-77 compatibility gate active before the append that this
+        // test deliberately corrupts.
+        set_postgres_min_reader(&pool, space, 77).await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "recovery:pg-corpus".to_owned(),
+                recovery_corpus(),
+            ))
+            .await
+            .unwrap();
+        let expected_state = projected.shared_state().read().unwrap().clone();
+        let last = projected.last_seq().await.unwrap();
+        assert_eq!(last, Seq::from_i64(4).unwrap());
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let before = postgres_dump(&pool, space).await;
+
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let error = match record.open_projected().await {
+            Ok(_) => panic!("PostgreSQL runtime open must fail closed without projection_seq"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, StoreError::Refused(ref reason)
+            if reason.contains("saved state cursor is missing")),
+            "unexpected error: {error}"
+        );
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the failed open released its record")
+            .close()
+            .await
+            .unwrap();
+        assert_eq!(postgres_marker(&pool, space, "projection_seq").await, None);
+        assert_eq!(
+            postgres_dump(&pool, space).await,
+            before,
+            "a refused open must not clear or rewrite projection rows"
+        );
+
+        // Offline migration rebuild remains the legal seq0 recovery path.
+        offline_pg_rebuild(&pool, space).await;
+        assert_eq!(
+            postgres_marker(&pool, space, "projection_seq")
+                .await
                 .as_deref(),
-            Some("25006"),
-            "expected PG read_only_sql_transaction (25006), got: {write_err}"
+            Some("4")
         );
-        read_tx.rollback().await.unwrap();
-    }
-
-    // 2. Wrong target space_id rejected.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        let wrong_space = Id::new();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*wrong_space.as_uuid())
-                .bind(2_i64)
-                .bind(1_i32)
-                .fetch_one(tx.conn_mut())
+        assert_eq!(
+            postgres_marker(&pool, space, "hot_state_manifest_version")
                 .await
-                .is_err()
+                .as_deref(),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
         );
-        tx.rollback().await.unwrap();
-    }
-
-    // 3. NULL or non-positive max_seq / batch_limit rejected.
-    for (max_seq, batch_limit) in [
-        (None, Some(2_i32)),
-        (Some(0_i64), Some(2_i32)),
-        (Some(2_i64), None),
-        (Some(2_i64), Some(0_i32)),
-    ] {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(max_seq)
-                .bind(batch_limit)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err(),
-            "invalid args ({max_seq:?}, {batch_limit:?}) must be rejected"
-        );
-        tx.rollback().await.unwrap();
-    }
-
-    // 4. Missing meta.floor_seq rejected before pruning.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(2_i64)
-                .bind(1_i32)
-                .fetch_one(tx.conn_mut())
-                .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-
-    // 5. max_seq > space_cursors.last_seq rejected even when floor_seq >= max_seq.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '99') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        neha_record::entities::verify_hot_state_parity(
+            &projected.shared_state().read().unwrap(),
+            &expected_state,
         )
-        .bind(*space.as_uuid())
+        .unwrap();
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically_to_replay() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let (active_run, decided_approval, decided_question, answered_vault_req) =
+            append_hot_hydration_edge_cases(&projected).await;
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("record released")
+            .close()
+            .await
+            .unwrap();
+
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let metadata = record.projection_metadata().await.unwrap();
+        assert_eq!(
+            metadata.trust(),
+            neha_record::projection::ProjectionTrust::Trusted
+        );
+        let hydrated =
+            neha_record::entities::hydrate_hot_state(metadata.hot_projections.as_ref().unwrap())
+                .unwrap();
+        assert!(hydrated.attended_runs.contains(&active_run));
+        assert!(hydrated.questions.contains_key(&decided_question));
+        assert!(
+            record
+                .reader()
+                .approval_by_id(decided_approval)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            record
+                .reader()
+                .vault_request(answered_vault_req)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Trusted open verifies full Hot State + WakeupState parity on PG without snapshots.
+        let reopened = record.open_projected().await.unwrap();
+        assert!(
+            reopened
+                .shared_state()
+                .read()
+                .unwrap()
+                .attended_runs
+                .contains(&active_run)
+        );
+        reopened.checkpoint().await.unwrap();
+        drop(reopened);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("record released")
+            .close()
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_non_monotonic_prune_and_orphan_quiet_cold_reopen() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let now = Timestamp::now();
+        let day_us = 86_400_000_000_i64;
+        let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+        let older_fresh_ts =
+            Timestamp::from_microseconds(now.as_microseconds() - 2 * day_us).unwrap();
+        let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+        // 1. Strict non-monotonic timestamps: seq=1 newer fresh, seq=2 old, seq=3
+        //    older fresh (cutoff <= seq3 < seq1) -> floor_seq must stay 0.
+        let space_prune = Id::new();
+        let rec = Arc::new(
+            Store::open_postgres((*pool).clone(), space_prune)
+                .await
+                .unwrap(),
+        );
+        let proj = rec.open_projected().await.unwrap();
+        for (idx, ts) in [fresh_ts, old_ts, older_fresh_ts].into_iter().enumerate() {
+            proj.append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("pg-non-mono:{idx}"),
+                    vec![joined(Id::new(), &format!("PgMono{idx}"))],
+                )
+                .with_at(ts),
+            )
+            .await
+            .unwrap();
+        }
+        let report = proj.prune_events(7, 1, now).await.unwrap();
+        assert_eq!(report.floor_seq, Seq::ZERO);
+        assert_eq!(report.deleted_events, 0);
+        assert_eq!(
+            rec.events_from(Seq::ZERO, 10).await.unwrap().events.len(),
+            3
+        );
+        drop(proj);
+        Arc::try_unwrap(rec)
+            .ok()
+            .expect("record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        // 2. 270 (> MAX_ORPHAN_QUIET_OCCURRENCES = 256) orphaned quiet runs after
+        //    AutomationRemoved survive cold reopen on PostgreSQL.
+        let space_quiet = Id::new();
+        let rec_q = Arc::new(
+            Store::open_postgres((*pool).clone(), space_quiet)
+                .await
+                .unwrap(),
+        );
+        let proj_q = rec_q.open_projected().await.unwrap();
+        let sched = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        proj_q
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "pg-orphan-quiet".to_owned(),
+                    orphan_quiet_standing_drafts(sched, 270),
+                )
+                .with_at(sched),
+            )
+            .await
+            .unwrap();
+        drop(proj_q);
+        Arc::try_unwrap(rec_q)
+            .ok()
+            .expect("record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        let reopened_rec = Arc::new(
+            Store::open_postgres((*pool).clone(), space_quiet)
+                .await
+                .unwrap(),
+        );
+        let reopened = reopened_rec.open_projected().await.expect(
+            "PG cold reopen must succeed after >256 quiet runs remain for removed Automation",
+        );
+        assert!(
+            reopened
+                .shared_state()
+                .read()
+                .unwrap()
+                .automation
+                .is_empty()
+        );
+        assert_eq!(reopened.wakeup().orphan_quiet_count(), 0);
+        drop(reopened);
+        Arc::try_unwrap(reopened_rec)
+            .ok()
+            .expect("record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        let now = Timestamp::now();
+        let day_us = 86_400_000_000_i64;
+        let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+        let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        let old_cmd = Id::new();
+        let fresh_cmd = Id::new();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run_id = Id::new();
+        let msg_id = Id::new();
+        let pg_run_cmd = Id::new();
+        projected
+            .append(
+                AppendRequest::new(
+                    old_cmd,
+                    "pg-ret:old".to_owned(),
+                    vec![
+                        joined(owner, "PgAlice"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "hosted",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "computer": computer,
+                                "name": "pg-helper",
+                                "chat": Id::new(),
+                            }),
+                        ),
+                    ],
+                )
+                .with_at(old_ts)
+                .with_result(json!({"ok": true})),
+            )
+            .await
+            .unwrap();
+        projected
+            .append(
+                AppendRequest::new(
+                    fresh_cmd,
+                    "pg-ret:fresh".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({"message": msg_id, "chat": chat, "text": "hello"}),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": run_id,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": pg_run_cmd,
+                                "message": msg_id,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(fresh_ts)
+                .with_result(json!({"ok": true})),
+            )
+            .await
+            .unwrap();
+
+        // 2. Bounded event retention prunes expired events at the current schema.
+        let pruned = projected.prune_events(7, 3, now).await.unwrap();
+        assert_eq!(pruned.floor_seq, Seq::from_i64(3).unwrap());
+        assert_eq!(pruned.deleted_events, 3);
+
+        // Cursor < floor_seq returns CursorExpired; idempotent replay after pruning succeeds.
+        assert!(matches!(
+            record.events_from(Seq::from_i64(2).unwrap(), 10).await,
+            Err(neha_record::store::StoreError::CursorExpired { .. })
+        ));
+        let replay = projected
+            .append(AppendRequest::new(
+                old_cmd,
+                "pg-ret:old".to_owned(),
+                vec![joined(Id::new(), "Dup")],
+            ))
+            .await
+            .unwrap();
+        assert!(replay.existing);
+        assert!(replay.events.is_empty());
+        assert_eq!(replay.last_seq, Seq::from_i64(3).unwrap());
+        assert_eq!(replay.result, Some(json!({"ok": true})));
+
+        // 3. Commands TTL pruning respects PG exclusions + pg_input_is_valid.
+        let cmd_in_flight = Id::new();
+        let cmd_internal_null_result = Id::new();
+        let cmd_unsettled = Id::new();
+        let cmd_corrupt_json = Id::new();
+        let cmd_settled_queued = Id::new();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            for (id, last_seq, result) in [
+                (cmd_in_flight, 0_i64, None),
+                (cmd_internal_null_result, 2, None),
+                (cmd_unsettled, 0, Some(r#"{"status":"running"}"#)),
+                (cmd_corrupt_json, 0, Some("not-json")),
+                (
+                    cmd_settled_queued,
+                    0,
+                    Some(r#"{"status":"queued","settled":true}"#),
+                ),
+                (pg_run_cmd, 0, Some(r#"{"ok":true}"#)),
+            ] {
+                sqlx::query(
+                "INSERT INTO commands (space_id, command_id, fingerprint, first_seq, last_seq, result, created_at) \
+                 VALUES ($1, $2, 'fp', $3, $3, $4, $5)",
+            )
+            .bind(*space.as_uuid())
+            .bind(id.to_string())
+            .bind(last_seq)
+            .bind(result)
+            .bind(old_ts.as_microseconds())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+        let deleted_cmds = projected.prune_expired_commands(7, now).await.unwrap();
+        assert_eq!(deleted_cmds, 4);
+        let remaining_pg: Vec<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let rows: Vec<String> =
+                sqlx::query_scalar("SELECT command_id FROM commands WHERE space_id = $1")
+                    .bind(*space.as_uuid())
+                    .fetch_all(tx.conn_mut())
+                    .await
+                    .unwrap();
+            tx.commit().await.unwrap();
+            rows
+        };
+        for must_keep in [fresh_cmd, cmd_in_flight, cmd_unsettled, pg_run_cmd] {
+            assert!(
+                remaining_pg.iter().any(|id| id == &must_keep.to_string()),
+                "protected PG command {must_keep} was unexpectedly pruned: {remaining_pg:?}"
+            );
+        }
+        for must_drop in [
+            old_cmd,
+            cmd_internal_null_result,
+            cmd_corrupt_json,
+            cmd_settled_queued,
+        ] {
+            assert!(
+                !remaining_pg.iter().any(|id| id == &must_drop.to_string()),
+                "expired PG command {must_drop} should have been pruned"
+            );
+        }
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("record released")
+            .close()
+            .await
+            .unwrap();
+
+        // 4. Batched cold-Space purge over >5,000 events (multi-batch) preserves fencing tombstone & is retry-idempotent.
+        let purge_space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), purge_space)
+                .await
+                .unwrap(),
+        );
+        let projected = record.open_projected().await.unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "pg-purge:seed".to_owned(),
+                vec![joined(Id::new(), "Seed")],
+            ))
+            .await
+            .unwrap();
+        drop(projected);
+        assert!(matches!(
+            crate::store::postgres::purge(&pool, purge_space).await,
+            Err(crate::store::SqlError::AlreadyOwned)
+        ));
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("record released")
+            .close()
+            .await
+            .unwrap();
+
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, purge_space)
+                .await
+                .unwrap();
+            sqlx::query(
+            "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             SELECT $1, g, 'space_updated', 'authority', 1, 0, '{}', NULL, NULL, '{}' \
+             FROM generate_series(2, 5201) AS g",
+        )
+        .bind(*purge_space.as_uuid())
         .execute(tx.conn_mut())
         .await
         .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
-                .bind(*space.as_uuid())
-                .bind(99_i64)
-                .bind(2_i32)
-                .fetch_one(tx.conn_mut())
+            sqlx::query("UPDATE space_cursors SET last_seq = 5201 WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .execute(tx.conn_mut())
                 .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let token_before: i64 =
+            sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
 
-    // 6. Lowering neha_schema.min_reader_version below 47 makes neha_prune_space_events refuse.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
-        .execute(&admin)
-        .await
-        .unwrap();
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        crate::store::postgres::purge(&pool, purge_space)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+
+        let remaining_events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let remaining_meta: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        let remaining_cursors: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_cursors WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            (remaining_events, remaining_meta, remaining_cursors),
+            (0, 0, 0)
+        );
+
+        let tombstone: (Option<uuid::Uuid>, i64, bool) = sqlx::query_as(
+            "SELECT owner_pod_id, fencing_token, draining FROM space_leases WHERE space_id = $1",
         )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
+        .bind(*purge_space.as_uuid())
+        .fetch_one(&admin)
         .await
         .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+        assert_eq!(tombstone, (None, token_before + 1, true));
+
+        crate::store::postgres::purge(&pool, purge_space)
+            .await
+            .unwrap();
+        let token_after_retry: i64 =
+            sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
+                .bind(*purge_space.as_uuid())
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(token_after_retry, token_before + 2);
+
+        admin.close().await;
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_prune_space_events_guards_and_begin_read_readonly() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        let space = Id::new();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+        let projected = record.open_projected().await.unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "prune-guard:seed".to_owned(),
+                vec![
+                    joined(owner, "GuardOwner"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "computer": computer,
+                            "name": "guard-bot",
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        drop(projected);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("record released")
+            .close()
+            .await
+            .unwrap();
+
+        // 1. ScopedPgTx::begin_read must reject DML at the PostgreSQL engine level (25006).
+        {
+            let mut read_tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let write_err =
+                sqlx::query("INSERT INTO meta (space_id, key, value) VALUES ($1, 'ro_probe', '1')")
+                    .bind(*space.as_uuid())
+                    .execute(read_tx.conn_mut())
+                    .await
+                    .expect_err("ScopedPgTx::begin_read must enforce READ ONLY");
+            assert_eq!(
+                write_err
+                    .as_database_error()
+                    .and_then(|err| err.code())
+                    .as_deref(),
+                Some("25006"),
+                "expected PG read_only_sql_transaction (25006), got: {write_err}"
+            );
+            read_tx.rollback().await.unwrap();
+        }
+
+        // 2. Wrong target space_id rejected.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            let wrong_space = Id::new();
+            assert!(
+                sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*wrong_space.as_uuid())
+                    .bind(2_i64)
+                    .bind(1_i32)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // 3. NULL or non-positive max_seq / batch_limit rejected.
+        for (max_seq, batch_limit) in [
+            (None, Some(2_i32)),
+            (Some(0_i64), Some(2_i32)),
+            (Some(2_i64), None),
+            (Some(2_i64), Some(0_i32)),
+        ] {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            assert!(
+                sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(max_seq)
+                    .bind(batch_limit)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .is_err(),
+                "invalid args ({max_seq:?}, {batch_limit:?}) must be rejected"
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // 4. Missing meta.floor_seq rejected before pruning.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            assert!(
+                sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(2_i64)
+                    .bind(1_i32)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // 5. max_seq > space_cursors.last_seq rejected even when floor_seq >= max_seq.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '99') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            assert!(
+                sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(99_i64)
+                    .bind(2_i32)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await.unwrap();
+        }
+
+        // 6. Lowering neha_schema.min_reader_version below 47 makes neha_prune_space_events refuse.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
+            .execute(&admin)
+            .await
+            .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            assert!(
+                sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(3_i64)
+                    .bind(2_i32)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await.unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+            .bind(crate::schema::SCHEMA_VERSION)
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        // 7. With floor_seq set and NO projection_seq marker, bounded batch_limit = 2 prunes 2 then 1.
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            let first_batch: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
                 .bind(*space.as_uuid())
                 .bind(3_i64)
                 .bind(2_i32)
                 .fetch_one(tx.conn_mut())
                 .await
-                .is_err()
-        );
-        tx.rollback().await.unwrap();
-    }
-    sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-        .bind(crate::schema::SCHEMA_VERSION)
-        .execute(&admin)
-        .await
-        .unwrap();
+                .unwrap();
+            assert_eq!(first_batch, 2);
+            let second_batch: i64 =
+                sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(*space.as_uuid())
+                    .bind(3_i64)
+                    .bind(2_i32)
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(second_batch, 1);
+            tx.commit().await.unwrap();
+        }
 
-    // 7. With floor_seq set and NO projection_seq marker, bounded batch_limit = 2 prunes 2 then 1.
-    {
-        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+        pool.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
-             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(*space.as_uuid())
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        let first_batch: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
-            .bind(*space.as_uuid())
-            .bind(3_i64)
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!(first_batch, 2);
-        let second_batch: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
-            .bind(*space.as_uuid())
-            .bind(3_i64)
-            .bind(2_i32)
-            .fetch_one(tx.conn_mut())
-            .await
-            .unwrap();
-        assert_eq!(second_batch, 1);
-        tx.commit().await.unwrap();
     }
-
-    pool.close().await;
-    admin.close().await;
-    crate::postgres::drop_test_schema(&url, &schema)
-        .await
-        .unwrap();
 }

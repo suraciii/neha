@@ -184,11 +184,10 @@ async fn question_answer_context(
     }
 }
 
-#[cfg(feature = "postgres")]
-static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
-
 pub(super) trait ContractFixture {
+    /// Whether this fixture runs on PostgreSQL.
+    const POSTGRES: bool = false;
+
     async fn open() -> ContractStores;
 
     /// Opens two distinct Spaces on the same backend (and same PostgreSQL
@@ -377,56 +376,6 @@ async fn total_file_bytes_deduplicates_and_isolates_spaces<F: ContractFixture>()
         .unwrap();
     first.rebuild_projections().await;
     assert_eq!(first.store.total_file_bytes().await.unwrap(), 19);
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test]
-async fn postgres_total_file_bytes_rls_hides_rows_without_a_space_scope() {
-    use sqlx::Row as _;
-
-    if let Some(reason) = postgres_fixture::PostgresFixture::skip_reason() {
-        eprintln!("skipping PostgreSQL RLS contract: {reason}");
-        return;
-    }
-    let fixture = postgres_fixture::PostgresFixture::open().await;
-    let owner = Id::new();
-    let chat = Id::new();
-    append_keyset_scope(&fixture, owner, Id::new(), Id::new(), chat, Id::new()).await;
-    fixture
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "total-file-bytes:rls",
-            vec![EventDraft::new(
-                EventKind::FileAdded,
-                Author::User(owner),
-                json!({
-                    "file": Id::new(),
-                    "chat": chat,
-                    "name": "rls.txt",
-                    "media_type": "text/plain",
-                    "size": 7,
-                    "sha256": "d".repeat(64),
-                }),
-            )],
-        ))
-        .await
-        .unwrap();
-    fixture.rebuild_projections().await;
-    assert_eq!(fixture.store.total_file_bytes().await.unwrap(), 7);
-
-    let RebuildMode::PostgresOffline { pool, .. } = &fixture.rebuild else {
-        unreachable!("the PostgreSQL fixture owns its pool");
-    };
-    let row = sqlx::query("SELECT COUNT(*) AS count FROM files")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        row.get::<i64, _>("count"),
-        0,
-        "forced RLS hides every File row until the transaction sets a Space scope"
-    );
 }
 
 async fn claimed_commands_settle_once<F: ContractFixture>() {
@@ -2047,10 +1996,7 @@ async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
         .unwrap();
     let lease_us = 60_000_000;
     let generation = connection.token_generation;
-    #[cfg(feature = "postgres")]
-    let postgres = fixture.store.space_lease().is_some();
-    #[cfg(not(feature = "postgres"))]
-    let postgres = false;
+    let postgres = F::POSTGRES;
 
     assert!(
         fixture

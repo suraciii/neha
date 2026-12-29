@@ -11,8 +11,6 @@ pub mod identity;
 pub mod migration;
 pub mod offline;
 #[cfg(feature = "postgres")]
-mod ownership;
-#[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod projection;
 pub mod schema;

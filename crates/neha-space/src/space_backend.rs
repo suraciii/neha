@@ -35,23 +35,6 @@ pub(crate) fn store<E: std::fmt::Display>(error: E) -> SpaceBackendError {
     SpaceBackendError::Store(error.to_string())
 }
 
-/// Maps a SQL-layer error through the Record store error it becomes.
-#[cfg(feature = "postgres")]
-pub(crate) fn sql<E: Into<neha_record_sql::store::StoreError>>(error: E) -> SpaceBackendError {
-    SpaceBackendError::Store(error.into().to_string())
-}
-
-/// Maps an offline SQL error while preserving the Database/Store split.
-#[cfg(feature = "postgres")]
-pub(crate) fn offline(error: neha_record_sql::store::StoreError) -> SpaceBackendError {
-    match error {
-        neha_record_sql::store::StoreError::Database(message) => {
-            SpaceBackendError::Database(message)
-        }
-        other => store(other),
-    }
-}
-
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub mod postgres;

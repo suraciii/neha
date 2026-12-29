@@ -50,6 +50,32 @@ pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 pub use sqlite::{SqliteDurability, SqliteOpenOptions};
 
+/// Verifies one specified Space or every Space registered in `host_spaces` on
+/// a PostgreSQL deployment.
+///
+/// Unconditionally compiled so callers need no PostgreSQL feature gate; a
+/// build without the `postgres` feature returns [`SqlError::UnsupportedBackend`].
+pub async fn verify_postgres_database(
+    url: &str,
+    space: Option<neha::id::Id>,
+) -> Result<
+    Vec<(
+        neha::id::Id,
+        Result<projection_metadata::SpaceVerifyReport, SqlError>,
+    )>,
+    SqlError,
+> {
+    #[cfg(feature = "postgres")]
+    {
+        postgres::verify_database(url, space).await
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (url, space);
+        Err(SqlError::UnsupportedBackend)
+    }
+}
+
 /// Radix used to store a non-negative 64-bit counter as an `(hi, lo)` pair.
 ///
 /// Every usage summary column is `BIGINT NOT NULL`; two `i64::MAX` values can
@@ -85,7 +111,6 @@ pub(crate) fn push_saturating_sum<'a>(
                 .push(") % 1000000000), 0) AS ")
                 .push(lo_alias);
         }
-        #[cfg(feature = "postgres")]
         crate::db::Dialect::Postgres => {
             let _ = (hi_alias, lo_alias);
             q.push(", CAST(COALESCE(SUM(")
@@ -119,7 +144,6 @@ pub(crate) fn read_saturating_sum(
                 .saturating_add(lo as u128);
             Ok(u64::try_from(total).unwrap_or(u64::MAX))
         }
-        #[cfg(feature = "postgres")]
         crate::db::Dialect::Postgres => {
             let _ = (hi_alias, lo_alias);
             let text = row.get_str(pg_alias)?;
@@ -253,7 +277,6 @@ pub(crate) async fn usage_totals_readable(
 ) -> Result<bool, SqlError> {
     match exec.dialect() {
         crate::db::Dialect::Sqlite => Ok(true),
-        #[cfg(feature = "postgres")]
         crate::db::Dialect::Postgres => {
             let mut q = exec.sql();
             q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
@@ -275,7 +298,6 @@ pub(crate) async fn unified_group_task_writable(
 ) -> Result<bool, SqlError> {
     match exec.dialect() {
         crate::db::Dialect::Sqlite => Ok(true),
-        #[cfg(feature = "postgres")]
         crate::db::Dialect::Postgres => {
             let mut q = exec.sql();
             q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
@@ -290,7 +312,6 @@ pub(crate) async fn schema_75_events_writable(
 ) -> Result<bool, SqlError> {
     match exec.dialect() {
         crate::db::Dialect::Sqlite => Ok(true),
-        #[cfg(feature = "postgres")]
         crate::db::Dialect::Postgres => {
             let mut q = exec.sql();
             q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");

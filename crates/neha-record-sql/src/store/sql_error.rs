@@ -76,6 +76,9 @@ pub enum SqlError {
         "this Space cannot be opened safely ({0}); restore it from a backup taken before the upgrade (the Desktop app keeps an automatic backup of local Spaces before installing an update)"
     )]
     Refused(String),
+    /// A PostgreSQL-only entry point was used by a build without PostgreSQL support.
+    #[error("this build does not include PostgreSQL support")]
+    UnsupportedBackend,
 }
 
 impl From<crate::schema::SchemaError> for SqlError {
@@ -137,6 +140,9 @@ impl From<SqlError> for StoreError {
             SqlError::Closed => Self::Closed,
             SqlError::Schema(message) => Self::Schema(message),
             SqlError::Refused(message) => Self::Refused(message),
+            SqlError::UnsupportedBackend => {
+                Self::Database("this build does not include PostgreSQL support".to_owned())
+            }
         }
     }
 }

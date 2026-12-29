@@ -73,8 +73,8 @@ UNKEYED_TEST_STATIC_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # Shared-resource serialization locks (PG contract DBs, env vars, screen capture).
         ("crates/neha-computer/src/lib.rs", "LOCK"),
         ("crates/neha-computer/src/screen_backend.rs", "CAPTURE_SHAPE_TEST_LOCK"),
-        ("crates/neha-record-sql/src/store/contract.rs", "PG_CONTRACT_LOCK"),
-        ("crates/neha-space/src/store_contract/mod.rs", "PG_CONTRACT_LOCK"),
+        ("crates/neha-record-sql/src/store/contract/postgres_fixture.rs", "PG_CONTRACT_LOCK"),
+        ("crates/neha-space/src/store_contract/postgres_tests.rs", "PG_CONTRACT_LOCK"),
         ("crates/neha-sql/src/postgres.rs", "TEST_CONFIG_LOCK"),
         # Deferred follow-ups (`startup.rs` and `metrics.rs::TEST_TOKEN` are
         # coupled through `startup.rs`'s direct `metrics::token()` reads).

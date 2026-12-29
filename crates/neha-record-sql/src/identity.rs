@@ -24,9 +24,7 @@ use crate::schema;
 use crate::store::{SqliteDurability, StoreDbPath};
 
 #[cfg(feature = "postgres")]
-use crate::postgres::lease::SpaceLease;
-#[cfg(feature = "postgres")]
-use crate::store::SqlError;
+use crate::{postgres::lease::SpaceLease, store::SqlError};
 
 pub(crate) mod account;
 pub(crate) mod delegated;
@@ -685,7 +683,7 @@ pub(crate) fn now() -> i64 {
 }
 
 /// What the integration tests need from inside this module.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod test_support {
     use neha::id::Id;
@@ -852,22 +850,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let durable_path = directory.path().join("durable.sqlite3");
         let durable = Identity::open(&durable_path).await.unwrap();
-        let IdentityPool::Sqlite(durable_pool) = &durable.pool else {
-            panic!("expected SQLite identity pool");
-        };
         let durable_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
-            .fetch_one(durable_pool)
+            .fetch_one(test_support::pool(&durable))
             .await
             .unwrap();
         assert_eq!(durable_sync, 1, "Durable open must set synchronous=NORMAL");
 
         let fast_path = directory.path().join("fast.sqlite3");
         let fast = Identity::open_fast_for_test(&fast_path).await.unwrap();
-        let IdentityPool::Sqlite(fast_pool) = &fast.pool else {
-            panic!("expected SQLite identity pool");
-        };
         let fast_sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
-            .fetch_one(fast_pool)
+            .fetch_one(test_support::pool(&fast))
             .await
             .unwrap();
         assert_eq!(fast_sync, 0, "Fast open must set synchronous=OFF");

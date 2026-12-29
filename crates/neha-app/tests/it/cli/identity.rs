@@ -1,8 +1,6 @@
 //! Unified Control Plane sign-in, invitations, Sessions, and Space selection.
 
 use std::io::Write as _;
-#[cfg(feature = "postgres")]
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -187,115 +185,6 @@ fn seed_external_account(
     .expect("the saved credential file");
 
     identity
-}
-
-/// Links one identity to an Account through a PostgreSQL Host store.
-#[cfg(feature = "postgres")]
-fn seed_identity_postgres(
-    database_url: &str,
-    account: Id,
-    provider: &str,
-    subject: &str,
-    email: Option<&str>,
-) -> Id {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a test runtime")
-        .block_on(async {
-            let store = neha_host::HostStore::open_postgres_url(database_url)
-                .await
-                .expect("the stopped deployment's PostgreSQL Host store");
-            store
-                .link_identity(account, provider, subject, email, false)
-                .await
-                .expect("the linked identity")
-                .identity
-                .id
-        })
-}
-
-/// The `[auth]` section of a deployment that signs in only through one
-/// external provider.
-#[cfg(feature = "postgres")]
-const EXTERNAL_ONLY_AUTH: &str = "\
-[auth]
-password_login = false
-
-[[auth.providers]]
-id = \"corp\"
-kind = \"oidc\"
-display_name = \"Corp\"
-client_id = \"cli-test-client\"
-client_secret_env = \"NEHA_TEST_OIDC_SECRET\"
-issuer = \"http://127.0.0.1:9\"
-";
-
-#[cfg(feature = "postgres")]
-use neha_net::test_support::LoopbackForwarder;
-
-/// Sync wrapper around [`LoopbackForwarder`] for synchronous `#[test]` cases.
-#[cfg(feature = "postgres")]
-struct SyncLoopbackForwarder {
-    forwarder: LoopbackForwarder,
-    _runtime: tokio::runtime::Runtime,
-}
-
-#[cfg(feature = "postgres")]
-impl SyncLoopbackForwarder {
-    fn bind() -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("a forwarder runtime");
-        let forwarder = runtime.block_on(LoopbackForwarder::bind());
-        Self {
-            forwarder,
-            _runtime: runtime,
-        }
-    }
-
-    fn origin(&self) -> String {
-        self.forwarder.origin()
-    }
-
-    fn set_target(&self, addr: Option<SocketAddr>) {
-        self.forwarder.set_target(addr);
-    }
-}
-
-/// Starts a Hosted deployment that admits no password on an ephemeral loopback
-/// port behind `forwarder`, and returns its one-time setup link on a fresh
-/// home.
-#[cfg(feature = "postgres")]
-fn serve_external_only(
-    home: &Path,
-    forwarder: &SyncLoopbackForwarder,
-    pg: &crate::pg_fixture::StandalonePg,
-) -> (SpaceProcess, Option<String>) {
-    std::fs::create_dir_all(home.join("host")).expect("the Host configuration directory");
-    std::fs::write(home.join("host").join("config.toml"), EXTERNAL_ONLY_AUTH)
-        .expect("the Host authentication configuration");
-    let public_url = forwarder.origin();
-    let (server, url, setup) = serve_with_environment(
-        home,
-        &[
-            ("NEHA_DEPLOYMENT_MODE", "standalone"),
-            ("NEHA_DATABASE_URL", &pg.runtime_url),
-            ("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url),
-            ("NEHA_PG_RUNTIME_ROLE", &pg.role),
-            ("NEHA_PUBLIC_URL", &public_url),
-            ("NEHA_TEST_OIDC_SECRET", "test-client-secret"),
-        ],
-    );
-    let backend_addr = url
-        .strip_prefix("http://")
-        .expect("an http listening URL")
-        .parse::<SocketAddr>()
-        .expect("a listening socket address");
-    forwarder.set_target(Some(backend_addr));
-    (server, setup)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -651,209 +540,6 @@ fn a_retired_local_credential_is_not_a_deployment_sign_in() {
     );
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session() {
-    let Some(pg) = crate::pg_fixture::StandalonePg::new().await else {
-        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().join("home");
-    let credential = directory.path().join("credential.json");
-    let forwarder = LoopbackForwarder::bind().await;
-    let port = forwarder.port();
-    let root = forwarder.origin();
-    let mut child = Command::new(BIN)
-        .args([
-            "serve",
-            "--multi-space",
-            "--domain",
-            "localhost",
-            "--port",
-            "0",
-        ])
-        .env("NEHA_HOME", &home)
-        .env("NEHA_DEPLOYMENT_MODE", "standalone")
-        .env("NEHA_DATABASE_URL", &pg.runtime_url)
-        .env("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url)
-        .env("NEHA_PG_RUNTIME_ROLE", &pg.role)
-        .env("NEHA_PUBLIC_URL", &root)
-        .env("NEHA_BIND", "127.0.0.1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let lines = line_reader(child.stdout.take().unwrap());
-    let mut backend_addr = None;
-    loop {
-        let line = lines.recv_timeout(Duration::from_secs(10)).unwrap();
-        if let Some(addr) = line.strip_prefix("Neha is listening on http://") {
-            backend_addr = Some(
-                addr.trim()
-                    .parse::<SocketAddr>()
-                    .expect("a listening socket address"),
-            );
-        }
-        if line.starts_with("Root domain:") {
-            break;
-        }
-    }
-    forwarder.set_target(Some(backend_addr.expect("the listening address")));
-    let token = std::fs::read_to_string(home.join("host/operator-token"))
-        .expect("the one-time Operator token");
-    let client = reqwest::Client::new();
-    let setup = client
-        .post(format!("{root}/api/host/setup"))
-        .header(reqwest::header::ORIGIN, &root)
-        .json(&json!({
-            "token": token.trim(),
-            "email": "owner@example.com",
-            "display_name": "Owner",
-            "password": PASSWORD,
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert!(setup.status().is_success(), "{}", setup.status());
-    drop(setup);
-
-    let login = cli(
-        &home,
-        &credential,
-        &["login", "--url", &root, "--name", "owner@example.com"],
-    );
-    assert!(
-        login.status.success(),
-        "{}",
-        String::from_utf8_lossy(&login.stderr)
-    );
-    for (name, address) in [("Home", "home"), ("Work", "work")] {
-        let created = cli(
-            &home,
-            &credential,
-            &["space", "create", name, "--address", address],
-        );
-        assert!(
-            created.status.success(),
-            "{}",
-            String::from_utf8_lossy(&created.stderr)
-        );
-    }
-    let saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
-    let token = saved["token"].as_str().unwrap();
-    let home_space = saved["spaces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|space| space["address"] == "home")
-        .unwrap();
-    let entered = client
-        .post(format!(
-            "{root}/api/host/spaces/{}/enter",
-            home_space["id"].as_str().unwrap()
-        ))
-        .bearer_auth(token)
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert!(entered.status().is_success(), "enter: {}", entered.status());
-    drop(entered);
-    let me = client
-        .get(format!("http://home.localhost:{port}/api/me"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap();
-    let status = me.status();
-    let body = me.text().await.unwrap();
-    assert!(status.is_success(), "Space bearer auth: {status} {body}");
-    for address in ["home", "work"] {
-        let selected = cli(&home, &credential, &["space", "use", address]);
-        assert!(
-            selected.status.success(),
-            "{}",
-            String::from_utf8_lossy(&selected.stderr)
-        );
-        let who = cli(&home, &credential, &["whoami"]);
-        assert!(
-            who.status.success(),
-            "{address}: {}",
-            String::from_utf8_lossy(&who.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&who.stdout)
-                .contains(&format!("http://{address}.localhost:{port}")),
-            "{}",
-            String::from_utf8_lossy(&who.stdout)
-        );
-    }
-    let saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
-    assert_eq!(saved["spaces"].as_array().unwrap().len(), 2);
-    assert!(!saved["token"].as_str().unwrap().is_empty());
-
-    let invited = cli(&home, &credential, &["operator", "invite", "--quota", "2"]);
-    assert!(invited.status.success(), "{invited:?}");
-    let link = String::from_utf8_lossy(&invited.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
-        .expect("the Account invitation")
-        .to_owned();
-    let invitee = directory.path().join("invitee.json");
-    let joined = Command::new(BIN)
-        .args(["join", &link])
-        .env("NEHA_CREDENTIAL", &invitee)
-        .env("NEHA_EMAIL", "invitee@example.com")
-        .env("NEHA_DISPLAY_NAME", "Invitee")
-        .env("NEHA_PASSWORD", PASSWORD)
-        .output()
-        .unwrap();
-    assert!(
-        joined.status.success(),
-        "{}",
-        String::from_utf8_lossy(&joined.stderr)
-    );
-    let who = cli(&home, &invitee, &["whoami"]);
-    assert!(who.status.success(), "{who:?}");
-    assert!(String::from_utf8_lossy(&who.stdout).contains("Account: Invitee"));
-    assert!(!String::from_utf8_lossy(&who.stdout).contains("Space:"));
-
-    let space_invite = cli(
-        &home,
-        &credential,
-        &["invitation", "create", "--for", "Hosted teammate"],
-    );
-    assert!(space_invite.status.success(), "{space_invite:?}");
-    let link = String::from_utf8_lossy(&space_invite.stdout)
-        .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
-        .expect("the Space invitation")
-        .to_owned();
-    let teammate = directory.path().join("teammate.json");
-    let joined = Command::new(BIN)
-        .args(["join", &link])
-        .env("NEHA_CREDENTIAL", &teammate)
-        .env("NEHA_EMAIL", "teammate@example.com")
-        .env("NEHA_DISPLAY_NAME", "Teammate")
-        .env("NEHA_PASSWORD", PASSWORD)
-        .output()
-        .unwrap();
-    assert!(
-        joined.status.success(),
-        "{}",
-        String::from_utf8_lossy(&joined.stderr)
-    );
-    let who = cli(&home, &teammate, &["whoami"]);
-    assert!(who.status.success(), "{who:?}");
-    assert!(String::from_utf8_lossy(&who.stdout).contains("Account: Teammate"));
-    assert!(String::from_utf8_lossy(&who.stdout).contains("Space name: Work"));
-    assert!(String::from_utf8_lossy(&who.stdout).contains("Membership: member"));
-    let _ = child.kill();
-    let _ = child.wait();
-    pg.cleanup().await;
-}
-
 #[test]
 fn account_identities_list_names_the_links_of_the_signed_in_account() {
     let directory = tempfile::tempdir().expect("directory");
@@ -1024,131 +710,447 @@ fn unlinking_the_last_sign_in_method_is_refused_with_a_way_forward() {
 }
 
 #[cfg(feature = "postgres")]
-#[test]
-fn a_passwordless_deployment_login_guides_the_device_code() {
-    let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
-        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().expect("directory");
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    let forwarder = SyncLoopbackForwarder::bind();
-    let root = forwarder.origin();
-    let (server, _) = serve_external_only(&home, &forwarder, &pg);
+mod postgres_tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
 
-    let refused = cli(&home, &credential, &["login", "--url", &root]);
-    assert!(!refused.status.success(), "a password signed in nowhere");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("signs in with an external identity in the browser"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(&format!("neha login --device-code --url {root}")),
-        "{stderr}"
-    );
-    let stdout = String::from_utf8_lossy(&refused.stdout);
-    assert!(
-        !stdout.contains("Email:") && !stdout.contains("Password:"),
-        "the refused login prompted for credentials it cannot use: {stdout}"
-    );
-    assert!(
-        !credential.exists(),
-        "the refused password login saved a credential"
-    );
+    use neha::id::Id;
+    use neha_net::test_support::LoopbackForwarder;
+    use serde_json::{Value, json};
 
-    // The guidance names a way in this deployment really offers.
-    let mut child = cli_command(&home, &credential)
-        .args(["login", "--url", &root, "--device-code"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("the device login starts");
-    let lines = line_reader(child.stdout.take().unwrap());
-    let code = lines
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the device code");
-    assert!(code.starts_with("  Code  "), "{code}");
-    let open = lines
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the approval link");
-    assert!(open.starts_with("  Open  "), "{open}");
-    assert!(open.contains("/device?code="), "{open}");
-    let _ = child.kill();
-    let _ = child.wait();
-    drop(server);
-    pg.cleanup_sync();
-}
+    use super::super::*;
 
-#[cfg(feature = "postgres")]
-#[test]
-fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
-    let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
-        eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
-        return;
-    };
-    let directory = tempfile::tempdir().expect("directory");
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    let forwarder = SyncLoopbackForwarder::bind();
-    let (server, setup) = serve_external_only(&home, &forwarder, &pg);
-    let setup = setup.expect("a fresh deployment prints its setup link");
-    let joined = cli_command(&home, &credential)
-        .args(["join", &setup, "--name", "Owner"])
-        .env("NEHA_EMAIL", "owner@example.com")
-        .output()
-        .expect("neha join runs");
-    assert!(
-        joined.status.success(),
-        "{}",
-        String::from_utf8_lossy(&joined.stderr)
-    );
-    drop(server);
-    forwarder.set_target(None);
-    let saved: Value = serde_json::from_slice(&std::fs::read(&credential).expect("the credential"))
-        .expect("the credential is JSON");
-    let account = saved["account"]["id"]
-        .as_str()
-        .expect("the Account id")
-        .parse()
-        .expect("an Account identifier");
-    let identity = seed_identity_postgres(
-        &pg.runtime_url,
-        account,
-        "corp",
-        "owner-subject",
-        Some("owner@example.com"),
-    );
-    let server = serve_external_only(&home, &forwarder, &pg);
-    let identity_text = identity.to_string();
+    /// Links one identity to an Account through a PostgreSQL Host store.
+    fn seed_identity_postgres(
+        database_url: &str,
+        account: Id,
+        provider: &str,
+        subject: &str,
+        email: Option<&str>,
+    ) -> Id {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a test runtime")
+            .block_on(async {
+                let store = neha_host::HostStore::open_postgres_url(database_url)
+                    .await
+                    .expect("the stopped deployment's PostgreSQL Host store");
+                store
+                    .link_identity(account, provider, subject, email, false)
+                    .await
+                    .expect("the linked identity")
+                    .identity
+                    .id
+            })
+    }
 
-    let refused = cli(
-        &home,
-        &credential,
-        &["account", "identities", "unlink", &identity_text, "--yes"],
-    );
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("is the only way this Account can sign in"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains(
-            "add another sign-in method in the browser (a passkey or another external provider)"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        !stderr.contains("neha account password"),
-        "the advice named a command the deployment refuses: {stderr}"
-    );
-    let listed = run(&home, &credential, &["account", "identities", "list"]);
-    assert!(
-        listed.contains(&identity_text),
-        "the refused unlink removed the Account's only way in"
-    );
-    drop(server);
-    pg.cleanup_sync();
+    /// The `[auth]` section of a deployment that signs in only through one
+    /// external provider.
+    const EXTERNAL_ONLY_AUTH: &str = "\
+[auth]
+password_login = false
+
+[[auth.providers]]
+id = \"corp\"
+kind = \"oidc\"
+display_name = \"Corp\"
+client_id = \"cli-test-client\"
+client_secret_env = \"NEHA_TEST_OIDC_SECRET\"
+issuer = \"http://127.0.0.1:9\"
+";
+
+    /// Sync wrapper around [`LoopbackForwarder`] for synchronous `#[test]` cases.
+    struct SyncLoopbackForwarder {
+        forwarder: LoopbackForwarder,
+        _runtime: tokio::runtime::Runtime,
+    }
+
+    impl SyncLoopbackForwarder {
+        fn bind() -> Self {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("a forwarder runtime");
+            let forwarder = runtime.block_on(LoopbackForwarder::bind());
+            Self {
+                forwarder,
+                _runtime: runtime,
+            }
+        }
+
+        fn origin(&self) -> String {
+            self.forwarder.origin()
+        }
+
+        fn set_target(&self, addr: Option<SocketAddr>) {
+            self.forwarder.set_target(addr);
+        }
+    }
+
+    /// Starts a Hosted deployment that admits no password on an ephemeral loopback
+    /// port behind `forwarder`, and returns its one-time setup link on a fresh
+    /// home.
+    fn serve_external_only(
+        home: &Path,
+        forwarder: &SyncLoopbackForwarder,
+        pg: &crate::pg_fixture::StandalonePg,
+    ) -> (SpaceProcess, Option<String>) {
+        std::fs::create_dir_all(home.join("host")).expect("the Host configuration directory");
+        std::fs::write(home.join("host").join("config.toml"), EXTERNAL_ONLY_AUTH)
+            .expect("the Host authentication configuration");
+        let public_url = forwarder.origin();
+        let (server, url, setup) = serve_with_environment(
+            home,
+            &[
+                ("NEHA_DEPLOYMENT_MODE", "standalone"),
+                ("NEHA_DATABASE_URL", &pg.runtime_url),
+                ("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url),
+                ("NEHA_PG_RUNTIME_ROLE", &pg.role),
+                ("NEHA_PUBLIC_URL", &public_url),
+                ("NEHA_TEST_OIDC_SECRET", "test-client-secret"),
+            ],
+        );
+        let backend_addr = url
+            .strip_prefix("http://")
+            .expect("an http listening URL")
+            .parse::<SocketAddr>()
+            .expect("a listening socket address");
+        forwarder.set_target(Some(backend_addr));
+        (server, setup)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_real_multi_space_deployment_selects_each_space_from_one_host_session() {
+        let Some(pg) = crate::pg_fixture::StandalonePg::new().await else {
+            eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        let credential = directory.path().join("credential.json");
+        let forwarder = LoopbackForwarder::bind().await;
+        let port = forwarder.port();
+        let root = forwarder.origin();
+        let mut child = Command::new(BIN)
+            .args([
+                "serve",
+                "--multi-space",
+                "--domain",
+                "localhost",
+                "--port",
+                "0",
+            ])
+            .env("NEHA_HOME", &home)
+            .env("NEHA_DEPLOYMENT_MODE", "standalone")
+            .env("NEHA_DATABASE_URL", &pg.runtime_url)
+            .env("NEHA_PG_INIT_DATABASE_URL", &pg.owner_url)
+            .env("NEHA_PG_RUNTIME_ROLE", &pg.role)
+            .env("NEHA_PUBLIC_URL", &root)
+            .env("NEHA_BIND", "127.0.0.1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let lines = line_reader(child.stdout.take().unwrap());
+        let mut backend_addr = None;
+        loop {
+            let line = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let Some(addr) = line.strip_prefix("Neha is listening on http://") {
+                backend_addr = Some(
+                    addr.trim()
+                        .parse::<SocketAddr>()
+                        .expect("a listening socket address"),
+                );
+            }
+            if line.starts_with("Root domain:") {
+                break;
+            }
+        }
+        forwarder.set_target(Some(backend_addr.expect("the listening address")));
+        let token = std::fs::read_to_string(home.join("host/operator-token"))
+            .expect("the one-time Operator token");
+        let client = reqwest::Client::new();
+        let setup = client
+            .post(format!("{root}/api/host/setup"))
+            .header(reqwest::header::ORIGIN, &root)
+            .json(&json!({
+                "token": token.trim(),
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": PASSWORD,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(setup.status().is_success(), "{}", setup.status());
+        drop(setup);
+
+        let login = cli(
+            &home,
+            &credential,
+            &["login", "--url", &root, "--name", "owner@example.com"],
+        );
+        assert!(
+            login.status.success(),
+            "{}",
+            String::from_utf8_lossy(&login.stderr)
+        );
+        for (name, address) in [("Home", "home"), ("Work", "work")] {
+            let created = cli(
+                &home,
+                &credential,
+                &["space", "create", name, "--address", address],
+            );
+            assert!(
+                created.status.success(),
+                "{}",
+                String::from_utf8_lossy(&created.stderr)
+            );
+        }
+        let saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
+        let token = saved["token"].as_str().unwrap();
+        let home_space = saved["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|space| space["address"] == "home")
+            .unwrap();
+        let entered = client
+            .post(format!(
+                "{root}/api/host/spaces/{}/enter",
+                home_space["id"].as_str().unwrap()
+            ))
+            .bearer_auth(token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(entered.status().is_success(), "enter: {}", entered.status());
+        drop(entered);
+        let me = client
+            .get(format!("http://home.localhost:{port}/api/me"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        let status = me.status();
+        let body = me.text().await.unwrap();
+        assert!(status.is_success(), "Space bearer auth: {status} {body}");
+        for address in ["home", "work"] {
+            let selected = cli(&home, &credential, &["space", "use", address]);
+            assert!(
+                selected.status.success(),
+                "{}",
+                String::from_utf8_lossy(&selected.stderr)
+            );
+            let who = cli(&home, &credential, &["whoami"]);
+            assert!(
+                who.status.success(),
+                "{address}: {}",
+                String::from_utf8_lossy(&who.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&who.stdout)
+                    .contains(&format!("http://{address}.localhost:{port}")),
+                "{}",
+                String::from_utf8_lossy(&who.stdout)
+            );
+        }
+        let saved: Value = serde_json::from_slice(&std::fs::read(&credential).unwrap()).unwrap();
+        assert_eq!(saved["spaces"].as_array().unwrap().len(), 2);
+        assert!(!saved["token"].as_str().unwrap().is_empty());
+
+        let invited = cli(&home, &credential, &["operator", "invite", "--quota", "2"]);
+        assert!(invited.status.success(), "{invited:?}");
+        let link = String::from_utf8_lossy(&invited.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("Invitation: "))
+            .expect("the Account invitation")
+            .to_owned();
+        let invitee = directory.path().join("invitee.json");
+        let joined = Command::new(BIN)
+            .args(["join", &link])
+            .env("NEHA_CREDENTIAL", &invitee)
+            .env("NEHA_EMAIL", "invitee@example.com")
+            .env("NEHA_DISPLAY_NAME", "Invitee")
+            .env("NEHA_PASSWORD", PASSWORD)
+            .output()
+            .unwrap();
+        assert!(
+            joined.status.success(),
+            "{}",
+            String::from_utf8_lossy(&joined.stderr)
+        );
+        let who = cli(&home, &invitee, &["whoami"]);
+        assert!(who.status.success(), "{who:?}");
+        assert!(String::from_utf8_lossy(&who.stdout).contains("Account: Invitee"));
+        assert!(!String::from_utf8_lossy(&who.stdout).contains("Space:"));
+
+        let space_invite = cli(
+            &home,
+            &credential,
+            &["invitation", "create", "--for", "Hosted teammate"],
+        );
+        assert!(space_invite.status.success(), "{space_invite:?}");
+        let link = String::from_utf8_lossy(&space_invite.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("Invitation: "))
+            .expect("the Space invitation")
+            .to_owned();
+        let teammate = directory.path().join("teammate.json");
+        let joined = Command::new(BIN)
+            .args(["join", &link])
+            .env("NEHA_CREDENTIAL", &teammate)
+            .env("NEHA_EMAIL", "teammate@example.com")
+            .env("NEHA_DISPLAY_NAME", "Teammate")
+            .env("NEHA_PASSWORD", PASSWORD)
+            .output()
+            .unwrap();
+        assert!(
+            joined.status.success(),
+            "{}",
+            String::from_utf8_lossy(&joined.stderr)
+        );
+        let who = cli(&home, &teammate, &["whoami"]);
+        assert!(who.status.success(), "{who:?}");
+        assert!(String::from_utf8_lossy(&who.stdout).contains("Account: Teammate"));
+        assert!(String::from_utf8_lossy(&who.stdout).contains("Space name: Work"));
+        assert!(String::from_utf8_lossy(&who.stdout).contains("Membership: member"));
+        let _ = child.kill();
+        let _ = child.wait();
+        pg.cleanup().await;
+    }
+
+    #[test]
+    fn a_passwordless_deployment_login_guides_the_device_code() {
+        let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
+            eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().expect("directory");
+        let home = directory.path().join("home");
+        let credential = directory.path().join("session").join("credential.json");
+        let forwarder = SyncLoopbackForwarder::bind();
+        let root = forwarder.origin();
+        let (server, _) = serve_external_only(&home, &forwarder, &pg);
+
+        let refused = cli(&home, &credential, &["login", "--url", &root]);
+        assert!(!refused.status.success(), "a password signed in nowhere");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("signs in with an external identity in the browser"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("neha login --device-code --url {root}")),
+            "{stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&refused.stdout);
+        assert!(
+            !stdout.contains("Email:") && !stdout.contains("Password:"),
+            "the refused login prompted for credentials it cannot use: {stdout}"
+        );
+        assert!(
+            !credential.exists(),
+            "the refused password login saved a credential"
+        );
+
+        // The guidance names a way in this deployment really offers.
+        let mut child = cli_command(&home, &credential)
+            .args(["login", "--url", &root, "--device-code"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the device login starts");
+        let lines = line_reader(child.stdout.take().unwrap());
+        let code = lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the device code");
+        assert!(code.starts_with("  Code  "), "{code}");
+        let open = lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the approval link");
+        assert!(open.starts_with("  Open  "), "{open}");
+        assert!(open.contains("/device?code="), "{open}");
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(server);
+        pg.cleanup_sync();
+    }
+
+    #[test]
+    fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
+        let Some(pg) = crate::pg_fixture::StandalonePg::new_sync() else {
+            eprintln!("skipping Standalone PostgreSQL test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().expect("directory");
+        let home = directory.path().join("home");
+        let credential = directory.path().join("session").join("credential.json");
+        let forwarder = SyncLoopbackForwarder::bind();
+        let (server, setup) = serve_external_only(&home, &forwarder, &pg);
+        let setup = setup.expect("a fresh deployment prints its setup link");
+        let joined = cli_command(&home, &credential)
+            .args(["join", &setup, "--name", "Owner"])
+            .env("NEHA_EMAIL", "owner@example.com")
+            .output()
+            .expect("neha join runs");
+        assert!(
+            joined.status.success(),
+            "{}",
+            String::from_utf8_lossy(&joined.stderr)
+        );
+        drop(server);
+        forwarder.set_target(None);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&credential).expect("the credential"))
+                .expect("the credential is JSON");
+        let account = saved["account"]["id"]
+            .as_str()
+            .expect("the Account id")
+            .parse()
+            .expect("an Account identifier");
+        let identity = seed_identity_postgres(
+            &pg.runtime_url,
+            account,
+            "corp",
+            "owner-subject",
+            Some("owner@example.com"),
+        );
+        let server = serve_external_only(&home, &forwarder, &pg);
+        let identity_text = identity.to_string();
+
+        let refused = cli(
+            &home,
+            &credential,
+            &["account", "identities", "unlink", &identity_text, "--yes"],
+        );
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("is the only way this Account can sign in"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(
+                "add another sign-in method in the browser (a passkey or another external provider)"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("neha account password"),
+            "the advice named a command the deployment refuses: {stderr}"
+        );
+        let listed = run(&home, &credential, &["account", "identities", "list"]);
+        assert!(
+            listed.contains(&identity_text),
+            "the refused unlink removed the Account's only way in"
+        );
+        drop(server);
+        pg.cleanup_sync();
+    }
 }

@@ -775,39 +775,30 @@ impl Hosting {
         display_name: &str,
         invitation: Option<InvitationEntry<'_>>,
     ) -> Result<control::ControlDelivery, HostingError> {
-        #[cfg(feature = "postgres")]
+        // The whole cold-Owner wait, including the first attempt and every
+        // wake/provision call under it, is one bounded deadline below the
+        // Gateway's response timeout.
+        let deadline = tokio::time::Instant::now() + self.member_provision_wait();
+        let provision = match tokio::time::timeout_at(
+            deadline,
+            self.deliver_member_provision_once(space_id, account_id, display_name, invitation),
+        )
+        .await
         {
-            // The whole cold-Owner wait, including the first attempt and every
-            // wake/provision call under it, is one bounded deadline below the
-            // Gateway's response timeout.
-            let deadline = tokio::time::Instant::now() + self.member_provision_wait();
-            let provision = match tokio::time::timeout_at(
-                deadline,
-                self.deliver_member_provision_once(space_id, account_id, display_name, invitation),
-            )
-            .await
-            {
-                Ok(provision) => provision,
-                Err(_) => Err(HostingError::Unavailable(
-                    "the Space Owner is still opening".to_owned(),
-                )),
-            };
-            self.retry_cluster_member_provision(
-                provision,
-                deadline,
-                space_id,
-                account_id,
-                display_name,
-                invitation,
-            )
-            .await
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            let _ = (space_id, account_id, display_name, invitation);
-            self.deliver_member_provision_once(space_id, account_id, display_name, invitation)
-                .await
-        }
+            Ok(provision) => provision,
+            Err(_) => Err(HostingError::Unavailable(
+                "the Space Owner is still opening".to_owned(),
+            )),
+        };
+        self.retry_cluster_member_provision(
+            provision,
+            deadline,
+            space_id,
+            account_id,
+            display_name,
+            invitation,
+        )
+        .await
     }
 
     /// Retries one Cluster Member provision while a cold Owner opens.
@@ -816,7 +807,6 @@ impl Hosting {
     /// Space, so the idempotent provision is retried for a bounded while
     /// instead of surfacing a transient pending state immediately. A still-cold
     /// Owner is woken again when the first wake did not stick.
-    #[cfg(feature = "postgres")]
     async fn retry_cluster_member_provision(
         self: &Arc<Self>,
         mut provision: Result<control::ControlDelivery, HostingError>,
@@ -826,6 +816,9 @@ impl Hosting {
         display_name: &str,
         invitation: Option<InvitationEntry<'_>>,
     ) -> Result<control::ControlDelivery, HostingError> {
+        if !crate::runtime::cluster::available() {
+            return provision;
+        }
         if matches!(
             provision,
             Ok(control::ControlDelivery::Completed) | Err(HostingError::SpaceNameTaken)
@@ -1803,131 +1796,136 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "postgres", feature = "test-support"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn offline_departure_holds_lifecycle_transfer_and_directory_locks_on_one_connection() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!(
-                "skipping PostgreSQL membership lock-pool test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let mut store = neha_host::store::HostStore::open_postgres((*pool).clone())
-            .await
-            .unwrap();
-        // Worst-case directory lock pool: the lifecycle, transfer, and
-        // directory locks must share one connection or the nested acquisition
-        // starves waiting for itself.
-        store
-            .set_directory_lock_pool_size_for_test(1)
-            .await
-            .unwrap();
+    #[cfg(feature = "postgres")]
+    mod postgres_tests {
+        use super::*;
 
-        let directory = tempdir().unwrap();
-        let owner = store
-            .create_account("lock-pool-owner@example.com", "Owner", "hash", true, 4)
-            .await
-            .unwrap();
-        let leaving = store
-            .create_account("lock-pool-leaving@example.com", "Leaving", "hash", false, 1)
-            .await
-            .unwrap();
-        let removed = store
-            .create_account("lock-pool-removed@example.com", "Removed", "hash", false, 1)
-            .await
-            .unwrap();
-        let space = store
-            .reserve_space(Id::new(), "lock-pool", "Lock Pool", owner.id, 4, None)
-            .await
-            .unwrap();
-        store.activate_space(space.id).await.unwrap();
-        store
-            .ensure_space_member(space.id, leaving.id, "member")
-            .await
-            .unwrap();
-        store
-            .ensure_space_member(space.id, removed.id, "member")
-            .await
-            .unwrap();
-        store
-            .set_space_status(space.id, SpaceStatus::Disabled)
-            .await
-            .unwrap();
-
-        let hosting = Hosting::for_test(
-            Config {
-                root: directory.path().to_path_buf(),
-                storage: Storage::Local,
-                domain: "neha.test".to_owned(),
-                origin: "https://neha.test".to_owned(),
-                external_origin: None,
-                ui: None,
-                multi_space: true,
-                worker_config: None,
-                mailer: None,
-            },
-            store,
-        );
-        let owner_local = Id::new();
-        let leaving_local = Id::new();
-        let removed_local = Id::new();
-        let directory = OfflineDirectory {
-            roles: vec![
-                (owner_local, Role::Owner),
-                (leaving_local, Role::Member),
-                (removed_local, Role::Member),
-            ],
-            accounts: HashMap::from([
-                (hosting.cp.subject(space.id, owner.id), owner_local),
-                (hosting.cp.subject(space.id, leaving.id), leaving_local),
-                (hosting.cp.subject(space.id, removed.id), removed_local),
-            ]),
-            roster_seq: None,
-        };
-        let mut hosting = hosting;
-        let cluster_pool = (*pool).clone();
-        crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
-            cp.space_backend = Arc::new(RemoteSpaceBackend { directory });
-            // Cluster mode is where the lifecycle lock comes from the
-            // directory lock pool; a one-connection pool exposes any nested
-            // second acquisition immediately.
-            cp.cluster_pool = Some(cluster_pool);
-        });
-
-        let leave = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            hosting.leave_space(&leaving, space.id),
-        )
-        .await
-        .expect("a one-connection directory lock pool must not deadlock a departure");
-        assert!(
-            matches!(leave, Err(HostingError::CleanupPending)),
-            "{leave:?}"
-        );
-        let remove = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            hosting.remove_space_member(&owner, space.id, removed.id),
-        )
-        .await
-        .expect("removing a Member also finishes on a one-connection lock pool");
-        assert!(
-            matches!(remove, Err(HostingError::MemberRemovalCleanupPending)),
-            "{remove:?}"
-        );
-        assert_eq!(
-            hosting
-                .cp
-                .store()
-                .pending_space_member_cleanups(space.id)
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn offline_departure_holds_lifecycle_transfer_and_directory_locks_on_one_connection()
+        {
+            let Some(url) = crate::postgres::test_database_url() else {
+                eprintln!(
+                    "skipping PostgreSQL membership lock-pool test: NEHA_TEST_DATABASE_URL is not set"
+                );
+                return;
+            };
+            let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+            let mut store = neha_host::store::HostStore::open_postgres((*pool).clone())
                 .await
-                .unwrap()
-                .len(),
-            2
-        );
-        drop(hosting);
-        neha_record_sql::postgres::drop_test_schema(&url, &schema)
+                .unwrap();
+            // Worst-case directory lock pool: the lifecycle, transfer, and
+            // directory locks must share one connection or the nested acquisition
+            // starves waiting for itself.
+            store
+                .set_directory_lock_pool_size_for_test(1)
+                .await
+                .unwrap();
+
+            let directory = tempdir().unwrap();
+            let owner = store
+                .create_account("lock-pool-owner@example.com", "Owner", "hash", true, 4)
+                .await
+                .unwrap();
+            let leaving = store
+                .create_account("lock-pool-leaving@example.com", "Leaving", "hash", false, 1)
+                .await
+                .unwrap();
+            let removed = store
+                .create_account("lock-pool-removed@example.com", "Removed", "hash", false, 1)
+                .await
+                .unwrap();
+            let space = store
+                .reserve_space(Id::new(), "lock-pool", "Lock Pool", owner.id, 4, None)
+                .await
+                .unwrap();
+            store.activate_space(space.id).await.unwrap();
+            store
+                .ensure_space_member(space.id, leaving.id, "member")
+                .await
+                .unwrap();
+            store
+                .ensure_space_member(space.id, removed.id, "member")
+                .await
+                .unwrap();
+            store
+                .set_space_status(space.id, SpaceStatus::Disabled)
+                .await
+                .unwrap();
+
+            let hosting = Hosting::for_test(
+                Config {
+                    root: directory.path().to_path_buf(),
+                    storage: Storage::Local,
+                    domain: "neha.test".to_owned(),
+                    origin: "https://neha.test".to_owned(),
+                    external_origin: None,
+                    ui: None,
+                    multi_space: true,
+                    worker_config: None,
+                    mailer: None,
+                },
+                store,
+            );
+            let owner_local = Id::new();
+            let leaving_local = Id::new();
+            let removed_local = Id::new();
+            let directory = OfflineDirectory {
+                roles: vec![
+                    (owner_local, Role::Owner),
+                    (leaving_local, Role::Member),
+                    (removed_local, Role::Member),
+                ],
+                accounts: HashMap::from([
+                    (hosting.cp.subject(space.id, owner.id), owner_local),
+                    (hosting.cp.subject(space.id, leaving.id), leaving_local),
+                    (hosting.cp.subject(space.id, removed.id), removed_local),
+                ]),
+                roster_seq: None,
+            };
+            let mut hosting = hosting;
+            let cluster_pool = (*pool).clone();
+            crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+                cp.space_backend = Arc::new(RemoteSpaceBackend { directory });
+                // Cluster mode is where the lifecycle lock comes from the
+                // directory lock pool; a one-connection pool exposes any nested
+                // second acquisition immediately.
+                cp.cluster_pool = neha_host::control_plane::ClusterPool::Postgres(cluster_pool);
+            });
+
+            let leave = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                hosting.leave_space(&leaving, space.id),
+            )
             .await
-            .unwrap();
+            .expect("a one-connection directory lock pool must not deadlock a departure");
+            assert!(
+                matches!(leave, Err(HostingError::CleanupPending)),
+                "{leave:?}"
+            );
+            let remove = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                hosting.remove_space_member(&owner, space.id, removed.id),
+            )
+            .await
+            .expect("removing a Member also finishes on a one-connection lock pool");
+            assert!(
+                matches!(remove, Err(HostingError::MemberRemovalCleanupPending)),
+                "{remove:?}"
+            );
+            assert_eq!(
+                hosting
+                    .cp
+                    .store()
+                    .pending_space_member_cleanups(space.id)
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
+            drop(hosting);
+            neha_record_sql::postgres::drop_test_schema(&url, &schema)
+                .await
+                .unwrap();
+        }
     }
 }

@@ -38,6 +38,8 @@ use neha_model_client::{ModelClient, ModelError};
 use neha_net::proxy::ProxyConfig;
 use neha_record::ownership::OwnershipGuard;
 
+use self::backend::Backend;
+
 pub(crate) use neha_net::authority::split_authority;
 #[doc(hidden)]
 pub use neha_net::authority::{canonical_authority, same_authority};
@@ -132,6 +134,7 @@ use widget_sandbox::{widget_asset, widget_content, widget_promote, widget_sandbo
 
 mod attention;
 mod auth;
+mod backend;
 mod bot_templates;
 mod card_sandbox;
 pub(crate) mod channel_api;
@@ -189,13 +192,8 @@ pub struct SpaceServer {
     pub(crate) ownership: Arc<dyn OwnershipGuard>,
     /// The raw Space record, for backend handles the projection cannot expose.
     pub(crate) record: Store,
-    /// The Pod membership recovered from the PostgreSQL backend, if any.
-    #[cfg(feature = "postgres")]
-    pub(crate) cluster_node: Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>>,
-    /// The PostgreSQL lease recovered from the backend, if any.
-    #[cfg(feature = "postgres")]
-    #[allow(dead_code)]
-    pub(crate) space_lease: Option<neha_record_sql::postgres::lease::SpaceLease>,
+    /// The backend's cluster membership and export pool, when it has them.
+    backend: Backend,
     /// The command authority shared with the Run pumps.
     pub(crate) plane: Arc<CommandPlane>,
     /// The pump handles a command context hands to a reset's wake guard.
@@ -208,10 +206,6 @@ pub struct SpaceServer {
     run_deps: std::sync::OnceLock<neha_bot::run::RunDeps>,
     /// This Space's home, for exports that read the local database and blobs.
     home: Home,
-    /// The PostgreSQL business pool this Space records in, when it runs on
-    /// PostgreSQL rather than SQLite.
-    #[cfg(feature = "postgres")]
-    pg_pool: Option<neha_record_sql::db::PgPool>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -468,6 +462,14 @@ impl SpaceServer {
     #[must_use]
     pub fn is_live_owner(&self) -> bool {
         self.ownership.assert_live().is_ok()
+    }
+
+    /// Returns whether this Space's PostgreSQL Pod membership self-fenced.
+    ///
+    /// A SQLite Space has no Pod membership and never reports fenced here.
+    #[must_use]
+    pub(crate) fn is_fenced(&self) -> bool {
+        self.backend.is_fenced()
     }
 
     /// The Computer update distributor `computer_apply_update` and the Auto
@@ -878,8 +880,6 @@ pub mod test_support {
     use axum::http::{HeaderMap, Method, Uri};
     use tokio::sync::Notify;
 
-    #[cfg(feature = "postgres")]
-    use super::ServerError;
     use super::{
         ApiError, DelegatedIdentity, HostedComputePricing, PairingAttempts, SpaceServer,
         StreamError,
@@ -899,6 +899,10 @@ pub mod test_support {
         prepare_start_from_env_lookup, start_with_clock, start_with_external_origin,
         start_with_options_for_test, start_with_tool_timeout,
     };
+    #[cfg(feature = "postgres")]
+    mod postgres;
+    #[cfg(feature = "postgres")]
+    pub use postgres::*;
 
     /// Holds one accepted socket open so a stop waits for it, for tests of the
     /// bounded fenced socket wait.
@@ -1143,23 +1147,6 @@ pub mod test_support {
         server.worker_runtime.is_some()
     }
 
-    /// Opens an independent PostgreSQL runtime for multi-owner tests.
-    #[cfg(feature = "postgres")]
-    pub async fn open_postgres(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: neha::id::Id,
-    ) -> Result<SpaceServer, ServerError> {
-        super::SpaceServer::open_postgres_for_test(home, pool, control_pool, space_id).await
-    }
-
-    /// Fails the next PostgreSQL activation after its lease is acquired.
-    #[cfg(feature = "postgres")]
-    pub fn fail_next_open_for_test(space_id: neha::id::Id) {
-        super::SpaceServer::fail_next_open_for_test(space_id);
-    }
-
     /// Fails the next projected append after COMMIT and State application.
     #[cfg(feature = "test-support")]
     pub fn fail_next_append_after_apply_for_test(running: &crate::Running) {
@@ -1176,44 +1163,6 @@ pub mod test_support {
     #[cfg(feature = "test-support")]
     pub async fn join_run_pumps_for_test(running: &crate::Running) {
         running.server.runs.join_pumps_for_test().await;
-    }
-
-    /// Opens a PostgreSQL test runtime with an injected expiry clock.
-    #[cfg(feature = "postgres")]
-    pub async fn open_postgres_with_clock(
-        home: Home,
-        pool: neha_record_sql::db::PgPool,
-        control_pool: neha_record_sql::db::PgPool,
-        space_id: neha::id::Id,
-        clock: Arc<dyn neha_record::clock::Clock>,
-    ) -> Result<SpaceServer, ServerError> {
-        super::SpaceServer::open_postgres_for_test_with_clock(
-            home,
-            pool,
-            control_pool,
-            space_id,
-            clock,
-        )
-        .await
-    }
-
-    /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn simulate_crash_for_test(server: &SpaceServer) {
-        server.record.simulate_crash_for_test().await;
-    }
-
-    /// Starts the real Automation scheduler for a cold runtime.
-    #[cfg(feature = "postgres")]
-    pub async fn spawn_automation_for_test(
-        server: Arc<SpaceServer>,
-    ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::commands::automation_loop::spawn(
-            Arc::clone(&server.plane),
-            server.run_deps(),
-            server.subscribe_stopping(),
-        )
-        .await
     }
 
     /// Returns the runtime's Record.
@@ -1397,65 +1346,6 @@ pub mod test_support {
         server.passivation_due(idle_window)
     }
 
-    /// Returns the acquired fencing token.
-    #[cfg(feature = "postgres")]
-    pub fn fencing_token_for_test(server: &SpaceServer) -> u64 {
-        server.ownership.fencing_token()
-    }
-
-    /// Returns the Pod identifier for database-clock failure injection.
-    #[cfg(feature = "postgres")]
-    pub fn pod_id_for_test(server: &SpaceServer) -> Option<uuid::Uuid> {
-        server.cluster_node().map(|node| node.pod_id())
-    }
-
-    /// Stops the Pod heartbeat without waiting for real time.
-    #[cfg(feature = "postgres")]
-    pub async fn stop_heartbeat_for_test(server: &SpaceServer) {
-        if let Some(node) = server.cluster_node() {
-            node.stop_heartbeat_for_test().await;
-        }
-    }
-
-    /// Advances the monotonic watchdog past its eight-second deadline.
-    #[cfg(feature = "postgres")]
-    pub fn expire_watchdog_for_test(server: &SpaceServer) {
-        if let Some(node) = server.cluster_node() {
-            node.expire_watchdog_for_test();
-        }
-    }
-
-    /// Persists the draining marker through the control pool.
-    #[cfg(feature = "postgres")]
-    pub async fn drain_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server
-            .cluster_node()
-            .expect("a PostgreSQL runtime has a Pod")
-            .drain()
-            .await
-            .map_err(StoreError::from)
-    }
-
-    /// Renews the Pod row without touching any Space lease.
-    #[cfg(feature = "postgres")]
-    pub async fn renew_heartbeat_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server
-            .cluster_node()
-            .expect("a PostgreSQL runtime has a Pod")
-            .renew()
-            .await
-            .map_err(StoreError::from)
-    }
-
-    /// Writes one durable wakeup deadline under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn set_next_wakeup_for_test(
-        server: &SpaceServer,
-        at: Option<neha::time::Timestamp>,
-    ) -> Result<(), StoreError> {
-        server.record.set_next_wakeup_for_test(at).await
-    }
-
     /// Starts due work as the internal wake HTTP handler does.
     pub fn wake_runtime_for_test(server: &SpaceServer) {
         server.wake();
@@ -1468,12 +1358,6 @@ pub mod test_support {
         server.plane.events.subscribe()
     }
 
-    /// Runs the same local unload used by the fencing monitor.
-    #[cfg(feature = "postgres")]
-    pub async fn fence_local_for_test(server: &SpaceServer) -> bool {
-        server.fence_local().await
-    }
-
     /// Returns whether the runtime stopped accepting work.
     pub fn is_closed_for_test(server: &SpaceServer) -> bool {
         server.is_closed()
@@ -1482,41 +1366,6 @@ pub mod test_support {
     /// Returns how many SSH upgrade jobs are still running.
     pub fn ssh_upgrades_running_for_test(server: &SpaceServer) -> usize {
         server.ssh_upgrades.running_count()
-    }
-
-    /// Writes the passivation snapshot, verifies the wakeup index, and releases the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn prepare_passivation_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server.store.prepare_passivation().await
-    }
-
-    /// Releases the lease under its fencing token.
-    #[cfg(feature = "postgres")]
-    pub async fn release_for_test(server: &SpaceServer) -> Result<(), StoreError> {
-        server.store.backend().release().await
-    }
-
-    /// Writes one sealed auxiliary secret under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn put_secret_for_test(
-        server: &SpaceServer,
-        name: String,
-        ciphertext: Vec<u8>,
-    ) -> Result<(), StoreError> {
-        server.store.backend().put_secret(name, ciphertext).await
-    }
-
-    /// Replaces Web Push subscriptions under the lease.
-    #[cfg(feature = "postgres")]
-    pub async fn save_push_for_test(
-        server: &SpaceServer,
-        subscriptions: Vec<neha_record_sql::store::StoredPushSubscription>,
-    ) -> Result<(), StoreError> {
-        server
-            .store
-            .backend()
-            .save_push_subscriptions(subscriptions)
-            .await
     }
 
     /// Why sending a reader's recorded pages stopped, as the socket reports it.
@@ -1779,14 +1628,6 @@ pub mod test_support {
     /// Injects a post-COMMIT projection failure after State was applied.
     pub fn fail_after_apply_for_test(server: &SpaceServer) {
         server.store.fail_after_apply_for_test();
-    }
-
-    /// Returns the shared Pod membership handle for a PostgreSQL [`SpaceServer`].
-    #[cfg(feature = "postgres")]
-    pub fn cluster_node_for_test(
-        server: &SpaceServer,
-    ) -> Option<Arc<neha_record_sql::postgres::cluster::ClusterNode>> {
-        server.cluster_node()
     }
 
     /// Marks one Run active on a Bot's main lane and wakes the Bot's pump.

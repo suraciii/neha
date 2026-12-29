@@ -1216,7 +1216,6 @@ async fn upsert_read_marks(
                         .push(")");
                 }
             }
-            #[cfg(feature = "postgres")]
             Dialect::Postgres => {
                 let (ids, seqs) = chunk.iter().cloned().unzip();
                 q.push("SELECT ")
