@@ -358,11 +358,17 @@ fn plan_approval_bound_with_taint(
     // Computer the owner granted. The target is resolved once here and travels
     // with every decision this call makes.
     let home = crate::computer_access::home_computer(&run, &bot);
-    let computer =
-        match crate::computer_access::resolve_tool_target(state, &run, &bot, &call.arguments) {
-            Ok(computer) => computer,
-            Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
-        };
+    let computer = match crate::computer_access::resolve_call_target(
+        state,
+        &run,
+        &bot,
+        &call.tool,
+        &call.arguments,
+        log.links(),
+    ) {
+        Ok(computer) => computer,
+        Err(reason) => return Ok(ApprovalPlan::Refuse(reason)),
+    };
     if let Err(error) =
         crate::computer_access::resolve_run_computer_use(state, &run, &bot, computer)
     {
@@ -1749,14 +1755,38 @@ pub fn explicit_ask_rule_matches(
     bot: &neha_record::state::BotView,
     call: &LoopCall,
 ) -> bool {
-    let home = crate::computer_access::home_computer(run, bot);
-    let Ok(computer) =
-        crate::computer_access::resolve_tool_target(state, run, bot, &call.arguments)
-    else {
-        return false;
+    // Fail closed if the target cannot be resolved: never treat an unresolved
+    // or newly ambiguous target as free of Ask rules.
+    let Ok(computer) = crate::computer_access::resolve_call_target(
+        state,
+        run,
+        bot,
+        &call.tool,
+        &call.arguments,
+        log.links(),
+    ) else {
+        return true;
     };
+    explicit_ask_rule_matches_on(state, log, run, bot, computer, call)
+}
+
+/// Returns whether one call on a sealed target Computer matches a stored Ask
+/// rule.
+///
+/// Auto review calls this with `card.computer` so a second Computer coming
+/// online or changing name while the reviewer thought can never redirect or
+/// skip the explicit Ask rules of the Computer `card.dispatched` targets.
+pub fn explicit_ask_rule_matches_on(
+    state: &State,
+    log: &RunLog<'_>,
+    run: &neha_record::state::RunView,
+    bot: &neha_record::state::BotView,
+    computer: Id,
+    call: &LoopCall,
+) -> bool {
+    let home = crate::computer_access::home_computer(run, bot);
     let Some(computer_view) = state.computers.get(&computer) else {
-        return false;
+        return true;
     };
     let ssh = computer_view.kind == "ssh";
     let style = log.links().path_style(computer);

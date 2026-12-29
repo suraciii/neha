@@ -347,7 +347,10 @@ impl RedactingRuntime<'_> {
         let total = batch.commands.len();
         let mut details: Vec<String> = Vec::new();
         for (index, step) in batch.commands.iter().enumerate() {
-            if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
+            if let Some(refusal) = self
+                .batch_step_refusal(self.computer, Some(step.is_input()))
+                .await
+            {
                 return Ok(refusal);
             }
             let (result, kind) = match step {
@@ -359,7 +362,7 @@ impl RedactingRuntime<'_> {
                     screen_command_kind(command),
                 ),
                 ScreenStep::TypeSecret { entry, field } => (
-                    self.execute_secret_screen_input(None, entry, field.as_deref())
+                    self.execute_secret_screen_input(None, None, entry, field.as_deref())
                         .await,
                     "type_secret",
                 ),
@@ -382,7 +385,7 @@ impl RedactingRuntime<'_> {
             // A User who takes the screen after the last command keeps the
             // batch from returning pixels: the picture is a fresh look, and a
             // look the run did not get leaves the batch with no image.
-            if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
+            if let Some(refusal) = self.batch_step_refusal(self.computer, Some(false)).await {
                 return Ok(refusal);
             }
             let result = self
@@ -435,12 +438,34 @@ impl RedactingRuntime<'_> {
     /// grant before it leaves. The first failure stops the batch and reports
     /// how many completed; a trailing `observe` returns one fresh observation
     /// text only after every step succeeded.
-    pub(super) async fn app_act(&self, batch: AppBatch) -> Result<ActionResult, LoopError> {
-        // Bind a lazy channel before any step runs, so an offline Computer
-        // fails the batch as a record error before the first step leaves.
-        self.inner.bind().await.map_err(LoopError::Record)?;
+    pub(super) async fn app_act(
+        &self,
+        target: Option<Id>,
+        batch: AppBatch,
+    ) -> Result<ActionResult, LoopError> {
+        let target = target.unwrap_or(self.computer);
+        if let Some(reason) = self.draining_denial(target) {
+            return Ok(ActionResult::failed(reason));
+        }
+        if let Some(reason) = self.grant_denial(target) {
+            return Ok(ActionResult::failed(reason));
+        }
+        // Bind a lazy channel before any step runs: an offline Home Computer
+        // fails as a record error before the first step leaves, while a
+        // granted Local Computer fails cleanly as an action error.
+        if target == self.computer {
+            self.inner.bind().await.map_err(LoopError::Record)?;
+        } else {
+            let runtime = match self.runtime_for(target).await {
+                Ok(runtime) => runtime,
+                Err(error) => return Ok(ActionResult::failed(error)),
+            };
+            if let Err(error) = runtime.bind().await {
+                return Ok(ActionResult::failed(error));
+            }
+        }
         let has_input = batch.steps.iter().any(AppStep::is_input);
-        if has_input {
+        if has_input && target == self.computer {
             let required = self
                 .state
                 .read()
@@ -456,7 +481,7 @@ impl RedactingRuntime<'_> {
         let supports_scroll_target = self
             .log
             .as_ref()
-            .is_some_and(|log| log.links().supports_app_scroll_target(self.computer));
+            .is_some_and(|log| log.links().supports_app_scroll_target(target));
         for (index, step) in batch.steps.iter().enumerate() {
             if let AppStep::Command(action) = step
                 && let Some(reason) = scroll_target_refusal(action, supports_scroll_target)
@@ -469,7 +494,7 @@ impl RedactingRuntime<'_> {
                     ),
                 ));
             }
-            if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
+            if let Some(refusal) = self.batch_step_refusal(target, Some(step.is_input())).await {
                 return Ok(app_act_failure(
                     refusal,
                     format!("Completed {index}/{total} actions; the next action was refused"),
@@ -477,23 +502,31 @@ impl RedactingRuntime<'_> {
             }
             let (result, kind) = match step {
                 AppStep::Command(action) => (
-                    self.execute(Action::Screen {
-                        command: ScreenCommand::AppAct {
-                            app: batch.app.clone(),
-                            window: batch.window.clone(),
-                            action: action.clone(),
+                    self.run_action(
+                        Some(target),
+                        Action::Screen {
+                            command: ScreenCommand::AppAct {
+                                app: batch.app.clone(),
+                                window: batch.window.clone(),
+                                action: action.clone(),
+                            },
                         },
-                    })
+                    )
                     .await,
                     app_action_kind(action),
                 ),
                 AppStep::TypeSecret {
-                    target,
+                    target: control_ref,
                     entry,
                     field,
                 } => (
-                    self.execute_secret_screen_input(Some(target), entry, field.as_deref())
-                        .await,
+                    self.execute_secret_screen_input(
+                        Some(target),
+                        Some(control_ref),
+                        entry,
+                        field.as_deref(),
+                    )
+                    .await,
                     "type_secret",
                 ),
             };
@@ -512,24 +545,27 @@ impl RedactingRuntime<'_> {
             }
         }
         if batch.observe {
-            if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
+            if let Some(refusal) = self.batch_step_refusal(target, Some(false)).await {
                 return Ok(app_act_failure(
                     refusal,
                     format!("Completed {total}/{total} actions; the final observation was refused"),
                 ));
             }
             let result = self
-                .execute(Action::Screen {
-                    command: ScreenCommand::AppObserve {
-                        app: batch.app.clone(),
-                        window: batch.window.clone(),
-                        query: None,
-                        show_diff: false,
-                        include_menus: false,
-                        screenshot: false,
-                        max_elements: None,
+                .run_action(
+                    Some(target),
+                    Action::Screen {
+                        command: ScreenCommand::AppObserve {
+                            app: batch.app.clone(),
+                            window: batch.window.clone(),
+                            query: None,
+                            show_diff: false,
+                            include_menus: false,
+                            screenshot: false,
+                            max_elements: None,
+                        },
                     },
-                })
+                )
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
                 return Ok(app_act_failure(
@@ -574,7 +610,10 @@ impl RedactingRuntime<'_> {
         let total = batch.actions.len();
         let mut details: Vec<String> = Vec::new();
         for (index, step) in batch.actions.iter().enumerate() {
-            if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
+            if let Some(refusal) = self
+                .batch_step_refusal(self.computer, Some(step.is_input()))
+                .await
+            {
                 return Ok(refusal);
             }
             let kind = step.kind();
@@ -666,14 +705,21 @@ impl RedactingRuntime<'_> {
             .await
     }
 
-    /// Refuses the next step of a batch when the Space, the run, or the screen
-    /// no longer allows it, recording the reason a resumed run stands aside
-    /// for. `screen_input` names whether the step sends input.
-    async fn batch_step_refusal(&self, screen_input: Option<bool>) -> Option<ActionResult> {
+    /// Refuses the next step of a batch when the Space, the run, the Grant, or
+    /// the screen no longer allows it, recording the reason a resumed run stands
+    /// aside for. `screen_input` names whether the step sends input.
+    async fn batch_step_refusal(
+        &self,
+        target: Id,
+        screen_input: Option<bool>,
+    ) -> Option<ActionResult> {
         // Hosted Compute can revoke the Computer between two steps of one
         // batch. The remaining commands and the trailing picture must not run
         // on a Worker that is going away.
-        if let Some(reason) = self.draining_refusal() {
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(ActionResult::failed(reason));
+        }
+        if let Some(reason) = self.grant_denial(target) {
             return Some(ActionResult::failed(reason));
         }
         if self.is_closed() {
@@ -688,12 +734,18 @@ impl RedactingRuntime<'_> {
         if !active {
             return Some(ActionResult::failed("the run was stopped"));
         }
-        if let Some(reason) = self.yield_point(screen_input).await {
-            if let Ok(mut aside) = self.standing_aside.lock() {
-                *aside = Some(reason);
+        if target == self.computer {
+            if let Some(reason) = self.yield_point(screen_input).await {
+                if let Ok(mut aside) = self.standing_aside.lock() {
+                    *aside = Some(reason);
+                }
+                return Some(ActionResult::failed(
+                    "the screen changed hands before the action ran",
+                ));
             }
+        } else if self.screens.blocks_action(target, self.bot, true) {
             return Some(ActionResult::failed(
-                "the screen changed hands before the action ran",
+                "the User currently holds control of that Computer's screen",
             ));
         }
 
@@ -712,6 +764,7 @@ impl RedactingRuntime<'_> {
     /// Screen (`target_ref = None`) or Local app control (`target_ref = Some`).
     pub(super) async fn execute_secret_screen_input(
         &self,
+        target: Option<Id>,
         target_ref: Option<&str>,
         entry: &str,
         field: Option<&str>,
@@ -739,15 +792,15 @@ impl RedactingRuntime<'_> {
         let entry = resolved.entry;
         let value = resolved.value;
         let command = match target_ref {
-            Some(target) => ScreenCommand::AppTypeSecret {
-                target: target.to_owned(),
+            Some(target_ref) => ScreenCommand::AppTypeSecret {
+                target: target_ref.to_owned(),
                 text: value.clone(),
             },
             None => ScreenCommand::TypeSecret {
                 text: value.clone(),
             },
         };
-        self.run_action_inner(None, Action::Screen { command }, Some((entry, value)))
+        self.run_action_inner(target, Action::Screen { command }, Some((entry, value)))
             .await
     }
 

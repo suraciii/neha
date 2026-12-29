@@ -230,14 +230,14 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     }
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
-                SpaceCall::AppAct(batch) => self.app_act(batch).await,
+                SpaceCall::AppAct(batch) => self.app_act(computer, batch).await,
                 SpaceCall::BrowserAct(batch) => self.browser_act(batch).await,
                 SpaceCall::AppTypeSecret {
                     target: control,
                     entry,
                     field,
                 } => Ok(self
-                    .execute_secret_screen_input(Some(&control), &entry, field.as_deref())
+                    .execute_secret_screen_input(computer, Some(&control), &entry, field.as_deref())
                     .await),
                 // The loop answers a load from the recorder before it asks
                 // the runtime to serve anything: the catalog is Space state,
@@ -732,6 +732,42 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             }
             (controlled || stale).then_some(Yield::Control)
         }
+    }
+
+    fn targets_home_screen(&self, tool: &str, arguments: &serde_json::Value) -> bool {
+        if !neha::tool::is_app_tool(tool) {
+            return true;
+        }
+        let Ok(state) = self.state.read() else {
+            return true;
+        };
+        // On a Hosted or SSH Home Computer, `app_*` tools never touch Home's
+        // screen (even if target resolution later refuses an ambiguous call).
+        if state
+            .computers
+            .get(&self.computer)
+            .is_some_and(|view| view.kind != "local")
+        {
+            return false;
+        }
+        let Some(run) = state.runs.get(&self.run) else {
+            return true;
+        };
+        let Some(bot) = state.bots.get(&self.bot) else {
+            return true;
+        };
+        let Some(log) = self.log.as_ref() else {
+            return true;
+        };
+        neha_bot::computer_access::resolve_call_target(
+            &state,
+            run,
+            bot,
+            tool,
+            arguments,
+            log.links(),
+        )
+        .is_ok_and(|target| target == self.computer)
     }
 
     fn standing_aside(&self) -> Option<Yield> {

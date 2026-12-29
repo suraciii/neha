@@ -1669,7 +1669,7 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_skill_group();
         offered.mcp.remove_template_group();
         offered.mcp.remove_containers_group();
-        offered.screens = neha_bot::run::ScreenOffer::None;
+        offered.screens = neha_bot::run::ScreenOffer::NONE;
         offered.interactive_widgets = false;
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
@@ -1997,7 +1997,7 @@ mod tests {
             skills: String::new(),
             mcp: McpCatalog::default(),
             unavailable_mcps: Vec::new(),
-            screens: neha_bot::run::ScreenOffer::None,
+            screens: neha_bot::run::ScreenOffer::NONE,
             interactive_widgets: true,
         }
     }

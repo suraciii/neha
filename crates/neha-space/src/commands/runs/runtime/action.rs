@@ -375,7 +375,9 @@ impl RedactingRuntime<'_> {
             return neha_computer::ActionResult::failed(reason);
         }
         let screen_action = matches!(&action, neha_computer::Action::Screen { .. });
-        let screen_generation = self.screen_input_generation(&action);
+        let screen_generation = (target == self.computer)
+            .then(|| self.screen_input_generation(&action))
+            .flatten();
         let screen_input = matches!(
             &action,
             neha_computer::Action::Screen { command } if command.is_input()
@@ -386,6 +388,14 @@ impl RedactingRuntime<'_> {
         {
             self.require_observation();
             return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
+        if screen_action
+            && target != self.computer
+            && self.screens.blocks_action(target, self.bot, true)
+        {
+            return neha_computer::ActionResult::failed(
+                "the User currently holds control of that Computer's screen",
+            );
         }
         // Fail fast before Vault resolution or Worker wake when another active
         // Run already holds this screen's Run-level lease.
@@ -498,6 +508,14 @@ impl RedactingRuntime<'_> {
         {
             self.require_observation();
             return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
+        if screen_action
+            && target != self.computer
+            && self.screens.blocks_action(target, self.bot, true)
+        {
+            return neha_computer::ActionResult::failed(
+                "the User currently holds control of that Computer's screen",
+            );
         }
         // Acquire the Run-level screen lease atomically after User takeover
         // and geometry checks pass and before any Vault audit or screen frame
@@ -981,14 +999,57 @@ impl RedactingRuntime<'_> {
                 _ if online => "online",
                 _ => "offline",
             };
-            let (screen, _) = self
+            let screen = self
                 .plane
-                .map(|plane| plane.links.screen(id, &view.kind))
-                .unwrap_or((false, Vec::new()));
+                .is_some_and(|plane| plane.links.offers_screen(id, &view.kind));
+            let app_control = run.subagent.is_none()
+                && self
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.links().offers_apps(&state, view, self.acting));
+            let app_control_reason = if view.kind == "local" && !app_control {
+                let flag = neha::flags::FeatureFlag::LocalAppControl;
+                Some(if run.subagent.is_some() {
+                    "subagent"
+                } else if view.owner != self.acting {
+                    "owner_only"
+                } else if self.plane.is_some_and(|plane| {
+                    !plane
+                        .effective_flags()
+                        .is_enabled(flag, state.labs_override_for(self.acting, flag.as_key()))
+                }) {
+                    "feature_disabled"
+                } else if !online {
+                    "offline"
+                } else {
+                    self.plane
+                        .map(|plane| plane.links.app_control_unavailable_reason(id))
+                        .unwrap_or("unsupported")
+                })
+            } else {
+                None
+            };
             let capabilities = self
                 .plane
                 .and_then(|plane| plane.links.access_capabilities(id))
                 .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            let mut capability_json = json!({
+                "screen": screen,
+                "app_control": app_control,
+                "grants": capabilities.grants,
+                "full_access": capabilities.full_access,
+                // A read-only SSH Computer refuses execution and writes;
+                // every other Computer answers false.
+                "read_only": view
+                    .ssh
+                    .as_ref()
+                    .is_some_and(|config| config.read_only),
+            });
+            if let Some(reason) = app_control_reason
+                && let Some(object) = capability_json.as_object_mut()
+            {
+                object.insert("app_control_reason".to_owned(), json!(reason));
+            }
             computers.push(json!({
                 "id": id,
                 "name": view.name,
@@ -1002,26 +1063,7 @@ impl RedactingRuntime<'_> {
                         .and_then(|log| log.links().declared_path_style(id)),
                 ),
                 "status": status,
-                "capabilities": {
-                    "screen": screen,
-                    "app_control": self
-                        .log
-                        .as_ref()
-                        .is_some_and(|log| {
-                            state
-                                .computers
-                                .get(&id)
-                                .is_some_and(|view| log.links().offers_apps(&state, view, self.acting))
-                        }),
-                    "grants": capabilities.grants,
-                    "full_access": capabilities.full_access,
-                    // A read-only SSH Computer refuses execution and writes;
-                    // every other Computer answers false.
-                    "read_only": view
-                        .ssh
-                        .as_ref()
-                        .is_some_and(|config| config.read_only),
-                }
+                "capabilities": capability_json,
             }));
         }
         neha_computer::ActionResult::succeeded(ToolOutput::full(

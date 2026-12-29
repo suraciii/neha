@@ -1132,6 +1132,15 @@ pub trait Runtime: ComputerRuntime {
         std::future::ready(None)
     }
 
+    /// Whether one screen/app call targets this Run's Home Computer screen.
+    ///
+    /// Home screen handoff observation gates and stale-generation stand-aside
+    /// apply only to calls targeting the Home Computer's screen; an `app_*`
+    /// call routed to a granted Local Computer does not touch Home's screen.
+    fn targets_home_screen(&self, _tool: &str, _arguments: &serde_json::Value) -> bool {
+        true
+    }
+
     /// Returns why a call the Space just served wants the run to wait.
     ///
     /// A served call can ask the User to take control: the run stands aside
@@ -2195,10 +2204,13 @@ where
                     continue;
                 }
                 // The first Computer action after a handoff observes the
-                // screen: an input action cannot run on what the User left
-                // behind. It is skipped the same way, and the next request
-                // can take the screenshot the run needs.
+                // Home screen: an input action on Home cannot run on what the
+                // User left behind. Calls targeting a granted Local Computer
+                // do not touch Home's screen and are not blocked by it.
+                let on_home_screen =
+                    runtime.targets_home_screen(&call.recorded.tool, &call.recorded.arguments);
                 if observing
+                    && on_home_screen
                     && call.recorded.refused.is_none()
                     && refuses_before_observation(&call.parsed)
                 {
@@ -2253,8 +2265,8 @@ where
                 // no card. A skill script is a Computer action too, even
                 // though the Space delivers it: it waits for a held screen
                 // like every other action on the Computer.
-                let screen_input =
-                    tools::is_screen(&call.recorded.tool).then(|| screen_input(&call.parsed));
+                let screen_input = (tools::is_screen(&call.recorded.tool) && on_home_screen)
+                    .then(|| screen_input(&call.parsed));
                 if call.recorded.refused.is_none()
                     && runs_on_computer(&call.parsed)
                     && let Some(reason) = runtime.yield_point(screen_input).await
@@ -2539,7 +2551,8 @@ where
                     tool_result_text(&result),
                     pictures,
                 ));
-                if observation
+                if dispatched.computer.is_none()
+                    && observation
                     && call.recorded.server.is_none()
                     && clears_observation
                     && result.status == ActionStatus::Succeeded

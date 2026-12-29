@@ -1719,7 +1719,7 @@ mod tests {
             harness.owner,
             false,
             false,
-            neha_bot::run::ScreenOffer::None,
+            neha_bot::run::ScreenOffer::NONE,
             Some(chat),
             Some(run),
             Some(harness.space.plane.links.as_ref()),

@@ -2808,20 +2808,39 @@ impl ComputerLinks {
         }
     }
 
+    /// Evaluates the connected Local Computer's application-control readiness.
+    fn app_control_state(&self, computer: Id) -> Result<(), &'static str> {
+        let Some(link) = self.link(computer) else {
+            return Err("offline");
+        };
+        let Ok(screen) = link.screen.lock() else {
+            return Err("unsupported");
+        };
+        if !screen.apps {
+            return Err("unsupported");
+        }
+        let mut required = screen
+            .permissions
+            .iter()
+            .filter(|p| matches!(p.kind.as_str(), "accessibility" | "atspi"));
+        if required.next().is_some_and(|p| p.state == "granted") && required.next().is_none() {
+            Ok(())
+        } else {
+            Err("permission_required")
+        }
+    }
+
     /// Whether the connected Local Computer currently offers application control.
     pub fn app_control(&self, computer: Id, kind: &str) -> bool {
-        kind == "local"
-            && self.link(computer).is_some_and(|link| {
-                link.screen.lock().is_ok_and(|screen| {
-                    let mut required = screen
-                        .permissions
-                        .iter()
-                        .filter(|p| matches!(p.kind.as_str(), "accessibility" | "atspi"));
-                    screen.apps
-                        && required.next().is_some_and(|p| p.state == "granted")
-                        && required.next().is_none()
-                })
-            })
+        kind == "local" && self.app_control_state(computer).is_ok()
+    }
+
+    /// Why a Local Computer does not currently offer application control
+    /// (`"offline"`, `"unsupported"`, `"permission_required"`, or `"disabled"`
+    /// when the channel itself is ready).
+    #[must_use]
+    pub(crate) fn app_control_unavailable_reason(&self, computer: Id) -> &'static str {
+        self.app_control_state(computer).err().unwrap_or("disabled")
     }
 
     /// Whether the acting account may operate this Computer's applications.

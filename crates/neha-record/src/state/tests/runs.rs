@@ -1188,14 +1188,60 @@ fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
         "the release moved the generation past the old picture"
     );
 
-    // The resumed run looks again, and a later decision binds that look.
-    let third = Id::new();
-    apply(&mut state, started(third, "screenshot", Some(3), 22));
+    // An `app_observe` on a granted Local Computer must never satisfy or
+    // refresh the Home Computer's post-handoff observation requirement.
+    let granted_local = Id::new();
+    let granted_obs = Id::new();
     apply(
         &mut state,
-        finished(third, "screenshot", Some("after resume"), 23),
+        acted_event(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 21,
+                "action": granted_obs,
+                "tool": "app_observe",
+                "arguments": {"app": "WeChat"},
+                "computer": granted_local,
+                "decision": 3,
+            }),
+            22,
+        ),
     );
-    apply(&mut state, reply(Some(4), 24));
+    apply(
+        &mut state,
+        acted_event(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 21,
+                "action": granted_obs,
+                "tool": "app_observe",
+                "status": "succeeded",
+                "output": "@obs-1:e1 button",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }),
+            23,
+        ),
+    );
+    assert!(
+        state.screen_observation_is_stale(run, computer, bot),
+        "a granted Local app_observe must not satisfy the Home screen's post-handoff observation"
+    );
+
+    // The resumed run looks again, and a later decision binds that look.
+    let third = Id::new();
+    apply(&mut state, started(third, "screenshot", Some(3), 24));
+    apply(
+        &mut state,
+        finished(third, "screenshot", Some("after resume"), 25),
+    );
+    apply(&mut state, reply(Some(4), 26));
     assert!(
         !state.screen_observation_is_stale(run, computer, bot),
         "the last change of control is behind the fresh picture"
@@ -1214,7 +1260,7 @@ fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
                 "kind": "hosted",
                 "workspace": "/tmp/other",
             }),
-            25,
+            27,
         ),
     );
     let left = state.screen_generation(computer, bot);
@@ -1225,7 +1271,7 @@ fn a_screen_handoff_generation_is_rebuilt_from_the_record() {
             EventKind::BotMoved,
             Author::User(owner),
             serde_json::json!({"bot": bot, "from": computer, "to": other}),
-            26,
+            28,
         ),
     );
     apply(&mut state, control("moved", 27));

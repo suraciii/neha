@@ -286,7 +286,7 @@ impl Default for PromptCapabilities {
     fn default() -> Self {
         Self {
             reads_images: true,
-            screens: super::ScreenOffer::None,
+            screens: super::ScreenOffer::NONE,
             offers_web_fetch: false,
             web_search_unavailable: None,
             channel_plain_text: false,
@@ -522,27 +522,19 @@ fn accuracy_and_boundaries_prompt(offers_web_fetch: bool, has_browser: bool) -> 
 /// Tool escalation order and clickable-link guidance, included only when this
 /// Run is offered Hosted browser/screen or Local desktop tools.
 fn ui_tool_priority_prompt(screens: super::ScreenOffer, ssh_home: bool) -> Option<String> {
-    if ssh_home {
-        return None;
-    }
-    let guide_ref = if screens.has_hosted_surface() {
-        "hosted-browser"
-    } else if matches!(
-        screens,
-        super::ScreenOffer::Local {
-            app_tools: true,
-            ..
-        }
-    ) {
-        "computer-use"
-    } else {
-        return None;
+    let has_hosted = !ssh_home && screens.has_hosted_surface();
+    let has_apps = screens.has_app_tools();
+    let guide_clause = match (has_hosted, has_apps) {
+        (true, true) => "`hosted-browser` or `computer-use`",
+        (true, false) => "`hosted-browser`",
+        (false, true) => "`computer-use`",
+        (false, false) => return None,
     };
     Some(format!(
         "\n\nTool priority: prefer existing context/files, connected MCP tools, and web tools \
          over driving the browser or desktop; share clickable page links rather than \
          screenshots when recommending items or sources, and read `neha:doc` reference \
-         `{guide_ref}` before complex UI workflows."
+         {guide_clause} before complex UI workflows."
     ))
 }
 
@@ -656,17 +648,7 @@ pub(crate) const PAYMENTS_EXCEPTION_PROMPT: &str =
 /// Whether the offered screen/browser/app surface exposes any interactive UI
 /// tools that could click or submit in a browser or desktop app.
 fn has_ui_tools(screens: super::ScreenOffer, ssh_home: bool) -> bool {
-    if ssh_home {
-        return false;
-    }
-    screens.has_hosted_surface()
-        || matches!(
-            screens,
-            super::ScreenOffer::Local {
-                app_tools: true,
-                ..
-            }
-        )
+    (!ssh_home && screens.has_hosted_surface()) || screens.has_app_tools()
 }
 
 /// Returns the Ask-first rules the acting User enabled, or an empty string.
@@ -802,62 +784,48 @@ const VAULT_BASE_PROMPT: &str = "\n\nVault & secure forms: before asking for a l
 /// to this Run, so the prompt never names tools absent from the tool list.
 fn vault_prompt(screens: super::ScreenOffer, ssh_home: bool) -> String {
     let mut text = String::from(VAULT_BASE_PROMPT);
-    if ssh_home {
-        return text;
+    let mut hosted_methods = Vec::new();
+    if !ssh_home {
+        if screens.hosted_browser {
+            hosted_methods.push(
+                "`browser_act` with a `fill_secret` action naming the `target` control ref \
+                 from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page",
+            );
+        }
+        if screens.hosted_images {
+            hosted_methods.push(
+                "`screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \
+                 \"field\": \"<key>\"}`",
+            );
+        }
     }
-    match screens {
-        super::ScreenOffer::Hosted {
-            takeover,
-            images,
-            browser,
-        } => {
-            let mut methods = Vec::new();
-            if browser {
-                methods.push(
-                    "`browser_act` with a `fill_secret` action naming the `target` control ref \
-                     from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page",
-                );
-            }
-            if images {
-                methods.push(
-                    "`screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \
-                     \"field\": \"<key>\"}`",
-                );
-            }
-            if !methods.is_empty() {
-                text.push_str(" To fill a secret field without seeing it, use ");
-                text.push_str(&methods.join(" or "));
-                text.push_str(
-                    " rather than reading or printing it, batching a payment card's fields into \
-                     one call where possible, and never reveal password inputs before a screenshot.",
-                );
-            }
-            if takeover && (images || browser) {
-                text.push_str(
-                    " Reserve `request_control` for CAPTCHAs, passkeys, QR sign-ins, or visual \
-                     steps a secure form cannot complete.",
-                );
-            }
-        }
-        super::ScreenOffer::Local {
-            app_tools,
-            takeover,
-        } => {
-            if app_tools {
-                text.push_str(
-                    " To fill a secret field into an app input without seeing it, use `app_act` \
-                     with a `type_secret` action rather than reading or printing it, and never \
-                     reveal password inputs before a screenshot.",
-                );
-            }
-            if takeover {
-                text.push_str(
-                    " Reserve `request_control` for CAPTCHAs, passkeys, QR sign-ins, or visual \
-                     steps a secure form cannot complete.",
-                );
-            }
-        }
-        super::ScreenOffer::None => {}
+    if !hosted_methods.is_empty() && screens.app_tools {
+        text.push_str(" To fill a secret field without seeing it, use ");
+        text.push_str(&hosted_methods.join(" or "));
+        text.push_str(
+            ", or `app_act` with a `type_secret` action for a Local desktop app, rather than \
+             reading or printing it, batching a payment card's fields into one call where \
+             possible, and never reveal password inputs before a screenshot.",
+        );
+    } else if !hosted_methods.is_empty() {
+        text.push_str(" To fill a secret field without seeing it, use ");
+        text.push_str(&hosted_methods.join(" or "));
+        text.push_str(
+            " rather than reading or printing it, batching a payment card's fields into \
+             one call where possible, and never reveal password inputs before a screenshot.",
+        );
+    } else if screens.app_tools {
+        text.push_str(
+            " To fill a secret field into an app input without seeing it, use `app_act` \
+             with a `type_secret` action rather than reading or printing it, and never \
+             reveal password inputs before a screenshot.",
+        );
+    }
+    if !ssh_home && screens.takeover {
+        text.push_str(
+            " Reserve `request_control` for CAPTCHAs, passkeys, QR sign-ins, or visual \
+             steps a secure form cannot complete.",
+        );
     }
     text
 }
@@ -1307,10 +1275,10 @@ fn multi_computer_prompt(
         }
     }
     text.push_str(
-        "\nOmit `computer` to act on your Home Computer. Pass `computer` (exact name or ID) \
-         to act on a Granted Computer. Call `list_computers` to check live online status and \
-         capabilities. Filesystems are separate; use `transfer_file` to copy files between \
-         Computers.",
+        "\nOmit `computer` to act on your Home Computer (or on the sole granted Local Computer \
+         with app control for `app_*` tools). Pass `computer` (exact name or ID) to act on a \
+         Granted Computer. Call `list_computers` to check live online status and capabilities. \
+         Filesystems are separate; use `transfer_file` to copy files between Computers.",
     );
     Some(text)
 }
@@ -1537,7 +1505,7 @@ pub fn system_prompt_with_skills(
         None,
         &[],
         pending.locale.as_deref(),
-        prompt_capabilities(pending, super::ScreenOffer::None),
+        prompt_capabilities(pending, super::ScreenOffer::NONE),
     )
 }
 
@@ -1924,11 +1892,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     }
     prompt.push_str(skills);
     prompt.push_str(&reply_style_prompt(ssh_home.is_some()));
-    let has_browser = ssh_home.is_none()
-        && matches!(
-            capabilities.screens,
-            super::ScreenOffer::Hosted { browser: true, .. }
-        );
+    let has_browser = ssh_home.is_none() && capabilities.screens.hosted_browser;
     prompt.push_str(&accuracy_and_boundaries_prompt(
         capabilities.offers_web_fetch,
         has_browser,
@@ -2073,7 +2037,7 @@ pub fn system_prompt_with_memories(
         None,
         active_memories,
         pending.locale.as_deref(),
-        prompt_capabilities(pending, super::ScreenOffer::None),
+        prompt_capabilities(pending, super::ScreenOffer::NONE),
     )
 }
 
@@ -4297,16 +4261,10 @@ pub fn screen_tools_visible(
     let Some(run) = state.runs.get(&run) else {
         return false;
     };
-    let computer = run
-        .computer
-        .or_else(|| state.bots.get(&bot).map(|bot| bot.computer));
-    let Some(view) = computer.and_then(|computer| state.computers.get(&computer)) else {
+    let Some(bot) = state.bots.get(&bot) else {
         return false;
     };
-    match view.kind.as_str() {
-        "local" => links.offers_apps(state, view, acting),
-        _ => false,
-    }
+    crate::computer_access::run_offers_app_tools(state, run, bot, acting, links)
 }
 
 /// Whether this scene may read one named reference of one built-in guide.
@@ -4330,9 +4288,9 @@ fn reference_visible(
         }
         // Only the acting User's Primary Bot is offered the Space tools.
         ("neha:doc", "primary-bot") => !scene.subagent && scene.manages_space,
-        // Desktop operation guidance is shown only to a non-SSH Run offered
-        // Local application tools.
-        ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent && !scene.ssh,
+        // Desktop operation guidance is shown only to a non-Subagent Run
+        // offered Local application tools (Home Local or granted Local).
+        ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent,
         // Hosted browser/screen guidance is shown only to a non-SSH Run
         // offered Hosted browser or screen tools.
         ("neha:doc", "hosted-browser") => scene.hosted_browser && !scene.subagent && !scene.ssh,
@@ -4544,13 +4502,7 @@ pub fn run_tools_and_skills_with_budget(
         .unwrap_or_default();
     // The `computer-use` guide documents the current Local application tools;
     // `hosted-browser` documents Hosted browser and screen tools.
-    let screen_tools = matches!(
-        screens,
-        super::ScreenOffer::Local {
-            app_tools: true,
-            ..
-        }
-    );
+    let screen_tools = screens.has_app_tools();
     let hosted_browser = screens.has_hosted_surface();
     let (guides, tracked_work_pointer) = state
         .read()
@@ -4586,34 +4538,17 @@ pub fn run_tools_and_skills_with_budget(
     if !file_edit_window {
         neha_loop::tools::strip_file_edit_window_tools(&mut tools);
     }
-    match screens {
-        super::ScreenOffer::Hosted {
-            takeover,
-            images,
-            browser,
-        } => {
-            if images {
-                tools.extend(neha_loop::tools::screen_specs());
-            }
-            if browser {
-                tools.extend(neha_loop::tools::browser_specs());
-            }
-            if takeover && (images || browser) {
-                tools.push(neha_loop::tools::control_request_spec());
-            }
-        }
-        super::ScreenOffer::Local {
-            app_tools,
-            takeover,
-        } => {
-            if app_tools {
-                tools.extend(neha_loop::tools::app_specs());
-            }
-            if takeover {
-                tools.push(neha_loop::tools::control_request_spec());
-            }
-        }
-        super::ScreenOffer::None => {}
+    if screens.hosted_images {
+        tools.extend(neha_loop::tools::screen_specs());
+    }
+    if screens.hosted_browser {
+        tools.extend(neha_loop::tools::browser_specs());
+    }
+    if screens.app_tools {
+        tools.extend(neha_loop::tools::app_specs());
+    }
+    if screens.takeover {
+        tools.push(neha_loop::tools::control_request_spec());
     }
     let has_scripts = skills.iter().any(|(_, _, scripts)| *scripts);
     tools.retain(|tool| match tool.name.as_str() {
@@ -5273,7 +5208,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5317,7 +5252,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5356,7 +5291,7 @@ mod tests {
             subagent.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(subagent.run),
             Some(subagent.chat),
             None,
@@ -5377,7 +5312,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5470,7 +5405,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5538,7 +5473,7 @@ mod tests {
                 fixture.owner,
                 false,
                 false,
-                crate::run::ScreenOffer::None,
+                crate::run::ScreenOffer::NONE,
                 Some(fixture.run),
                 Some(fixture.chat),
                 None,
@@ -5553,7 +5488,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5594,7 +5529,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5640,7 +5575,7 @@ mod tests {
                 fixture.owner,
                 false,
                 solo_local,
-                crate::run::ScreenOffer::None,
+                crate::run::ScreenOffer::NONE,
                 Some(fixture.run),
                 Some(fixture.chat),
                 None,
@@ -5714,7 +5649,7 @@ mod tests {
                 fixture.owner,
                 false,
                 solo_local,
-                crate::run::ScreenOffer::None,
+                crate::run::ScreenOffer::NONE,
                 Some(fixture.run),
                 Some(fixture.chat),
                 None,
@@ -5751,7 +5686,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -5786,10 +5721,11 @@ mod tests {
                 fixture.owner,
                 false,
                 false,
-                crate::run::ScreenOffer::Hosted {
+                crate::run::ScreenOffer {
+                    hosted_images: images,
+                    hosted_browser: browser,
+                    app_tools: false,
                     takeover: false,
-                    images,
-                    browser,
                 },
                 Some(fixture.run),
                 Some(fixture.chat),
@@ -5915,7 +5851,7 @@ mod tests {
                 fixture.owner,
                 false,
                 solo_local,
-                crate::run::ScreenOffer::None,
+                crate::run::ScreenOffer::NONE,
                 Some(fixture.run),
                 Some(fixture.chat),
                 None,
@@ -9298,7 +9234,7 @@ mod tests {
             local.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(local.run),
             Some(local.chat),
             Some(&links),
@@ -9414,7 +9350,7 @@ mod tests {
             local.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(local.run),
             Some(local.chat),
             Some(&links),
@@ -9476,7 +9412,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             Some(&links),
@@ -9512,9 +9448,9 @@ mod tests {
                 fixture.owner,
                 false,
                 false,
-                crate::run::ScreenOffer::Local {
+                crate::run::ScreenOffer {
                     app_tools,
-                    takeover: false,
+                    ..crate::run::ScreenOffer::NONE
                 },
                 Some(fixture.run),
                 Some(fixture.chat),
@@ -9557,9 +9493,9 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::Local {
+            crate::run::ScreenOffer {
                 app_tools: true,
-                takeover: false,
+                ..crate::run::ScreenOffer::NONE
             },
             Some(fixture.run),
             Some(fixture.chat),
@@ -9593,7 +9529,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -9631,7 +9567,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -9664,7 +9600,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -9689,7 +9625,7 @@ mod tests {
             other_user,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -9714,7 +9650,7 @@ mod tests {
             fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(fixture.run),
             Some(fixture.chat),
             None,
@@ -9837,7 +9773,7 @@ mod tests {
 
         let non_vision_headless = build(PromptCapabilities {
             reads_images: false,
-            screens: crate::run::ScreenOffer::None,
+            screens: crate::run::ScreenOffer::NONE,
             ..PromptCapabilities::default()
         });
         assert!(
@@ -9853,10 +9789,11 @@ mod tests {
 
         let hosted_browser_only = build(PromptCapabilities {
             reads_images: false,
-            screens: crate::run::ScreenOffer::Hosted {
+            screens: crate::run::ScreenOffer {
+                hosted_images: false,
+                hosted_browser: true,
+                app_tools: false,
                 takeover: true,
-                images: false,
-                browser: true,
             },
             ..PromptCapabilities::default()
         });
@@ -9867,10 +9804,11 @@ mod tests {
 
         let hosted_full = build(PromptCapabilities {
             reads_images: true,
-            screens: crate::run::ScreenOffer::Hosted {
+            screens: crate::run::ScreenOffer {
+                hosted_images: true,
+                hosted_browser: true,
+                app_tools: false,
                 takeover: false,
-                images: true,
-                browser: true,
             },
             ..PromptCapabilities::default()
         });
@@ -9880,25 +9818,71 @@ mod tests {
         assert!(!hosted_full.contains("request_control"));
         assert!(!hosted_full.contains("app_act"));
 
-        let hosted_takeover_without_surface = build(PromptCapabilities {
-            reads_images: false,
-            screens: crate::run::ScreenOffer::Hosted {
+        let hosted_plus_granted_local = build(PromptCapabilities {
+            reads_images: true,
+            screens: crate::run::ScreenOffer {
+                hosted_images: true,
+                hosted_browser: true,
+                app_tools: true,
                 takeover: true,
-                images: false,
-                browser: false,
             },
             ..PromptCapabilities::default()
         });
-        for omitted in ["browser_act", "screen_act", "app_act", "request_control"] {
-            assert!(
-                !hosted_takeover_without_surface.contains(omitted),
-                "Hosted without screen/browser must omit {omitted}: {hosted_takeover_without_surface}"
-            );
-        }
+        assert!(hosted_plus_granted_local.contains("browser_act"));
+        assert!(hosted_plus_granted_local.contains("screen_act"));
+        assert!(hosted_plus_granted_local.contains("app_act"));
+        assert!(hosted_plus_granted_local.contains("request_control"));
+        assert!(hosted_plus_granted_local.contains("`hosted-browser` or `computer-use`"));
+        assert_eq!(
+            hosted_plus_granted_local
+                .matches("never reveal password inputs before a screenshot")
+                .count(),
+            1,
+            "combined Hosted + granted Local Vault guidance must not duplicate the closing clause"
+        );
+
+        // SSH-Home Run with a granted Local Computer offering app tools still
+        // receives `computer-use`, Tool priority, and `app_act` Vault guidance.
+        let mut ssh_base = self::fixture(false, false);
+        ssh_base
+            .state
+            .computers
+            .get_mut(&ssh_base.computer)
+            .unwrap()
+            .kind = "ssh".to_owned();
+        let ssh_state = neha_record::state::SharedState::from_state(ssh_base.state.hot().clone());
+        let ssh_with_granted_apps = prompt_for_with_previews_and_memories_and_capabilities(
+            &ssh_state,
+            "Scout",
+            ssh_base.bot,
+            ssh_base.chat,
+            ssh_base.run,
+            ssh_base.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities {
+                reads_images: true,
+                screens: crate::run::ScreenOffer {
+                    hosted_images: false,
+                    hosted_browser: false,
+                    app_tools: true,
+                    takeover: false,
+                },
+                ..PromptCapabilities::default()
+            },
+        );
+        assert!(ssh_with_granted_apps.contains("`computer-use`"));
+        assert!(ssh_with_granted_apps.contains("app_act"));
+        assert!(!ssh_with_granted_apps.contains("request_control"));
 
         let local_apps = build(PromptCapabilities {
             reads_images: true,
-            screens: crate::run::ScreenOffer::Local {
+            screens: crate::run::ScreenOffer {
+                hosted_images: false,
+                hosted_browser: false,
                 app_tools: true,
                 takeover: true,
             },
@@ -10309,7 +10293,7 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: false,
-                screens: crate::run::ScreenOffer::None,
+                screens: crate::run::ScreenOffer::NONE,
                 ..PromptCapabilities::default()
             },
         );
@@ -10332,10 +10316,11 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: false,
+                    hosted_browser: true,
+                    app_tools: false,
                     takeover: true,
-                    images: false,
-                    browser: true,
                 },
                 ..PromptCapabilities::default()
             },
@@ -10369,10 +10354,11 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: true,
+                    hosted_browser: true,
+                    app_tools: false,
                     takeover: true,
-                    images: true,
-                    browser: true,
                 },
                 ..PromptCapabilities::default()
             },
@@ -10437,10 +10423,11 @@ mod tests {
             std::slice::from_ref(&note),
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: false,
+                    hosted_browser: true,
+                    app_tools: false,
                     takeover: true,
-                    images: false,
-                    browser: true,
                 },
                 offers_web_fetch: true,
                 web_search_unavailable: Some(super::WebSearchUnavailable {
@@ -10610,10 +10597,11 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: true,
+                    hosted_browser: true,
+                    app_tools: false,
                     takeover: true,
-                    images: true,
-                    browser: true,
                 },
                 offers_web_fetch: true,
                 web_search_unavailable: None,
@@ -10650,7 +10638,7 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::None,
+                screens: crate::run::ScreenOffer::NONE,
                 offers_web_fetch: true,
                 web_search_unavailable: None,
                 channel_plain_text: true,
@@ -10704,10 +10692,11 @@ mod tests {
             None,
             &[],
             PromptCapabilities {
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: false,
+                    hosted_browser: true,
+                    app_tools: false,
                     takeover: false,
-                    images: false,
-                    browser: true,
                 },
                 offers_web_fetch: false,
                 ..PromptCapabilities::default()
@@ -10729,10 +10718,11 @@ mod tests {
             None,
             &[],
             PromptCapabilities {
-                screens: crate::run::ScreenOffer::Hosted {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: true,
+                    hosted_browser: false,
+                    app_tools: false,
                     takeover: false,
-                    images: true,
-                    browser: false,
                 },
                 offers_web_fetch: true,
                 ..PromptCapabilities::default()
@@ -10756,7 +10746,9 @@ mod tests {
             &[],
             PromptCapabilities {
                 reads_images: true,
-                screens: crate::run::ScreenOffer::Local {
+                screens: crate::run::ScreenOffer {
+                    hosted_images: false,
+                    hosted_browser: false,
                     app_tools: true,
                     takeover: true,
                 },
@@ -11955,7 +11947,7 @@ mod tests {
             chat_fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(chat_fixture.run),
             Some(chat_fixture.chat),
             None,
@@ -11979,7 +11971,7 @@ mod tests {
             chat_fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(chat_fixture.run),
             Some(chat_fixture.chat),
             None,
@@ -12069,7 +12061,7 @@ mod tests {
             member,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(member_run),
             Some(member_chat),
             None,
@@ -12094,7 +12086,7 @@ mod tests {
             chat_fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(chat_fixture.run),
             Some(chat_fixture.chat),
             None,
@@ -12122,7 +12114,7 @@ mod tests {
             chat_fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(chat_fixture.run),
             Some(chat_fixture.chat),
             None,
@@ -12170,7 +12162,7 @@ mod tests {
             group_fixture.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(group_fixture.run),
             Some(group_fixture.chat),
             None,
@@ -12390,7 +12382,7 @@ mod tests {
             local.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(local.run),
             Some(local.chat),
             Some(&legacy_links),
@@ -12420,7 +12412,7 @@ mod tests {
             local.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(local.run),
             Some(local.chat),
             Some(&modern_links),
@@ -12514,7 +12506,7 @@ mod tests {
             base.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(base.run),
             Some(base.chat),
             None,
@@ -12534,7 +12526,7 @@ mod tests {
             base.owner,
             false,
             false,
-            crate::run::ScreenOffer::None,
+            crate::run::ScreenOffer::NONE,
             Some(base.run),
             Some(base.chat),
             None,

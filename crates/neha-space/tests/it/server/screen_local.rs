@@ -2491,3 +2491,549 @@ async fn local_app_tools_stay_hidden_until_the_local_app_control_lab_is_enabled(
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hosted_bot_uses_granted_local_app_control_and_truthful_list_computers() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // Turn 1 (`local_app_control` off): list_computers only.
+        tool("list_computers", json!({})),
+        text("disabled checked"),
+        // Turn 2 (`local_app_control` on): list_computers, read computer-use guide,
+        // and drive app_windows / app_observe / app_act without naming `computer`.
+        tool("list_computers", json!({})),
+        tool(
+            "skill",
+            json!({"name": "neha:doc", "reference": "computer-use"}),
+        ),
+        tool("app_windows", json!({})),
+        tool("app_observe", json!({"app": "WeChat"})),
+        tool(
+            "app_act",
+            json!({"app": "WeChat", "actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+        ),
+        text("all done"),
+        // Turn 3 (shared Group): app_* tools stay hidden.
+        text("group reply"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+
+    // Hosted-Home Bot + granted Local Computer with `Run directly` policy.
+    let created = command(&mut socket, Id::new(), add_bot("Neha", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let (local_computer, machine) = paired_computer(&mut socket, &running).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerRename {
+            computer: local_computer,
+            name: "szf-work".to_owned(),
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local_computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: local_computer,
+            bot,
+        },
+    )
+    .await;
+
+    let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
+    wait_online(&mut socket, local_computer).await;
+
+    let daemon_task = tokio::spawn(async move {
+        // Expect the 3 app_* calls in Turn 2: app_windows, app_observe, app_act.
+        let (id, _, action) = next_local_action_frame(&mut device).await;
+        assert!(matches!(
+            action,
+            neha_computer::channel::WireAction::Screen {
+                command: ScreenCommand::AppWindows { .. }
+            }
+        ));
+        reply_action(
+            &mut device,
+            id,
+            ActionStatus::Succeeded,
+            r#"[{"app":"WeChat","window_id":"w1","title":"WeChat"}]"#,
+        )
+        .await;
+
+        let (id, _, action) = next_local_action_frame(&mut device).await;
+        assert!(matches!(
+            action,
+            neha_computer::channel::WireAction::Screen {
+                command: ScreenCommand::AppObserve { .. }
+            }
+        ));
+        reply_action(
+            &mut device,
+            id,
+            ActionStatus::Succeeded,
+            "@obs-1:e1 button \"Schedule\"",
+        )
+        .await;
+
+        let (id, _, action) = next_local_action_frame(&mut device).await;
+        assert!(matches!(
+            action,
+            neha_computer::channel::WireAction::Screen {
+                command: ScreenCommand::AppAct { .. }
+            }
+        ));
+        reply_action(&mut device, id, ActionStatus::Succeeded, "done").await;
+        device.close(None).await.ok();
+    });
+
+    // Turn 1: `local_app_control` off -> `app_*` tools stay hidden and
+    // `list_computers` reports `screen: false`, `app_control: false`,
+    // `app_control_reason: "feature_disabled"`.
+    let run1 = run_of(&submit(&mut socket, chat, "check computers", None).await);
+    let done1 = wait_run(&mut socket, run1).await;
+    assert_eq!(done1["status"], "succeeded", "{done1}");
+    let tools1 = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            !tools1.iter().any(|t| t == name),
+            "disabled local_app_control must omit {name}: {tools1:?}"
+        );
+    }
+    let actions1 = done1["actions"].as_array().unwrap();
+    let listed1: serde_json::Value =
+        serde_json::from_str(actions1[0]["output"].as_str().unwrap()).unwrap();
+    let local_entry1 = listed1["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(local_computer))
+        .expect("granted local computer listed");
+    assert_eq!(local_entry1["capabilities"]["screen"], false);
+    assert_eq!(local_entry1["capabilities"]["app_control"], false);
+    assert_eq!(
+        local_entry1["capabilities"]["app_control_reason"],
+        "feature_disabled"
+    );
+
+    // Turn 2: enable `local_app_control` -> Hosted-Home Bot receives `app_*`
+    // with optional `computer`, can read `computer-use`, and routes omitted
+    // `computer` to `szf-work` end-to-end.
+    recorded.lock().unwrap().clear();
+    enable_local_app_control(&mut socket).await;
+    let run2 = run_of(&submit(&mut socket, chat, "check WeChat on my PC", None).await);
+    let done2 = wait_run(&mut socket, run2).await;
+    assert_eq!(done2["status"], "succeeded", "{done2}");
+    let tools2 = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            tools2.iter().any(|t| t == name),
+            "enabled local_app_control must advertise {name} for granted local: {tools2:?}"
+        );
+    }
+    let actions2 = done2["actions"].as_array().unwrap();
+    assert_eq!(actions2.len(), 5, "{actions2:?}");
+    let listed2: serde_json::Value =
+        serde_json::from_str(actions2[0]["output"].as_str().unwrap()).unwrap();
+    let local_entry2 = listed2["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(local_computer))
+        .expect("granted local computer listed");
+    assert_eq!(local_entry2["capabilities"]["screen"], false);
+    assert_eq!(local_entry2["capabilities"]["app_control"], true);
+    assert!(
+        local_entry2["capabilities"]
+            .get("app_control_reason")
+            .is_none()
+    );
+    for action in &actions2[1..] {
+        assert_eq!(action["status"], "succeeded", "{action:?}");
+    }
+    // Every `app_*` action attributed to `szf-work`.
+    for action in &actions2[2..] {
+        assert_eq!(
+            action["computer"],
+            json!(local_computer),
+            "action {} must target granted local computer: {action:?}",
+            action["tool"]
+        );
+    }
+
+    // Turn 3: shared Group with another User hides granted Local `app_*` tools.
+    let member_token = add_joined_account(&running, "Member").await;
+    let member = neha_space::test_support::server::authenticated(&running, &member_token)
+        .await
+        .account;
+    let group_id = super::board::create_group_with_bot(&mut socket, bot, vec![member.id]).await;
+    recorded.lock().unwrap().clear();
+    let run3 = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group_id,
+                text: "@Neha hi".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }),
+        )
+        .await,
+    );
+    assert_eq!(wait_run(&mut socket, run3).await["status"], "succeeded");
+    let tools3 = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            !tools3.iter().any(|t| t == name),
+            "shared Group must hide granted local {name}: {tools3:?}"
+        );
+    }
+
+    daemon_task.abort();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hosted_bot_with_two_granted_app_locals_requires_explicit_computer_name() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({"computer": "WindowsPC"})),
+        text("done"),
+    ])
+    .await;
+    let CommandCall::ProviderAdd(mut vision_provider) = provider_add(base) else {
+        unreachable!();
+    };
+    vision_provider.declarations[0] = declared_model(
+        "test-model",
+        128_000,
+        8_192,
+        true,
+        true,
+        ThinkingOverride::Disabled,
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(vision_provider),
+    )
+    .await;
+    enable_local_app_control(&mut socket).await;
+
+    let created = command(&mut socket, Id::new(), add_bot("Neha", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let (mac_id, mac_token) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(111)).await;
+    let (win_id, win_token) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(112)).await;
+    for (id, name) in [(mac_id, "MacBook"), (win_id, "WindowsPC")] {
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer: id,
+                name: name.to_owned(),
+            },
+        )
+        .await;
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerExecutionPolicySet {
+                computer: id,
+                policy: neha::record::LocalExecutionPolicy::Allow,
+            },
+        )
+        .await;
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd { computer: id, bot },
+        )
+        .await;
+    }
+
+    let mut mac_device = local_daemon(&running, &mac_token, mac_id, true, true).await;
+    let mut win_device = local_daemon(&running, &win_token, win_id, true, true).await;
+    wait_online(&mut socket, mac_id).await;
+    wait_online(&mut socket, win_id).await;
+
+    let win_task = tokio::spawn(async move {
+        let (id, _, action) = next_local_action_frame(&mut win_device).await;
+        assert!(matches!(
+            action,
+            neha_computer::channel::WireAction::Screen {
+                command: ScreenCommand::AppWindows { .. }
+            }
+        ));
+        reply_action(
+            &mut win_device,
+            id,
+            ActionStatus::Succeeded,
+            r#"[{"app":"Notepad","window_id":"w9","title":"Notes"}]"#,
+        )
+        .await;
+        win_device.close(None).await.ok();
+    });
+
+    let run = run_of(&submit(&mut socket, chat, "list windows", None).await);
+    let done = wait_run(&mut socket, run).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let actions = done["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    assert_eq!(actions[0]["status"], "failed");
+    let refusal = actions[0]["output"].as_str().unwrap_or_default();
+    assert!(
+        refusal.contains("MacBook") && refusal.contains("WindowsPC"),
+        "ambiguous default must name both candidate Computers: {refusal}"
+    );
+    assert_eq!(actions[1]["status"], "succeeded");
+    assert_eq!(actions[1]["computer"], json!(win_id));
+
+    win_task.abort();
+    mac_device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn granted_local_app_control_respects_approval_screenshot_mid_batch_revoke_and_reasons() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        // Turn 1: `app_observe(screenshot: true)` returns a JPEG picture
+        // through `RedactingRuntime::take_pictures()`.
+        tool("app_observe", json!({"app": "WeChat", "screenshot": true})),
+        text("saw screenshot"),
+        // Turn 2 (`AskEvery` policy): two-step `app_act` raises an Approval
+        // Card targeting the granted Local Computer; after approval & resume,
+        // revoking the Grant while step 1 is in flight stops step 2.
+        tool(
+            "app_act",
+            json!({
+                "app": "WeChat",
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e1"},
+                    {"kind": "click", "target": "@obs-1:e2"}
+                ]
+            }),
+        ),
+        text("batch stopped"),
+        // Turn 3: `list_computers` reports `permission_required` when the
+        // Local Computer connects without accessibility permission.
+        tool("list_computers", json!({})),
+        text("checked permission"),
+        // Turn 4: `list_computers` reports `offline` once disconnected.
+        tool("list_computers", json!({})),
+        text("checked offline"),
+    ])
+    .await;
+    let CommandCall::ProviderAdd(mut vision_provider) = provider_add(base) else {
+        unreachable!();
+    };
+    vision_provider.declarations[0] = declared_model(
+        "test-model",
+        128_000,
+        8_192,
+        true,
+        true,
+        ThinkingOverride::Disabled,
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(vision_provider),
+    )
+    .await;
+    enable_local_app_control(&mut socket).await;
+
+    let created = command(&mut socket, Id::new(), add_bot("Neha", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let (local_computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(113)).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local_computer,
+            policy: neha::record::LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: local_computer,
+            bot,
+        },
+    )
+    .await;
+    let mut device = local_daemon(&running, &machine, local_computer, true, true).await;
+    wait_online(&mut socket, local_computer).await;
+
+    // Turn 1: `app_observe(screenshot: true)` executes on the granted Local
+    // Computer and stores the returned JPEG through `RedactingRuntime::take_pictures`.
+    let run1 = run_of(&submit(&mut socket, chat, "capture window", None).await);
+    let (id, _, action) = next_local_action_frame(&mut device).await;
+    assert!(matches!(
+        action,
+        neha_computer::channel::WireAction::Screen {
+            command: ScreenCommand::AppObserve {
+                screenshot: true,
+                ..
+            }
+        }
+    ));
+    let frame = DeviceFrame::Result {
+        id,
+        status: ActionStatus::Succeeded,
+        output: ToolOutput::full("@obs-1:e1 button \"OK\""),
+        picture: Some(worker_picture()),
+    };
+    device
+        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+        .await
+        .unwrap();
+    let done1 = wait_run(&mut socket, run1).await;
+    assert_eq!(done1["status"], "succeeded", "{done1}");
+    assert_eq!(done1["actions"][0]["computer"], json!(local_computer));
+    let second_request = recorded.lock().unwrap()[1].to_string();
+    assert!(
+        second_request.contains("image/jpeg"),
+        "granted Local app_observe(screenshot=true) must deliver its picture to the Model: {second_request}"
+    );
+
+    // Turn 2: `AskEvery` raises an Approval Card targeting the granted Local
+    // Computer (not Home); after approval and resume, revoking the Grant while
+    // step 1 is in flight stops step 2 before it leaves.
+    let run2 = run_of(&submit(&mut socket, chat, "click twice", None).await);
+    let approval = approval_for_run(&mut socket, run2).await;
+    assert_eq!(
+        approval["computer"],
+        json!(local_computer),
+        "approval card must target the granted Local Computer: {approval}"
+    );
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, false).await;
+
+    let (id, _, _) = next_local_action_frame(&mut device).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantRemove {
+            computer: local_computer,
+            bot,
+        },
+    )
+    .await;
+    reply_action(&mut device, id, ActionStatus::Succeeded, "done").await;
+    let done2 = wait_run(&mut socket, run2).await;
+    assert_eq!(done2["status"], "succeeded", "{done2}");
+    assert_eq!(done2["actions"][0]["status"], "failed");
+    assert_eq!(done2["actions"][0]["computer"], json!(local_computer));
+    let step_output = done2["actions"][0]["output"].as_str().unwrap_or_default();
+    assert!(
+        step_output.contains("Completed 1/2 actions"),
+        "mid-batch grant revocation must stop after step 1: {step_output}"
+    );
+
+    // Turn 3: re-grant and reconnect without accessibility permission ->
+    // `list_computers` reports `permission_required`.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: local_computer,
+            bot,
+        },
+    )
+    .await;
+    device.close(None).await.ok();
+    wait_offline(&mut socket, local_computer).await;
+    let mut no_perm_device = raw_computer(&running, &machine).await;
+    let hello_no_perm = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": local_computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "supports_app_control": true,
+        "permissions": [{"kind": "accessibility", "state": "denied"}],
+    });
+    no_perm_device
+        .send(Message::Text(hello_no_perm.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, local_computer).await;
+
+    let run3 = run_of(&submit(&mut socket, chat, "check perm", None).await);
+    let done3 = wait_run(&mut socket, run3).await;
+    assert_eq!(done3["status"], "succeeded", "{done3}");
+    let listed3: serde_json::Value =
+        serde_json::from_str(done3["actions"][0]["output"].as_str().unwrap()).unwrap();
+    let entry3 = listed3["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(local_computer))
+        .unwrap();
+    assert_eq!(entry3["capabilities"]["app_control"], false);
+    assert_eq!(
+        entry3["capabilities"]["app_control_reason"],
+        "permission_required"
+    );
+
+    // Turn 4: disconnect -> `list_computers` reports `offline`.
+    no_perm_device.close(None).await.ok();
+    wait_offline(&mut socket, local_computer).await;
+    let run4 = run_of(&submit(&mut socket, chat, "check offline", None).await);
+    let done4 = wait_run(&mut socket, run4).await;
+    assert_eq!(done4["status"], "succeeded", "{done4}");
+    let listed4: serde_json::Value =
+        serde_json::from_str(done4["actions"][0]["output"].as_str().unwrap()).unwrap();
+    let entry4 = listed4["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(local_computer))
+        .unwrap();
+    assert_eq!(entry4["capabilities"]["app_control"], false);
+    assert_eq!(entry4["capabilities"]["app_control_reason"], "offline");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
