@@ -4443,6 +4443,13 @@ mod tests {
             // A stale compatibility marker refuses the export and leaves no
             // archive or staging directory behind.
             sqlx::query(
+                "UPDATE meta SET value = '77' WHERE space_id = $1::uuid AND key = 'min_reader_version'",
+            )
+            .bind(*space_id.as_uuid())
+            .execute(&admin)
+            .await
+            .unwrap();
+            sqlx::query(
                 "UPDATE meta SET value = '3' WHERE space_id = $1::uuid AND key = 'projection_seq'",
             )
             .bind(*space_id.as_uuid())

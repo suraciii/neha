@@ -2792,6 +2792,13 @@ async fn postgres_untrusted_marker_fails_closed_then_offline_rebuild_recovers() 
             .execute(tx.conn_mut())
             .await
             .unwrap();
+        sqlx::query(
+            "UPDATE meta SET value = '77' WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
     }
     let before = postgres_dump(&pool, space).await;
