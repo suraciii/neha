@@ -29,7 +29,7 @@ test-support = [
     "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-record-sql/postgres", "neha-sql/postgres"]
+postgres = ["dep:uuid", "neha-record-sql/postgres", "neha-sql/postgres"]
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -64,7 +64,6 @@ rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 uuid = { workspace = true, optional = true, features = ["v7"] }
 subtle.workspace = true
 tar.workspace = true
@@ -97,6 +96,7 @@ neha-sql = { path = "../neha-sql", features = ["test-support"] }
 neha-ssh = { path = "../neha-ssh", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 neha-telemetry = { path = "../neha-telemetry", features = ["test-support"] }
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 tar.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

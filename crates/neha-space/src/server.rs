@@ -209,7 +209,7 @@ pub struct SpaceServer {
     /// The PostgreSQL business pool this Space records in, when it runs on
     /// PostgreSQL rather than SQLite.
     #[cfg(feature = "postgres")]
-    pg_pool: Option<sqlx::PgPool>,
+    pg_pool: Option<neha_sql::db::PgPool>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -1147,8 +1147,8 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     pub async fn open_postgres(
         home: Home,
-        pool: sqlx::PgPool,
-        control_pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
+        control_pool: neha_sql::db::PgPool,
         space_id: neha::id::Id,
     ) -> Result<SpaceServer, ServerError> {
         super::SpaceServer::open_postgres_for_test(home, pool, control_pool, space_id).await
@@ -1182,8 +1182,8 @@ pub mod test_support {
     #[cfg(feature = "postgres")]
     pub async fn open_postgres_with_clock(
         home: Home,
-        pool: sqlx::PgPool,
-        control_pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
+        control_pool: neha_sql::db::PgPool,
         space_id: neha::id::Id,
         clock: Arc<dyn neha_record::clock::Clock>,
     ) -> Result<SpaceServer, ServerError> {

@@ -2223,6 +2223,107 @@ def test_event_table_reads_only_in_allowlisted_modules() -> None:
         assert "crates/neha-record" not in joined, joined
 
 
+def test_normal_sqlx_boundary_gate() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # Dev-only SQLx, test-only items, test-support items, and tests/ files
+        # are all exempt.
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\nneha = { path = '../neha' }\n"
+            "[dev-dependencies]\n"
+            'sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite"] }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/lib.rs",
+            "// Tier 1 (base)\nmod store;\n\n"
+            "// Tier 2 (subsystems)\nmod billing;\nmod channel;\nmod ssh;\nmod workers;\n\n"
+            "// Tier 3 (app)\nmod commands;\nmod board;\nmod vault;\nmod server;\nmod space;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    fn probe() { let _ = sqlx::query(\"SELECT 1\"); }\n"
+            "}\n"
+            "#[cfg(feature = \"test-support\")]\n"
+            "pub fn fixture() { let _ = sqlx::query(\"SELECT 1\"); }\n"
+            "#[cfg(any(test, feature = \"test-support\"))]\n"
+            "pub fn both() { let _ = sqlx::query(\"SELECT 1\"); }\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/tests/probe.rs",
+            "pub fn probe() { let _ = sqlx::query(\"SELECT 1\"); }\n",
+        )
+        assert check_arch.check_no_normal_sqlx(root) == []
+
+        # Allowed crates may own normal SQLx and name it in production source.
+        write(
+            root,
+            "crates/neha-record-sql/Cargo.toml",
+            '[package]\nname = "neha-record-sql"\n'
+            "[package.metadata.arch]\nlayer = \"infra\"\n"
+            '[dependencies]\nsqlx = "0.9"\n',
+        )
+        write(root, "crates/neha-record-sql/src/lib.rs", "pub use sqlx::Row;\n")
+        assert check_arch.check_no_normal_sqlx(root) == []
+
+        # Normal/build dependencies (including renamed and target-specific
+        # declarations), feature forwarding (including aliases), and
+        # production source tokens are all rejected.
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[features]\n"
+            'postgres = ["dep:db", "db/postgres", "sqlx/uuid"]\n'
+            'db_feature = ["postgres"]\n'
+            "[dependencies]\n"
+            "neha = { path = '../neha' }\n"
+            'db = { package = "sqlx", version = "0.9" }\n'
+            "[build-dependencies]\n"
+            'sqlx = "0.9"\n'
+            "[target.'cfg(unix)'.dependencies]\n"
+            'other = { package = "sqlx", version = "0.9" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "pub fn probe() { let _ = sqlx::query(\"SELECT 1\"); }\n",
+        )
+        problems = check_arch.check_no_normal_sqlx(root)
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-space/Cargo.toml: normal/build dependency `db` on `sqlx` is not allowed"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/Cargo.toml: normal/build dependency `other` on `sqlx` is not allowed"
+            in joined
+        ), joined
+        assert "feature `postgres` forwards to `sqlx`" in joined, joined
+        assert "feature `db_feature` forwards to `sqlx`" in joined, joined
+        assert (
+            "crates/neha-space/src/store.rs:1: production code of `neha-space` names `sqlx`"
+            in joined
+        ), joined
+        assert "names `sqlx`" in joined, joined
+        # The gate is wired into run_checks.
+        assert any(
+            "normal/build dependency `db` on `sqlx`" in problem
+            for problem in run_checks(root, frozenset(), frozenset())
+        )
+
+
+
 
 def test_command_domain_fence_rejects_cross_domain_imports() -> None:
     with tempfile.TemporaryDirectory() as directory:
@@ -2389,6 +2490,7 @@ def main() -> int:
         test_space_tier_use_aliases_pub_use_reexports_and_transfer_fix,
         test_domain_peer_allowlist_and_cleaned_forbidden_deps,
         test_event_table_reads_only_in_allowlisted_modules,
+        test_normal_sqlx_boundary_gate,
         test_command_domain_fence_rejects_cross_domain_imports,
         test_command_domain_fence_allowlist_only_shrinks,
     )

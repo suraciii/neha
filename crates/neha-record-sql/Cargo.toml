@@ -23,6 +23,7 @@ neha-sql = { path = "../neha-sql" }
 neha-telemetry = { path = "../neha-telemetry" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

@@ -115,9 +115,7 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     Ok(())
 }
 
-pub fn quote_pg_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+pub use neha_sql::postgres::{configured_gateway_role_if_exists, quote_pg_identifier, valid_role};
 
 /// Validates an optional runtime role name as a simple SQL identifier.
 pub fn validate_runtime_role(role: Option<&str>) -> Result<Option<String>, SchemaError> {
@@ -528,28 +526,6 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
     Ok(())
 }
 
-/// Returns the configured Gateway role name when that PostgreSQL role exists.
-pub async fn configured_gateway_role_if_exists(
-    connection: &mut PgConnection,
-) -> Result<Option<String>, SchemaError> {
-    let role = std::env::var("NEHA_PG_GATEWAY_ROLE").unwrap_or_else(|_| "neha_gateway".to_owned());
-    if !valid_role(&role) {
-        return Err(SchemaError::Database(
-            sqlx::Error::Configuration(
-                "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".into(),
-            )
-            .to_string(),
-        ));
-    }
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
-            .bind(&role)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
-    Ok(exists.then_some(role))
-}
-
 /// Grants the separate Gateway role only the Space metadata needed for routing.
 async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let Some(role) = configured_gateway_role_if_exists(connection).await? else {
@@ -612,29 +588,6 @@ pub(crate) async fn gateway_role_converged(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)
-}
-
-const RESERVED_PG_PSEUDO_ROLES: [&str; 6] = [
-    "public",
-    "none",
-    "current_user",
-    "session_user",
-    "current_role",
-    "user",
-];
-
-pub(crate) fn valid_role(role: &str) -> bool {
-    !role.is_empty()
-        && !RESERVED_PG_PSEUDO_ROLES
-            .iter()
-            .any(|reserved| role.eq_ignore_ascii_case(reserved))
-        && role.bytes().enumerate().all(|(index, byte)| {
-            if index == 0 {
-                byte.is_ascii_alphabetic() || byte == b'_'
-            } else {
-                byte.is_ascii_alphanumeric() || byte == b'_'
-            }
-        })
 }
 
 fn strip_enclosing_parens(mut expr: &str) -> &str {

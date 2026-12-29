@@ -38,7 +38,7 @@ pub enum OfflineBackend {
     #[cfg(feature = "postgres")]
     Postgres {
         /// The business pool that holds the Space Record.
-        pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
         /// The Space whose auxiliary rows this opens.
         space: Id,
     },
@@ -63,7 +63,7 @@ enum Inner {
     Missing,
     #[cfg(feature = "postgres")]
     Postgres {
-        pool: sqlx::PgPool,
+        pool: neha_sql::db::PgPool,
         space: Id,
     },
 }
@@ -74,7 +74,7 @@ enum Inner {
 /// reads the same as a failing statement.
 #[cfg(feature = "postgres")]
 async fn in_space_tx<T>(
-    pool: &sqlx::PgPool,
+    pool: &neha_sql::db::PgPool,
     space: Id,
     work: impl AsyncFnOnce(&mut ScopedPgTx) -> Result<T, String>,
 ) -> Result<T, String> {

@@ -20,20 +20,27 @@ use neha_host::store::schema::HOST_SHARED_TABLES;
 use neha_host::store::{
     DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION, valid_compute_pool,
 };
+use neha_record_sql::migration::{
+    SpaceSource, TablePlan, copy_table, count_sqlite, count_target_host,
+    ensure_target_spaces_not_running, existing_tables, list_tables, open_sqlite,
+    read_target_version, table_columns, table_exists, target_columns_map, target_space_catalog_ids,
+    target_spaces_have_data, validate_source_plan, validate_spaces_resume, verify_catalog_identity,
+    verify_runtime_identity, verify_target_space_objects, verify_target_space_version,
+    version_label,
+};
 use neha_record_sql::postgres;
 use neha_record_sql::schema::SCHEMA_VERSION;
 use neha_space::config::WorkspaceArchivePolicy;
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{
-    SourceSpace, SpaceKeyConfig, SpaceMigrationOptions, TablePlan, copy_table, count_sqlite,
-    count_target_host, ensure_target_spaces_not_running, existing_tables, invalid, list_tables,
-    lock_space_roots, migrate_space, open_sqlite, parse_id, path_present, quote_ident,
-    read_target_version, regular_file, require, table_columns, table_exists, target_columns_map,
-    target_space_catalog_ids, target_spaces_have_data, validate_source_plan,
-    validate_spaces_resume, verify_catalog_identity, verify_runtime_identity,
-    verify_space_read_only, verify_target_space_objects, verify_target_space_version,
-    version_label,
+    SpaceKeyConfig, SpaceMigrationOptions, invalid, load_space_source, lock_space_roots,
+    migrate_space, parse_id, path_present, quote_ident, regular_file, render_space_source_only,
+    require, require_source_database_present, validate_space_keys, verify_space_read_only,
 };
+
+fn sql_database(error: sqlx::Error) -> MigrationError {
+    MigrationError::Database(error.to_string())
+}
 
 /// Host tables a stopped older source may predate.
 ///
@@ -151,10 +158,11 @@ async fn migrate_locked_with_pools(
 ) -> Result<MigrationReport, MigrationError> {
     verify_runtime_identity(runtime, &config.runtime_role).await?;
     verify_catalog_identity(catalog).await?;
-    let mut owner_connection = owner.acquire().await?;
+    let mut owner_connection = owner.acquire().await.map_err(sql_database)?;
     let owner_role: String = sqlx::query_scalar("SELECT current_user")
         .fetch_one(&mut *owner_connection)
-        .await?;
+        .await
+        .map_err(sql_database)?;
     require(owner_role != config.runtime_role, || {
         "NEHA_PG_INIT_DATABASE_URL and NEHA_DATABASE_URL must use different owner and runtime roles"
             .to_owned()
@@ -169,9 +177,9 @@ async fn migrate_locked_with_pools(
     let source_ids = source
         .spaces
         .iter()
-        .map(SourceSpace::id)
+        .map(SpaceSource::id)
         .collect::<BTreeSet<_>>();
-    let mut preflight = owner_connection.begin().await?;
+    let mut preflight = owner_connection.begin().await.map_err(sql_database)?;
     let target_ids = target_space_ids(&mut preflight, catalog).await?;
     let scoped_ids = source_ids
         .union(&target_ids)
@@ -191,7 +199,7 @@ async fn migrate_locked_with_pools(
     } else if initialized {
         postgres::verify_runtime_role(runtime).await?;
     }
-    preflight.commit().await?;
+    preflight.commit().await.map_err(sql_database)?;
 
     let target_versions = if !dry_run {
         let init = crate::postgres::initialize_with_outcome(owner).await?;
@@ -244,14 +252,13 @@ async fn migrate_locked_with_pools(
     };
 
     if dry_run {
-        let mut transaction = owner_connection.begin().await?;
+        let mut transaction = owner_connection.begin().await.map_err(sql_database)?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *transaction)
-            .await?;
+            .await
+            .map_err(sql_database)?;
         for space in &source.spaces {
-            space
-                .validate_keys(&space_keys, source.host.is_none())
-                .await?;
+            validate_space_keys(space, &space_keys, source.host.is_none()).await?;
         }
         let initialized = target_initialized(&mut transaction).await?;
         let target_ids = target_space_ids(&mut transaction, catalog).await?;
@@ -310,7 +317,7 @@ async fn migrate_locked_with_pools(
                 writeln!(report, "Target is empty; dry run wrote nothing.").ok();
             }
         }
-        transaction.rollback().await?;
+        transaction.rollback().await.map_err(sql_database)?;
         drop(owner_connection);
     } else {
         let target_versions =
@@ -345,7 +352,7 @@ async fn migrate_locked_with_pools(
         drop(owner_connection);
         for space in &source.spaces {
             let space_plans = {
-                let mut connection = owner.acquire().await?;
+                let mut connection = owner.acquire().await.map_err(sql_database)?;
                 space.build_plans(&mut connection).await?
             };
             space.validate_plans(&space_plans)?;
@@ -477,7 +484,7 @@ fn load_kek(environment: &str, file: &str) -> Result<Option<Arc<dyn KekProvider>
 struct SourceLayout {
     root: PathBuf,
     host: Option<SourceHost>,
-    spaces: Vec<SourceSpace>,
+    spaces: Vec<SpaceSource>,
 }
 
 struct SourceHost {
@@ -522,7 +529,7 @@ impl SourceLayout {
             )?;
             let mut spaces = Vec::with_capacity(directories.len());
             for (id, directory) in directories {
-                spaces.push(SourceSpace::load(&directory, Some(id)).await?);
+                spaces.push(load_space_source(&directory, Some(id)).await?);
             }
             return Ok(Self {
                 root,
@@ -535,8 +542,8 @@ impl SourceLayout {
         require(!path_present(&spaces)?, || {
             "source has a spaces directory but no Host database".to_owned()
         })?;
-        SourceSpace::require_database_present(&root)?;
-        let space = SourceSpace::load(&root, None).await?;
+        require_source_database_present(&root)?;
+        let space = load_space_source(&root, None).await?;
         Ok(Self {
             root,
             host: None,
@@ -587,7 +594,8 @@ impl SourceHost {
         // every column added since is covered by OPTIONAL_HOST_SOURCE_COLUMNS.
         let found: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&mut connection)
-            .await?;
+            .await
+            .map_err(sql_database)?;
         let oldest = HOST_SCHEMA_VERSION - 2;
         require(found >= oldest && found <= HOST_SCHEMA_VERSION, || {
             format!(
@@ -630,7 +638,8 @@ impl SourceHost {
         }
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces")
             .fetch_all(&mut connection)
-            .await?;
+            .await
+            .map_err(sql_database)?;
         if columns
             .get("host_spaces")
             .is_some_and(|present| present.contains("compute_pool"))
@@ -638,7 +647,8 @@ impl SourceHost {
             let pools: Vec<Option<String>> =
                 sqlx::query_scalar("SELECT DISTINCT compute_pool FROM host_spaces")
                     .fetch_all(&mut connection)
-                    .await?;
+                    .await
+                    .map_err(sql_database)?;
             for pool in pools {
                 require(pool.as_deref().is_some_and(valid_compute_pool), || {
                     "host_spaces.compute_pool contains an invalid compute pool name".to_owned()
@@ -653,7 +663,8 @@ impl SourceHost {
             "SELECT EXISTS(SELECT 1 FROM host_authenticators WHERE confirmed <> 0)",
         )
         .fetch_one(&mut connection)
-        .await?;
+        .await
+        .map_err(sql_database)?;
         Ok(Self {
             path: path.to_path_buf(),
             counts,
@@ -783,7 +794,9 @@ async fn target_has_data(
     if target_host_has_data(connection).await? {
         return Ok(true);
     }
-    target_spaces_have_data(connection, space_ids).await
+    target_spaces_have_data(connection, space_ids)
+        .await
+        .map_err(MigrationError::from)
 }
 
 async fn target_host_has_data(connection: &mut PgConnection) -> Result<bool, MigrationError> {
@@ -797,9 +810,10 @@ async fn target_host_has_data(connection: &mut PgConnection) -> Result<bool, Mig
         return Ok(false);
     }
     let sql = format!("SELECT {}", checks.join(" OR "));
-    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_one(&mut *connection)
-        .await?)
+        .await
+        .map_err(sql_database)
 }
 
 async fn validate_resume_target(
@@ -811,7 +825,7 @@ async fn validate_resume_target(
     let source_ids = source
         .spaces
         .iter()
-        .map(SourceSpace::id)
+        .map(SpaceSource::id)
         .collect::<BTreeSet<_>>();
     require(target_ids.is_subset(&source_ids), || {
         "the PostgreSQL target contains Space ids absent from the source".to_owned()
@@ -838,7 +852,8 @@ async fn target_space_ids(
     if table_exists(connection, "host_spaces").await? {
         let host_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(sql_database)?;
         ids.extend(
             host_ids
                 .into_iter()
@@ -860,7 +875,8 @@ async fn delete_host_rows(
             quote_ident(&plan.target)
         )))
         .execute(&mut *target)
-        .await?;
+        .await
+        .map_err(sql_database)?;
     }
     Ok(())
 }
@@ -887,7 +903,7 @@ async fn migrate_host(
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
     }
-    let mut transaction = runtime.begin().await?;
+    let mut transaction = runtime.begin().await.map_err(sql_database)?;
     if resume {
         delete_host_rows(&mut transaction, plans).await?;
     }
@@ -904,7 +920,8 @@ async fn migrate_host(
     if source_rate_is_authoritative(source.columns.get("host_deployment_config")) {
         sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
             .execute(&mut *transaction)
-            .await?;
+            .await
+            .map_err(sql_database)?;
     }
     let mut counts = Vec::new();
     for plan in plans {
@@ -918,10 +935,10 @@ async fn migrate_host(
         })?;
         counts.push((plan.target.clone(), expected, target));
     }
-    transaction.commit().await?;
+    transaction.commit().await.map_err(sql_database)?;
     // `host_schema` is read-only for the runtime role; align its version row
     // using the owner connection once the Host table copy has committed.
-    let mut owner_tx = owner.begin().await?;
+    let mut owner_tx = owner.begin().await.map_err(sql_database)?;
     sqlx::query(
         "INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $2) \
          ON CONFLICT (version) DO UPDATE SET min_reader_version = EXCLUDED.min_reader_version",
@@ -929,12 +946,14 @@ async fn migrate_host(
     .bind(target.host_version)
     .bind(target.host_min_reader_version)
     .execute(&mut *owner_tx)
-    .await?;
+    .await
+    .map_err(sql_database)?;
     sqlx::query("DELETE FROM host_schema WHERE version <> $1")
         .bind(target.host_version)
         .execute(&mut *owner_tx)
-        .await?;
-    owner_tx.commit().await?;
+        .await
+        .map_err(sql_database)?;
+    owner_tx.commit().await.map_err(sql_database)?;
     writeln!(report, "Host tables:").ok();
     for (table, source, target) in counts {
         writeln!(report, "  {table}: {source} -> {target}").ok();
@@ -989,7 +1008,7 @@ fn render_source_only(report: &mut String, source: &SourceLayout) -> Result<(), 
         writeln!(report).ok();
     }
     for space in &source.spaces {
-        space.render_source_only(report);
+        render_space_source_only(space, report);
     }
     Ok(())
 }

@@ -7,9 +7,13 @@
 
 pub mod db;
 #[cfg(feature = "postgres")]
+pub mod migration;
+pub mod offline;
+#[cfg(feature = "postgres")]
 mod ownership;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod projection;
 pub mod schema;
 pub mod store;
+pub mod transfer;

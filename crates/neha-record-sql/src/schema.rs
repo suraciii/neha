@@ -27,20 +27,7 @@ pub use neha::schema::{
     schema_build_label,
 };
 
-/// Maps a SQL backend failure into the pure schema error, preserving
-/// PostgreSQL deadlock (`40P01`) classification for retryable callers.
-pub fn schema_database(error: sqlx::Error) -> SchemaError {
-    if error
-        .as_database_error()
-        .and_then(|db| db.code())
-        .as_deref()
-        == Some("40P01")
-    {
-        SchemaError::Deadlock(error.to_string())
-    } else {
-        SchemaError::Database(error.to_string())
-    }
-}
+pub use neha_sql::db::schema_database;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///

@@ -501,6 +501,18 @@ pub async fn record_worker_cleanup_in(
     Ok(())
 }
 
+/// Deletes one temporary Cluster node row with no remaining lease owners.
+///
+/// Cold provisioning removes the non-routable node it registered once the
+/// temporary lease has drained.
+pub async fn delete_cluster_node(pool: &PgPool, pod_id: Uuid) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=$1")
+        .bind(pod_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Confirms a Worker cleanup only for the epoch that produced it.
 pub async fn clear_worker_cleanup(
     pool: &PgPool,

@@ -23,15 +23,13 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "postgres")]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "postgres")]
 use futures_util::StreamExt as _;
-use futures_util::TryStreamExt as _;
 use neha::id::Id;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
-use sqlx::{Connection as _, Row as _};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::format::{
@@ -44,36 +42,12 @@ use super::format::{
 };
 #[cfg(feature = "postgres")]
 use neha_blob::blobs::{BlobStream, Blobs, BlobsError};
-use neha_record::projection::ProjectionTrust;
-use neha_record_sql::db::DbExec;
 use neha_record_sql::schema::SCHEMA_VERSION;
-use neha_record_sql::store::SqlError;
-use neha_record_sql::store::projection_metadata::read_projection_metadata;
+#[cfg(feature = "postgres")]
+use neha_record_sql::transfer::export::PostgresSnapshot;
+use neha_record_sql::transfer::export::{SnapshotError, SnapshotSink, SqliteSnapshot};
 
 const CHUNK_BYTES: usize = 64 * 1024;
-
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColumnKind {
-    Text,
-    BigInt,
-    Integer,
-}
-
-#[derive(Clone, Debug)]
-struct ColumnSpec {
-    name: String,
-    kind: ColumnKind,
-}
-
-struct RawSourceMeta {
-    schema_version: i64,
-    space_scope: Option<String>,
-    last_seq: Option<String>,
-    floor_seq: Option<String>,
-    used_bot_workspace_dirs: Vec<String>,
-    min_reader_version: Option<String>,
-}
 
 struct SpooledExport {
     export_meta: ExportMeta,
@@ -269,19 +243,6 @@ impl TableSink {
     }
 }
 
-fn quote_ident(name: &str) -> String {
-    let mut quoted = String::with_capacity(name.len() + 2);
-    quoted.push('"');
-    for ch in name.chars() {
-        if ch == '"' {
-            quoted.push('"');
-        }
-        quoted.push(ch);
-    }
-    quoted.push('"');
-    quoted
-}
-
 fn now_micros() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -363,45 +324,6 @@ fn prepare_destination(to: &Path) -> Result<ExportGuard, TransferError> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     prepare_staging_dir(parent)
-}
-
-fn validate_sensitive_columns(
-    columns: &BTreeMap<String, Vec<ColumnSpec>>,
-) -> Result<(), TransferError> {
-    const REQUIRED: &[(&str, &str)] = &[
-        ("accounts", "password_hash"),
-        ("vault_entries", "sealed_id"),
-        ("space_users", "authenticator"),
-        ("space_users", "role"),
-        ("space_users", "user_id"),
-        ("account_identities", "account_id"),
-        ("files", "sha256"),
-        ("files", "size"),
-        ("file_scopes", "sha256"),
-        ("file_scopes", "size"),
-        ("pages", "sha256"),
-        ("pages", "size"),
-        ("page_versions", "sha256"),
-        ("page_versions", "size"),
-        ("run_actions", "image_sha256"),
-        ("run_actions", "script_sha256"),
-        ("skills", "scripts_json"),
-        ("skills", "references_json"),
-        ("skills", "assets_json"),
-        ("approvals", "card_json"),
-        ("plugins", "digest"),
-    ];
-    for (table, column) in REQUIRED {
-        let present = columns
-            .get(*table)
-            .is_some_and(|specs| specs.iter().any(|spec| spec.name == *column));
-        if !present {
-            return Err(TransferError::source(format!(
-                "source table {table} is missing required column {column}"
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn apply_export_redaction(
@@ -902,7 +824,7 @@ fn parse_required_seq(table: &str, key: &str, raw: Option<&str>) -> Result<i64, 
 
 fn resolve_export_meta(
     meta: &SpaceExportMeta,
-    raw: RawSourceMeta,
+    raw: &neha_record_sql::transfer::export::SnapshotSourceMeta,
 ) -> Result<ExportMeta, TransferError> {
     if meta.schema_version != SCHEMA_VERSION {
         return Err(TransferError::source(format!(
@@ -953,7 +875,7 @@ fn resolve_export_meta(
             "source meta.min_reader_version {min_reader_version} is outside 0..={SCHEMA_VERSION}"
         )));
     }
-    let used_bot_workspace_dirs = raw.used_bot_workspace_dirs;
+    let used_bot_workspace_dirs = raw.used_bot_workspace_dirs.clone();
     for directory in &used_bot_workspace_dirs {
         if directory.is_empty()
             || directory.len() > 255
@@ -1442,233 +1364,92 @@ async fn write_archive(
     result
 }
 
-fn sqlite_row_to_map(
-    table: &str,
-    row: &sqlx::sqlite::SqliteRow,
-    specs: &[ColumnSpec],
-) -> Result<Map<String, Value>, TransferError> {
-    let mut map = Map::new();
-    for (index, spec) in specs.iter().enumerate() {
-        let value = match spec.kind {
-            ColumnKind::Text => row
-                .try_get::<Option<String>, _>(index)
-                .map_err(|error| {
-                    TransferError::database(format!(
-                        "cannot decode {table}.{} in SQLite: {error}",
-                        spec.name
-                    ))
-                })?
-                .map_or(Value::Null, Value::String),
-            ColumnKind::BigInt | ColumnKind::Integer => row
-                .try_get::<Option<i64>, _>(index)
-                .map_err(|error| {
-                    TransferError::database(format!(
-                        "cannot decode {table}.{} in SQLite: {error}",
-                        spec.name
-                    ))
-                })?
-                .map_or(Value::Null, |value| Value::Number(value.into())),
-        };
-        map.insert(spec.name.clone(), value);
-    }
-    Ok(map)
+/// Per-row sink that applies export redaction, run normalization, and blob
+/// reference collection before spooling each row to JSONL.
+struct ExportSink<'a> {
+    sink: &'a mut TableSink,
+    owner_id: &'a str,
+    normalized_runs: &'a RunNormalization,
+    content_blobs: &'a mut BTreeMap<String, Option<u64>>,
+    plugin_digests: &'a mut BTreeSet<String>,
 }
 
-/// Refuses a source whose canonical projection state is not trusted at
-/// `last_seq` (unfinished offline rebuild, pruned history shape, a fresh Space
-/// with saved rows, or a stale compatibility marker). The check runs on the
-/// same snapshot connection the export spools from, and exports only
-/// synthesized marker values afterwards.
-async fn validate_source_projection_trust(exec: &mut DbExec<'_>) -> Result<(), TransferError> {
-    let metadata = read_projection_metadata(exec).await.map_err(|error| match error {
-        SqlError::Database(_) => TransferError::database(error),
-        other => TransferError::source(format!(
-            "cannot verify source Space projection state ({other}); restore the Space from a backup or open it with the previous release before exporting"
-        )),
-    })?;
-    match metadata.trust_without_hydration() {
-        ProjectionTrust::Fresh | ProjectionTrust::Trusted => Ok(()),
-        ProjectionTrust::Refuse(reason) => Err(TransferError::source(format!(
-            "source Space projection state at last_seq={} is not trusted ({reason}); restore the Space from a backup or open it with the previous release before exporting",
-            metadata.last_seq.as_i64()
-        ))),
+impl SnapshotSink for ExportSink<'_> {
+    type Error = TransferError;
+
+    fn write_row<'a>(
+        &'a mut self,
+        table: &'a str,
+        row: Map<String, Value>,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), Self::Error>> {
+        Box::pin(async move {
+            let Some(mut map) = apply_export_redaction(table, self.owner_id, row)? else {
+                return Ok(());
+            };
+            if !normalize_export_row(table, &mut map, self.normalized_runs)? {
+                return Ok(());
+            }
+            collect_blob_refs(table, &map, self.content_blobs, self.plugin_digests)?;
+            self.sink.write_row(table, &map).await
+        })
     }
+}
+
+fn snapshot_error(error: SnapshotError<TransferError>) -> TransferError {
+    match error {
+        SnapshotError::Sql(error) => TransferError::from(error),
+        SnapshotError::Sink(error) => error,
+    }
+}
+
+fn owner_id_from_meta(
+    meta: &neha_record_sql::transfer::export::SnapshotSourceMeta,
+) -> Result<String, TransferError> {
+    meta.owner_user_ids
+        .first()
+        .filter(|owner| !owner.is_empty())
+        .cloned()
+        .ok_or_else(|| TransferError::source("source Space owner row has an empty user_id"))
 }
 
 async fn spool_sqlite(
-    connection: &mut sqlx::SqliteConnection,
+    db_path: &Path,
     meta: &SpaceExportMeta,
     guard: &ExportGuard,
 ) -> Result<SpooledExport, TransferError> {
-    let schema_version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *connection)
-        .await?;
-    if schema_version != SCHEMA_VERSION {
-        return Err(TransferError::source(format!(
-            "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
-        )));
-    }
-    {
-        let mut exec = DbExec::Sqlite(&mut *connection);
-        validate_source_projection_trust(&mut exec).await?;
-    }
-    let table_rows = sqlx::query("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .fetch_all(&mut *connection)
-        .await?;
-    let existing: BTreeSet<String> = table_rows
-        .into_iter()
-        .map(|row| row.get::<String, _>("name"))
-        .collect();
-    for table in EXPORT_TABLES {
-        if !existing.contains(*table) {
-            return Err(TransferError::source(format!(
-                "source Space database is missing table {table}"
-            )));
-        }
-    }
-    let mut columns: BTreeMap<String, Vec<ColumnSpec>> = BTreeMap::new();
-    let mut order_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for table in EXPORT_TABLES {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "PRAGMA table_info({})",
-            quote_ident(table)
-        )))
-        .fetch_all(&mut *connection)
-        .await?;
-        let mut specs = Vec::new();
-        let mut primary: Vec<(i64, String)> = Vec::new();
-        for row in rows {
-            let name: String = row.try_get("name")?;
-            let declared: String = row.try_get("type")?;
-            let pk_position: i64 = row.try_get("pk")?;
-            if name == "space_id" {
-                continue;
-            }
-            let kind = match declared.to_ascii_uppercase().as_str() {
-                "TEXT" => ColumnKind::Text,
-                "INTEGER" | "BIGINT" => ColumnKind::BigInt,
-                other => {
-                    return Err(TransferError::source(format!(
-                        "source table {table} column {name} has unsupported SQLite type {other:?}; BLOB columns cannot be exported"
-                    )));
-                }
-            };
-            specs.push(ColumnSpec {
-                name: name.clone(),
-                kind,
-            });
-            if pk_position > 0 {
-                primary.push((pk_position, name));
-            }
-        }
-        if specs.is_empty() {
-            return Err(TransferError::source(format!(
-                "source table {table} has no exportable columns"
-            )));
-        }
-        primary.sort_by_key(|(position, _)| *position);
-        let order = if primary.is_empty() {
-            specs.iter().map(|spec| spec.name.clone()).collect()
-        } else {
-            primary.into_iter().map(|(_, name)| name).collect()
-        };
-        columns.insert((*table).to_owned(), specs);
-        order_columns.insert((*table).to_owned(), order);
-    }
-    validate_sensitive_columns(&columns)?;
-
-    let owner_rows = sqlx::query("SELECT user_id FROM space_users WHERE role = 'owner'")
-        .fetch_all(&mut *connection)
-        .await?;
-    if owner_rows.len() != 1 {
-        return Err(TransferError::source(format!(
-            "source Space has {} space_users owner rows; exactly one is required",
-            owner_rows.len()
-        )));
-    }
-    let owner_id: String = owner_rows[0].try_get("user_id")?;
-    if owner_id.is_empty() {
-        return Err(TransferError::source(
-            "source Space owner row has an empty user_id",
-        ));
-    }
-
-    let marker_rows = sqlx::query(
-        "SELECT key, value FROM meta WHERE key IN (\
-         'space_scope', 'last_seq', 'floor_seq', \
-         'min_reader_version')",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut markers: BTreeMap<String, String> = BTreeMap::new();
-    for row in marker_rows {
-        markers.insert(row.try_get("key")?, row.try_get("value")?);
-    }
-    let used_bot_workspace_dirs: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT folder_name FROM bot_workspace_dir_reservations \
-         ORDER BY folder_name",
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let export_meta = resolve_export_meta(
-        meta,
-        RawSourceMeta {
-            schema_version,
-            space_scope: markers.get("space_scope").cloned(),
-            last_seq: markers.get("last_seq").cloned(),
-            floor_seq: markers.get("floor_seq").cloned(),
-            used_bot_workspace_dirs,
-            min_reader_version: markers.get("min_reader_version").cloned(),
-        },
-    )?;
-
-    let active_run_rows =
-        sqlx::query("SELECT run_id FROM runs WHERE status IN ('queued', 'running', 'waiting')")
-            .fetch_all(&mut *connection)
-            .await?;
-    let mut normalized_runs = RunNormalization::default();
-    for row in active_run_rows {
-        normalized_runs.run_ids.insert(row.try_get("run_id")?);
-    }
-
+    let mut snapshot = SqliteSnapshot::open(db_path)
+        .await
+        .map_err(TransferError::from)?;
+    let export_meta = resolve_export_meta(meta, snapshot.meta())?;
+    let owner_id = owner_id_from_meta(snapshot.meta())?;
+    let normalized_runs = RunNormalization {
+        run_ids: snapshot.meta().active_run_ids.iter().cloned().collect(),
+    };
     let mut tables = Vec::with_capacity(EXPORT_TABLES.len());
     let mut spool_paths = Vec::with_capacity(EXPORT_TABLES.len());
     let mut content_blobs = BTreeMap::new();
     let mut plugin_digests = BTreeSet::new();
     for table in EXPORT_TABLES {
-        let specs = &columns[*table];
-        let select = specs
-            .iter()
-            .map(|spec| quote_ident(&spec.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let order = order_columns[*table]
-            .iter()
-            .map(|name| quote_ident(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT {select} FROM {} ORDER BY {order}",
-            quote_ident(table)
-        );
         let spool_path = guard.spool_path(table);
         spool_paths.push(spool_path.clone());
         let mut sink = TableSink::open(&spool_path).await?;
         {
-            let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(&mut *connection);
-            while let Some(row) = rows.try_next().await? {
-                let map = sqlite_row_to_map(table, &row, specs)?;
-                if let Some(mut map) = apply_export_redaction(table, &owner_id, map)?
-                    && normalize_export_row(table, &mut map, &normalized_runs)?
-                {
-                    collect_blob_refs(table, &map, &mut content_blobs, &mut plugin_digests)?;
-                    sink.write_row(table, &map).await?;
-                }
-            }
+            let mut export_sink = ExportSink {
+                sink: &mut sink,
+                owner_id: &owner_id,
+                normalized_runs: &normalized_runs,
+                content_blobs: &mut content_blobs,
+                plugin_digests: &mut plugin_digests,
+            };
+            snapshot
+                .write_table(table, &mut export_sink)
+                .await
+                .map_err(snapshot_error)?;
         }
         let descriptor = sink.finish(table).await?;
         tables.push(descriptor);
     }
+    snapshot.finish().await.map_err(TransferError::from)?;
     Ok(SpooledExport {
         export_meta,
         tables,
@@ -1710,24 +1491,7 @@ async fn spool_sqlite_export(
             meta.schema_version
         )));
     }
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(db_path)
-        .read_only(true)
-        .busy_timeout(Duration::from_secs(5));
-    let mut connection = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .map_err(|error| {
-            TransferError::source(format!(
-                "cannot open source Space database {}: {error}",
-                db_path.display()
-            ))
-        })?;
-    sqlx::query("BEGIN").execute(&mut connection).await?;
-    let spooled = spool_sqlite(&mut connection, meta, guard).await;
-    // Release the read snapshot before touching the output stream and blobs.
-    let _ = sqlx::query("ROLLBACK").execute(&mut connection).await;
-    let _ = connection.close().await;
-    let spooled = spooled?;
+    let spooled = spool_sqlite(db_path, meta, guard).await?;
     validate_spooled_caps(&spooled)?;
     Ok(spooled)
 }
@@ -1785,286 +1549,45 @@ pub async fn export_sqlite_snapshot(
 }
 
 #[cfg(feature = "postgres")]
-fn postgres_row_to_map(
-    table: &str,
-    row: &sqlx::postgres::PgRow,
-    specs: &[ColumnSpec],
-) -> Result<Map<String, Value>, TransferError> {
-    let mut map = Map::new();
-    for (index, spec) in specs.iter().enumerate() {
-        let value = match spec.kind {
-            ColumnKind::Text => row
-                .try_get::<Option<String>, _>(index)
-                .map_err(|error| {
-                    TransferError::database(format!(
-                        "cannot decode {table}.{} in PostgreSQL: {error}",
-                        spec.name
-                    ))
-                })?
-                .map_or(Value::Null, Value::String),
-            ColumnKind::BigInt => row
-                .try_get::<Option<i64>, _>(index)
-                .map_err(|error| {
-                    TransferError::database(format!(
-                        "cannot decode {table}.{} in PostgreSQL: {error}",
-                        spec.name
-                    ))
-                })?
-                .map_or(Value::Null, |value| Value::Number(value.into())),
-            ColumnKind::Integer => row
-                .try_get::<Option<i32>, _>(index)
-                .map_err(|error| {
-                    TransferError::database(format!(
-                        "cannot decode {table}.{} in PostgreSQL: {error}",
-                        spec.name
-                    ))
-                })?
-                .map_or(Value::Null, |value| Value::Number(i64::from(value).into())),
-        };
-        map.insert(spec.name.clone(), value);
-    }
-    Ok(map)
-}
-
-#[cfg(feature = "postgres")]
 async fn spool_postgres(
-    connection: &mut sqlx::PgConnection,
+    pool: &neha_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: &ExportGuard,
 ) -> Result<SpooledExport, TransferError> {
-    let versions = sqlx::query("SELECT version, min_reader_version FROM neha_schema")
-        .fetch_all(&mut *connection)
-        .await?;
-    if versions.len() != 1 {
-        return Err(TransferError::source(
-            "PostgreSQL source has no single neha_schema version row",
-        ));
-    }
-    let schema_version: i64 = versions[0].try_get("version")?;
-    if schema_version != SCHEMA_VERSION {
-        return Err(TransferError::source(format!(
-            "source Space schema version {schema_version} is not this build's {SCHEMA_VERSION}"
-        )));
-    }
-    {
-        let mut exec = DbExec::Postgres {
-            conn: &mut *connection,
-            space_id: Some(*space_id.as_uuid()),
-        };
-        validate_source_projection_trust(&mut exec).await?;
-    }
-
-    let column_rows = sqlx::query(
-        "SELECT c.relname::text AS table_name, \
-                a.attname::text AS column_name, \
-                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = ANY($1) \
-           AND c.relkind IN ('r', 'p') \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT')) \
-         ORDER BY c.relname, a.attnum",
-    )
-    .bind(EXPORT_TABLES)
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut columns: BTreeMap<String, Vec<ColumnSpec>> = BTreeMap::new();
-    for row in column_rows {
-        let table: String = row.try_get("table_name")?;
-        let name: String = row.try_get("column_name")?;
-        let data_type: String = row.try_get("data_type")?;
-        if name == "space_id" {
-            continue;
-        }
-        let kind = match data_type.as_str() {
-            "text" => ColumnKind::Text,
-            "bigint" => ColumnKind::BigInt,
-            "integer" => ColumnKind::Integer,
-            other => {
-                return Err(TransferError::source(format!(
-                    "source table {table} column {name} has unsupported PostgreSQL type {other:?}; BLOB columns cannot be exported"
-                )));
-            }
-        };
-        columns
-            .entry(table)
-            .or_default()
-            .push(ColumnSpec { name, kind });
-    }
-    for table in EXPORT_TABLES {
-        match columns.get(*table) {
-            None => {
-                return Err(TransferError::source(format!(
-                    "source Space database is missing table {table}"
-                )));
-            }
-            Some(specs) if specs.is_empty() => {
-                return Err(TransferError::source(format!(
-                    "source table {table} has no exportable columns"
-                )));
-            }
-            Some(_) => {}
-        }
-    }
-    validate_sensitive_columns(&columns)?;
-
-    let pk_rows = sqlx::query(
-        "SELECT c.relname::text AS table_name, \
-                a.attname::text AS column_name, \
-                k.ord AS ordinal \
-         FROM pg_catalog.pg_constraint con \
-         JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = ANY($1) \
-           AND con.contype = 'p' \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-         ORDER BY c.relname, k.ord",
-    )
-    .bind(EXPORT_TABLES)
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut order_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for row in pk_rows {
-        let table: String = row.try_get("table_name")?;
-        let name: String = row.try_get("column_name")?;
-        if name == "space_id" {
-            continue;
-        }
-        order_columns.entry(table).or_default().push(name);
-    }
-    for table in EXPORT_TABLES {
-        let specs = &columns[*table];
-        let order = order_columns
-            .entry((*table).to_owned())
-            .or_insert_with(|| specs.iter().map(|spec| spec.name.clone()).collect());
-        if order.is_empty() {
-            order.extend(specs.iter().map(|spec| spec.name.clone()));
-        }
-    }
-
-    let owner_rows =
-        sqlx::query("SELECT user_id FROM space_users WHERE space_id = $1::uuid AND role = 'owner'")
-            .bind(*space_id.as_uuid())
-            .fetch_all(&mut *connection)
-            .await?;
-    if owner_rows.len() != 1 {
-        return Err(TransferError::source(format!(
-            "source Space has {} space_users owner rows; exactly one is required",
-            owner_rows.len()
-        )));
-    }
-    let owner_id: String = owner_rows[0].try_get("user_id")?;
-    if owner_id.is_empty() {
-        return Err(TransferError::source(
-            "source Space owner row has an empty user_id",
-        ));
-    }
-
-    let marker_rows = sqlx::query(
-        "SELECT key, value FROM meta WHERE space_id = $1::uuid AND key IN (\
-         'space_scope', 'floor_seq', \
-         'min_reader_version')",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut markers: BTreeMap<String, String> = BTreeMap::new();
-    for row in marker_rows {
-        markers.insert(row.try_get("key")?, row.try_get("value")?);
-    }
-    let used_bot_workspace_dirs: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT folder_name FROM bot_workspace_dir_reservations \
-         WHERE space_id = $1::uuid ORDER BY folder_name",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *connection)
-    .await?;
-    let cursor: Option<i64> =
-        sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1::uuid")
-            .bind(*space_id.as_uuid())
-            .fetch_optional(&mut *connection)
-            .await?;
-    let cursor =
-        cursor.ok_or_else(|| TransferError::source("source Space has no space_cursors row"))?;
-    if cursor < 0 {
-        return Err(TransferError::source(format!(
-            "source Space cursor last_seq is negative: {cursor}"
-        )));
-    }
-    let export_meta = resolve_export_meta(
-        meta,
-        RawSourceMeta {
-            schema_version,
-            space_scope: markers.get("space_scope").cloned(),
-            last_seq: Some(cursor.to_string()),
-            floor_seq: markers.get("floor_seq").cloned(),
-            used_bot_workspace_dirs,
-            min_reader_version: markers.get("min_reader_version").cloned(),
-        },
-    )?;
-
-    let active_run_rows = sqlx::query(
-        "SELECT run_id FROM runs WHERE space_id = $1::uuid \
-         AND status IN ('queued', 'running', 'waiting')",
-    )
-    .bind(*space_id.as_uuid())
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut normalized_runs = RunNormalization::default();
-    for row in active_run_rows {
-        normalized_runs.run_ids.insert(row.try_get("run_id")?);
-    }
-
+    let mut snapshot = PostgresSnapshot::open(pool, space_id)
+        .await
+        .map_err(TransferError::from)?;
+    let export_meta = resolve_export_meta(meta, snapshot.meta())?;
+    let owner_id = owner_id_from_meta(snapshot.meta())?;
+    let normalized_runs = RunNormalization {
+        run_ids: snapshot.meta().active_run_ids.iter().cloned().collect(),
+    };
     let mut tables = Vec::with_capacity(EXPORT_TABLES.len());
     let mut spool_paths = Vec::with_capacity(EXPORT_TABLES.len());
     let mut content_blobs = BTreeMap::new();
     let mut plugin_digests = BTreeSet::new();
     for table in EXPORT_TABLES {
-        let specs = &columns[*table];
-        let select = specs
-            .iter()
-            .map(|spec| quote_ident(&spec.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let order = order_columns[*table]
-            .iter()
-            .map(|name| quote_ident(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT {select} FROM {} WHERE \"space_id\" = $1::uuid ORDER BY {order}",
-            quote_ident(table)
-        );
         let spool_path = guard.spool_path(table);
         spool_paths.push(spool_path.clone());
         let mut sink = TableSink::open(&spool_path).await?;
         {
-            let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(*space_id.as_uuid())
-                .fetch(&mut *connection);
-            while let Some(row) = rows.try_next().await? {
-                let map = postgres_row_to_map(table, &row, specs)?;
-                if let Some(mut map) = apply_export_redaction(table, &owner_id, map)?
-                    && normalize_export_row(table, &mut map, &normalized_runs)?
-                {
-                    collect_blob_refs(table, &map, &mut content_blobs, &mut plugin_digests)?;
-                    sink.write_row(table, &map).await?;
-                }
-            }
+            let mut export_sink = ExportSink {
+                sink: &mut sink,
+                owner_id: &owner_id,
+                normalized_runs: &normalized_runs,
+                content_blobs: &mut content_blobs,
+                plugin_digests: &mut plugin_digests,
+            };
+            snapshot
+                .write_table(table, &mut export_sink)
+                .await
+                .map_err(snapshot_error)?;
         }
         let descriptor = sink.finish(table).await?;
         tables.push(descriptor);
     }
+    snapshot.finish().await.map_err(TransferError::from)?;
     Ok(SpooledExport {
         export_meta,
         tables,
@@ -2077,7 +1600,7 @@ async fn spool_postgres(
 
 #[cfg(feature = "postgres")]
 async fn prepare_postgres_export_in(
-    pool: &sqlx::PgPool,
+    pool: &neha_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: ExportGuard,
@@ -2099,7 +1622,7 @@ async fn prepare_postgres_export_in(
 
 #[cfg(feature = "postgres")]
 async fn spool_postgres_export(
-    pool: &sqlx::PgPool,
+    pool: &neha_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     guard: &ExportGuard,
@@ -2116,25 +1639,7 @@ async fn spool_postgres_export(
             meta.space_id
         )));
     }
-    let mut transaction = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query_scalar::<_, String>("SELECT set_config('neha.space_id', $1, true)")
-        .bind(space_id.to_string())
-        .fetch_one(&mut *transaction)
-        .await?;
-    let spooled = spool_postgres(&mut transaction, space_id, meta, guard).await;
-    let spooled = match spooled {
-        Ok(spooled) => {
-            transaction.commit().await?;
-            spooled
-        }
-        Err(error) => {
-            let _ = transaction.rollback().await;
-            return Err(error);
-        }
-    };
+    let spooled = spool_postgres(pool, space_id, meta, guard).await?;
     validate_spooled_caps(&spooled)?;
     Ok(spooled)
 }
@@ -2144,7 +1649,7 @@ async fn spool_postgres_export(
 /// caps before any HTTP response headers are committed.
 #[cfg(feature = "postgres")]
 pub(crate) async fn prepare_postgres_export(
-    pool: &sqlx::PgPool,
+    pool: &neha_sql::db::PgPool,
     space_id: Id,
     meta: &SpaceExportMeta,
     staging_parent: &Path,
@@ -2174,7 +1679,7 @@ pub(crate) async fn prepare_postgres_export(
 /// Destination and cleanup semantics match [`export_sqlite_snapshot`].
 #[cfg(feature = "postgres")]
 pub async fn export_postgres_snapshot(
-    pool: &sqlx::PgPool,
+    pool: &neha_sql::db::PgPool,
     space_id: Id,
     blobs: &Blobs,
     meta: &SpaceExportMeta,
@@ -2203,7 +1708,9 @@ mod tests {
     use super::*;
     use crate::transfer::format::{self, ArchiveEntryKind, ArchiveReader};
     use flate2::read::GzDecoder;
+    use neha_record_sql::transfer::export::SnapshotSourceMeta;
     use serde_json::json;
+    use sqlx::Connection as _;
     use std::io::Read as _;
     use tempfile::TempDir;
 
@@ -4093,15 +3600,17 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             host_schema_version: 18,
         };
-        let raw = |last_seq: Option<&str>| RawSourceMeta {
+        let raw = |last_seq: Option<&str>| SnapshotSourceMeta {
             schema_version: SCHEMA_VERSION,
             space_scope: Some(space_id.to_string()),
             last_seq: last_seq.map(str::to_owned),
             floor_seq: Some("0".to_owned()),
-            used_bot_workspace_dirs: Vec::new(),
             min_reader_version: Some(SCHEMA_VERSION.to_string()),
+            owner_user_ids: vec!["owner".to_owned()],
+            used_bot_workspace_dirs: Vec::new(),
+            active_run_ids: Vec::new(),
         };
-        let resolved = resolve_export_meta(&meta, raw(Some("7"))).unwrap();
+        let resolved = resolve_export_meta(&meta, &raw(Some("7"))).unwrap();
         assert_eq!(resolved.projection_seq, 7);
         assert_eq!(
             resolved.hot_state_manifest_version,
@@ -4111,7 +3620,7 @@ mod tests {
             resolved.max_authority_kind_version,
             neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string()
         );
-        let error = resolve_export_meta(&meta, raw(None)).unwrap_err();
+        let error = resolve_export_meta(&meta, &raw(None)).unwrap_err();
         assert!(
             matches!(error, TransferError::InvalidSource(_)),
             "{error:?}"

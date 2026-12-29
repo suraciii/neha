@@ -9,8 +9,6 @@ pub use neha_sql::db::*;
 
 #[cfg(feature = "postgres")]
 use neha::id::Id;
-#[cfg(feature = "postgres")]
-use sqlx::postgres::PgPool;
 
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;

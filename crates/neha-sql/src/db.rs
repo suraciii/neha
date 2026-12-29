@@ -19,14 +19,37 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use sqlx::Row as _;
 use sqlx::pool::PoolConnection;
-use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
+use sqlx::sqlite::SqliteRow;
 
 #[cfg(feature = "postgres")]
-use sqlx::postgres::{PgConnection, PgPool, PgRow};
+use sqlx::postgres::PgRow;
 #[cfg(feature = "postgres")]
 use tokio::sync::OwnedSemaphorePermit;
 #[cfg(feature = "postgres")]
 use uuid::Uuid;
+
+pub use sqlx::Connection as SqlConnection;
+#[cfg(feature = "postgres")]
+pub use sqlx::postgres::{PgConnection, PgPool};
+pub use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    SqliteSynchronous,
+};
+
+/// Maps a SQL backend failure into the pure schema error, preserving
+/// PostgreSQL deadlock (`40P01`) classification for retryable callers.
+pub fn schema_database(error: sqlx::Error) -> neha::schema::SchemaError {
+    if error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+        == Some("40P01")
+    {
+        neha::schema::SchemaError::Deadlock(error.to_string())
+    } else {
+        neha::schema::SchemaError::Database(error.to_string())
+    }
+}
 
 /// Active SQL backend dialect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,19 +10,16 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::role::Role;
 use neha::seq::Seq;
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection as _, Row as _, SqliteConnection};
 
 use crate::home::Home;
 use crate::identity::Identity;
-use neha_record::projection::{HydratedProjectionTrust, ProjectionMetadata};
+use neha_record::projection::HydratedProjectionTrust;
 use neha_record::state::{GroupMemberView, State};
+use neha_record_sql::offline::OfflineSqlite;
 use neha_record_sql::store::Store;
 
 pub use neha::space_backend::{DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError};
@@ -33,21 +30,9 @@ impl From<crate::home::HomeError> for SpaceBackendError {
     }
 }
 
-/// Maps a SQL backend failure into the pure Space backend error.
-#[cfg(feature = "postgres")]
-pub(crate) fn database<E: std::fmt::Display>(error: E) -> SpaceBackendError {
-    SpaceBackendError::Database(error.to_string())
-}
-
 /// Maps a Record store failure into the pure Space backend error.
 pub(crate) fn store<E: std::fmt::Display>(error: E) -> SpaceBackendError {
     SpaceBackendError::Store(error.to_string())
-}
-
-fn corrupt_space(message: impl Into<String>) -> SpaceBackendError {
-    SpaceBackendError::Store(
-        neha_record_sql::store::StoreError::Corrupt(message.into()).to_string(),
-    )
 }
 
 /// Maps a SQL-layer error through the Record store error it becomes.
@@ -56,79 +41,26 @@ pub(crate) fn sql<E: Into<neha_record_sql::store::StoreError>>(error: E) -> Spac
     SpaceBackendError::Store(error.into().to_string())
 }
 
+/// Maps an offline SQL error while preserving the Database/Store split.
+#[cfg(feature = "postgres")]
+pub(crate) fn offline(error: neha_record_sql::store::StoreError) -> SpaceBackendError {
+    match error {
+        neha_record_sql::store::StoreError::Database(message) => {
+            SpaceBackendError::Database(message)
+        }
+        other => store(other),
+    }
+}
+
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub mod postgres;
-
-/// Decoded offline roster built from canonical `space_users` + `space_settings`.
-#[derive(Default)]
-pub(crate) struct OfflineRoster {
-    roles: HashMap<Id, Role>,
-}
-
-impl OfflineRoster {
-    pub(crate) fn from_canonical_rows(
-        users: &[(String, String, i64)],
-        settings: &[(String, i64)],
-        last_seq: Seq,
-    ) -> Option<(Self, Option<Seq>)> {
-        if users.is_empty() && settings.is_empty() && last_seq == Seq::ZERO {
-            return Some((Self::default(), None));
-        }
-        if settings.len() != 1 {
-            return None;
-        }
-        let settings_seq = Seq::from_i64(settings[0].1)?;
-        if settings_seq > last_seq {
-            return None;
-        }
-        let user_order: Vec<Id> = serde_json::from_str(&settings[0].0).ok()?;
-        let mut roster = Self::default();
-        let mut roster_seq: Option<Seq> = (settings_seq > Seq::ZERO).then_some(settings_seq);
-        for (user_id, role_str, updated_seq) in users {
-            let id: Id = user_id.parse().ok()?;
-            let role: Role =
-                serde_json::from_value(serde_json::Value::String(role_str.clone())).ok()?;
-            let updated_seq = Seq::from_i64(*updated_seq)?;
-            if updated_seq > last_seq {
-                return None;
-            }
-            if updated_seq > Seq::ZERO {
-                roster_seq = Some(roster_seq.map_or(updated_seq, |cur| cur.max(updated_seq)));
-            }
-            if roster.roles.insert(id, role).is_some() {
-                return None;
-            }
-        }
-        let ordered: HashSet<Id> = user_order.iter().copied().collect();
-        let current: HashSet<Id> = roster.roles.keys().copied().collect();
-        if ordered.len() != user_order.len() || ordered != current {
-            return None;
-        }
-        if roster.roles.values().filter(|role| role.owns()).count() > 1 {
-            return None;
-        }
-        Some((roster, roster_seq))
-    }
-
-    pub(crate) fn into_roles(mut self) -> Vec<(Id, Role)> {
-        let mut roles: Vec<_> = self.roles.drain().collect();
-        roles.sort_by_key(|(id, _)| *id);
-        roles
-    }
-}
 
 /// The SQLite implementation of offline Space access.
 #[derive(Clone, Debug)]
 #[doc(hidden)]
 pub struct SqliteSpaceBackend {
     spaces_root: PathBuf,
-}
-
-/// Whether an offline roster reader may trust the metadata cursors it read.
-/// A finished Space has no rebuild cursor and `floor_seq <= last_seq`.
-pub(crate) fn offline_metadata_trusted(metadata: &ProjectionMetadata) -> bool {
-    metadata.rebuild_cursor.is_none() && metadata.floor_seq <= metadata.last_seq
 }
 
 impl SqliteSpaceBackend {
@@ -142,7 +74,7 @@ impl SqliteSpaceBackend {
         self.spaces_root.join(space_id.to_string())
     }
 
-    async fn open_read_only_db(path: &Path) -> Result<Option<SqliteConnection>, SpaceBackendError> {
+    async fn open_read_only_db(path: &Path) -> Result<Option<OfflineSqlite>, SpaceBackendError> {
         let metadata = std::fs::symlink_metadata(path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 SpaceBackendError::DirectoryUnavailable
@@ -164,85 +96,7 @@ impl SqliteSpaceBackend {
         if !db_meta.file_type().is_file() || db_meta.file_type().is_symlink() {
             return Ok(None);
         }
-        let options = SqliteConnectOptions::new()
-            .filename(&db_path)
-            .read_only(true)
-            .busy_timeout(Duration::from_secs(5));
-        match SqliteConnection::connect_with(&options).await {
-            Ok(connection) => Ok(Some(connection)),
-            Err(_) => Ok(None),
-        }
-    }
-
-    async fn read_sqlite_marker(
-        connection: &mut SqliteConnection,
-        space_id: Id,
-    ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut *connection)
-            .await?;
-        if version <= 0 || version > neha_record_sql::schema::SCHEMA_VERSION {
-            return Ok(None);
-        }
-        let rows = sqlx::query(
-            "SELECT key, value FROM meta WHERE key IN \
-             ('last_seq', 'floor_seq', 'rebuild_cursor', \
-              'space_scope', 'min_reader_version')",
-        )
-        .fetch_all(&mut *connection)
-        .await?;
-        let mut last_seq = None;
-        let mut floor_seq = Seq::ZERO;
-        let mut rebuild_cursor = None;
-        let mut space_scope = None;
-        let mut min_reader_version = None;
-        for row in rows {
-            let key: String = row.try_get("key")?;
-            let value: String = row.try_get("value")?;
-            match key.as_str() {
-                "last_seq" => last_seq = parse_ascii_seq(&value),
-                "floor_seq" => {
-                    let Some(parsed) = parse_ascii_seq(&value) else {
-                        return Ok(None);
-                    };
-                    floor_seq = parsed;
-                }
-                "rebuild_cursor" => {
-                    let Some(parsed) = parse_ascii_seq(&value) else {
-                        return Ok(None);
-                    };
-                    rebuild_cursor = Some(parsed);
-                }
-                "space_scope" => space_scope = Some(value),
-                "min_reader_version" => min_reader_version = Some(value),
-                _ => {}
-            }
-        }
-        let mut parsed_min_reader_version = None;
-        if let Some(raw) = min_reader_version {
-            let Ok(reader_version) = raw.parse::<i64>() else {
-                return Ok(None);
-            };
-            if reader_version > neha_record_sql::schema::SCHEMA_VERSION {
-                return Ok(None);
-            }
-            parsed_min_reader_version = Some(reader_version);
-        }
-        if space_scope.as_deref() != Some(space_id.to_string().as_str()) {
-            return Ok(None);
-        }
-        let Some(last_seq) = last_seq else {
-            return Ok(None);
-        };
-        Ok(Some(ProjectionMetadata {
-            last_seq,
-            floor_seq,
-            rebuild_cursor,
-            projection_seq: None,
-            min_reader_version: parsed_min_reader_version,
-            hot_projections: None,
-            has_projection_rows: None,
-        }))
+        OfflineSqlite::open_read_only(&db_path).await.map_err(store)
     }
 
     async fn read_directory_direct(
@@ -252,104 +106,10 @@ impl SqliteSpaceBackend {
         let Some(mut connection) = Self::open_read_only_db(path).await? else {
             return Ok(None);
         };
-        let mut transaction = connection.begin().await.map_err(|error| {
-            SpaceBackendError::Store(
-                neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-            )
-        })?;
-        let direct: Result<OfflineDirectory, SpaceBackendError> = async {
-            let metadata = Self::read_sqlite_marker(&mut transaction, space_id)
-                .await
-                .map_err(|error| {
-                    SpaceBackendError::Store(
-                        neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                    )
-                })?
-                .ok_or_else(|| corrupt_space("the Space database has no readable cursor"))?;
-            if !offline_metadata_trusted(&metadata) {
-                return Err(corrupt_space(
-                    "the Space's saved projection state is not trusted; restore it from a backup or open it with the previous release",
-                ));
-            }
-            let v52_tables: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'table' AND name IN ('space_users', 'space_settings')",
-            )
-            .fetch_one(&mut *transaction)
+        connection
+            .read_directory(space_id, crate::seam::DELEGATED_ISSUER)
             .await
-            .map_err(|error| {
-                SpaceBackendError::Store(
-                    neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                )
-            })?;
-            if v52_tables != 2 {
-                return Err(corrupt_space(
-                    "the Space database is missing its roster tables",
-                ));
-            }
-            let users: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT user_id, role, updated_seq FROM space_users ORDER BY user_id",
-            )
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(|error| {
-                SpaceBackendError::Store(
-                    neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                )
-            })?;
-            let settings: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT user_order_json, updated_seq FROM space_settings \
-                 WHERE singleton = 'singleton'",
-            )
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(|error| {
-                SpaceBackendError::Store(
-                    neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                )
-            })?;
-            let (roster, roster_seq) =
-                OfflineRoster::from_canonical_rows(&users, &settings, metadata.last_seq)
-                    .ok_or_else(|| {
-                        corrupt_space("the Space's roster rows are not valid at its cursor")
-                    })?;
-            let identity_rows =
-                sqlx::query("SELECT subject, account_id FROM account_identities WHERE issuer = ?")
-                    .bind(crate::seam::DELEGATED_ISSUER)
-                    .fetch_all(&mut *transaction)
-                    .await
-                    .map_err(|error| {
-                        SpaceBackendError::Store(
-                            neha_record_sql::store::StoreError::Database(error.to_string())
-                                .to_string(),
-                        )
-                    })?;
-            let mut accounts = HashMap::with_capacity(identity_rows.len());
-            for row in identity_rows {
-                let subject: String = row.try_get("subject").map_err(|error| {
-                    SpaceBackendError::Store(
-                        neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                    )
-                })?;
-                let account_id: String = row.try_get("account_id").map_err(|error| {
-                    SpaceBackendError::Store(
-                        neha_record_sql::store::StoreError::Database(error.to_string()).to_string(),
-                    )
-                })?;
-                let account_id: Id = account_id
-                    .parse()
-                    .map_err(|_| corrupt_space("a delegated Account id is not a valid id"))?;
-                accounts.insert(subject, account_id);
-            }
-            Ok(OfflineDirectory {
-                roles: roster.into_roles(),
-                accounts,
-                roster_seq,
-            })
-        }
-        .await;
-        let _ = transaction.commit().await;
-        direct.map(Some)
+            .map_err(store)
     }
 
     async fn read_roster_watermark(
@@ -359,42 +119,10 @@ impl SqliteSpaceBackend {
         let Some(mut connection) = Self::open_read_only_db(path).await? else {
             return Ok(None);
         };
-        let Ok(mut transaction) = connection.begin().await else {
-            return Ok(None);
-        };
-        let watermark = async {
-            let Ok(Some(metadata)) = Self::read_sqlite_marker(&mut transaction, space_id).await
-            else {
-                return None;
-            };
-            if !offline_metadata_trusted(&metadata) {
-                return None;
-            }
-            let v52_tables: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'table' AND name IN ('space_users', 'space_settings')",
-            )
-            .fetch_one(&mut *transaction)
+        Ok(connection
+            .read_roster_watermark(space_id)
             .await
-            .ok()?;
-            if v52_tables != 2 {
-                return None;
-            }
-            let raw_seq: i64 = sqlx::query_scalar(
-                "SELECT MAX( \
-                   COALESCE((SELECT MAX(updated_seq) FROM space_users), 0), \
-                   COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE singleton = 'singleton'), 0) \
-                 )",
-            )
-            .fetch_one(&mut *transaction)
-            .await
-            .ok()?;
-            let seq = Seq::from_i64(raw_seq)?;
-            (seq > Seq::ZERO && seq <= metadata.last_seq).then_some(seq)
-        }
-        .await;
-        let _ = transaction.commit().await;
-        Ok(watermark)
+            .unwrap_or(None))
     }
 }
 
@@ -459,24 +187,15 @@ impl SpaceBackend for SqliteSpaceBackend {
         let path = self.space_path(space_id);
         let kind = kind.to_owned();
         Box::pin(async move {
-            let sql = match kind.as_str() {
-                "board" => "SELECT name FROM boards WHERE board_id = ? AND archived = 0",
-                "group" => "SELECT name FROM groups WHERE group_id = ? AND archived = 0",
-                "bot" => "SELECT name FROM bots WHERE bot_id = ?",
-                _ => return Ok(None),
-            };
             let mut connection = match Self::open_read_only_db(&path).await {
                 Ok(Some(connection)) => connection,
                 Ok(None) | Err(SpaceBackendError::DirectoryUnavailable) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            let name: Option<String> = sqlx::query_scalar(sql)
-                .bind(landing_id.to_string())
-                .fetch_optional(&mut connection)
+            connection
+                .landing_title(&kind, landing_id)
                 .await
-                .ok()
-                .flatten();
-            Ok(name)
+                .map_err(store)
         })
     }
 
@@ -1060,18 +779,12 @@ where
     }
 }
 
-/// Parses a canonical non-negative ASCII-digit sequence cursor from `meta`.
-fn parse_ascii_seq(value: &str) -> Option<Seq> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value.parse::<i64>().ok().and_then(Seq::from_i64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use neha::record::{Author, EventDraft, EventKind};
+    use neha::role::Role;
+    use neha_sql::db::{SqlConnection as _, SqliteConnectOptions, SqliteConnection};
     use serde_json::json;
 
     #[test]
@@ -1260,16 +973,22 @@ mod tests {
         drop(projected);
         drop(store);
 
-        let mut connection =
-            SqliteSpaceBackend::open_read_only_db(&directory.path().join(space_id.to_string()))
-                .await
-                .unwrap()
-                .expect("a readable Space database");
-        let metadata = SqliteSpaceBackend::read_sqlite_marker(&mut connection, space_id)
+        let db_path = home.db_path();
+        let mut offline = neha_record_sql::offline::OfflineSqlite::open_read_only(&db_path)
+            .await
+            .unwrap()
+            .expect("a readable Space database");
+        let metadata = offline
+            .read_marker(space_id)
             .await
             .unwrap()
             .expect("a readable record cursor");
         assert!(metadata.last_seq > Seq::ZERO);
+        let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path),
+        )
+        .await
+        .unwrap();
         let folders: Vec<String> = sqlx::query_scalar(
             "SELECT folder_name FROM bot_workspace_dir_reservations ORDER BY folder_name",
         )

@@ -2,53 +2,14 @@
 
 use sqlx::PgConnection;
 
+pub use neha_sql::postgres::{column_exists, existing_tables, table_exists};
+
 use crate::schema::{
     SchemaError, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
     V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
 };
 
 use super::ddl::SPACE_TABLES;
-
-/// Checks whether a table or view visible to `current_user` exists in
-/// `current_schema()`, matching `information_schema.tables` privilege rules.
-pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<bool, SchemaError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = $1 \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))",
-    )
-    .bind(table)
-    .fetch_one(&mut *connection)
-    .await.map_err(crate::schema::schema_database)
-}
-
-/// Returns which tables in `tables` exist and are visible to `current_user` in
-/// `current_schema()`, matching `information_schema.tables` privilege rules.
-pub async fn existing_tables(
-    connection: &mut PgConnection,
-    tables: &[&str],
-) -> Result<Vec<String>, SchemaError> {
-    sqlx::query_scalar(
-        "SELECT c.relname::text \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = ANY($1) \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
-    )
-    .bind(tables)
-    .fetch_all(&mut *connection)
-    .await.map_err(crate::schema::schema_database)
-}
 
 pub(crate) async fn existing_table_count(
     connection: &mut PgConnection,
@@ -69,33 +30,6 @@ pub(crate) async fn existing_table_count(
     .fetch_one(&mut *connection)
     .await.map_err(crate::schema::schema_database)?;
     Ok(count.max(0) as usize)
-}
-
-/// Checks whether a live column visible to `current_user` exists on a table or
-/// view in `current_schema()`, matching `information_schema.columns` rules.
-pub async fn column_exists(
-    connection: &mut PgConnection,
-    table: &str,
-    column: &str,
-) -> Result<bool, SchemaError> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = $1 \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND a.attname = $2 \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
-    )
-    .bind(table)
-    .bind(column)
-    .fetch_one(&mut *connection)
-    .await.map_err(crate::schema::schema_database)
 }
 
 pub(crate) async fn existing_column_count(

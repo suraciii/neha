@@ -17,12 +17,14 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use neha::id::Id;
+use neha::schema::SchemaError;
 #[cfg(any(test, feature = "test-support"))]
 use sqlx::Connection;
-#[cfg(any(test, feature = "test-support"))]
-use sqlx::postgres::PgConnection;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
 use thiserror::Error;
+
+/// Re-export of the shared SQL error → schema error mapping.
+pub use crate::db::schema_database;
 
 #[cfg(any(test, feature = "test-support"))]
 use futures_util::future::BoxFuture;
@@ -626,6 +628,128 @@ pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PgError>
         .parse::<PgConnectOptions>()?
         .options([("search_path", format!("{schema},public"))]);
     build_pool(url, Some(options)).await
+}
+
+/// Quotes a PostgreSQL identifier as a double-quoted name.
+pub fn quote_pg_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+const RESERVED_PG_PSEUDO_ROLES: [&str; 6] = [
+    "public",
+    "none",
+    "current_user",
+    "session_user",
+    "current_role",
+    "user",
+];
+
+/// Whether `role` is a simple, non-reserved PostgreSQL role identifier.
+pub fn valid_role(role: &str) -> bool {
+    !role.is_empty()
+        && !RESERVED_PG_PSEUDO_ROLES
+            .iter()
+            .any(|reserved| role.eq_ignore_ascii_case(reserved))
+        && role.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_alphabetic() || byte == b'_'
+            } else {
+                byte.is_ascii_alphanumeric() || byte == b'_'
+            }
+        })
+}
+
+/// Checks whether a table or view visible to `current_user` exists in
+/// `current_schema()`, matching `information_schema.tables` privilege rules.
+pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))",
+    )
+    .bind(table)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(schema_database)
+}
+
+/// Returns which tables in `tables` exist and are visible to `current_user` in
+/// `current_schema()`, matching `information_schema.tables` privilege rules.
+pub async fn existing_tables(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<Vec<String>, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(tables)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(schema_database)
+}
+
+/// Checks whether a live column visible to `current_user` exists on a table or
+/// view in `current_schema()`, matching `information_schema.columns` rules.
+pub async fn column_exists(
+    connection: &mut PgConnection,
+    table: &str,
+    column: &str,
+) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attname = $2 \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
+    )
+    .bind(table)
+    .bind(column)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(schema_database)
+}
+
+/// Returns the configured Gateway role name when that PostgreSQL role exists.
+pub async fn configured_gateway_role_if_exists(
+    connection: &mut PgConnection,
+) -> Result<Option<String>, SchemaError> {
+    let role = std::env::var("NEHA_PG_GATEWAY_ROLE").unwrap_or_else(|_| "neha_gateway".to_owned());
+    if !valid_role(&role) {
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".into(),
+            )
+            .to_string(),
+        ));
+    }
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
+            .bind(&role)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+    Ok(exists.then_some(role))
 }
 
 #[cfg(test)]
