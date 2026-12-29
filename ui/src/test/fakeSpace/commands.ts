@@ -1300,6 +1300,19 @@ export class FakeCommands {
           waiting: space.waiting[requested] ?? null,
         } satisfies CommandResultMap["run_show"];
       }
+      case "run_usage": {
+        const requested = (args as { run: string }).run;
+        const known = space.runs[requested] ?? { status: "succeeded" };
+        const usageSeq =
+          known.usage_seq === null
+            ? null
+            : (known.usage_seq ?? (known.usage == null ? "0" : String(space.seq)));
+        return {
+          run: requested,
+          usage: known.usage ?? null,
+          usage_seq: usageSeq ?? "0",
+        } satisfies CommandResultMap["run_usage"];
+      }
       case "mcp_list": {
         const snapshot = space.servers.map((server) => ({ ...server }));
         if (gates.listGate) await gates.listGate;

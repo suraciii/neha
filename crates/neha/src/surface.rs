@@ -62,8 +62,8 @@ pub use providers::{
 pub use runs::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
     RunListItem, RunListResult, RunSummary, RunSummaryAction, RunSummaryActionCount, RunTrace,
-    RunTraceResult, StepReasoningDetail, TraceAction, TraceDirection, TraceReasoning, TraceStep,
-    TraceText,
+    RunTraceResult, RunUsageResult, StepReasoningDetail, TraceAction, TraceDirection,
+    TraceReasoning, TraceStep, TraceText,
 };
 pub use usage::{
     AccountCreditSummary, BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus,

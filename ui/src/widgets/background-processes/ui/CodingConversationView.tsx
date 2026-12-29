@@ -307,6 +307,15 @@ function ConversationTurn(props: {
   conversationRunning: boolean;
 }) {
   const [expanded, setExpanded] = createSignal(false);
+  // A refresh replaces the turn value in place, keeping this slot and the
+  // reader's fold. When a trimmed history shifts a different process session
+  // into the slot, the open prompt must not follow it.
+  createEffect(
+    () => props.turn.process_session_id,
+    (sessionId, previous) => {
+      if (previous !== undefined && previous !== sessionId) setExpanded(false);
+    },
+  );
   const prompt = () => props.turn.prompt ?? "";
   const hasPrompt = () => prompt().trim() !== "";
   const promptSource = () => props.turn.prompt_source?.trim() ?? "";
@@ -1413,19 +1422,21 @@ export default function CodingConversationView(props: CodingConversationViewProp
                   <Show when={conversation()?.truncated === true}>
                     <p class="coding-conv__trimmed">{t("chat.processes.conversation.truncated")}</p>
                   </Show>
-                  <For each={turns()}>
+                  {/* keyed={false} keeps each turn's DOM (and open prompt)
+                      when a poll answers with fresh turn objects. */}
+                  <For each={turns()} keyed={false}>
                     {(turn, index) => (
                       <>
-                        <Show when={turnSeparator(turns()[index() - 1], turn)}>
+                        <Show when={turnSeparator(turns()[index - 1], turn())}>
                           {(label) => <p class="coding-conv__time-sep">{label()}</p>}
                         </Show>
                         <ConversationTurn
-                          turn={turn}
+                          turn={turn()}
                           botName={viewerBotName()}
                           toolLabel={toolLabel() ?? ""}
                           label={displayLabel()}
-                          first={index() === 0}
-                          isLast={index() === turns().length - 1}
+                          first={index === 0}
+                          isLast={index === turns().length - 1}
                           conversationRunning={running()}
                         />
                       </>

@@ -387,14 +387,14 @@ impl AutomationHistoryRow {
 
 impl RunRow {
     pub fn into_view(self) -> Result<RunView, StoreError> {
-        let usage = Usage {
-            uncached_input: bytes(self.usage_uncached_input)?,
-            cache_read: bytes(self.usage_cache_read)?,
-            cache_write: bytes(self.usage_cache_write)?,
-            output: bytes(self.usage_output)?,
-            reasoning: bytes(self.usage_reasoning)?,
-            web_search_requests: bytes(self.usage_web_search_requests)?,
-        };
+        let usage = projected_usage(
+            self.usage_uncached_input,
+            self.usage_cache_read,
+            self.usage_cache_write,
+            self.usage_output,
+            self.usage_reasoning,
+            self.usage_web_search_requests,
+        )?;
         let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         // The projection keeps no column for the failure class. The fixed
         // sentence the Run's end wrote names it, by the same rule a replay
@@ -466,6 +466,25 @@ impl RunRow {
             waiting: optional_json(self.waiting_json)?,
         })
     }
+}
+
+/// Decodes one Run's projected usage columns.
+pub fn projected_usage(
+    uncached_input: i64,
+    cache_read: i64,
+    cache_write: i64,
+    output: i64,
+    reasoning: i64,
+    web_search_requests: i64,
+) -> Result<Usage, StoreError> {
+    Ok(Usage {
+        uncached_input: bytes(uncached_input)?,
+        cache_read: bytes(cache_read)?,
+        cache_write: bytes(cache_write)?,
+        output: bytes(output)?,
+        reasoning: bytes(reasoning)?,
+        web_search_requests: bytes(web_search_requests)?,
+    })
 }
 
 impl ActionRow {

@@ -651,6 +651,15 @@ pub struct RunIdentity {
     pub seq: Seq,
 }
 
+/// The acting User and usage total needed to answer `run_usage` without
+/// loading a Run's body.
+#[derive(Clone, Debug)]
+pub struct RunUsageRead {
+    pub acting: Id,
+    pub usage: Option<Usage>,
+    pub usage_seq: Seq,
+}
+
 /// The Subagent fields list/show/stop need without loading Run bodies.
 #[derive(Clone, Debug)]
 pub struct SubagentRun {

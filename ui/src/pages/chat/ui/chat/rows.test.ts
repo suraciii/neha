@@ -1,5 +1,7 @@
+import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/shared/api";
+import { setTimeZonePreference } from "@/shared/lib/format";
 import { type ChatRow, orderRows, startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 
 function message(id: string, at: string, author: "bot" | "user" = "bot"): Message {
@@ -60,10 +62,39 @@ describe("Chat timeline rows", () => {
     const otherAuthor = message("m4", "2026-01-01T09:05:01.000Z", "user");
     const nextDay = message("m5", "2026-01-02T09:05:01.000Z", "user");
 
-    expect(startsTimeGroup(first, burst, "en-US")).toBe(false);
-    expect(startsTimeGroup(first, lull, "en-US")).toBe(true);
-    expect(startsAuthorRun(first, burst, "en-US")).toBe(false);
-    expect(startsAuthorRun(lull, otherAuthor, "en-US")).toBe(true);
-    expect(startsDay(otherAuthor, nextDay, "en-US")).toBe(true);
+    expect(startsTimeGroup(first, burst)).toBe(false);
+    expect(startsTimeGroup(first, lull)).toBe(true);
+    expect(startsAuthorRun(first, burst)).toBe(false);
+    expect(startsAuthorRun(lull, otherAuthor)).toBe(true);
+    expect(startsDay(otherAuthor, nextDay)).toBe(true);
+  });
+
+  it("opens the day in the reader's zone, not the host's", () => {
+    const before = message("m1", "2026-01-01T23:00:00.000Z");
+    const after = message("m2", "2026-01-02T01:00:00.000Z");
+    expect(startsDay(before, after, "UTC")).toBe(true);
+    // Shanghai has already turned to Jan 2 for both instants.
+    expect(startsDay(before, after, "Asia/Shanghai")).toBe(false);
+
+    // The timeline passes no zone: the chosen display zone decides.
+    flush(() => setTimeZonePreference("Asia/Shanghai"));
+    try {
+      expect(startsDay(before, after)).toBe(false);
+      flush(() => setTimeZonePreference("UTC"));
+      expect(startsDay(before, after)).toBe(true);
+    } finally {
+      flush(() => setTimeZonePreference("system"));
+    }
+  });
+
+  it("keeps a DST day one day at both ends", () => {
+    const springStart = message("m1", "2026-03-08T05:30:00.000Z"); // 00:30 EST
+    const springEnd = message("m2", "2026-03-09T03:30:00.000Z"); // 23:30 EDT
+    expect(startsDay(springStart, springEnd, "America/New_York")).toBe(false);
+    expect(startsTimeGroup(springStart, springEnd, "America/New_York")).toBe(true);
+
+    const fallStart = message("m3", "2026-11-01T04:30:00.000Z"); // 00:30 EDT
+    const fallEnd = message("m4", "2026-11-02T04:30:00.000Z"); // 23:30 EST
+    expect(startsDay(fallStart, fallEnd, "America/New_York")).toBe(false);
   });
 });

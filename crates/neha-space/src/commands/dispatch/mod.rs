@@ -285,6 +285,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::SubagentStop { .. }
             | CommandCall::RunStop { .. }
             | CommandCall::RunShow { .. }
+            | CommandCall::RunUsage { .. }
             | CommandCall::RunList(_)
             | CommandCall::RunTrace(_)
             | CommandCall::RunItemDetail(_) => Routed::Runs(self),
@@ -695,6 +696,7 @@ mod tests {
         ("run_show", "runs"),
         ("run_stop", "runs"),
         ("run_trace", "runs"),
+        ("run_usage", "runs"),
         ("search", "chats"),
         ("skill_add", "skill"),
         ("skill_detail", "skill"),

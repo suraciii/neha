@@ -103,6 +103,7 @@ pub(crate) use neha_bot::run::{
 use neha::id::Id;
 use neha::record::{Author, Event, EventDraft, EventKind};
 use neha::seq::Seq;
+use neha::surface::RunUsageResult;
 use neha_space_api::responses::{RunStopResult, RunStopStatus};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -110,6 +111,7 @@ use std::collections::HashSet;
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{RunStatus, RunView};
+use neha_record::store::read::RunUsageRead;
 
 use crate::commands::{
     CommandContext, Outcome, existing, existing_outcome, json_error, store_error,
@@ -962,6 +964,47 @@ pub(crate) async fn run_show(
         busy_elsewhere,
         &charms,
     )?))
+}
+
+/// Reads one Run's usage total without loading its body.
+///
+/// A live Run answers from Hot state; a terminal Run reads only the usage
+/// columns of its projection row. The caller must act for the Run, as in
+/// `run_show`, so an unread Run stays indistinguishable from a missing one.
+pub(crate) async fn run_usage(
+    context: &CommandContext<'_>,
+    account: &Account,
+    run: Id,
+) -> Result<Outcome, ApiError> {
+    let hot = {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.runs.get(&run).map(|view| RunUsageRead {
+            acting: view.acting,
+            usage: view.usage,
+            usage_seq: view.usage_seq,
+        })
+    };
+    let read = match hot {
+        Some(read) => read,
+        None => context
+            .store()
+            .reader()
+            .run_usage(run)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::not_found("no such run"))?,
+    };
+    if read.acting != account.id {
+        return Err(ApiError::not_found("no such run"));
+    }
+    Outcome::read(RunUsageResult {
+        run,
+        usage: read.usage,
+        usage_seq: read.usage_seq,
+    })
 }
 
 fn run_outcome(result: Value) -> Outcome {

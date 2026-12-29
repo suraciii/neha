@@ -23,7 +23,7 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use serde::Deserialize;
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::error::ApiError;
 use crate::server::{Authed, SpaceServer};
@@ -41,22 +41,16 @@ const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// The rendered Page previews the Space has cached and requested.
+#[derive(Default)]
 pub(crate) struct PagePreviews {
     inner: Mutex<Inner>,
-}
-
-impl Default for PagePreviews {
-    fn default() -> Self {
-        Self::new()
-    }
+    queued: Notify,
 }
 
 impl PagePreviews {
     /// Creates an empty preview broker.
     pub(crate) fn new() -> Self {
-        Self {
-            inner: Mutex::new(Inner::default()),
-        }
+        Self::default()
     }
 
     /// Returns the PNG preview of `page`'s current version, or `None` when no
@@ -96,9 +90,7 @@ impl PagePreviews {
             self.inner().cache_insert(key, bytes.clone());
             return Some(bytes);
         }
-        let receiver =
-            self.inner()
-                .request_pending(page, view.current_version, view.title, requester);
+        let receiver = self.request_pending(page, view.current_version, view.title, requester);
         self.wait_for(key, key, receiver, PREVIEW_TIMEOUT).await
     }
 
@@ -106,6 +98,49 @@ impl PagePreviews {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn request_pending(
+        &self,
+        page: Id,
+        version: u32,
+        title: String,
+        requester: Id,
+    ) -> watch::Receiver<PreviewState> {
+        let mut inner = self.inner();
+        inner.prune_expired();
+        inner.pending.retain(|&(id, v, _), old| {
+            if id == page && v != version {
+                old.state.send_replace(PreviewState::Abandoned);
+                return false;
+            }
+            true
+        });
+        inner
+            .pending
+            .entry((page, version, requester))
+            .or_insert_with(|| {
+                self.queued.notify_waiters();
+                Pending::new(page, version, title, requester)
+            })
+            .state
+            .subscribe()
+    }
+
+    async fn wait_pending(&self, requester: Id, wait: Duration) -> Vec<PendingPage> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Subscribe before checking the queue. Other requesters may also
+            // wake this poll, but cannot extend its deadline or expose a Page.
+            let queued = self.queued.notified();
+            let pages = self.pending_for(requester);
+            if !pages.is_empty() || tokio::time::Instant::now() >= deadline {
+                return pages;
+            }
+            if tokio::time::timeout_at(deadline, queued).await.is_err() {
+                return Vec::new();
+            }
+        }
     }
 
     /// Waits for one pending request, abandoning it when the timeout passes.
@@ -204,6 +239,12 @@ pub(crate) struct PendingPages {
     pages: Vec<PendingPage>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PendingQuery {
+    #[serde(default)]
+    wait_ms: u64,
+}
+
 /// The query one preview upload names.
 #[derive(Deserialize)]
 pub(crate) struct PreviewUploadQuery {
@@ -253,36 +294,6 @@ struct Inner {
 }
 
 impl Inner {
-    /// Records (or joins) the pending request for one Page version.
-    fn request_pending(
-        &mut self,
-        page: Id,
-        version: u32,
-        title: String,
-        requester: Id,
-    ) -> watch::Receiver<PreviewState> {
-        self.prune_expired();
-        let stale: Vec<(Id, u32, Id)> = self
-            .pending
-            .keys()
-            .copied()
-            .filter(|(pending_page, pending_version, _)| {
-                *pending_page == page && *pending_version != version
-            })
-            .collect();
-        for key in stale {
-            if let Some(old) = self.pending.remove(&key) {
-                old.state.send_replace(PreviewState::Abandoned);
-            }
-        }
-        let key = (page, version, requester);
-        let pending = self
-            .pending
-            .entry(key)
-            .or_insert_with(|| Pending::new(page, version, title, requester));
-        pending.state.subscribe()
-    }
-
     fn prune_expired(&mut self) {
         let now = Instant::now();
         let expired: Vec<(Id, u32, Id)> = self
@@ -322,9 +333,33 @@ impl Inner {
 /// with work when some channel delivery needs a picture.
 pub(crate) async fn pending(
     State(server): State<std::sync::Arc<SpaceServer>>,
-    Authed { account, .. }: Authed,
+    Authed { account, session }: Authed,
+    Query(query): Query<PendingQuery>,
 ) -> Result<Json<PendingPages>, ApiError> {
-    let pending = server.page_previews.pending_for(account.id);
+    let mut stopping = server.subscribe_stopping();
+    if server.is_closed() {
+        return Ok(Json(PendingPages { pages: Vec::new() }));
+    }
+    let wait = Duration::from_millis(query.wait_ms.min(30_000));
+    let pending = tokio::select! {
+        _ = stopping.recv() => Vec::new(),
+        pages = server.page_previews.wait_pending(account.id, wait) => pages,
+    };
+    if pending.is_empty() {
+        return Ok(Json(PendingPages { pages: pending }));
+    }
+    // A Session can be revoked while its poll is waiting for work.
+    if !wait.is_zero()
+        && !server
+            .session_exists_with_source(account.id, &session)
+            .await?
+    {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "the token is not valid",
+        ));
+    }
     let ids: Vec<Id> = pending.iter().map(|page| page.page).collect();
     let projected: std::collections::HashMap<Id, neha::surface::PageView> = server
         .store
@@ -493,14 +528,31 @@ mod tests {
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\npreview";
 
+    #[tokio::test(start_paused = true)]
+    async fn a_long_poll_only_answers_work_for_its_requester() {
+        let previews = PagePreviews::new();
+        let requester = Id::new();
+        let page = Id::new();
+        let wait = Duration::from_secs(25);
+        let poll = previews.wait_pending(requester, wait);
+        tokio::pin!(poll);
+        assert!(futures_util::poll!(poll.as_mut()).is_pending());
+        let _other = previews.request_pending(page, 1, "Report".to_owned(), Id::new());
+        assert!(futures_util::poll!(poll.as_mut()).is_pending());
+        let _own = previews.request_pending(page, 1, "Report".to_owned(), requester);
+        let pages = tokio::time::timeout(Duration::ZERO, poll)
+            .await
+            .expect("the new request wakes the poll");
+        assert_eq!(pages[0].page, page);
+        assert!(previews.wait_pending(Id::new(), wait).await.is_empty());
+    }
+
     #[test]
     fn a_completed_preview_is_cached_and_no_longer_pending() {
         let previews = PagePreviews::new();
         let page = Id::new();
         let requester = Id::new();
-        let receiver = previews
-            .inner()
-            .request_pending(page, 3, "Report".to_owned(), requester);
+        let receiver = previews.request_pending(page, 3, "Report".to_owned(), requester);
         let pending = previews.pending_for(requester);
         assert_eq!(
             pending,
@@ -526,9 +578,7 @@ mod tests {
         let page = Id::new();
         let first = Id::new();
         let second = Id::new();
-        let _receiver = previews
-            .inner()
-            .request_pending(page, 1, "Report".to_owned(), first);
+        let _receiver = previews.request_pending(page, 1, "Report".to_owned(), first);
         assert!(previews.complete_pending(page, 1, first, Bytes::from_static(PNG)));
         assert_eq!(
             previews.cached(page, 1, first),
@@ -540,10 +590,7 @@ mod tests {
         );
         // Member B requests the same version and renders a different image:
         // it waits for its own pending request and caches under its own key.
-        let second_receiver =
-            previews
-                .inner()
-                .request_pending(page, 1, "Report".to_owned(), second);
+        let second_receiver = previews.request_pending(page, 1, "Report".to_owned(), second);
         assert_eq!(previews.pending_for(second).len(), 1);
         const OTHER: &[u8] = b"\x89PNG\r\n\x1a\nother";
         assert!(previews.complete_pending(page, 1, second, Bytes::from_static(OTHER)));
@@ -566,9 +613,7 @@ mod tests {
         let page = Id::new();
         let requester = Id::new();
         let other = Id::new();
-        let _receiver = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
+        let _receiver = previews.request_pending(page, 1, "One".to_owned(), requester);
         assert!(previews.pending_for(other).is_empty());
         assert!(
             !previews.complete_pending(page, 1, other, Bytes::from_static(PNG)),
@@ -583,12 +628,8 @@ mod tests {
         let previews = PagePreviews::new();
         let page = Id::new();
         let requester = Id::new();
-        let first = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
-        let second = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
+        let first = previews.request_pending(page, 1, "One".to_owned(), requester);
+        let second = previews.request_pending(page, 1, "One".to_owned(), requester);
         assert_eq!(previews.pending_for(requester).len(), 1);
         assert!(previews.complete_pending(page, 1, requester, Bytes::from_static(PNG)));
         let pending_key = (page, 1, requester);
@@ -612,9 +653,7 @@ mod tests {
         let previews = PagePreviews::new();
         let page = Id::new();
         let requester = Id::new();
-        let receiver = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
+        let receiver = previews.request_pending(page, 1, "One".to_owned(), requester);
         let result = previews
             .wait_for(
                 (page, 1, requester),
@@ -626,9 +665,7 @@ mod tests {
         assert_eq!(result, None);
         assert!(previews.pending_for(requester).is_empty());
         // A later call can request the same version again.
-        let _receiver = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
+        let _receiver = previews.request_pending(page, 1, "One".to_owned(), requester);
         assert_eq!(previews.pending_for(requester).len(), 1);
     }
 
@@ -637,12 +674,8 @@ mod tests {
         let previews = PagePreviews::new();
         let page = Id::new();
         let requester = Id::new();
-        let older = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
-        let _newer = previews
-            .inner()
-            .request_pending(page, 2, "One".to_owned(), requester);
+        let older = previews.request_pending(page, 1, "One".to_owned(), requester);
+        let _newer = previews.request_pending(page, 2, "One".to_owned(), requester);
         let pending = previews.pending_for(requester);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].version, 2);
@@ -656,10 +689,7 @@ mod tests {
         let requester = Id::new();
         let versions = MAX_CACHED_PREVIEWS as u32 + 8;
         for version in 0..versions {
-            let _receiver =
-                previews
-                    .inner()
-                    .request_pending(page, version, "Report".to_owned(), requester);
+            let _receiver = previews.request_pending(page, version, "Report".to_owned(), requester);
             assert!(previews.complete_pending(page, version, requester, Bytes::from_static(PNG)));
         }
         assert_eq!(previews.cached(page, 0, requester), None);
@@ -672,10 +702,7 @@ mod tests {
         let large_versions = (MAX_CACHED_BYTES / big.len()) as u32 + 4;
         let large = Id::new();
         for version in 0..large_versions {
-            let _receiver =
-                previews
-                    .inner()
-                    .request_pending(large, version, "Large".to_owned(), requester);
+            let _receiver = previews.request_pending(large, version, "Large".to_owned(), requester);
             assert!(previews.complete_pending(large, version, requester, big.clone()));
         }
         assert_eq!(previews.cached(large, 0, requester), None);
@@ -690,9 +717,7 @@ mod tests {
         let previews = PagePreviews::new();
         let page = Id::new();
         let requester = Id::new();
-        let _receiver = previews
-            .inner()
-            .request_pending(page, 1, "One".to_owned(), requester);
+        let _receiver = previews.request_pending(page, 1, "One".to_owned(), requester);
         let bytes = Bytes::from(vec![0u8; MAX_PREVIEW_BYTES + 1]);
         assert!(!previews.complete_pending(page, 1, requester, bytes));
         assert_eq!(previews.cached(page, 1, requester), None);

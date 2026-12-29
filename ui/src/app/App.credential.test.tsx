@@ -379,7 +379,7 @@ describe("App with credential requests", () => {
       expect(document.activeElement).not.toBe(view.container.querySelector('[data-request="v2"]'));
 
       const reads = vaultReads();
-      record("neha.message.added", { chat: "h1", message: "m2", text: "next" });
+      record("neha.chat.compacted", { chat: "h1" });
       await waitFor(() => expect(vaultReads()).toBeGreaterThan(reads));
       await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(2));
       expect(document.activeElement).toBe(named);

@@ -31,6 +31,7 @@ pub(super) async fn dispatch(
             run_stop(context, account, command_id, fingerprint, run).await
         }
         CommandCall::RunShow { run } => run_show(context, account, run).await,
+        CommandCall::RunUsage { run } => run_usage(context, account, run).await,
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,

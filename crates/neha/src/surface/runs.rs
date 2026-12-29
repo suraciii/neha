@@ -210,6 +210,19 @@ pub struct RunTraceResult {
     pub subagents: Vec<RunListItem>,
 }
 
+/// The `run_usage` answer: one Run's whole usage total and the event that last
+/// changed it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct RunUsageResult {
+    /// The run identifier.
+    pub run: Id,
+    /// The usage the Model reported, when it reported any.
+    pub usage: Option<Usage>,
+    /// The last event that changed the Run's usage total.
+    pub usage_seq: Seq,
+}
+
 /// One step of a Run's trace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

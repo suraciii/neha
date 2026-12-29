@@ -420,6 +420,49 @@ describe("CodingConversationView header", () => {
     expect(h.view.baseElement.querySelector(".coding-conv__fold")).toBeNull();
   });
 
+  it("keeps expanded turns mounted as replies stream, but not when history shifts", async () => {
+    vi.useFakeTimers();
+    const prompt = "A long instruction.\n".repeat(20);
+    let truncated = false;
+    let replies = ["Working."];
+    const { view } = setup(() => {
+      const previous = turn({ prompt, replies: ["Earlier."] });
+      const live = turn({ process_session_id: "session-2", status: "running", prompt, replies });
+      return runningSnapshot({
+        conversation: conversation({
+          status: "running",
+          truncated,
+          turns: truncated ? [live] : [previous, live],
+        }),
+      });
+    });
+    const body = within(document.body);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const buttons = body.getAllByRole("button", { name: "Show full instruction" });
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) fireEvent.click(button);
+      const earlier = body.getByText("Earlier.");
+      replies = ["Working.", "Streamed reply."];
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(body.getByText("Streamed reply.")).toBeTruthy();
+      expect(body.getByText("Earlier.")).toBe(earlier);
+      const expanded = body.getAllByRole("button", { name: "Collapse" });
+      expect(expanded[0]).toBe(buttons[0]);
+      expect(expanded[1]).toBe(buttons[1]);
+
+      truncated = true;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(body.queryByText("Earlier.")).toBeNull();
+      expect(
+        body.getByRole("button", { name: "Show full instruction" }).getAttribute("aria-expanded"),
+      ).toBe("false");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("marks a turn with no prompt as a quiet separator instead of an empty bubble", async () => {
     const h = setup(() =>
       snapshot({

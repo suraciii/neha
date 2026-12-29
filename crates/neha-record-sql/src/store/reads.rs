@@ -47,7 +47,7 @@ use super::read::{
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QUESTION_COLUMNS,
     QuestionReadRow, QueuePlaceQuery, ReadRequest, ReadResponse, RunActionTool, RunIdentityRow,
     RunListQuery, RunReadRequest, RunReadRow, RunSnapshot, RunSnapshotBatch, RunStatusCounts,
-    SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    RunUsageRead, SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
     TERMINAL_RUN_STATUSES, THREAD_COLUMNS, TaskAssignment, ThreadActivity, ThreadActivityRequest,
     VAULT_REQUEST_COLUMNS, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
     history_list_limit, optional_id, read_limit, run_status_count_from_row, scalar,
