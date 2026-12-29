@@ -766,7 +766,7 @@ pub(crate) async fn chat_suggestions(
             .can_use_bot(bot, account.id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-        let solo_local = super::space_info::is_solo_local(context.deployment(), &state);
+        let solo_local = super::authority::is_solo_local(context.deployment(), &state);
         (bot_view, solo_local)
     };
     // A Bot imported from a template answers with its own starter prompts

@@ -459,7 +459,7 @@ impl CommandPlane {
     pub(crate) fn solo_local(&self) -> bool {
         self.state
             .read()
-            .is_ok_and(|state| crate::commands::space_info::is_solo_local(self.deployment, &state))
+            .is_ok_and(|state| crate::commands::authority::is_solo_local(self.deployment, &state))
     }
 
     /// Returns whether a local Account still belongs to this delegated Space.

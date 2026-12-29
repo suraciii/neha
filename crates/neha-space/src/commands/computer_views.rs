@@ -1,6 +1,21 @@
 //! Computer views clients read, including MCP-facing and viewer-scoped fields.
+//!
+//! A Computer's record holds the durable facts; this process's channel, SSH,
+//! Worker, and update observations are overlaid on them here. Computer
+//! listing, Bot views, and the attention digest assemble one Computer through
+//! the same view, so a machine never looks different by command family.
 
-use super::*;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha_record::state::{ComputerView, State};
+use neha_ssh::{SshPool, SshStatus};
+
+use crate::commands::CommandContext;
+use crate::compute_meter::ComputeMeter;
+use crate::computer_link::{AccessCapabilities, ComputerLinks};
+use crate::state::SharedRuntime;
+use crate::workers::{WorkerPhase, WorkerRuntime};
 
 /// Returns the Computer-local MCP server snapshot one owner may see.
 ///
@@ -46,11 +61,11 @@ fn computer_mcp_channel_ready(computer: Id, links: &ComputerLinks) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn viewed_computer_for(
     computer: &ComputerView,
-    runtime: &crate::state::SharedRuntime,
+    runtime: &SharedRuntime,
     links: &ComputerLinks,
     ssh: &SshPool,
     worker: Option<&WorkerRuntime>,
-    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
+    meter: Option<&Arc<ComputeMeter>>,
     owner: Id,
     viewer: Id,
 ) -> ComputerView {
@@ -107,11 +122,11 @@ pub(crate) fn viewed_computer_for(
 /// here rather than recorded.
 pub(crate) fn viewed_computer(
     computer: &ComputerView,
-    runtime: &crate::state::SharedRuntime,
+    runtime: &SharedRuntime,
     links: &ComputerLinks,
     ssh: &SshPool,
     worker: Option<&WorkerRuntime>,
-    meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
+    meter: Option<&Arc<ComputeMeter>>,
 ) -> ComputerView {
     let mut computer = computer.clone();
     // Queue state is process-local Worker observation; only the hosted
@@ -274,7 +289,7 @@ pub(crate) fn viewed_computer(
 /// order is deterministic by name and identifier.
 pub(crate) fn computer_update_notices(
     context: &CommandContext<'_>,
-    state: &neha_record::state::State,
+    state: &State,
     owner: Id,
 ) -> Option<Vec<neha::computer::ComputerUpdateNotice>> {
     let mut notices: Vec<neha::computer::ComputerUpdateNotice> = state

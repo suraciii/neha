@@ -386,7 +386,7 @@ pub(crate) async fn message_send(
         receipt.commit();
     }
     if !active_yields.is_empty() {
-        crate::commands::runs::release_ended_executions(context, &appended.events);
+        crate::commands::cleanup::release_ended_executions(context, &appended.events);
     }
     // A human Message is the answer a process loop waits for, so it resets
     // the automatic-wake budget of its ownership domain at commit time: even

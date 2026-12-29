@@ -18,6 +18,7 @@ use neha::surface::McpSignInStart;
 use rand::Rng as _;
 use serde_json::{Value, json};
 
+use crate::commands::remote_mcp_url::check_mcp_allowed_domain;
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
 use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 use neha_record_sql::store::{ProjectedStore, SecretWrite};
@@ -361,7 +362,7 @@ pub(crate) struct SignInWrites<'a> {
     /// The command-plane locks the finished sign-in writes under.
     pub locks: &'a crate::commands::Locks,
     /// Successful MCP tool listings invalidated by the finished credential.
-    pub mcp_tools: &'a super::McpToolsCache,
+    pub mcp_tools: &'a crate::commands::mcp_discovery::McpToolsCache,
     /// The Space configuration a sign-in completion falls back to when no
     /// Deployment seam is installed.
     pub config: &'a crate::config::SpaceConfig,
@@ -707,7 +708,7 @@ pub(super) async fn mcp_sign_in_start(
                     "an MCP server's address is https, or http on the Space's own loopback",
                 ));
             }
-            super::mcp::check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
+            check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
             // The address a sign-in discovers from is where the server
             // answers; a query a caller wrote may carry a credential.
             if url.contains('?') {

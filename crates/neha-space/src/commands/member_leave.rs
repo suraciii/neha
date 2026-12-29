@@ -258,9 +258,9 @@ async fn remove_account_inner(
     // Background processes the Member started can outlive their Run and even
     // live on another Member's Bot, so stop them by acting User before any
     // resource they write to is disposed.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(&context) {
-        cleanup.acting_user(account.id).await;
-    }
+    crate::commands::cleanup::background_cleanup(&context)
+        .acting_user(account.id)
+        .await;
     // A departing Member cannot be woken later when a queued Hosted Computer
     // comes online: release every background wake they left behind now.
     if let Some(worker) = context.worker() {
@@ -334,7 +334,8 @@ async fn remove_account_inner(
                 // Close the anonymous assets before recording the revocation
                 // or transfer. The library lock is already held, so this
                 // helper performs no recursive command or lock acquisition.
-                super::page::delete_public_link_assets(&context, page.id, &link.token_hash).await?;
+                super::public_links::delete_public_link_assets(&context, page.id, &link.token_hash)
+                    .await?;
             }
             let revoked = link
                 .map(|link| {
@@ -1374,7 +1375,7 @@ async fn stop_runs(
     )
     .await?;
     if !appended.existing {
-        super::runs::release_ended_executions(context, &appended.events);
+        super::cleanup::release_ended_executions(context, &appended.events);
         return Ok(StoppedWork {
             released_containers: released
                 .iter()

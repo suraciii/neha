@@ -328,9 +328,9 @@ pub(crate) async fn bot_move(
     // record moves. End them there before the move's new work starts: a
     // process left behind would keep editing the machine the Bot no longer
     // works on.
-    if let Some(cleanup) = background_cleanup(context) {
-        cleanup.bot_on_computer(bot, from_view.id).await;
-    }
+    background_cleanup(context)
+        .bot_on_computer(bot, from_view.id)
+        .await;
 
     Ok(Outcome {
         committed,

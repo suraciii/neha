@@ -32,6 +32,7 @@ use serde_json::json;
 
 use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::short_field;
+use crate::commands::computer_views::computer_update_notices;
 use crate::commands::suggestions::Locale;
 use crate::commands::{CommandContext, Outcome, store_error};
 use crate::error::ApiError;
@@ -115,8 +116,7 @@ pub(crate) async fn attention_list_command(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
-        let computer_updates =
-            crate::commands::computers::computer_update_notices(context, &state, account.id);
+        let computer_updates = computer_update_notices(context, &state, account.id);
         AttentionListResult {
             items,
             recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
@@ -639,7 +639,7 @@ pub(crate) async fn digest_snapshot(
             .map_err(|_| ApiError::internal("state lock"))?;
         (
             waiting_items(&state, account.id, &pending_approvals, &pending_requests),
-            crate::commands::computers::computer_update_notices(context, &state, account.id),
+            computer_update_notices(context, &state, account.id),
         )
     };
     let waiting = u32::try_from(items.len()).unwrap_or(u32::MAX);
@@ -946,8 +946,7 @@ pub(crate) async fn attention_summary(
             .collect::<Vec<_>>();
         (
             waiting,
-            crate::commands::computers::computer_update_notices(context, &state, account.id)
-                .unwrap_or_default(),
+            computer_update_notices(context, &state, account.id).unwrap_or_default(),
         )
     };
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;

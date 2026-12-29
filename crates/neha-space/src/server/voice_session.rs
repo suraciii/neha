@@ -293,7 +293,7 @@ pub(super) async fn session(
     let chat = query.chat;
     {
         let context = server.command_context();
-        crate::commands::feature_flags::require_flag(
+        crate::commands::authority::require_flag(
             &context,
             neha::flags::FeatureFlag::VoiceRealtime,
             &account,

@@ -9,6 +9,9 @@
 //! readable Pages and Files of one Bot or Board, and a pin is the caller's
 //! own mark on one item of it.
 
+use super::public_links::{
+    delete_public_link_assets, public_link_secret_name, public_link_token_hash,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
@@ -24,7 +27,6 @@ use neha::time::Timestamp;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
 use rand::Rng as _;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -36,9 +38,6 @@ use super::{
     CommandContext, CommandEnvelope, Outcome, append, append_with_secrets, json_error,
     recorded_outcome, replay_owned, store_error,
 };
-
-/// The auxiliary-secret name that seals one Page's public-link token.
-const PUBLIC_LINK_SECRET_PREFIX: &str = "page-public-link:";
 
 #[cfg(test)]
 type PublicLinkEnablePause = (
@@ -77,18 +76,6 @@ async fn pause_public_link_enable(command: Id) {
         reached.notify_one();
         release.notified().await;
     }
-}
-
-fn public_link_secret_name(page: Id) -> String {
-    format!("{PUBLIC_LINK_SECRET_PREFIX}{page}")
-}
-
-/// Returns the lowercase hex SHA-256 of a public link's raw 32-byte token.
-pub(crate) fn public_link_token_hash(raw: &[u8]) -> String {
-    Sha256::digest(raw)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn public_pages_origin(context: &CommandContext<'_>) -> Option<String> {
@@ -135,23 +122,6 @@ async fn owner_public_link(
         url,
         enabled_at: record.enabled_at,
     }))
-}
-
-/// Removes the snapshot and sealed token behind one Page's public link.
-///
-/// The snapshot is removed first so a failure leaves the link fail-closed.
-pub(super) async fn delete_public_link_assets(
-    context: &CommandContext<'_>,
-    page: Id,
-    token_hash: &str,
-) -> Result<(), ApiError> {
-    context.blobs().delete_public_page(token_hash).await?;
-    context
-        .secrets()
-        .delete_named_secret(&public_link_secret_name(page))
-        .await
-        .map_err(|_| ApiError::internal("the Page public link could not be revoked"))?;
-    Ok(())
 }
 
 /// Checks that `account` owns `page` and returns its projected view.

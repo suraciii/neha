@@ -1,6 +1,10 @@
 //! Where this Space runs its Hosted Computers.
 
+use neha::id::Id;
+use neha_computer::LocalRuntime;
+
 use crate::config::DeploymentMode;
+use crate::local::LocalSandboxRoot;
 use crate::workers::WorkerConfig;
 
 /// Where a Hosted Computer's Workspace lives in this process.
@@ -51,6 +55,29 @@ impl HostedBackend {
     /// Returns whether this process's sandbox holds its Hosted Computers.
     pub(crate) fn is_local(self) -> bool {
         matches!(self, Self::Local)
+    }
+
+    /// Returns whether this Space can create a Hosted Computer right now.
+    ///
+    /// A Worker-backed Space can. A process-local backend must pass the same
+    /// sandbox probe a create would; the probe uses a throwaway directory and
+    /// records nothing. A missing backend can never host one.
+    pub(crate) fn can_create(self, local_hosted: Option<&LocalSandboxRoot>) -> bool {
+        match self {
+            Self::Worker => true,
+            Self::Local => {
+                let Some(local) = local_hosted else {
+                    return false;
+                };
+                let probe = local.root().join(format!(".hosted-probe-{}", Id::new()));
+                let available = std::fs::create_dir_all(&probe).is_ok()
+                    && LocalRuntime::hosted_with_hidden(&probe, vec![local.root().to_path_buf()])
+                        .is_ok();
+                let _ = std::fs::remove_dir_all(&probe);
+                available
+            }
+            Self::Missing => false,
+        }
     }
 }
 

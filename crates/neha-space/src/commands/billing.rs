@@ -168,7 +168,7 @@ pub(super) async fn usage_summary(
         .as_ref()
         .is_some_and(|model| model.deployment_calls > 0)
     {
-        super::providers::load_deployment_catalog(
+        crate::model::deployment::load_deployment_catalog(
             context.delegated_models(),
             Some((context.identity(), account.id)),
         )

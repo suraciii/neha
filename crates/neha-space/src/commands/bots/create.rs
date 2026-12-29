@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::commands::recorded_actor;
+use neha::surface::BotResponseMode;
+use neha_space_api::responses::{BotCreateResult, BotCreatedView, ChatIdentity};
 
 /// Returns a recorded Bot create's outcome, but only to the account that
 /// created the Bot.
@@ -528,39 +530,38 @@ async fn bot_create_inner(
         }
         None => None,
     };
-    let mut created = json!({
-            "id": plan.bot,
-            "owner": account.id,
-            "access": {"kind": "owner_only"},
-            "manage_bots": false,
-            "name": plan.name,
-            "instructions": plan.instructions,
-            "computer": plan.computer,
-            "chat": plan.chat,
-            "viewer_chat": plan.chat,
-            "full_access": false,
-            "grants": Vec::<String>::new(),
-            "thinking": plan.thinking,
-            "model": plan.model,
-            "picture": plan.picture,
-            "response_mode": "mentions",
-            "usage": neha_record::state::BotUsage::default(),
-    });
-    if plan.visible_workspace_dir {
-        created["working_dir"] = json!(plan.workspace_dir);
-    }
-    if let Some(description) = &plan.description {
-        created["description"] = json!(description);
-    }
-    if let Some(name) = &plan.created_model_name {
-        created["model_name"] = json!(name);
-    }
-    let mut result = json!({
-        "bot": created,
-        "computer": plan.computer_view,
-        "chat": {"id": plan.chat, "owner": account.id, "bot": plan.bot},
-        "user": account.id,
-    });
+    let mut result = serde_json::to_value(BotCreateResult {
+        bot: BotCreatedView {
+            id: plan.bot,
+            owner: account.id,
+            access: BotAccess::OwnerOnly,
+            manage_bots: false,
+            name: plan.name,
+            description: plan.description,
+            instructions: plan.instructions,
+            working_dir: plan.visible_workspace_dir.then_some(plan.workspace_dir),
+            computer: plan.computer,
+            chat: plan.chat,
+            viewer_chat: Some(plan.chat),
+            full_access: false,
+            grants: Vec::new(),
+            read_grants: None,
+            thinking: plan.thinking,
+            model: plan.model,
+            model_name: plan.created_model_name,
+            picture: plan.picture,
+            response_mode: BotResponseMode::Mentions,
+            usage: BotUsage::default(),
+        },
+        computer: plan.computer_view,
+        chat: ChatIdentity {
+            id: plan.chat,
+            owner: account.id,
+            bot: plan.bot,
+        },
+        user: Some(account.id),
+    })
+    .map_err(json_error)?;
     let mut drafts = Vec::new();
     let mut secret_writes = Vec::new();
     let mut component_drafts = Vec::new();
@@ -607,6 +608,8 @@ async fn bot_create_inner(
         context.mcp_tools().invalidate();
     }
     effects.note_assigned(context).await;
+    // The Space management tool's Bot create carries the Plugins and Skills
+    // it assembled beside the typed create answer.
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -711,38 +714,42 @@ pub async fn ensure_primary_bot(
         Author::User(account.id),
         json!({"user": account.id, "bot": bot}),
     ));
-    let mut result = json!({
-        "bot": {
-            "id": bot,
-            "owner": account.id,
-            "access": {"kind": "owner_only"},
-            "manage_bots": false,
-            "name": name,
-            "computer": computer.id,
-            "chat": chat,
-            "viewer_chat": chat,
-            "full_access": false,
-            "grants": Vec::<String>::new(),
-            "thinking": null,
-            "model": null,
-            "picture": picture,
-            "usage": neha_record::state::BotUsage::default(),
+    let computer_view = viewed_computer(
+        &computer,
+        context.runtime(),
+        context.links(),
+        context.ssh(),
+        context.worker(),
+        context.compute_meter(),
+    );
+    let answer = PrimaryBotOfferResult {
+        bot: PrimaryBotOfferBot {
+            id: bot,
+            owner: account.id,
+            access: BotAccess::OwnerOnly,
+            manage_bots: false,
+            name,
+            working_dir: visible_workspace_dir.then_some(workspace_dir),
+            computer: computer.id,
+            chat,
+            viewer_chat: chat,
+            full_access: false,
+            grants: Vec::new(),
+            thinking: None,
+            model: None,
+            picture,
+            usage: BotUsage::default(),
         },
-        "computer": viewed_computer(
-                &computer,
-                context.runtime(),
-                context.links(),
-                context.ssh(),
-                context.worker(),
-                context.compute_meter(),
-            ),
-        "chat": {"id": chat, "owner": account.id, "bot": bot},
-        "primary_bot": bot,
-        "user": account.id,
-    });
-    if visible_workspace_dir {
-        result["bot"]["working_dir"] = json!(workspace_dir);
-    }
+        computer: computer_view,
+        chat: ChatIdentity {
+            id: chat,
+            owner: account.id,
+            bot,
+        },
+        primary_bot: bot,
+        user: account.id,
+    };
+    let result = serde_json::to_value(&answer).map_err(json_error)?;
     let offer = (
         primary_bot_offer_command(account.id),
         format!("primary_bot_init:{}", account.id),
@@ -842,4 +849,39 @@ fn local_workspace_rollback(
 ) -> Option<std::path::PathBuf> {
     (computer_created && computer.kind == "hosted" && !context.hosted().is_worker())
         .then(|| std::path::PathBuf::from(&computer.working_dir))
+}
+
+/// The answer of the deterministic Primary Bot offer.
+///
+/// The offer is not a client command: the server records it so every handshake
+/// observes the same first Bot, and a Provider write that triggers it keeps
+/// only its events. The shape therefore stays private to this module.
+#[derive(serde::Serialize)]
+struct PrimaryBotOfferResult {
+    bot: PrimaryBotOfferBot,
+    computer: ComputerView,
+    chat: ChatIdentity,
+    primary_bot: Id,
+    user: Id,
+}
+
+/// The Bot the Primary Bot offer made.
+#[derive(serde::Serialize)]
+struct PrimaryBotOfferBot {
+    id: Id,
+    owner: Id,
+    access: BotAccess,
+    manage_bots: bool,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_dir: Option<String>,
+    computer: Id,
+    chat: Id,
+    viewer_chat: Id,
+    full_access: bool,
+    grants: Vec<String>,
+    thinking: Option<ThinkingLevel>,
+    model: Option<Id>,
+    picture: BotPicture,
+    usage: BotUsage,
 }

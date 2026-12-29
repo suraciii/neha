@@ -269,7 +269,7 @@ pub(crate) async fn stop(
             .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
         return existing_outcome(context.store(), command_id, record).await;
     }
-    super::runs::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(context, &appended.events);
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

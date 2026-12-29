@@ -68,7 +68,7 @@ pub struct BotCreatedView {
     #[ts(optional = nullable)]
     pub description: Option<String>,
     /// The lasting instructions its owner gave it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub instructions: Option<String>,
     /// The folder name it locks inside its Computer's Workspace; absent for a
@@ -180,6 +180,19 @@ pub struct BotDeleteResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub boards: Option<Vec<Id>>,
+    /// The Computer whose Workspace the deletion cleans up, when the removed
+    /// Bot had a folder to remove.
+    ///
+    /// A retry reads the recorded pair with `workspace_dir` to remove the same
+    /// empty folder instead of looking the Bot up after its removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_computer: Option<Id>,
+    /// The folder name inside `workspace_computer` the deletion removes when it
+    /// is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_dir: Option<String>,
 }
 
 /// One memory entry as a listing names it.

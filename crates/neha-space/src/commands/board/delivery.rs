@@ -360,7 +360,7 @@ pub(crate) async fn delivery_decision_locked(
             .await
             .map_err(store_error)?;
         if !appended.existing {
-            crate::commands::runs::release_ended_runs(&plane.runs, &appended.events);
+            crate::commands::cleanup::release_ended_runs(&plane.runs, &appended.events);
         }
         return Ok(DeliveryDecision::Settled { chat: task.group });
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha::flags::{FeatureFlag, FlagEvaluation, FlagStage, LabsOverride, LabsScope, RunFlags};
+use neha::flags::{FeatureFlag, FlagStage, LabsOverride, LabsScope, RunFlags};
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, LabsFlagSet};
 use neha::surface::LabsSet;
@@ -14,59 +14,10 @@ use neha_space_api::responses::{
     FeatureFlagDetailView, FeatureFlagsResult, LabFlagView, LabsSetResult,
 };
 
-use super::authority::require_still_administers;
+#[cfg(test)]
+use super::authority::require_flag;
+use super::authority::{evaluate_flag_with, require_still_administers};
 use super::{CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned};
-
-/// Evaluates one [`FeatureFlag`] for `account` against one captured ruleset
-/// and optional Space state snapshot.
-fn evaluate_flag_with(
-    ruleset: &neha::flags::FlagRuleSet,
-    state: Option<&State>,
-    flag: FeatureFlag,
-    account: &Account,
-) -> FlagEvaluation {
-    let labs = state.map_or_else(LabsOverride::default, |s| {
-        s.labs_override_for(account.id, flag.meta().key)
-    });
-    ruleset.evaluate(flag, labs)
-}
-
-/// Evaluates one [`FeatureFlag`] for `account` inside this Space.
-pub(crate) fn evaluate_flag(
-    context: &CommandContext<'_>,
-    flag: FeatureFlag,
-    account: &Account,
-) -> FlagEvaluation {
-    let ruleset = context.deployment_flags();
-    let state = context.state().read().ok();
-    evaluate_flag_with(&ruleset, state.as_deref(), flag, account)
-}
-
-/// Authoritative backend gate enforcing that `flag` is enabled for `account`.
-///
-/// - Disabled `Wip` flags return `NotFound` so unfinished work stays invisible.
-/// - Disabled `Labs` or `Ops` flags return `Forbidden` (with HTTP wire code
-///   `"feature_disabled"`).
-pub(crate) fn require_flag(
-    context: &CommandContext<'_>,
-    flag: FeatureFlag,
-    account: &Account,
-) -> Result<(), ApiError> {
-    let eval = evaluate_flag(context, flag, account);
-    if eval.enabled {
-        return Ok(());
-    }
-    match flag.meta().stage {
-        FlagStage::Wip => Err(ApiError::not_found("not found")),
-        FlagStage::Labs { .. } => Err(ApiError::forbidden(
-            "this experimental feature is not enabled",
-        )
-        .with_wire_code("feature_disabled")),
-        FlagStage::Ops => {
-            Err(ApiError::forbidden("this feature is disabled").with_wire_code("feature_disabled"))
-        }
-    }
-}
 
 /// Captures a frozen [`RunFlags`] snapshot for a Bot Run acting for `acting`.
 pub(crate) fn snapshot_run_flags(

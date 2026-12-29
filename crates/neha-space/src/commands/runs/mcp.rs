@@ -18,7 +18,10 @@ use neha::vault::SecretString;
 use neha_computer::{ActionResult, ToolOutput};
 use serde_json::Value;
 
-use crate::commands::selected_mcp_credential;
+use crate::commands::mcp_discovery::{
+    RunMcpCapabilities, discover_server_tools, mcp_tool_fits_run, selected_mcp_credential,
+    server_secret_set,
+};
 use crate::commands::{FileReservation, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::vault::SecretSet;
 use neha_record::conversation::drafts::{MessageDraft, file_added};
@@ -797,580 +800,8 @@ async fn open_http_call(
     Ok((answer, client))
 }
 
-#[cfg(test)]
-mod tests {
-    use neha::id::Id;
-    use neha::record::{RecordedCall, RunReply};
-    use neha_record::state::{SharedState, State};
-    use serde_json::json;
-
-    use neha_bot::run::journal::McpCatalog;
-
-    use super::{
-        append_recorded_automation, mcp_not_connected_message, run_may_use_automation,
-        run_may_use_document,
-    };
-
-    #[test]
-    fn a_401_names_the_sign_in_and_a_403_keeps_the_plain_refusal() {
-        let sign_in = mcp_not_connected_message("gmail-mcp", 401);
-        assert!(sign_in.contains("auth_required"), "{sign_in}");
-        assert!(
-            sign_in.contains("sign in or reconnect it in Plugins"),
-            "{sign_in}"
-        );
-        assert!(!sign_in.contains("https://"), "{sign_in}");
-
-        let forbidden = mcp_not_connected_message("gmail-mcp", 403);
-        assert!(forbidden.contains("is not connected"), "{forbidden}");
-        assert!(!forbidden.contains("auth_required"), "{forbidden}");
-    }
-
-    fn reply(
-        run: Id,
-        step: u32,
-        call: &str,
-        tool: &str,
-        server: Option<Id>,
-        refused: Option<&str>,
-    ) -> RunReply {
-        RunReply {
-            run,
-            step,
-            consumed_steers: Vec::new(),
-            content: None,
-            calls: vec![RecordedCall {
-                call: call.to_owned(),
-                tool: tool.to_owned(),
-                server,
-                model_name: None,
-                arguments: json!({}),
-                refused: refused.map(str::to_owned),
-            }],
-            usage: None,
-            decision: None,
-            consumed_deliveries: Vec::new(),
-
-            web_activities: Vec::new(),
-        }
-    }
-
-    fn subagent_run(state: &mut State, run: Id) {
-        let mut view = crate::commands::fixtures::run_view(None);
-        view.id = run;
-        view.subagent = Some(Id::new());
-        state.runs.insert(run, view);
-    }
-
-    #[test]
-    fn a_legacy_automation_call_restores_only_its_schema_once() {
-        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_LIST, AUTOMATION_UPDATE};
-
-        let run = Id::new();
-        let mut state = State::default();
-        state.replies.insert(
-            run,
-            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
-        );
-        let shared = SharedState::from_state(state);
-        let mut tools = Vec::new();
-        append_recorded_automation(&shared, Some(run), &mut tools);
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>(),
-            [AUTOMATION_CREATE],
-            "a legacy recorded Automation call brings only its schema back"
-        );
-        // A second pass appends nothing.
-        append_recorded_automation(&shared, Some(run), &mut tools);
-        assert_eq!(tools.len(), 1);
-
-        // A refused Automation call never ran, so resuming the Run must not
-        // resurrect its schema; a server's tool is not Automation history.
-        let mut refused = State::default();
-        refused.replies.insert(
-            run,
-            vec![
-                reply(
-                    run,
-                    1,
-                    "call-0",
-                    AUTOMATION_CREATE,
-                    None,
-                    Some("the tool is not offered"),
-                ),
-                reply(run, 2, "call-1", AUTOMATION_LIST, None, None),
-                reply(run, 3, "call-2", AUTOMATION_UPDATE, Some(Id::new()), None),
-            ],
-        );
-        let refused = SharedState::from_state(refused);
-        let mut tools = Vec::new();
-        append_recorded_automation(&refused, Some(run), &mut tools);
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>(),
-            [AUTOMATION_LIST],
-            "only the accepted built-in Automation call restores"
-        );
-
-        // A Subagent never gets an Automation tool, even when its parent Run
-        // recorded one before the upgrade.
-        let mut subagent = State::default();
-        subagent.replies.insert(
-            run,
-            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
-        );
-        subagent_run(&mut subagent, run);
-        let subagent = SharedState::from_state(subagent);
-        let mut tools = Vec::new();
-        append_recorded_automation(&subagent, Some(run), &mut tools);
-        assert!(tools.is_empty());
-    }
-
-    #[test]
-    fn a_resumed_run_with_load_tools_history_restores_automation_through_the_catalog() {
-        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_UPDATE, LOAD_TOOLS};
-
-        let run = Id::new();
-        let mut state = State::default();
-        state.replies.insert(
-            run,
-            vec![
-                reply(run, 1, "load-0", LOAD_TOOLS, None, None),
-                reply(run, 2, "call-0", AUTOMATION_CREATE, None, None),
-            ],
-        );
-        state.memory_answers.insert(
-            (run, 1, "load-0".to_owned()),
-            json!({"loaded": [AUTOMATION_UPDATE, AUTOMATION_CREATE]}).to_string(),
-        );
-        let shared = SharedState::from_state(state);
-        let mut tools = Vec::new();
-        append_recorded_automation(&shared, Some(run), &mut tools);
-        assert!(
-            tools.is_empty(),
-            "a current Run does not get the legacy direct offer beside its loader"
-        );
-        // The catalog without the group restores nothing; the catalog with
-        // the group rebuilds exactly what the loader recorded.
-        let without = McpCatalog::default();
-        let mut none = Vec::new();
-        neha_bot::run::restore_loaded_tools(&shared, run, &without, &mut none);
-        assert!(none.is_empty());
-        let catalog = McpCatalog::default().with_automation_group();
-        neha_bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>(),
-            [AUTOMATION_UPDATE, AUTOMATION_CREATE],
-            "restore_loaded_tools re-adds the recorded Automation schemas in load order"
-        );
-    }
-
-    #[test]
-    fn only_a_non_subagent_run_may_load_automations() {
-        let run = Id::new();
-        let plain = SharedState::from_state(State::default());
-        assert!(
-            run_may_use_automation(&plain, None),
-            "a Bot-level offer with no Run is a main Run"
-        );
-        assert!(run_may_use_automation(&plain, Some(run)));
-
-        let mut state = State::default();
-        subagent_run(&mut state, run);
-        let subagent = SharedState::from_state(state);
-        assert!(
-            !run_may_use_automation(&subagent, Some(run)),
-            "a Subagent never loads the Automation group"
-        );
-    }
-
-    #[test]
-    fn only_a_bot_that_sees_the_office_skill_may_load_document_tools() {
-        use neha::record::SkillLibrary;
-        use neha::seq::Seq;
-        use neha_record::state::{PluginView, SkillView};
-
-        let a_bot = |state: &mut State| {
-            let bot = crate::commands::fixtures::bot_view();
-            let id = bot.id;
-            state.bots.insert(id, bot);
-            id
-        };
-        // A Bot in a Space without the package sees the built-in office
-        // Skill, so it may load the document tools.
-        let mut plain = State::default();
-        let bot = a_bot(&mut plain);
-        let shared = SharedState::from_state(plain);
-        assert!(
-            shared.read().unwrap().offers_implicit_office_skill(bot),
-            "the built-in fallback is what this Bot sees"
-        );
-        assert!(
-            run_may_use_document(&shared, bot),
-            "the implicit office Skill grants the group"
-        );
-
-        // A disabled `office` package hides the fallback, so the group goes.
-        let mut state = State::default();
-        let bot = a_bot(&mut state);
-        state.plugins.push(PluginView {
-            plugin: Id::new(),
-            name: "office".to_owned(),
-            version: None,
-            digest: "a".repeat(64),
-            commit: None,
-            source: "builtin://official".to_owned(),
-            source_identity: None,
-            enabled: false,
-            servers: Vec::new(),
-            skills: Vec::new(),
-            mcp_outgoing_drafts: Default::default(),
-            mcp_outgoing_drafts_forced: false,
-            skipped: Vec::new(),
-            seq: Seq::from_i64(1).unwrap(),
-        });
-        let hidden = SharedState::from_state(state);
-        assert!(
-            !run_may_use_document(&hidden, bot),
-            "a disabled office package hides the fallback and the group"
-        );
-
-        // An enabled Skill named `office` shadows the fallback but still
-        // describes the same work, so the group stays with it.
-        let mut state = State::default();
-        let bot = a_bot(&mut state);
-        let skill = Id::new();
-        state.bots.get_mut(&bot).unwrap().skills.push(skill);
-        state.skills.push(SkillView {
-            id: skill,
-            library: SkillLibrary::Space,
-            bot: None,
-            name: "office".to_owned(),
-            description: "Custom office workflow.".to_owned(),
-            body: "Body.".to_owned(),
-            scripts: Vec::new(),
-            script_safety_history: Default::default(),
-            references: Vec::new(),
-            assets: Vec::new(),
-            by: Id::new(),
-            plugin: None,
-            seq: Seq::from_i64(1).unwrap(),
-        });
-        let enabled = SharedState::from_state(state);
-        assert!(
-            !enabled.read().unwrap().offers_implicit_office_skill(bot),
-            "the enabled Skill shadows the fallback"
-        );
-        assert!(
-            run_may_use_document(&enabled, bot),
-            "the enabled office Skill keeps the group"
-        );
-    }
-}
-
-/// The object-safe asynchronous MCP credential read used by a Run.
-pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<crate::mcp::ResolvedMcpCredential, crate::mcp::McpCredentialError>,
-            > + Send
-            + 'a,
-    >,
->;
-
-/// The command-side MCP capabilities a run's tool offer needs.
-pub(crate) trait RunMcpCapabilities: Send + Sync {
-    /// Returns the deployment's sign-in and egress policy.
-    fn security(&self) -> crate::config::SecurityPolicy;
-
-    /// Returns the OAuth client that refreshes and finishes sign-ins.
-    fn oauth(&self) -> &crate::oauth::OAuthClient;
-
-    /// Returns the Deployment Operator's preconfigured OAuth clients.
-    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
-
-    /// Returns the credential a call by the acting User would find.
-    fn selected_mcp_credential<'a>(
-        &'a self,
-        secrets: &'a Secrets,
-        server: Id,
-        acting: Id,
-    ) -> McpCredentialFuture<'a>;
-
-    /// Returns the Space's process-local MCP tool cache, when available.
-    fn mcp_tools_cache(&self) -> Option<&crate::commands::McpToolsCache> {
-        None
-    }
-}
-
-/// The largest description and schema the Space accepts from one tool.
-pub(crate) use neha_bot::run::journal::{MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES};
-
 /// The longest Computer MCP discovery failure text one prompt or log keeps.
 const MAX_COMPUTER_MCP_DETAIL_BYTES: usize = 512;
-
-/// Whether a server's tool declaration fits what a Model call can carry.
-///
-/// One server's malformed declaration must not make every model request
-/// invalid: the tool is left out, and the rest keeps working.
-pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
-    neha_bot::run::redaction::valid_mcp_tool_name(&tool.name)
-        && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
-        && tool.input_schema.is_object()
-        // A provider requires object-shaped function arguments; a schema of
-        // another shape would make every request of the run invalid.
-        && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")
-        && serde_json::to_vec(&tool.input_schema)
-            .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
-}
-
-/// Builds the compiled secret set covering one MCP server's credential,
-/// address, and configured headers.
-pub(crate) fn server_secret_set(
-    credential: &crate::mcp::ResolvedMcpCredential,
-    server: &neha_record::state::McpServerView,
-) -> crate::vault::SecretSet {
-    let mut builder = crate::vault::SecretSet::builder();
-    crate::vault::add_connection(
-        &mut builder,
-        credential.token(),
-        server.url.as_deref(),
-        server.headers.values().map(String::as_str),
-    );
-    builder.extend_secrets(credential.redactions());
-    builder.build()
-}
-
-/// Whether a tool declaration would carry a credential or connection secret
-/// into a Model request or listing.
-///
-/// Checked across name, description, `ui://` URI, and decoded input schema in
-/// plain, encoded, and base64 forms through [`crate::vault::SecretSet`].
-pub(crate) fn declaration_carries(
-    tool: &crate::mcp::McpTool,
-    secrets: &crate::vault::SecretSet,
-) -> bool {
-    if secrets.is_empty() {
-        return false;
-    }
-    secrets.contains_in_text(&tool.name)
-        || secrets.contains_in_base64(&tool.name)
-        || secrets.contains_in_text(&tool.description)
-        || secrets.contains_in_base64(&tool.description)
-        || tool
-            .ui_resource
-            .as_deref()
-            .is_some_and(|uri| secrets.contains_in_text(uri) || secrets.contains_in_base64(uri))
-        || secrets.contains_in_json(&tool.input_schema)
-}
-
-/// One successful server discovery and the credential it used.
-#[derive(Debug)]
-pub(crate) struct DiscoveredMcpTools {
-    /// The tools the server made public to the Model.
-    pub(crate) tools: std::sync::Arc<[crate::mcp::McpTool]>,
-    /// Whether the server listed more tools than the client's per-server cap.
-    pub(crate) truncated: bool,
-    /// The acting User's credential, or the Space's when they have none.
-    pub(crate) credential: crate::mcp::ResolvedMcpCredential,
-}
-
-/// The fixed class of one failed server discovery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum McpDiscoveryFailure {
-    /// The server refused the credential.
-    AuthRequired,
-    /// The server could not be reached or did not answer in time.
-    Unreachable,
-    /// The launch configuration or the server's answer was unusable.
-    Failed,
-    /// The deployment refuses this transport with an actionable fixed reason.
-    Refused(&'static str),
-}
-
-impl McpDiscoveryFailure {
-    /// The fixed reason a client may read.
-    pub(crate) const fn reason(self) -> &'static str {
-        match self {
-            Self::AuthRequired => "auth_required",
-            Self::Unreachable => "unreachable",
-            Self::Failed => "failed",
-            Self::Refused(reason) => reason,
-        }
-    }
-}
-
-/// Maps one credential resolution failure to the closed discovery vocabulary.
-fn credential_discovery_failure(error: crate::mcp::McpCredentialError) -> McpDiscoveryFailure {
-    match error {
-        crate::mcp::McpCredentialError::AuthRequired => McpDiscoveryFailure::AuthRequired,
-        crate::mcp::McpCredentialError::Unreachable => McpDiscoveryFailure::Unreachable,
-        crate::mcp::McpCredentialError::Failed | crate::mcp::McpCredentialError::Corrupt => {
-            McpDiscoveryFailure::Failed
-        }
-    }
-}
-
-/// Opens one HTTP MCP server and lists its tools.
-async fn http_tools(
-    url: &str,
-    credential: Option<&str>,
-    headers: &std::collections::BTreeMap<String, String>,
-    security: crate::config::SecurityPolicy,
-) -> Result<(Vec<crate::mcp::McpTool>, bool), crate::mcp::McpError> {
-    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
-    client.open().await?;
-    client.tools_with_truncation().await
-}
-
-/// Whether one declaration is safe and valid for a run's Model request.
-///
-/// Both a Run's tool offer and the command that shows a server's tools use this
-/// one rule, so a tool hidden from a Model never appears in the command either,
-/// and neither the credential nor the server's address/headers can slip into a
-/// Model prompt.
-pub(crate) fn mcp_tool_fits_run(
-    tool: &crate::mcp::McpTool,
-    secrets: &crate::vault::SecretSet,
-) -> bool {
-    mcp_declaration_fits(tool) && !declaration_carries(tool, secrets)
-}
-
-/// Discovers one server's tools with the same deadline and credential rules a
-/// Run uses.
-pub(crate) async fn discover_server_tools(
-    secrets: &Secrets,
-    acting: Id,
-    server: &neha_record::state::McpServerView,
-    capabilities: &dyn RunMcpCapabilities,
-) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
-    const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-    match server.transport() {
-        McpTransport::StreamableHttp => {
-            // Capture the cache generation before reading credentials or
-            // contacting the server so any concurrent credential/config change
-            // invalidates this write cleanly.
-            let cache = capabilities.mcp_tools_cache();
-            let generation = cache.map(crate::commands::McpToolsCache::generation);
-            // The acting User's credential wins; the Space's answers otherwise.
-            // A server with neither is still discovered anonymously.
-            let mut credential = capabilities
-                .selected_mcp_credential(secrets, server.server, acting)
-                .await
-                .map_err(credential_discovery_failure)?;
-            let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
-            // A lazy-auth server answers the handshake and tool list
-            // anonymously but refuses every call. Read the one declaration
-            // that separates it from an optional-auth public server before
-            // exposing its tools to the model.
-            if credential.token().is_none()
-                && crate::mcp::anonymous_requires_sign_in(
-                    server,
-                    capabilities.deployment_oauth_clients(),
-                )
-            {
-                return Err(McpDiscoveryFailure::AuthRequired);
-            }
-            let cache_key = (server.server, acting);
-            if let Some((tools, truncated)) =
-                cache.and_then(|c| c.run_tools(cache_key, url, &server.headers, credential.token()))
-            {
-                return Ok(DiscoveredMcpTools {
-                    tools,
-                    truncated,
-                    credential,
-                });
-            }
-            let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
-            let classify = |error: crate::mcp::McpError| match error {
-                crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
-                crate::mcp::McpError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
-                crate::mcp::McpError::RateLimited { .. }
-                | crate::mcp::McpError::UpstreamUnavailable { .. }
-                | crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
-            };
-            let listed = tokio::time::timeout_at(
-                deadline,
-                http_tools(
-                    url,
-                    credential.token(),
-                    &server.headers,
-                    capabilities.security(),
-                ),
-            )
-            .await;
-            let (tools, truncated) = match listed {
-                Ok(Ok(list)) => list,
-                // A token the server refused may be revoked before its recorded
-                // expiry: refresh once and retry the handshake once.
-                Ok(Err(crate::mcp::McpError::NotConnected { status: 401 }))
-                    if credential.is_oauth() =>
-                {
-                    let refreshed = crate::mcp::refresh_after_rejection(
-                        secrets,
-                        capabilities.oauth(),
-                        server.server,
-                        acting,
-                        capabilities.security(),
-                        capabilities.deployment_oauth_clients(),
-                        &credential,
-                    )
-                    .await
-                    .map_err(credential_discovery_failure)?;
-                    let retried = tokio::time::timeout_at(
-                        deadline,
-                        http_tools(
-                            url,
-                            refreshed.token(),
-                            &server.headers,
-                            capabilities.security(),
-                        ),
-                    )
-                    .await;
-                    match retried {
-                        Ok(Ok(list)) => {
-                            credential = refreshed;
-                            list
-                        }
-                        Ok(Err(error)) => return Err(classify(error)),
-                        Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-                    }
-                }
-                Ok(Err(error)) => return Err(classify(error)),
-                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-            };
-            let tools: std::sync::Arc<[crate::mcp::McpTool]> = tools.into();
-            if let (Some(cache), Some(generation)) = (cache, generation) {
-                cache.put_run_tools(
-                    cache_key,
-                    generation,
-                    url.to_owned(),
-                    server.headers.clone(),
-                    credential.token(),
-                    std::sync::Arc::clone(&tools),
-                    truncated,
-                );
-            }
-            Ok(DiscoveredMcpTools {
-                tools,
-                truncated,
-                credential,
-            })
-        }
-        // Space no longer launches a stdio server: a historical server is
-        // refused with the fixed migration guidance, and a Run keeps the rest
-        // of its tools.
-        McpTransport::Stdio => Err(McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)),
-    }
-}
 
 /// Builds the tools one run offers, reading each enabled server's tool list.
 ///
@@ -1905,5 +1336,284 @@ pub(crate) fn append_recorded_automation(
         {
             tools.push(spec.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::record::{RecordedCall, RunReply};
+    use neha_record::state::{SharedState, State};
+    use serde_json::json;
+
+    use neha_bot::run::journal::McpCatalog;
+
+    use super::{
+        append_recorded_automation, mcp_not_connected_message, run_may_use_automation,
+        run_may_use_document,
+    };
+
+    #[test]
+    fn a_401_names_the_sign_in_and_a_403_keeps_the_plain_refusal() {
+        let sign_in = mcp_not_connected_message("gmail-mcp", 401);
+        assert!(sign_in.contains("auth_required"), "{sign_in}");
+        assert!(
+            sign_in.contains("sign in or reconnect it in Plugins"),
+            "{sign_in}"
+        );
+        assert!(!sign_in.contains("https://"), "{sign_in}");
+
+        let forbidden = mcp_not_connected_message("gmail-mcp", 403);
+        assert!(forbidden.contains("is not connected"), "{forbidden}");
+        assert!(!forbidden.contains("auth_required"), "{forbidden}");
+    }
+
+    fn reply(
+        run: Id,
+        step: u32,
+        call: &str,
+        tool: &str,
+        server: Option<Id>,
+        refused: Option<&str>,
+    ) -> RunReply {
+        RunReply {
+            run,
+            step,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server,
+                model_name: None,
+                arguments: json!({}),
+                refused: refused.map(str::to_owned),
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
+        }
+    }
+
+    fn subagent_run(state: &mut State, run: Id) {
+        let mut view = crate::commands::fixtures::run_view(None);
+        view.id = run;
+        view.subagent = Some(Id::new());
+        state.runs.insert(run, view);
+    }
+
+    #[test]
+    fn a_legacy_automation_call_restores_only_its_schema_once() {
+        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_LIST, AUTOMATION_UPDATE};
+
+        let run = Id::new();
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_CREATE],
+            "a legacy recorded Automation call brings only its schema back"
+        );
+        // A second pass appends nothing.
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert_eq!(tools.len(), 1);
+
+        // A refused Automation call never ran, so resuming the Run must not
+        // resurrect its schema; a server's tool is not Automation history.
+        let mut refused = State::default();
+        refused.replies.insert(
+            run,
+            vec![
+                reply(
+                    run,
+                    1,
+                    "call-0",
+                    AUTOMATION_CREATE,
+                    None,
+                    Some("the tool is not offered"),
+                ),
+                reply(run, 2, "call-1", AUTOMATION_LIST, None, None),
+                reply(run, 3, "call-2", AUTOMATION_UPDATE, Some(Id::new()), None),
+            ],
+        );
+        let refused = SharedState::from_state(refused);
+        let mut tools = Vec::new();
+        append_recorded_automation(&refused, Some(run), &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_LIST],
+            "only the accepted built-in Automation call restores"
+        );
+
+        // A Subagent never gets an Automation tool, even when its parent Run
+        // recorded one before the upgrade.
+        let mut subagent = State::default();
+        subagent.replies.insert(
+            run,
+            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
+        );
+        subagent_run(&mut subagent, run);
+        let subagent = SharedState::from_state(subagent);
+        let mut tools = Vec::new();
+        append_recorded_automation(&subagent, Some(run), &mut tools);
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn a_resumed_run_with_load_tools_history_restores_automation_through_the_catalog() {
+        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_UPDATE, LOAD_TOOLS};
+
+        let run = Id::new();
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![
+                reply(run, 1, "load-0", LOAD_TOOLS, None, None),
+                reply(run, 2, "call-0", AUTOMATION_CREATE, None, None),
+            ],
+        );
+        state.memory_answers.insert(
+            (run, 1, "load-0".to_owned()),
+            json!({"loaded": [AUTOMATION_UPDATE, AUTOMATION_CREATE]}).to_string(),
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert!(
+            tools.is_empty(),
+            "a current Run does not get the legacy direct offer beside its loader"
+        );
+        // The catalog without the group restores nothing; the catalog with
+        // the group rebuilds exactly what the loader recorded.
+        let without = McpCatalog::default();
+        let mut none = Vec::new();
+        neha_bot::run::restore_loaded_tools(&shared, run, &without, &mut none);
+        assert!(none.is_empty());
+        let catalog = McpCatalog::default().with_automation_group();
+        neha_bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_UPDATE, AUTOMATION_CREATE],
+            "restore_loaded_tools re-adds the recorded Automation schemas in load order"
+        );
+    }
+
+    #[test]
+    fn only_a_non_subagent_run_may_load_automations() {
+        let run = Id::new();
+        let plain = SharedState::from_state(State::default());
+        assert!(
+            run_may_use_automation(&plain, None),
+            "a Bot-level offer with no Run is a main Run"
+        );
+        assert!(run_may_use_automation(&plain, Some(run)));
+
+        let mut state = State::default();
+        subagent_run(&mut state, run);
+        let subagent = SharedState::from_state(state);
+        assert!(
+            !run_may_use_automation(&subagent, Some(run)),
+            "a Subagent never loads the Automation group"
+        );
+    }
+
+    #[test]
+    fn only_a_bot_that_sees_the_office_skill_may_load_document_tools() {
+        use neha::record::SkillLibrary;
+        use neha::seq::Seq;
+        use neha_record::state::{PluginView, SkillView};
+
+        let a_bot = |state: &mut State| {
+            let bot = crate::commands::fixtures::bot_view();
+            let id = bot.id;
+            state.bots.insert(id, bot);
+            id
+        };
+        // A Bot in a Space without the package sees the built-in office
+        // Skill, so it may load the document tools.
+        let mut plain = State::default();
+        let bot = a_bot(&mut plain);
+        let shared = SharedState::from_state(plain);
+        assert!(
+            shared.read().unwrap().offers_implicit_office_skill(bot),
+            "the built-in fallback is what this Bot sees"
+        );
+        assert!(
+            run_may_use_document(&shared, bot),
+            "the implicit office Skill grants the group"
+        );
+
+        // A disabled `office` package hides the fallback, so the group goes.
+        let mut state = State::default();
+        let bot = a_bot(&mut state);
+        state.plugins.push(PluginView {
+            plugin: Id::new(),
+            name: "office".to_owned(),
+            version: None,
+            digest: "a".repeat(64),
+            commit: None,
+            source: "builtin://official".to_owned(),
+            source_identity: None,
+            enabled: false,
+            servers: Vec::new(),
+            skills: Vec::new(),
+            mcp_outgoing_drafts: Default::default(),
+            mcp_outgoing_drafts_forced: false,
+            skipped: Vec::new(),
+            seq: Seq::from_i64(1).unwrap(),
+        });
+        let hidden = SharedState::from_state(state);
+        assert!(
+            !run_may_use_document(&hidden, bot),
+            "a disabled office package hides the fallback and the group"
+        );
+
+        // An enabled Skill named `office` shadows the fallback but still
+        // describes the same work, so the group stays with it.
+        let mut state = State::default();
+        let bot = a_bot(&mut state);
+        let skill = Id::new();
+        state.bots.get_mut(&bot).unwrap().skills.push(skill);
+        state.skills.push(SkillView {
+            id: skill,
+            library: SkillLibrary::Space,
+            bot: None,
+            name: "office".to_owned(),
+            description: "Custom office workflow.".to_owned(),
+            body: "Body.".to_owned(),
+            scripts: Vec::new(),
+            script_safety_history: Default::default(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::from_i64(1).unwrap(),
+        });
+        let enabled = SharedState::from_state(state);
+        assert!(
+            !enabled.read().unwrap().offers_implicit_office_skill(bot),
+            "the enabled Skill shadows the fallback"
+        );
+        assert!(
+            run_may_use_document(&enabled, bot),
+            "the enabled office Skill keeps the group"
+        );
     }
 }

@@ -7024,7 +7024,7 @@ async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance
 
 #[test]
 fn provenance_queries_are_ordered_bounded_and_deduplicated() {
-    use super::super::plugins::provenance_queries;
+    use super::super::remote_mcp_url::provenance_queries;
 
     assert_eq!(
         provenance_queries(
@@ -7072,7 +7072,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
 
     // The entry's URL normalizes (host case, trailing slash) and its headers
     // equal the plugin's: the claim is confirmed on the first matching query.
-    super::super::plugins::verify_directory_provenance(
+    super::super::remote_mcp_url::verify_directory_provenance(
         &context,
         &deployment.plugins,
         "https://MCP.DRAWIO.EXAMPLE/mcp/",
@@ -7092,7 +7092,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     // the name, and stops after at most three queries.
     directory.queries.lock().unwrap().clear();
     let error = refused(
-        super::super::plugins::verify_directory_provenance(
+        super::super::remote_mcp_url::verify_directory_provenance(
             &context,
             &deployment.plugins,
             "https://mcp.other.example/mcp",
@@ -7117,7 +7117,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     let other =
         std::collections::BTreeMap::from([("X-Tenant".to_owned(), "other-tenant".to_owned())]);
     let error = refused(
-        super::super::plugins::verify_directory_provenance(
+        super::super::remote_mcp_url::verify_directory_provenance(
             &context,
             &deployment.plugins,
             "https://mcp.drawio.example/mcp",
@@ -7142,7 +7142,7 @@ async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
     });
     let context = space.context();
     let deployment = context.deployment_plugins().await.unwrap();
-    super::super::plugins::verify_directory_provenance(
+    super::super::remote_mcp_url::verify_directory_provenance(
         &context,
         &deployment.plugins,
         "https://127.0.0.1:4444/mcp",

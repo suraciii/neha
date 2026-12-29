@@ -2537,8 +2537,9 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             "stale COMMAND_CROSS_DOMAIN_ALLOWLIST entry ('board', 'runs')" in problems[0]
         ), problems[0]
         assert run_checks(root, command_domain_allowlist=frozenset({("board", "computers")})) == []
-        # The real allowlist holds exactly today's edges.
-        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) == 26
+        # Keep shrinking the remaining orchestration edges.
+        assert len(check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST) <= 8
+        assert check_arch.COMMAND_DOMAIN_MODULES['space_info'] == 'accounts'
         for source, target in check_arch.COMMAND_CROSS_DOMAIN_ALLOWLIST:
             assert source in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)
             assert target in check_arch.COMMAND_DOMAIN_MODULES.values(), (source, target)

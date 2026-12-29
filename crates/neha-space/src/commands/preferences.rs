@@ -129,7 +129,8 @@ async fn validate_review_model(context: &CommandContext<'_>, model: Id) -> Resul
         return Ok(());
     }
     let deployment =
-        super::providers::try_load_deployment_catalog(context.delegated_models(), None).await?;
+        crate::model::deployment::try_load_deployment_catalog(context.delegated_models(), None)
+            .await?;
     let Some(catalog) = deployment else {
         return Err(ApiError::not_found("no such Model"));
     };

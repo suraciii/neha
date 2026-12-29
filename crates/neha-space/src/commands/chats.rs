@@ -354,8 +354,7 @@ pub(crate) async fn group_member_add(
             .map_err(|_| ApiError::internal("state lock"))?
             .is_shared_container(group)
     } {
-        crate::commands::computers::stop_granted_computer_background_processes(context, group)
-            .await;
+        crate::commands::cleanup::stop_granted_computer_background_processes(context, group).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -415,6 +414,22 @@ enum StopGroup {
         owner: Id,
         explicit_post: HashSet<Id>,
     },
+}
+
+impl StopGroup {
+    async fn stop_processes(self, context: &CommandContext<'_>, group: Id) {
+        let cleanup = super::cleanup::background_cleanup(context);
+        match self {
+            Self::User(id) => cleanup.chat_acting(group, id).await,
+            Self::Everyone {
+                owner,
+                mut explicit_post,
+            } => {
+                explicit_post.insert(owner);
+                cleanup.chat_except(group, &explicit_post).await;
+            }
+        }
+    }
 }
 
 /// Ends every active Run in a Group that matches, under the Bots' gates.
@@ -625,11 +640,12 @@ async fn remove_group_member(
     if appended.existing {
         return recorded_outcome(context.store(), command_id).await;
     }
-    super::runs::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(context, &appended.events);
     // Withdrawing a member's authority also ends the background processes it
     // started in this Group: they outlive their Run, so the Run cascade above
     // cannot reach them.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
+    {
+        let cleanup = crate::commands::cleanup::background_cleanup(context);
         match member {
             // An Owner keeps Post implicitly, and an explicit member still
             // posts through a Group-wide Post Grant when their own grant is
@@ -866,12 +882,12 @@ pub(crate) async fn group_delete(
     if appended.existing {
         return recorded_outcome(context.store(), command_id).await;
     }
-    super::runs::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(context, &appended.events);
     // Every background process in the deleted Group dies with it, including
     // the ones whose Runs already ended.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.chat(group).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .chat(group)
+        .await;
     if let Some(worker) = context.worker() {
         worker.clear_deferred_wakes_for_chat(group);
     }
@@ -1685,7 +1701,7 @@ pub(crate) async fn group_grant_set(
     if appended.existing {
         return recorded_outcome(context.store(), command_id).await;
     }
-    super::runs::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(context, &appended.events);
     // A Group that just became shared stops the background processes its Bots
     // kept on Granted Computers; Home Computer processes keep running.
     if !was_shared && {
@@ -1695,27 +1711,13 @@ pub(crate) async fn group_grant_set(
             .map_err(|_| ApiError::internal("state lock"))?
             .is_shared_container(group)
     } {
-        crate::commands::computers::stop_granted_computer_background_processes(context, group)
-            .await;
+        crate::commands::cleanup::stop_granted_computer_background_processes(context, group).await;
     }
     // Lowering a Group role ends the background processes of the Users who
     // lost Post as well as the Runs the cascade above stopped. An Owner and an
     // explicitly retained Post holder keep theirs.
-    if let (Some(cleanup), Some(affected)) = (
-        crate::commands::bots::background_cleanup(context),
-        affected.as_ref(),
-    ) {
-        match affected {
-            StopGroup::User(id) => cleanup.chat_acting(group, *id).await,
-            StopGroup::Everyone {
-                owner,
-                explicit_post,
-            } => {
-                let mut keep = explicit_post.clone();
-                keep.insert(*owner);
-                cleanup.chat_except(group, &keep).await;
-            }
-        }
+    if let Some(affected) = affected {
+        affected.stop_processes(context, group).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1866,25 +1868,12 @@ async fn revoke_everyone(
     if appended.existing {
         return recorded_outcome(context.store(), command_id).await;
     }
-    super::runs::release_ended_executions(context, &appended.events);
+    super::cleanup::release_ended_executions(context, &appended.events);
     // Revoking the Everyone Grant lowers every User who held only that role.
     // Their background processes in the Group end now, too; the Owner's and
     // explicitly retained Users' processes stay.
-    if let (Some(cleanup), Some(affected)) = (
-        crate::commands::bots::background_cleanup(context),
-        affected.as_ref(),
-    ) {
-        match affected {
-            StopGroup::Everyone {
-                owner,
-                explicit_post,
-            } => {
-                let mut keep = explicit_post.clone();
-                keep.insert(*owner);
-                cleanup.chat_except(group, &keep).await;
-            }
-            StopGroup::User(id) => cleanup.chat_acting(group, *id).await,
-        }
+    if let Some(affected) = affected {
+        affected.stop_processes(context, group).await;
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

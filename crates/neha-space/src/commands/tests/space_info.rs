@@ -10,7 +10,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use super::super::fixtures::TestSpace;
-use super::super::space_info::{is_solo_local, space_info};
+use super::super::{authority::is_solo_local, space_info::space_info};
 use super::test_support::{pending, vault_recorder_space};
 use crate::config::{DeploymentMode, SpaceConfig};
 use neha_ssh::{SshEgress, SshPool};

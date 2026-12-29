@@ -1,5 +1,7 @@
 //! The Model set and the incremental edits of a custom Provider's Models.
 
+use neha_space_api::responses::ModelSetEnabledResult;
+
 use super::*;
 
 pub(in crate::commands) async fn model_set(
@@ -100,13 +102,13 @@ pub(in crate::commands) async fn model_set_enabled(
     };
     let mut skipped_default = Vec::new();
     let mut updated = 0_u64;
-    let mut models = Vec::with_capacity(provider_models.len());
+    let mut models: Vec<RecordedModel> = Vec::with_capacity(provider_models.len());
     for model in &provider_models {
         let mut edited = model.clone();
         if requested.contains(&model.id) {
             if !set.enabled && effective_default == Some(model.id) {
                 skipped_default.push(model.id);
-                models.push(recorded_model_view(&edited));
+                models.push(recorded_model(&edited));
                 continue;
             }
             let base = model.overrides.clone().unwrap_or_default();
@@ -127,27 +129,33 @@ pub(in crate::commands) async fn model_set_enabled(
             }
             edited.overrides = (!overrides.is_empty()).then_some(overrides);
         }
-        models.push(recorded_model_view(&edited));
+        models.push(recorded_model(&edited));
     }
-    let default_model = default_name.map(|name| {
+    let default_model = default_name.and_then(|name| {
         provider_models
             .iter()
             .find(|model| model.name == name)
-            .map_or_else(|| json!(null), |model| json!(model.id))
+            .map(|model| model.id)
     });
     let mut data = json!({
         "provider": set.provider,
-        "models": models,
+        "models": &models,
         "default_model": default_model,
     });
     if let Some(owner) = provider_view.owner {
         data["owner"] = json!(owner);
     }
     ensure_event_fits(&data)?;
-    let mut result = data.clone();
-    result["enabled"] = json!(set.enabled);
-    result["updated"] = json!(updated);
-    result["skipped_default"] = json!(skipped_default);
+    let result = serde_json::to_value(ModelSetEnabledResult {
+        provider: set.provider,
+        models,
+        default_model,
+        owner: provider_view.owner,
+        enabled: set.enabled,
+        updated,
+        skipped_default,
+    })
+    .map_err(json_error)?;
     let _commit = context.locks().provider_commit().await;
     let appended = append(
         context.store(),
@@ -177,9 +185,9 @@ pub(in crate::commands) async fn model_set_enabled(
 /// The Model list one incremental Provider edit records.
 pub(in crate::commands) struct ProviderModelsChange {
     /// Every Model value, unchanged Models first and additions last.
-    pub(in crate::commands) models: Vec<Value>,
+    pub(in crate::commands) models: Vec<RecordedModel>,
     /// The Provider's default Model, when it still holds one.
-    pub(in crate::commands) default_model: Option<Value>,
+    pub(in crate::commands) default_model: Option<Id>,
 }
 
 /// Adds and removes Models of a custom Provider, preserving the rest.
@@ -249,7 +257,7 @@ pub(in crate::commands) async fn edit_provider_models(
         }
         return Ok(ProviderModelsChange {
             default_model: kept_default_model(&kept)?,
-            models: kept.iter().map(recorded_model_view).collect(),
+            models: kept.iter().map(recorded_model).collect(),
         });
     }
     if provider.vendor.is_some() {
@@ -335,7 +343,7 @@ pub(in crate::commands) async fn edit_provider_models(
     }
     Ok(ProviderModelsChange {
         default_model: kept_default_model(&kept)?,
-        models: kept.iter().map(recorded_model_view).collect(),
+        models: kept.iter().map(recorded_model).collect(),
     })
 }
 
@@ -484,13 +492,13 @@ async fn edit_model(
                 .filter(|view| view.provider == provider_id)
                 .collect();
             provider_models.sort_by_key(|view| view.id);
-            let models = provider_models
+            let models: Vec<RecordedModel> = provider_models
                 .iter()
                 .map(|view| {
                     if view.id == model {
-                        recorded_model_view(&edited)
+                        recorded_model(&edited)
                     } else {
-                        recorded_model_view(view)
+                        recorded_model(view)
                     }
                 })
                 .collect();
@@ -530,7 +538,7 @@ async fn edit_model(
             provider_id,
             provider_view.owner,
             models,
-            default_model.map(|id| json!(id)),
+            default_model,
             None,
         )
         .await;
@@ -677,13 +685,13 @@ async fn edit_model(
             .filter(|view| view.provider == provider_id)
             .collect();
         provider_models.sort_by_key(|view| view.id);
-        let models: Vec<Value> = provider_models
+        let models: Vec<RecordedModel> = provider_models
             .iter()
             .map(|view| {
                 if view.id == model {
-                    recorded_model_view(&edited)
+                    recorded_model(&edited)
                 } else {
-                    recorded_model_view(view)
+                    recorded_model(view)
                 }
             })
             .collect();
@@ -723,7 +731,7 @@ async fn edit_model(
         provider,
         provider_view.owner,
         models,
-        default_model.map(|id| json!(id)),
+        default_model,
         None,
     )
     .await
@@ -1023,9 +1031,9 @@ pub(in crate::commands) async fn adapt_provider_models_for_protocol(
         updated_models
             .iter()
             .find(|model| model.is_default)
-            .map(|model| json!(model.id))
+            .map(|model| model.id)
     };
-    let models = updated_models.iter().map(recorded_model_view).collect();
+    let models: Vec<RecordedModel> = updated_models.iter().map(recorded_model).collect();
     Ok(Some(ProviderModelsChange {
         models,
         default_model,
@@ -1106,7 +1114,7 @@ fn heal_derived_speech_model(model: &mut ModelView) -> bool {
 
 /// Returns the default Model id a kept list may keep: an old derived-speech
 /// default loses the mark; an explicit speech default is still refused.
-fn kept_default_model(kept: &[ModelView]) -> Result<Option<Value>, ApiError> {
+fn kept_default_model(kept: &[ModelView]) -> Result<Option<Id>, ApiError> {
     let Some(model) = kept.iter().find(|model| model.is_default) else {
         return Ok(None);
     };
@@ -1123,5 +1131,5 @@ fn kept_default_model(kept: &[ModelView]) -> Result<Option<Value>, ApiError> {
         }
         return Ok(None);
     }
-    Ok(Some(json!(model.id)))
+    Ok(Some(model.id))
 }

@@ -222,7 +222,7 @@ impl Conversation {
     /// enabled for this session's Account.
     pub(super) fn voice_realtime_enabled(&self) -> bool {
         let context = self.server.command_context();
-        crate::commands::feature_flags::evaluate_flag(
+        crate::commands::authority::evaluate_flag(
             &context,
             neha::flags::FeatureFlag::VoiceRealtime,
             &self.account,

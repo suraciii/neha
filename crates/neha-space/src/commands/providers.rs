@@ -10,21 +10,22 @@ use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     ProviderEdit, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::{ModelView, ProviderView, State};
 use neha_record_sql::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
-use neha_space_api::responses::CatalogVendor;
+use neha_space_api::responses::{
+    CatalogVendor, ModelDefaultResult, ProviderEditResult, ProviderKeyResult,
+};
 
 use super::provider_metadata::{
-    adapt_provider_models_for_protocol, edit_provider_models, ensure_event_fits,
-    recorded_model_view,
+    adapt_provider_models_for_protocol, edit_provider_models, ensure_event_fits, recorded_model,
 };
 use super::{
     CommandContext, Outcome, append_request, append_with_secrets, ensure_primary_bot, existing,
-    existing_outcome, recorded_outcome, store_error,
+    existing_outcome, json_error, recorded_outcome, store_error,
 };
 
 /// The longest Provider name an Admin may set, in UTF-8 bytes.
@@ -84,7 +85,7 @@ pub(super) fn check_provider_replay_access(
 
 // The default-Model helpers live in `crate::model` so the Bot tier can
 // resolve the same effective default without depending on the command tier.
-pub(crate) use crate::model::deployment::{
+use crate::model::deployment::{
     effective_space_default_model_id, load_deployment_catalog, try_load_deployment_catalog,
 };
 
@@ -375,25 +376,19 @@ pub(super) async fn provider_edit(
     } else {
         None
     };
-    let mut data = json!({"provider": arguments.provider});
-    if let Some(name) = &arguments.name {
-        data["name"] = json!(name.trim());
-    }
-    if let Some(enabled) = arguments.enabled {
-        data["enabled"] = json!(enabled);
-    }
-    if let Some(base_url) = &arguments.base_url {
-        data["base_url"] = json!(base_url.trim());
-    }
-    if let Some(protocol) = arguments.protocol {
-        data["protocol"] = serde_json::to_value(protocol).unwrap_or(Value::Null);
-    }
-    if let Some(metadata_vendor) = &arguments.metadata_vendor {
-        data["metadata_vendor"] = json!(metadata_vendor.trim());
-    }
-    if let Some(owner) = owner {
-        data["owner"] = json!(owner);
-    }
+    let trimmed = |s: String| s.trim().to_owned();
+    let mut edit = ProviderEditResult {
+        provider: arguments.provider,
+        name: arguments.name.map(trimmed),
+        enabled: arguments.enabled,
+        base_url: arguments.base_url.map(trimmed),
+        protocol: arguments.protocol,
+        metadata_vendor: arguments.metadata_vendor.map(trimmed),
+        owner,
+        models: None,
+        default_model: None,
+        scope: provider_view.scope,
+    };
     let secret_write = match &arguments.api_key {
         Some(api_key) => {
             if api_key.trim().is_empty() {
@@ -408,9 +403,18 @@ pub(super) async fn provider_edit(
         }
         None => None,
     };
-    let mut result = data.clone();
     let mut drafts = Vec::with_capacity(3);
     if field_change {
+        let data = serde_json::to_value(neha::record::ProviderUpdated {
+            provider: edit.provider,
+            owner,
+            name: edit.name.clone(),
+            enabled: edit.enabled,
+            base_url: edit.base_url.clone(),
+            protocol: edit.protocol.map(|value| value.as_str().to_owned()),
+            metadata_vendor: edit.metadata_vendor.clone(),
+        })
+        .map_err(json_error)?;
         ensure_event_fits(&data)?;
         drafts.push(EventDraft::new(
             EventKind::ProviderUpdated,
@@ -419,17 +423,16 @@ pub(super) async fn provider_edit(
         ));
     }
     if let Some(change) = models_change {
-        let mut models_data = json!({
-            "provider": arguments.provider,
-            "models": change.models,
-            "default_model": change.default_model,
-        });
-        if let Some(owner) = owner {
-            models_data["owner"] = json!(owner);
-        }
+        let update = neha_space_api::responses::ProviderModelsUpdatedResult {
+            provider: edit.provider,
+            models: change.models,
+            default_model: change.default_model,
+            owner,
+        };
+        let models_data = serde_json::to_value(&update).map_err(json_error)?;
         ensure_event_fits(&models_data)?;
-        result["models"] = models_data["models"].clone();
-        result["default_model"] = models_data["default_model"].clone();
+        edit.models = Some(update.models);
+        edit.default_model = Some(update.default_model);
         drafts.push(EventDraft::new(
             EventKind::ProviderModelsUpdated,
             Author::User(account.id),
@@ -437,10 +440,11 @@ pub(super) async fn provider_edit(
         ));
     }
     if secret_write.is_some() {
-        let mut key_data = json!({"provider": arguments.provider});
-        if let Some(owner) = owner {
-            key_data["owner"] = json!(owner);
-        }
+        let key_data = serde_json::to_value(neha::record::ProviderKeyReplaced {
+            provider: edit.provider,
+            owner,
+        })
+        .map_err(json_error)?;
         ensure_event_fits(&key_data)?;
         drafts.push(EventDraft::new(
             EventKind::ProviderKeyReplaced,
@@ -448,7 +452,7 @@ pub(super) async fn provider_edit(
             key_data,
         ));
     }
-    result["scope"] = json!(if owner.is_some() { "personal" } else { "space" });
+    let result = serde_json::to_value(edit).map_err(json_error)?;
     ensure_event_fits(&result)?;
     let _commit = context.locks().provider_commit().await;
     let appended = append_with_secrets(
@@ -503,12 +507,7 @@ pub(super) async fn provider_remove(
         require_provider_write_access(&state, view, account, "removes a Provider", true)?;
         view.owner
     };
-    let mut data = json!({"provider": provider});
-    let mut result = json!({"provider": provider});
-    if let Some(owner) = owner {
-        data["owner"] = json!(owner);
-        result["owner"] = json!(owner);
-    }
+    let result = serde_json::to_value(ProviderKeyResult { provider, owner }).map_err(json_error)?;
     let secret_write = context
         .secrets()
         .delete_provider_key_write(provider)
@@ -522,7 +521,7 @@ pub(super) async fn provider_remove(
         vec![EventDraft::new(
             EventKind::ProviderRemoved,
             Author::User(account.id),
-            data,
+            result.clone(),
         )],
         Some(result.clone()),
         vec![secret_write],
@@ -594,34 +593,27 @@ pub(super) async fn model_default(
                     .filter(|view| view.provider == provider_id)
                     .collect();
                 provider_models.sort_by_key(|view| view.id);
-                let models: Vec<Value> = provider_models
-                    .iter()
-                    .map(|view| recorded_model_view(view))
-                    .collect();
+                let models = provider_models.into_iter().map(recorded_model).collect();
                 Some((provider_id, models))
             } else {
                 None
             }
         };
         if let Some((provider, models)) = local_target {
-            let data = json!({
-                "provider": provider,
-                "models": models,
-                "default_model": model,
-            });
-            ensure_event_fits(&data)?;
-            let result = json!({
-                "provider": provider,
-                "models": models,
-                "default_model": model,
-            });
+            let result = serde_json::to_value(ModelDefaultResult::Space {
+                provider,
+                models,
+                default_model: model,
+            })
+            .map_err(json_error)?;
+            ensure_event_fits(&result)?;
             let request = AppendRequest::new(
                 command_id,
                 fingerprint,
                 vec![EventDraft::new(
                     EventKind::ProviderModelsUpdated,
                     Author::User(account.id),
-                    data,
+                    result.clone(),
                 )],
             )
             .with_actor(account.id)
@@ -653,11 +645,12 @@ pub(super) async fn model_default(
                 .and_then(|catalog| catalog.models.iter().find(|view| view.id == model))
                 .ok_or_else(|| ApiError::not_found("no such Model"))?;
             check_default_model(selected)?;
-            let result = json!({
-                "provider": selected.provider,
-                "default_model": model,
-                "scope": selected.scope,
-            });
+            let result = serde_json::to_value(ModelDefaultResult::Deployment {
+                provider: selected.provider,
+                default_model: model,
+                scope: selected.scope,
+            })
+            .map_err(json_error)?;
             let write = QuotaPolicyWrite::SetDefaultDeploymentModel {
                 model,
                 updated_at: context.expiry().clock().now().as_microseconds(),

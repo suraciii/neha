@@ -635,7 +635,7 @@ pub struct RuleAddResult {
     /// The skill it names, when it names one.
     pub skill: Option<Id>,
     /// The skill's name, when the Space can find it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub skill_name: Option<String>,
     /// The script it names, when it names one.
@@ -643,7 +643,7 @@ pub struct RuleAddResult {
     /// The MCP server it names, when it names one.
     pub server: Option<Id>,
     /// The server's name, when the Space can find it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[ts(optional = nullable)]
     pub server_name: Option<String>,
     /// Whether the answer to a first screen use wrote this rule, when the
@@ -655,6 +655,10 @@ pub struct RuleAddResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub app_computer: Option<Id>,
+    /// The Computer whose actions the rule covers, when the answer names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
     /// The cursor of the recorded rule, when the answer replays it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

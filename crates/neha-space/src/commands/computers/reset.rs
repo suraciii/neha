@@ -307,9 +307,9 @@ pub(crate) async fn computer_reset(
     // A reset clears the Workspace every background process on it still
     // writes to. End them before the clear, and delete their rows and sealed
     // launch rules so no hydration can resume a process whose files are gone.
-    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
-        cleanup.computer(computer).await;
-    }
+    crate::commands::cleanup::background_cleanup(context)
+        .computer(computer)
+        .await;
 
     // The result this command records once the clear is confirmed. The Worker
     // path hands it to the manager's recovery before the clear runs, because a

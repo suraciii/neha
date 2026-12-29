@@ -10,14 +10,17 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::mcp::{
-    McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
-};
+use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::secrets::Secrets;
 use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use neha_space_api::responses::{BotMcpResult, McpAddResult, McpConnectResult, McpRemoveResult};
 
+use super::mcp_discovery::selected_mcp_credential;
+use super::remote_mcp_url::{
+    MAX_PREVIEW_TEXT_CHARS, check_mcp_allowed_domain, check_url_policy, clean_preview_text,
+    discovery_error, preview_url_tools, verify_directory_provenance,
+};
 use super::{
     CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
     replay_owned, store_error,
@@ -58,21 +61,6 @@ async fn mcp_reachable(
     })?
 }
 
-/// Refuses a remote MCP URL whose host is not permitted by
-/// `[mcp] allowed_domains` / `NEHA_ALLOWED_MCP_DOMAINS`.
-pub(super) fn check_mcp_allowed_domain(
-    allowed_domains: &[String],
-    url: &str,
-) -> Result<(), ApiError> {
-    if crate::config::mcp_url_matches_allowed_domains(url, allowed_domains) {
-        Ok(())
-    } else {
-        Err(ApiError::forbidden(
-            "this Deployment does not allow connecting to that MCP server domain",
-        ))
-    }
-}
-
 /// The fixed reason an HTTP row shows for one failed handshake.
 fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
     match error {
@@ -83,24 +71,6 @@ fn mcp_http_failure_reason(error: crate::mcp::McpError) -> String {
         | crate::mcp::McpError::Protocol(_) => "failed",
     }
     .to_owned()
-}
-
-/// The credential a call by `acting` would find for one server.
-///
-/// The acting User's personal credential wins over the Space's. A static token
-/// passes through unchanged, and an OAuth credential is refreshed first when
-/// it reached its refresh window. Only a successfully read `None` means no
-/// credential: a Vault read that fails is not an absent one, so it is refused
-/// rather than calling as another account.
-pub(crate) async fn selected_mcp_credential(
-    secrets: &Secrets,
-    oauth: &crate::oauth::OAuthClient,
-    deployment: &[crate::config::OAuthClientConfig],
-    security: crate::config::SecurityPolicy,
-    server: Id,
-    acting: Id,
-) -> Result<ResolvedMcpCredential, McpCredentialError> {
-    resolve_mcp_bearer(secrets, oauth, server, acting, security, deployment).await
 }
 
 /// Whether the Space could reach one projected server with one credential.
@@ -364,7 +334,7 @@ pub(super) async fn mcp_preview_url(
     request: neha::plugin::McpUrlPreviewRequest,
 ) -> Result<Outcome, ApiError> {
     let deployment = context.deployment_plugins().await?;
-    super::plugins::check_url_policy(&deployment.plugins, request.from_public_directory)?;
+    check_url_policy(&deployment.plugins, request.from_public_directory)?;
     let url = request.url.trim().to_owned();
     let requested_name = match request
         .name
@@ -390,7 +360,7 @@ pub(super) async fn mcp_preview_url(
     }
     check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     if !deployment.plugins.allow_custom_mcp_urls {
-        super::plugins::verify_directory_provenance(
+        verify_directory_provenance(
             context,
             &deployment.plugins,
             &url,
@@ -410,10 +380,10 @@ pub(super) async fn mcp_preview_url(
         },
     )
     .await
-    .map_err(super::plugins::discovery_error)?;
+    .map_err(discovery_error)?;
     let name = requested_name.unwrap_or(details.name);
     let tool_count = details.tools.len();
-    let tools = super::plugins::preview_url_tools(&details.tools);
+    let tools = preview_url_tools(&details.tools);
     let view = neha::plugin::McpUrlPreviewView {
         url,
         name,
@@ -424,9 +394,10 @@ pub(super) async fn mcp_preview_url(
         auth_required: details.auth_required,
         tools,
         tool_count,
-        resource_name: details.resource_name.as_deref().and_then(|text| {
-            super::plugins::clean_preview_text(text, super::plugins::MAX_PREVIEW_TEXT_CHARS)
-        }),
+        resource_name: details
+            .resource_name
+            .as_deref()
+            .and_then(|text| clean_preview_text(text, MAX_PREVIEW_TEXT_CHARS)),
         resource_documentation: details.resource_documentation,
     };
     let result = serde_json::to_value(&view)

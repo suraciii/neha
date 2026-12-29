@@ -31,16 +31,19 @@ use neha_model_client::{
 };
 use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels};
 use neha_record_sql::store::{AppendRequest, QuotaPolicyWrite};
+use neha_space_api::responses::{
+    ProviderModelsUpdatedResult, ProviderRefreshResult, ProviderWriteResult, RecordedModel,
+};
 
 use super::providers::{
     catalog_error, check_provider_replay_access, checked_provider_base_url, checked_provider_name,
-    checked_thinking, effective_space_default_model_id, require_provider_write_access,
-    try_load_deployment_catalog, with_primary_bot_offer,
+    checked_thinking, require_provider_write_access, with_primary_bot_offer,
 };
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, append_request, existing, existing_outcome,
     json_error, recorded_outcome, store_error,
 };
+use crate::model::deployment::{effective_space_default_model_id, try_load_deployment_catalog};
 use neha_bot::run::provider_protocol;
 
 mod connect;
@@ -72,46 +75,32 @@ use self::resolve::{
     lookup_catalog_model, resolve_model, resolved_view, vendor_plan,
 };
 
-/// Serializes one Model as a Provider event entry.
-pub(super) fn recorded_model_view(view: &ModelView) -> Value {
-    let mut value = json!({
-        "id": view.id,
-        "name": view.name,
-        "context_limit": view.context_limit,
-        "max_output": view.max_output,
-        "reads_images": view.reads_images,
-        "thinks": view.thinks,
-        "tools": view.tools,
-        "thinking": view.thinking,
-        "thinking_levels": view.thinking_levels,
-    });
-    if let Some(source) = &view.source {
-        value["source"] = serde_json::to_value(source).unwrap_or(Value::Null);
+/// Builds the recorded Model a Provider command answers with.
+pub(super) fn recorded_model(view: &ModelView) -> RecordedModel {
+    RecordedModel {
+        id: view.id,
+        name: view.name.clone(),
+        context_limit: view.context_limit,
+        max_output: view.max_output,
+        reads_images: view.reads_images,
+        thinks: view.thinks,
+        tools: view.tools,
+        thinking: view.thinking.clone(),
+        thinking_levels: view.thinking_levels.clone(),
+        source: view.source.clone(),
+        // An empty override set is the same as none: an older record omits the
+        // field, and a reader must not see `{}` for a Model nobody overrode.
+        overrides: view
+            .overrides
+            .clone()
+            .filter(|overrides| !overrides.is_empty()),
+        display_name: view.display_name.clone(),
+        status: view.status.clone(),
+        release_date: view.release_date.clone(),
+        metadata_unavailable: view.metadata_unavailable,
+        field_sources: view.field_sources.clone(),
+        pricing: view.pricing.clone(),
     }
-    if let Some(overrides) = &view.overrides
-        && !overrides.is_empty()
-    {
-        value["overrides"] = serde_json::to_value(overrides).unwrap_or(Value::Null);
-    }
-    if let Some(display_name) = &view.display_name {
-        value["display_name"] = json!(display_name);
-    }
-    if let Some(status) = &view.status {
-        value["status"] = json!(status);
-    }
-    if let Some(release_date) = &view.release_date {
-        value["release_date"] = json!(release_date);
-    }
-    if let Some(metadata_unavailable) = view.metadata_unavailable {
-        value["metadata_unavailable"] = json!(metadata_unavailable);
-    }
-    if let Some(field_sources) = &view.field_sources {
-        value["field_sources"] = json!(field_sources);
-    }
-    if let Some(pricing) = &view.pricing {
-        value["pricing"] = json!(pricing);
-    }
-    value
 }
 
 async fn catalog_for(
@@ -130,8 +119,8 @@ async fn append_models_updated(
     command: CommandEnvelope<'_>,
     provider: Id,
     owner: Option<Id>,
-    models: Vec<Value>,
-    default_model: Option<Value>,
+    models: Vec<RecordedModel>,
+    default_model: Option<Id>,
     refreshed_from: Option<&str>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
@@ -142,24 +131,29 @@ async fn append_models_updated(
     } = command;
     let mut data = json!({
         "provider": provider,
-        "models": models,
+        "models": &models,
         "default_model": default_model,
     });
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
     }
     ensure_event_fits(&data)?;
-    let mut result = json!({
-        "provider": provider,
-        "models": models,
-        "default_model": default_model,
-    });
-    if let Some(owner) = owner {
-        result["owner"] = json!(owner);
+    let result = match refreshed_from {
+        Some(source) => serde_json::to_value(ProviderRefreshResult {
+            provider,
+            models,
+            default_model,
+            owner,
+            refreshed_from: Some(source.to_owned()),
+        }),
+        None => serde_json::to_value(ProviderModelsUpdatedResult {
+            provider,
+            models,
+            default_model,
+            owner,
+        }),
     }
-    if let Some(refreshed_from) = refreshed_from {
-        result["refreshed_from"] = json!(refreshed_from);
-    }
+    .map_err(json_error)?;
     let _commit = context.locks().provider_commit().await;
     let appended = append(
         context.store(),

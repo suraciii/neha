@@ -127,8 +127,6 @@ pub(crate) async fn bot_delete_inner(
     let drafts = build_bot_delete_drafts(account.id, bot, &plan, ended.control.as_ref(), resumed)?;
     // The recorded Board set is the deletion's scheduling tail, so a replay
     // repeats exactly the Boards this commit touched.
-    let mut result = json!({"bot": bot, "deleted": true, "user": account.id});
-    result["boards"] = json!(plan.scheduled_boards);
     // The last Bot on a non-default Hosted Computer leaves it unassigned;
     // the deletion itself commits below, so this is read before the record
     // drops the Bot.
@@ -161,10 +159,16 @@ pub(crate) async fn bot_delete_inner(
             .map(|view| (view.computer, view.effective_workspace_dir().into_owned()));
         (unassigned, release_generation, workspace_cleanup)
     };
-    if let Some((computer, workspace_dir)) = &workspace_cleanup {
-        result["workspace_computer"] = json!(computer);
-        result["workspace_dir"] = json!(workspace_dir);
-    }
+    let (workspace_computer, workspace_dir) = workspace_cleanup.unzip();
+    let result = serde_json::to_value(neha_space_api::responses::BotDeleteResult {
+        bot,
+        deleted: true,
+        user: account.id,
+        boards: Some(plan.scheduled_boards.iter().copied().collect()),
+        workspace_computer,
+        workspace_dir,
+    })
+    .map_err(json_error)?;
     // A Page the deletion removes must stop serving its public snapshot
     // before the event commits; the sealed token goes with it.
     for page in &plan.deleted_bot_pages {
@@ -175,8 +179,12 @@ pub(crate) async fn bot_delete_inner(
             .await
             .map_err(store_error)?
         {
-            crate::commands::page::delete_public_link_assets(context, *page, &link.token_hash)
-                .await?;
+            crate::commands::public_links::delete_public_link_assets(
+                context,
+                *page,
+                &link.token_hash,
+            )
+            .await?;
         }
     }
     // A deleted Bot's public template link stops serving before the event
@@ -231,7 +239,7 @@ pub(crate) async fn bot_delete_inner(
     }
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
-    crate::commands::runs::release_ended_executions(context, &appended.events);
+    crate::commands::cleanup::release_ended_executions(context, &appended.events);
     // A deleted Bot cannot be woken for the Chats it left behind: its
     // background queue seats go with it so the Computer releases the place.
     if let Some(worker) = context.worker() {
@@ -648,9 +656,7 @@ async fn finish_deleted_bot(
     // reaches a connected Computer before its rows disappear; a disconnected
     // one gets the frame on its next reconnect only if the row survived, so
     // the rows are deleted here either way.
-    if let Some(cleanup) = background_cleanup(context) {
-        cleanup.bot(bot).await;
-    }
+    background_cleanup(context).bot(bot).await;
     context.runs().retire_bot(bot).await;
     // A deleted Bot's folder is removed only when it is empty; a non-empty
     // folder keeps every file and a replay ignores the missing directory.
@@ -753,55 +759,4 @@ async fn clear_deleted_channel_target(
             .await?;
     }
     Ok(())
-}
-
-impl neha_bot::process_events::BoardTaskSettler for CommandContext<'_> {
-    fn settle_thread_tasks<'a>(
-        &'a self,
-        chat: Id,
-        thread: Id,
-    ) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
-        if let Some(deps) = self.run_wake() {
-            let deps = std::sync::Arc::clone(deps);
-            return Box::pin(async move {
-                let completed = crate::board::settle_thread_tasks(&deps.plane.store, chat, thread)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                if completed {
-                    tokio::spawn(crate::commands::command_root(async move {
-                        if deps.plane.is_closed() {
-                            return;
-                        }
-                        if let Ok(bots) = deps.plane.host.schedule_container(chat).await {
-                            for bot in bots {
-                                deps.plane.runs.enqueue_deps(&deps, bot);
-                            }
-                        }
-                    }));
-                }
-                Ok(())
-            });
-        }
-        neha_bot::ports::BotHost::settle_thread_tasks(self.bot_host(), chat, thread)
-    }
-}
-
-/// Builds the background-process cleanup handles one command context owns.
-///
-/// A command handler is Tier 3, so it may name both the command context and
-/// `neha-bot`'s process-event layer; this helper keeps the wiring in one
-/// place for every cascade entry.
-pub(crate) fn background_cleanup<'a>(
-    context: &'a CommandContext<'a>,
-) -> Option<neha_bot::process_events::Cleanup<'a>> {
-    let sessions = std::sync::Arc::clone(context.processes());
-    Some(
-        neha_bot::process_events::Cleanup::from_parts(
-            context.store().backend(),
-            context.secrets(),
-            context.links(),
-            sessions,
-        )
-        .with_settler(context),
-    )
 }

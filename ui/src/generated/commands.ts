@@ -665,7 +665,20 @@ user: string,
  * A retry replays this recorded set instead of scanning every Board. The
  * field is additive and clients may ignore it.
  */
-boards?: Array<string>, };
+boards?: Array<string>,
+/**
+ * The Computer whose Workspace the deletion cleans up, when the removed
+ * Bot had a folder to remove.
+ *
+ * A retry reads the recorded pair with `workspace_dir` to remove the same
+ * empty folder instead of looking the Bot up after its removal.
+ */
+workspace_computer?: string,
+/**
+ * The folder name inside `workspace_computer` the deletion removes when it
+ * is empty.
+ */
+workspace_dir?: string, };
 
 /**
  * One Bot as `bot_list` and `bot_show` answer it.
@@ -1628,6 +1641,14 @@ asleep: boolean,
  * Whether a worker-backed Desktop is starting.
  */
 starting: boolean,
+/**
+ * Whether a worker-backed Desktop is restoring its archived Workspace.
+ *
+ * `Some(true)` only while the Workspace restore is in flight; every other
+ * state omits the field so an older reader keeps showing the ordinary
+ * starting state.
+ */
+restoring?: boolean,
 /**
  * Whether the most recent Worker start attempt for this Hosted Computer
  * failed; cleared when a new start begins or the Worker comes online.
@@ -4092,6 +4113,10 @@ screen?: boolean,
  */
 app_computer?: string,
 /**
+ * The Computer whose actions the rule covers, when the answer names one.
+ */
+computer?: string,
+/**
  * The cursor of the recorded rule, when the answer replays it.
  */
 seq?: string, };
@@ -5326,7 +5351,12 @@ ephemeral?: boolean,
 /**
  * The expiry marker, absent when the value was saved.
  */
-status?: VaultExpiredStatus, } | {
+status?: VaultExpiredStatus,
+/**
+ * Whether the granted entry's sharing became permanent, when a reuse
+ * answered.
+ */
+persistent?: boolean, } | {
 /**
  * The request.
  */
