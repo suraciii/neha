@@ -48,3 +48,8 @@ required-features = ["test-support"]
 name = "replay"
 harness = false
 test = false
+
+[[bench]]
+name = "live_commit"
+harness = false
+test = false
