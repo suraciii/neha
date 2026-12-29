@@ -807,7 +807,7 @@ impl DirectRuntime {
         // uses the Host store's Space record.
         let owned = hosting
             .cp
-            .store()
+            .spaces()
             .spaces_for_owner(account)
             .await
             .map_err(|error| error.to_string())?;
@@ -1183,7 +1183,7 @@ async fn complete_pair(
             }
             let account: HostAccount = hosting
                 .cp
-                .store()
+                .accounts()
                 .account(owner_account)
                 .await
                 .map_err(|error| error.to_string())?
@@ -1203,7 +1203,7 @@ async fn complete_pair(
             if let Ok(mut access) = shared.access.write() {
                 access.insert(*peer.as_bytes(), P2pPeerKind::Client);
             }
-            if let Ok(spaces) = hosting.cp.store().spaces_for_owner(owner_account).await
+            if let Ok(spaces) = hosting.cp.spaces().spaces_for_owner(owner_account).await
                 && let Some(space) = spaces.into_iter().next()
             {
                 direct["space_id"] = json!(space.id.to_string());

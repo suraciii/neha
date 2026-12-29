@@ -495,7 +495,7 @@ impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
         let hosting = state.control_plane();
         let authenticated = match neha_net::credentials::request_credential(&parts.headers) {
             Ok(Some(token)) => hosting
-                .store()
+                .sessions()
                 .authenticate(&super::store::hash_token(token))
                 .await
                 .ok()

@@ -173,7 +173,7 @@ pub(super) async fn verify_space_domain(
     let Ok(host) = hosting.validate_custom_space_host(&query.host) else {
         return StatusCode::NOT_FOUND;
     };
-    match hosting.store().space_by_custom_host(&host).await {
+    match hosting.spaces().space_by_custom_host(&host).await {
         Ok(Some(space)) if space.deleted_at.is_none() && space.status == SpaceStatus::Active => {
             StatusCode::NO_CONTENT
         }
@@ -196,7 +196,7 @@ pub(super) async fn config(
     };
     let default_space_id = hosting.default_space_id().await?;
     let space_name = match default_space_id {
-        Some(id) => hosting.store().space(id).await?.map(|space| space.name),
+        Some(id) => hosting.spaces().space(id).await?.map(|space| space.name),
         None => None,
     };
     let admission = hosting.admission_settings().await?;
@@ -224,7 +224,7 @@ pub(super) async fn config(
         .ok()
         .and_then(|origin| origin.host_str().map(str::to_owned))
         .unwrap_or_else(|| hosting.domain().to_owned());
-    let billing = hosting.store().deployment_config().await?;
+    let billing = hosting.accounts().deployment_config().await?;
     let single_origin = hosting.single_origin();
     let direct_invitations = hosting.direct_space_invitations_enabled().await;
     // The invitation badge counts only for a signed-in Account whose received
@@ -243,7 +243,7 @@ pub(super) async fn config(
     let land_on_invitations = if !single_origin && pending_invitations > 0 {
         match account.as_ref() {
             Some(account) if account.space_quota == 0 && !account.is_operator => hosting
-                .store()
+                .spaces()
                 .spaces_for_account(account.id)
                 .await
                 .map(|spaces| spaces.is_empty())

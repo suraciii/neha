@@ -1288,8 +1288,8 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
     let lease = match background_step("push relay maintenance lock", async {
         hosting
             .cp
-            .store()
-            .try_push_relay_maintenance_lock()
+            .maintenance()
+            .try_push_relay_lock()
             .await
             .map_err(HostingError::from)
     })
@@ -1311,7 +1311,7 @@ async fn maintain_push_relay(hosting: &DeploymentRuntime) {
     if let Err(error) = background_step("push relay maintenance", async {
         hosting
             .cp
-            .store()
+            .maintenance()
             .maintain_push_relay(neha_host::control_plane::push_relay::relay_now())
             .await
             .map_err(HostingError::from)
@@ -1795,7 +1795,7 @@ impl RunningHosting {
         // before shutdown became visible; break the cycle again at the end.
         self.hosting.clear_host_router();
         self.hosting.abort_all_background_wakes().await;
-        self.hosting.cp.store().close().await;
+        self.hosting.cp.close().await;
     }
 }
 
@@ -1945,7 +1945,7 @@ impl DeploymentRuntime {
         &self,
         space_id: Id,
     ) -> Result<Option<String>, HostingError> {
-        let space = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store().space(space_id))
+        let space = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.spaces().space(space_id))
             .await
             .map_err(|_| {
                 HostingError::Message("the Space compute pool lookup timed out".to_owned())
@@ -2869,7 +2869,7 @@ impl DeploymentRuntime {
         if self.placement.hosts_spaces() {
             self.reconcile_spaces().await?;
         }
-        let initialized = self.cp.store().has_accounts().await?;
+        let initialized = self.cp.accounts().has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
         self.validate_custom_space_domains_policy().await?;
         self.publish_deployment_capabilities().await?;
@@ -2928,27 +2928,28 @@ impl DeploymentRuntime {
             let mut relay_stop = shutdown_sender.subscribe();
             Some(tokio::spawn(async move {
                 let _fatal = relay_guard;
-                let has_pg_listener = relay_hosting.upgrade().is_some_and(|hosting| {
-                    push_relay::PushRelayListener::supported(hosting.cp.store())
-                });
-                let mut listener: Option<push_relay::PushRelayListener> = if has_pg_listener {
-                    match relay_hosting.upgrade() {
-                        Some(hosting) => {
-                            // Until LISTEN is subscribed a cross-Pod wake can
-                            // be missed: start degraded so streams already open
-                            // poll quickly, then flip to healthy (which wakes
-                            // them) once the subscription is live.
-                            hosting.cp.push_relay.set_notify_healthy(false);
-                            let listener =
-                                push_relay::PushRelayListener::connect(hosting.cp.store()).await;
-                            hosting.cp.push_relay.set_notify_healthy(listener.is_some());
-                            listener
+                let has_pg_listener = relay_hosting
+                    .upgrade()
+                    .is_some_and(|hosting| hosting.cp.maintenance().supports_push_relay_wakes());
+                let mut listener: Option<neha_host::control_plane::PushRelayListener> =
+                    if has_pg_listener {
+                        match relay_hosting.upgrade() {
+                            Some(hosting) => {
+                                // Until LISTEN is subscribed a cross-Pod wake can
+                                // be missed: start degraded so streams already open
+                                // poll quickly, then flip to healthy (which wakes
+                                // them) once the subscription is live.
+                                hosting.cp.push_relay.set_notify_healthy(false);
+                                let listener =
+                                    hosting.cp.maintenance().connect_push_relay_wakes().await;
+                                hosting.cp.push_relay.set_notify_healthy(listener.is_some());
+                                listener
+                            }
+                            None => return,
                         }
-                        None => return,
-                    }
-                } else {
-                    None
-                };
+                    } else {
+                        None
+                    };
                 let mut backoff = push_relay::PushRelayBackoff::new();
                 let mut connected_at = listener.as_ref().map(|_| tokio::time::Instant::now());
                 let mut reconnect_at = (has_pg_listener && listener.is_none())
@@ -3019,8 +3020,7 @@ impl DeploymentRuntime {
                             }
                         };
                         if should_reconnect {
-                            listener =
-                                push_relay::PushRelayListener::connect(hosting.cp.store()).await;
+                            listener = hosting.cp.maintenance().connect_push_relay_wakes().await;
                             if listener.is_some() {
                                 // Do not reset backoff on connect() alone; wait
                                 // for a notification or a sustained tick so a
@@ -3464,15 +3464,11 @@ impl DeploymentRuntime {
             neha_host::SetupTokenKind::MultiSpace
         };
         let explicit = std::env::var("NEHA_OPERATOR_TOKEN").ok();
-        let state = neha_host::ensure_setup_token(
-            self.cp.store(),
-            &self.cp.config.root,
-            kind,
-            explicit.as_deref(),
-            false,
-            true,
-        )
-        .await?;
+        let state = self
+            .cp
+            .accounts()
+            .ensure_setup_token(kind, explicit.as_deref(), false, true)
+            .await?;
         let neha_host::SetupTokenState::Active { token, .. } = state else {
             return Ok(None);
         };
@@ -3525,7 +3521,7 @@ impl DeploymentRuntime {
         if !self.cp.single_origin() {
             return Ok(());
         }
-        let rows = self.cp.store().all_space_rows().await?;
+        let rows = self.cp.spaces().all_space_rows().await?;
         if rows.is_empty() && !initialized {
             return Ok(());
         }
@@ -3554,7 +3550,7 @@ impl DeploymentRuntime {
         if self.cp.single_origin() || self.cp.policy.allow_custom_space_domains {
             return Ok(());
         }
-        let count = self.cp.store().count_custom_host_spaces().await?;
+        let count = self.cp.spaces().count_custom_host_spaces().await?;
         if count == 0 {
             return Ok(());
         }

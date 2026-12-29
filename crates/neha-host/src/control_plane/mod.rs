@@ -20,6 +20,7 @@ use neha::space_backend::{SpaceBackend, SpaceBackendError};
 use neha::time::Timestamp;
 use neha_net::proxy::ProxyConfig;
 
+mod accounts;
 pub mod address;
 pub mod connect;
 pub mod credits;
@@ -31,6 +32,7 @@ pub mod handoff;
 pub mod identity;
 pub mod key;
 pub mod mail;
+mod maintenance;
 pub mod plugins;
 pub mod providers;
 pub mod push_relay;
@@ -38,10 +40,17 @@ pub mod recovery;
 pub mod routes;
 pub mod seam;
 pub mod security;
+mod sessions;
 mod space_registry;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use accounts::AccountDirectory;
+pub use maintenance::{HostMaintenance, PushRelayListener};
+pub use sessions::{
+    HandoffExchange, HandoffSignIn, HostSessions, ResolvedSpaceCredential, SpaceCredentialKind,
+    SubjectRevocation,
+};
 pub use space_registry::SpaceRegistry;
 
 pub use crate::auth::state::{self as auth_state, AuthStateBackend};
@@ -398,11 +407,11 @@ impl ControlPlane {
         &self.config.root
     }
 
-    /// Returns the deployment database for read-only directory and runtime
-    /// queries.
+    /// Returns the deployment database for test fixtures.
     ///
-    /// Space directory, Membership, and status writes go through
-    /// [`Self::spaces`].
+    /// Production code reads and writes Host state through [`Self::spaces`],
+    /// [`Self::sessions`], [`Self::accounts`], and [`Self::maintenance`].
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn store(&self) -> &HostStore {
         &self.store
@@ -413,6 +422,40 @@ impl ControlPlane {
     #[must_use]
     pub fn spaces(&self) -> SpaceRegistry<'_> {
         SpaceRegistry::new(self)
+    }
+
+    /// Returns the authority that owns Host Sessions, Space credentials,
+    /// handoffs, and Account-wide revocation.
+    #[must_use]
+    pub fn sessions(&self) -> HostSessions<'_> {
+        HostSessions::new(self)
+    }
+
+    /// Returns the directory that owns Account reads, deployment account
+    /// policy, and the initial setup token.
+    #[must_use]
+    pub fn accounts(&self) -> AccountDirectory<'_> {
+        AccountDirectory::new(self)
+    }
+
+    /// Returns the handle that owns maintenance leases and background cleanup.
+    #[must_use]
+    pub fn maintenance(&self) -> HostMaintenance<'_> {
+        HostMaintenance::new(self)
+    }
+
+    /// Closes the database pools exclusively owned by this Control Plane.
+    pub async fn close(&self) {
+        self.store.close().await;
+    }
+
+    /// Returns the PostgreSQL control pool, when this deployment has one.
+    ///
+    /// Delegates to the store so a test pool override keeps taking effect.
+    #[cfg(feature = "postgres")]
+    #[must_use]
+    pub fn control_pool(&self) -> Option<sqlx::PgPool> {
+        self.store.control_pool()
     }
 
     /// Returns the base domain.
@@ -824,15 +867,10 @@ impl ControlPlane {
     }
 
     pub async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
-        Ok(self
-            .store
-            .spaces_for_account(account)
+        self.spaces()
+            .account_space_ids(account)
             .await
-            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))?
-            .into_iter()
-            .filter(|space| space.status == SpaceStatus::Active && space.deleted_at.is_none())
-            .map(|space| space.id)
-            .collect())
+            .map_err(|error| HostingError::AccountDirectoryUnavailable(error.to_string()))
     }
 }
 

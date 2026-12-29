@@ -119,7 +119,7 @@ impl DeploymentRuntime {
         }
         let spaces = match tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
-            self.cp.store().spaces_by_status(SpaceStatus::Active),
+            self.cp.spaces().spaces_by_status(SpaceStatus::Active),
         )
         .await
         {
@@ -381,15 +381,15 @@ impl DeploymentRuntime {
         let directory_lock = match transfer_lock {
             Some(lock) => {
                 self.cp
-                    .store()
+                    .spaces()
                     .upgrade_transfer_to_directory_lock(lock, space.id)
                     .await?
             }
-            None => self.cp.store().lock_space_directory(space.id).await?,
+            None => self.cp.spaces().lock_directory(space.id).await?,
         };
         let fresh_space = self
             .cp
-            .store()
+            .spaces()
             .space(space.id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
@@ -534,7 +534,7 @@ impl DeploymentRuntime {
 
         for idx in needs_sync {
             let synced = self.sync_space_checked(&spaces[idx]).await?;
-            if synced && let Some(fresh) = self.cp.store().space(spaces[idx].id).await? {
+            if synced && let Some(fresh) = self.cp.spaces().space(spaces[idx].id).await? {
                 spaces[idx] = fresh;
             }
         }
@@ -552,7 +552,7 @@ impl DeploymentRuntime {
     pub(crate) async fn sync_space_id(&self, space_id: Id) -> Result<(), HostingError> {
         let space = self
             .cp
-            .store()
+            .spaces()
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;
@@ -568,7 +568,7 @@ impl DeploymentRuntime {
     ) -> Result<(), HostingError> {
         let space = self
             .cp
-            .store()
+            .spaces()
             .space(space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?;

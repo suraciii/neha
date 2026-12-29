@@ -94,7 +94,7 @@ async fn setup(
     if request.password.len() < neha_host::password::MIN_PASSWORD_BYTES {
         return Err(HostApiError::password_too_short());
     }
-    if hosting.cp.single_origin() && hosting.cp.store().has_accounts().await? {
+    if hosting.cp.single_origin() && hosting.cp.accounts().has_accounts().await? {
         let identifier = if hosting.cp.policy.security.require_email {
             request.email.as_deref()
         } else {
@@ -325,7 +325,7 @@ async fn set_space_disabled(
         .await?;
     let owner = hosting
         .cp
-        .store()
+        .accounts()
         .account(space.owner_account_id)
         .await?
         .ok_or(HostingError::NotFound("no such Account"))?;
@@ -357,7 +357,7 @@ async fn set_space_custom_domain(
         .await?;
     let owner = hosting
         .cp
-        .store()
+        .accounts()
         .account(space.owner_account_id)
         .await?
         .ok_or(HostingError::NotFound("no such Account"))?;
@@ -406,7 +406,7 @@ async fn spaces(
 ) -> Result<Json<SpacesResponse>, HostApiError> {
     let mut spaces = hosting
         .cp
-        .store()
+        .spaces()
         .spaces_for_account(authed.account.id)
         .await?;
     hosting.sync_spaces_batch(&mut spaces).await?;
@@ -414,14 +414,14 @@ async fn spaces(
     for space in spaces {
         let role = hosting
             .cp
-            .store()
+            .spaces()
             .space_role(space.id, authed.account.id)
             .await?;
         views.push(hosting.cp.space_view(space, role));
     }
     let suggested_address =
         if !hosting.cp.single_origin() && views.is_empty() && authed.account.space_quota > 0 {
-            let known = hosting.cp.store().addresses().await?;
+            let known = hosting.cp.spaces().addresses().await?;
             Some(neha_host::control_plane::address::suggest_for_account(
                 &authed.account.display_name,
                 authed.account.email.as_deref(),
