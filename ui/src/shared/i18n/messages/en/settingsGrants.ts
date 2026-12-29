@@ -19,6 +19,9 @@ const settingsGrants = {
   // and the on-by-default tidy-up switch for spoken input.
   "settings.voice.title": "Voice models",
   "settings.voice.device": "This device",
+  "settings.voice.microphone": "Microphone",
+  "settings.voice.microphoneDefault": "System default",
+  "settings.voice.microphoneHint": "Used for dictation and voice conversations on this device.",
   "settings.voice.dictation": "Dictation",
   "settings.voice.readAloud": "Read aloud",
   "settings.voice.none": "No voice Provider is connected yet.",

@@ -93,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 describe("recorder format negotiation", () => {
@@ -230,6 +231,52 @@ describe("dictation recorder", () => {
     const take = await recorder.stop();
     expect(take.silent).toBe(false);
     expect(take.mimeType).toBe("audio/webm");
+  });
+
+  it("constrains getUserMedia to the saved microphone and falls back on stale devices", async () => {
+    localStorage.setItem("neha.voice.mic", "usb-mic");
+    const getUserMedia = vi.fn(async () => new FakeStream() as unknown as MediaStream);
+    const recorder = createDictationRecorder({
+      navigator: mediaDevices(getUserMedia),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+    });
+    await recorder.start();
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        deviceId: { exact: "usb-mic" },
+      },
+    });
+    await recorder.cancel();
+
+    localStorage.setItem("neha.voice.mic", "gone-mic");
+    const fallback = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("gone"), { name: "OverconstrainedError" }))
+      .mockResolvedValueOnce(new FakeStream() as unknown as MediaStream);
+    const second = createDictationRecorder({
+      navigator: mediaDevices(fallback),
+      MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
+      AudioContext: FakeAudioContext as unknown as typeof AudioContext,
+    });
+    await second.start();
+    expect(fallback).toHaveBeenCalledTimes(2);
+    expect(fallback.mock.calls[0]?.[0]).toEqual({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        deviceId: { exact: "gone-mic" },
+      },
+    });
+    expect(fallback.mock.calls[1]?.[0]).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+    await second.cancel();
   });
 
   it("maps a refused microphone to permission and closes the context", async () => {

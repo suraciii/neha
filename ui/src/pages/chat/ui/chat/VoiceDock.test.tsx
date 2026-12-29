@@ -17,6 +17,7 @@ function fakeSession() {
     pressEnd: vi.fn(),
     setMode: vi.fn(),
     setMuted: vi.fn(),
+    setInputDevice: vi.fn(),
     hangUp: vi.fn(),
   };
 }
@@ -92,6 +93,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  localStorage.clear();
+  Reflect.deleteProperty(navigator, "mediaDevices");
 });
 
 describe("VoiceDock", () => {
@@ -518,5 +521,229 @@ describe("VoiceDock", () => {
     const dock = mount({ mode: "push_to_talk", phase: "listening" });
     const talk = dock.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
     await waitFor(() => expect(document.activeElement).toBe(talk));
+  });
+
+  it("offers the microphone menu only with multiple inputs and hot-switches the session", async () => {
+    const enumerateDevices = vi.fn(async () => [
+      {
+        kind: "audioinput",
+        deviceId: "mic-built-in",
+        label: "MacBook Microphone",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+      {
+        kind: "audioinput",
+        deviceId: "mic-usb",
+        label: "USB Studio Mic",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { enumerateDevices, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+    const dock = mount();
+    const trigger = await dock.view.findByRole("button", {
+      name: t("chatActions.voiceDock.microphone"),
+    });
+    expect(trigger.textContent).toBe("");
+    fireEvent.click(trigger);
+    const usb = await waitFor(() =>
+      within(document.body).getByRole("menuitemradio", { name: "USB Studio Mic" }),
+    );
+    fireEvent.click(usb);
+    expect(dock.session.setInputDevice).toHaveBeenCalledWith("mic-usb");
+    await waitFor(() => expect(localStorage.getItem("neha.voice.mic")).toBe("mic-usb"));
+
+    // The chosen device is checked when the menu reopens; default clears it.
+    fireEvent.click(trigger);
+    const checked = await waitFor(() =>
+      within(document.body).getByRole("menuitemradio", { name: "USB Studio Mic" }),
+    );
+    expect(checked.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(
+      within(document.body).getByRole("menuitemradio", {
+        name: t("chatActions.voiceDock.defaultMicrophone"),
+      }),
+    );
+    expect(dock.session.setInputDevice).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(localStorage.getItem("neha.voice.mic")).toBeNull());
+  });
+
+  it("restores the previous microphone and preference when a live switch fails", async () => {
+    localStorage.setItem("neha.voice.mic", "mic-built-in");
+    const enumerateDevices = vi.fn(async () => [
+      {
+        kind: "audioinput",
+        deviceId: "mic-built-in",
+        label: "MacBook Microphone",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+      {
+        kind: "audioinput",
+        deviceId: "mic-usb",
+        label: "USB Studio Mic",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { enumerateDevices, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+    const dock = mount();
+    // Even if a failing session had already touched storage, the Dock puts the
+    // previous choice back after the failure.
+    dock.session.setInputDevice.mockImplementationOnce(async () => {
+      localStorage.setItem("neha.voice.mic", "mic-usb");
+      return { ok: false, deviceId: "mic-built-in" };
+    });
+    const trigger = await dock.view.findByRole("button", {
+      name: t("chatActions.voiceDock.microphone"),
+    });
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await waitFor(() =>
+        within(document.body).getByRole("menuitemradio", { name: "USB Studio Mic" }),
+      ),
+    );
+    await waitFor(() => expect(dock.session.setInputDevice).toHaveBeenCalledWith("mic-usb"));
+    await Promise.resolve();
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-built-in");
+
+    // The old device remains the checked one after a failure.
+    fireEvent.click(trigger);
+    expect(
+      (
+        await waitFor(() =>
+          within(document.body).getByRole("menuitemradio", { name: "MacBook Microphone" }),
+        )
+      ).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(document.body)
+        .getByRole("menuitemradio", { name: "USB Studio Mic" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+
+    // A rejected switch is treated the same way.
+    dock.session.setInputDevice.mockRejectedValueOnce(new Error("switch failed"));
+    fireEvent.click(
+      within(document.body).getByRole("menuitemradio", {
+        name: t("chatActions.voiceDock.defaultMicrophone"),
+      }),
+    );
+    await waitFor(() => expect(dock.session.setInputDevice).toHaveBeenLastCalledWith(null));
+    await Promise.resolve();
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-built-in");
+  });
+
+  it("commits the actual device reported after a stale-device fallback", async () => {
+    localStorage.setItem("neha.voice.mic", "mic-gone");
+    const enumerateDevices = vi.fn(async () => [
+      {
+        kind: "audioinput",
+        deviceId: "mic-built-in",
+        label: "MacBook Microphone",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+      {
+        kind: "audioinput",
+        deviceId: "mic-usb",
+        label: "USB Studio Mic",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { enumerateDevices, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+    const dock = mount();
+    // The session could not open the requested USB device and fell back to
+    // the system default; the Dock must commit default rather than USB.
+    dock.session.setInputDevice.mockResolvedValueOnce({ ok: true, deviceId: null });
+    const trigger = await dock.view.findByRole("button", {
+      name: t("chatActions.voiceDock.microphone"),
+    });
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await waitFor(() =>
+        within(document.body).getByRole("menuitemradio", { name: "USB Studio Mic" }),
+      ),
+    );
+    await waitFor(() => expect(localStorage.getItem("neha.voice.mic")).toBeNull());
+    fireEvent.click(trigger);
+    expect(
+      (
+        await waitFor(() =>
+          within(document.body).getByRole("menuitemradio", {
+            name: t("chatActions.voiceDock.defaultMicrophone"),
+          }),
+        )
+      ).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("hides the microphone menu for one input or before microphone permission", async () => {
+    const singleEnumerate = vi.fn(async () => [
+      {
+        kind: "audioinput",
+        deviceId: "mic-built-in",
+        label: "MacBook Microphone",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: singleEnumerate,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const single = mount();
+    await waitFor(() => expect(singleEnumerate).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(
+      single.view.queryByRole("button", { name: t("chatActions.voiceDock.microphone") }),
+    ).toBeNull();
+    single.view.unmount();
+
+    const unpermittedEnumerate = vi.fn(async () => [
+      {
+        kind: "audioinput",
+        deviceId: "mic-a",
+        label: "",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+      {
+        kind: "audioinput",
+        deviceId: "mic-b",
+        label: "",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: unpermittedEnumerate,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const beforePermission = mount();
+    await waitFor(() => expect(unpermittedEnumerate).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(
+      beforePermission.view.queryByRole("button", { name: t("chatActions.voiceDock.microphone") }),
+    ).toBeNull();
   });
 });

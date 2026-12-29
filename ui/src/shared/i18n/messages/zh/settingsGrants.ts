@@ -19,6 +19,9 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   // 语音听写与朗读：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
   "settings.voice.title": "语音模型",
   "settings.voice.device": "仅本机",
+  "settings.voice.microphone": "麦克风",
+  "settings.voice.microphoneDefault": "系统默认",
+  "settings.voice.microphoneHint": "用于本设备的语音听写与语音对话。",
   "settings.voice.dictation": "听写",
   "settings.voice.readAloud": "朗读",
   "settings.voice.none": "还没有连接语音提供商。",

@@ -7,6 +7,7 @@ import {
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
   speechVoiceChoice,
+  voiceMicDeviceId,
 } from "@/shared/dictation";
 import { loadAllCatalogs, setLocale } from "@/shared/i18n";
 import { currentSpeakId, speakText, stopSpeak } from "@/shared/voice";
@@ -180,6 +181,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  Reflect.deleteProperty(navigator, "mediaDevices");
   vi.restoreAllMocks();
 });
 
@@ -231,6 +233,114 @@ describe("VoiceModelsFold", () => {
     flush(() => fireEvent.change(selectOf("transcribe"), { target: { value: "auto" } }));
     expect(dictationVoiceChoice()).toBeNull();
     expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
+  });
+
+  it("offers a Microphone block only with multiple labelled inputs and stores the choice", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn(async () => [
+          {
+            kind: "audioinput",
+            deviceId: "mic-built-in",
+            label: "MacBook Microphone",
+            groupId: "",
+            toJSON: () => ({}),
+          },
+          {
+            kind: "audioinput",
+            deviceId: "mic-usb",
+            label: "USB Studio Mic",
+            groupId: "",
+            toJSON: () => ({}),
+          },
+        ]),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const view = renderFold();
+    await waitFor(() => expect(row(view).textContent).toContain("Auto · OpenAI"));
+    openDialog(view);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    const select = await waitFor(() =>
+      within(dialog()).getByRole<HTMLSelectElement>("combobox", { name: "Microphone" }),
+    );
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "System default",
+      "MacBook Microphone",
+      "USB Studio Mic",
+    ]);
+    expect(select.value).toBe("");
+    flush(() => fireEvent.change(select, { target: { value: "mic-usb" } }));
+    expect(localStorage.getItem("neha.voice.mic")).toBe("mic-usb");
+    expect(voiceMicDeviceId()).toBe("mic-usb");
+
+    // Reopening reads the saved device, and System default clears it.
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Close" })));
+    openDialog(view);
+    const reopened = await waitFor(() =>
+      within(dialog()).getByRole<HTMLSelectElement>("combobox", { name: "Microphone" }),
+    );
+    expect(reopened.value).toBe("mic-usb");
+    flush(() => fireEvent.change(reopened, { target: { value: "" } }));
+    expect(localStorage.getItem("neha.voice.mic")).toBeNull();
+  });
+
+  it("hides the Microphone block for one input or before permission exposes labels", async () => {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn(async () => [
+          {
+            kind: "audioinput",
+            deviceId: "mic-built-in",
+            label: "MacBook Microphone",
+            groupId: "",
+            toJSON: () => ({}),
+          },
+        ]),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    vi.spyOn(api, "voiceConfig").mockResolvedValue(config());
+    const single = renderFold();
+    openDialog(single);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    await waitFor(() => expect(navigator.mediaDevices.enumerateDevices).toHaveBeenCalled());
+    expect(within(dialog()).queryByRole("combobox", { name: "Microphone" })).toBeNull();
+    single.unmount();
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn(async () => [
+          {
+            kind: "audioinput",
+            deviceId: "mic-a",
+            label: "",
+            groupId: "",
+            toJSON: () => ({}),
+          },
+          {
+            kind: "audioinput",
+            deviceId: "mic-b",
+            label: "",
+            groupId: "",
+            toJSON: () => ({}),
+          },
+        ]),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const unpermitted = renderFold();
+    openDialog(unpermitted);
+    await waitFor(() => expect(selectOf("transcribe")).toBeTruthy());
+    await waitFor(() => expect(navigator.mediaDevices.enumerateDevices).toHaveBeenCalled());
+    expect(within(dialog()).queryByRole("combobox", { name: "Microphone" })).toBeNull();
   });
 
   it("clears a saved choice the Space no longer offers", async () => {

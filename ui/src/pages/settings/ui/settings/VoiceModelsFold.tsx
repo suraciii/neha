@@ -11,8 +11,10 @@ import {
   dictationVoiceChoice,
   setDictationVoiceChoice,
   setSpeechVoiceChoice,
+  setVoiceMicDeviceId,
   speechVoiceChoice,
   type VoiceModelChoice,
+  voiceMicDeviceId,
 } from "@/shared/dictation";
 import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
@@ -23,7 +25,15 @@ import DialogShell from "@/shared/ui/DialogShell";
 import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { LoadingState } from "@/shared/ui/Spinner";
-import { currentSpeakId, type SpeakState, speakText, stopSpeak } from "@/shared/voice";
+import {
+  currentSpeakId,
+  listMicrophones,
+  type MicrophoneDevice,
+  type SpeakState,
+  speakText,
+  stopSpeak,
+  watchMicrophones,
+} from "@/shared/voice";
 import { createModelDialogState } from "./sectionState";
 import "./VoiceModelsFold.css";
 
@@ -79,6 +89,9 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
     speechVoiceChoice(),
   );
   const [preview, setPreview] = createSignal<SpeakState | null>(null);
+  const [microphones, setMicrophones] = createSignal<MicrophoneDevice[]>([]);
+  const [micChoice, setMicChoice] = createSignal<string | null>(voiceMicDeviceId());
+  const stopMicrophoneWatch = watchMicrophones(setMicrophones);
   let generation = 0;
   let previewVisit = 0;
 
@@ -91,10 +104,32 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
   }
 
   onCleanup(() => {
+    stopMicrophoneWatch();
     generation += 1;
     previewVisit += 1;
     if (currentSpeakId() === PREVIEW_ID) stopSpeak();
   });
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen) return;
+      void listMicrophones()
+        .then((devices) => setMicrophones(devices))
+        .catch(() => undefined);
+    },
+  );
+
+  const selectedMicValue = () => {
+    const saved = micChoice();
+    return saved !== null && microphones().some((device) => device.deviceId === saved) ? saved : "";
+  };
+
+  function chooseMicrophone(value: string) {
+    const next = value === "" ? null : value;
+    setVoiceMicDeviceId(next);
+    setMicChoice(next);
+  }
 
   const dictationModels = () => config()?.models ?? [];
   const speechModels = () => config()?.tts?.models ?? [];
@@ -524,6 +559,42 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
                   {roleBlock("synthesize")}
                 </div>
               </Show>
+            </Show>
+            <Show when={microphones().length > 1}>
+              <div class="voice-models__fields">
+                <div class="voice-models__field" data-voice-role="microphone">
+                  <p class="voice-models__role">
+                    <Icon name="mic" size="sm" />
+                    {t("settings.voice.microphone")}
+                  </p>
+                  <div class="voice-models__picker">
+                    <Select
+                      name="voice_microphone"
+                      ariaLabel={t("settings.voice.microphone")}
+                      ariaDescribedBy="voice-microphone-hint"
+                      value={selectedMicValue()}
+                      onChange={(event) => chooseMicrophone(event.currentTarget.value)}
+                    >
+                      <option value="" selected={selectedMicValue() === ""}>
+                        {t("settings.voice.microphoneDefault")}
+                      </option>
+                      <For each={microphones()}>
+                        {(device) => (
+                          <option
+                            value={device.deviceId}
+                            selected={selectedMicValue() === device.deviceId}
+                          >
+                            {device.label}
+                          </option>
+                        )}
+                      </For>
+                    </Select>
+                  </div>
+                  <p class="field__hint" id="voice-microphone-hint">
+                    {t("settings.voice.microphoneHint")}
+                  </p>
+                </div>
+              </div>
             </Show>
           </div>
         </DialogShell>

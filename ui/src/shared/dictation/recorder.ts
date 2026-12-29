@@ -3,6 +3,8 @@
 // (webm/opus when offered, mp4 on Safari), and the analyser measures RMS only
 // to drive the composer's waveform and refuse a silent take before upload.
 
+import { setVoiceMicDeviceId, voiceMicDeviceId } from "./preferences";
+
 export type DictationRecorderFailure = "unsupported" | "permission" | "silent" | "recording";
 
 export class DictationRecorderError extends Error {
@@ -128,6 +130,25 @@ function stopStream(stream: MediaStream | null): void {
   } catch {
     // A stream without tracks needs no release.
   }
+}
+
+function recorderAudioConstraints(deviceId: string | null): MediaTrackConstraints {
+  return deviceId === null
+    ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    : {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        deviceId: { exact: deviceId },
+      };
+}
+
+function isMissingInputDeviceError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("name" in error)) return false;
+  const name = String((error as { name?: unknown }).name ?? "");
+  return (
+    name === "OverconstrainedError" || name === "NotFoundError" || name === "DevicesNotFoundError"
+  );
 }
 
 function audioContextConstructor(
@@ -349,16 +370,25 @@ export function createDictationRecorder(options: DictationRecorderOptions = {}):
         throw new DictationRecorderError("unsupported", "this page cannot open a microphone");
       }
       let mediaStream: MediaStream;
+      const preferred = voiceMicDeviceId();
       try {
         mediaStream = await devices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: recorderAudioConstraints(preferred),
         });
       } catch (error) {
-        throw new DictationRecorderError(recorderFailureKind(error));
+        if (preferred === null || !isMissingInputDeviceError(error)) {
+          throw new DictationRecorderError(recorderFailureKind(error));
+        }
+        // The saved microphone disappeared (unplugged, or another browser
+        // profile): forget it and record with the default input.
+        setVoiceMicDeviceId(null);
+        try {
+          mediaStream = await devices.getUserMedia({
+            audio: recorderAudioConstraints(null),
+          });
+        } catch (fallbackError) {
+          throw new DictationRecorderError(recorderFailureKind(fallbackError));
+        }
       }
       if (cancelled) {
         stopStream(mediaStream);
